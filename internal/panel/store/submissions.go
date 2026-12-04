@@ -87,6 +87,27 @@ func (s *SubmissionStore) GetByID(ctx context.Context, id uuid.UUID) (Submission
 		WHERE id = $1`, id))
 }
 
+// ListAssessment returns a stable, bounded page for activity staff.
+func (s *SubmissionStore) ListAssessment(ctx context.Context, assessmentID uuid.UUID, after *uuid.UUID, limit int) ([]Submission, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, user_id, problem_id, problem_revision_id,
+		       assessment_id, assessment_item_id, assessment_attempt_id,
+		       answer_payload_json, is_late, late_penalty_ratio,
+		       active_evaluation_id, next_eval_seq,
+		       effective_status, effective_verdict, effective_normalized_score, effective_points,
+		       has_review_record, late_waived, created_at
+		FROM submissions
+		WHERE assessment_id=$1 AND ($2::uuid IS NULL OR submission_order>(
+			SELECT submission_order FROM submissions WHERE id=$2 AND assessment_id=$1))
+		ORDER BY submission_order LIMIT $3`, assessmentID, after, limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Submission, error) {
+		return scanSubmission(row)
+	})
+}
+
 // GetForUpdateTx acquires a row-level FOR UPDATE lock on submissions(id).
 // Global locking order invariant: ALWAYS lock submissions BEFORE evaluations.
 func (s *SubmissionStore) GetForUpdateTx(ctx context.Context, tx pgx.Tx, id uuid.UUID) (Submission, error) {

@@ -215,8 +215,18 @@ func (s *ProblemStore) RemoveMaintainerTx(ctx context.Context, tx pgx.Tx, proble
 }
 
 func (s *ProblemStore) IsMaintainer(ctx context.Context, problemID, userID uuid.UUID) (bool, error) {
+	return isProblemMaintainer(ctx, s.pool, problemID, userID)
+}
+
+func (s *ProblemStore) IsMaintainerTx(ctx context.Context, tx pgx.Tx, problemID, userID uuid.UUID) (bool, error) {
+	return isProblemMaintainer(ctx, tx, problemID, userID)
+}
+
+func isProblemMaintainer(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, problemID, userID uuid.UUID) (bool, error) {
 	var ok bool
-	err := s.pool.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		SELECT EXISTS (
 			SELECT 1 FROM problem_maintainers
 			WHERE problem_id = $1 AND user_id = $2
@@ -293,7 +303,17 @@ func (s *ProblemStore) CreateRevisionTx(ctx context.Context, tx pgx.Tx, rev Prob
 }
 
 func (s *ProblemStore) GetRevision(ctx context.Context, revisionID uuid.UUID) (ProblemRevision, error) {
-	return scanRevision(s.pool.QueryRow(ctx, `
+	return getProblemRevision(ctx, s.pool, revisionID)
+}
+
+func (s *ProblemStore) GetRevisionTx(ctx context.Context, tx pgx.Tx, revisionID uuid.UUID) (ProblemRevision, error) {
+	return getProblemRevision(ctx, tx, revisionID)
+}
+
+func getProblemRevision(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, revisionID uuid.UUID) (ProblemRevision, error) {
+	return scanRevision(q.QueryRow(ctx, `
 		SELECT id, problem_id, revision_no, title, statement_md, plugin_id, plugin_version,
 		       problem_config_json, dataset_digest, default_scoring_json, archived_at,
 		       published_by, created_at

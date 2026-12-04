@@ -1,0 +1,201 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+type AssessmentPolicy struct {
+	LatePolicy         string          `json:"late_policy"`
+	LateDeadline       *time.Time      `json:"late_deadline"`
+	LatePenaltyConfig  json.RawMessage `json:"late_penalty_config"`
+	MaxSubmissions     *int            `json:"max_submissions"`
+	CooldownSeconds    int             `json:"cooldown_seconds"`
+	ScoringAggregation string          `json:"scoring_aggregation"`
+	DuringAssessment   string          `json:"during_assessment"`
+	AfterAssessment    string          `json:"after_assessment"`
+}
+
+type Assessment struct {
+	ID              uuid.UUID  `json:"id"`
+	Title           string     `json:"title"`
+	DescriptionMD   string     `json:"description_md"`
+	AccessMode      string     `json:"access_mode"`
+	InviteCodeHash  []byte     `json:"-"`
+	StartsAt        time.Time  `json:"starts_at"`
+	EndsAt          time.Time  `json:"ends_at"`
+	ClosedAt        *time.Time `json:"closed_at"`
+	DurationSeconds *int       `json:"duration_seconds"`
+	AssessmentPolicy
+	CreatedBy uuid.UUID `json:"created_by"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+type AssessmentItem struct {
+	ID               uuid.UUID       `json:"id"`
+	AssessmentID     uuid.UUID       `json:"assessment_id"`
+	ProblemID        uuid.UUID       `json:"problem_id"`
+	PinnedRevisionID uuid.UUID       `json:"problem_revision_id"`
+	Ordinal          int             `json:"ordinal"`
+	MaxPoints        float64         `json:"max_points"`
+	PolicyOverrides  json.RawMessage `json:"policy_overrides"`
+	CreatedAt        time.Time       `json:"created_at"`
+}
+
+type AssessmentMember struct {
+	UserID uuid.UUID `json:"user_id"`
+	Role   string    `json:"role"`
+}
+
+type AssessmentAttempt struct {
+	ID                uuid.UUID `json:"id"`
+	AssessmentID      uuid.UUID `json:"assessment_id"`
+	UserID            uuid.UUID `json:"user_id"`
+	StartedAt         time.Time `json:"started_at"`
+	EffectiveDeadline time.Time `json:"effective_deadline"`
+}
+
+type AssessmentStore struct{ pool *pgxpool.Pool }
+
+func NewAssessmentStore(pool *pgxpool.Pool) *AssessmentStore { return &AssessmentStore{pool: pool} }
+
+const assessmentColumns = `id,title,description_md,access_mode,invite_code_hash,starts_at,ends_at,closed_at,duration_seconds,
+ late_policy,late_deadline,late_penalty_config_json,max_submissions,cooldown_seconds,scoring_aggregation,visibility_during,visibility_after,created_by,created_at`
+
+func scanAssessment(row pgx.Row) (a Assessment, err error) {
+	err = row.Scan(&a.ID, &a.Title, &a.DescriptionMD, &a.AccessMode, &a.InviteCodeHash, &a.StartsAt, &a.EndsAt, &a.ClosedAt, &a.DurationSeconds,
+		&a.LatePolicy, &a.LateDeadline, &a.LatePenaltyConfig, &a.MaxSubmissions, &a.CooldownSeconds, &a.ScoringAggregation, &a.DuringAssessment, &a.AfterAssessment, &a.CreatedBy, &a.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = ErrNotFound
+	}
+	return
+}
+
+func (s *AssessmentStore) CreateTx(ctx context.Context, tx pgx.Tx, a Assessment) error {
+	_, err := tx.Exec(ctx, `INSERT INTO assessments (`+assessmentColumns+`,updated_at)
+ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$19)`,
+		a.ID, a.Title, a.DescriptionMD, a.AccessMode, a.InviteCodeHash, a.StartsAt, a.EndsAt, a.ClosedAt, a.DurationSeconds,
+		a.LatePolicy, a.LateDeadline, a.LatePenaltyConfig, a.MaxSubmissions, a.CooldownSeconds, a.ScoringAggregation, a.DuringAssessment, a.AfterAssessment, a.CreatedBy, a.CreatedAt)
+	return err
+}
+
+func (s *AssessmentStore) Get(ctx context.Context, id uuid.UUID) (Assessment, error) {
+	return scanAssessment(s.pool.QueryRow(ctx, `SELECT `+assessmentColumns+` FROM assessments WHERE id=$1`, id))
+}
+
+func (s *AssessmentStore) LockTx(ctx context.Context, tx pgx.Tx, id uuid.UUID) (Assessment, error) {
+	return scanAssessment(tx.QueryRow(ctx, `SELECT `+assessmentColumns+` FROM assessments WHERE id=$1 FOR NO KEY UPDATE`, id))
+}
+
+// ShareTx holds the admission and window stable while an individual attempt submits.
+func (s *AssessmentStore) ShareTx(ctx context.Context, tx pgx.Tx, id uuid.UUID) (Assessment, error) {
+	return scanAssessment(tx.QueryRow(ctx, `SELECT `+assessmentColumns+` FROM assessments WHERE id=$1 FOR SHARE`, id))
+}
+
+func (s *AssessmentStore) CloseTx(ctx context.Context, tx pgx.Tx, id uuid.UUID, now time.Time) error {
+	_, err := tx.Exec(ctx, `UPDATE assessments SET closed_at=$2,updated_at=$2 WHERE id=$1 AND closed_at IS NULL`, id, now)
+	return err
+}
+
+func (s *AssessmentStore) Roles(ctx context.Context, tx pgx.Tx, id, user uuid.UUID) (manager, grader, participant bool, err error) {
+	q := `SELECT COALESCE(bool_or(role='manager'),false), COALESCE(bool_or(role='grader'),false), COALESCE(bool_or(role='participant'),false) FROM assessment_members WHERE assessment_id=$1 AND user_id=$2`
+	row := pgx.Row(nil)
+	if tx != nil {
+		row = tx.QueryRow(ctx, q, id, user)
+	} else {
+		row = s.pool.QueryRow(ctx, q, id, user)
+	}
+	err = row.Scan(&manager, &grader, &participant)
+	return
+}
+
+func (s *AssessmentStore) Members(ctx context.Context, id uuid.UUID) ([]AssessmentMember, error) {
+	rows, err := s.pool.Query(ctx, `SELECT user_id,role FROM assessment_members WHERE assessment_id=$1 ORDER BY user_id,role`, id)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[AssessmentMember])
+}
+
+func (s *AssessmentStore) GrantTx(ctx context.Context, tx pgx.Tx, id, user, actor uuid.UUID, role string, now time.Time) (bool, error) {
+	tag, err := tx.Exec(ctx, `INSERT INTO assessment_members (assessment_id,user_id,role,granted_by,created_at) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, id, user, role, actor, now)
+	return tag.RowsAffected() > 0, err
+}
+
+func (s *AssessmentStore) RevokeTx(ctx context.Context, tx pgx.Tx, id, user uuid.UUID, role string) (bool, error) {
+	tag, err := tx.Exec(ctx, `DELETE FROM assessment_members WHERE assessment_id=$1 AND user_id=$2 AND role=$3`, id, user, role)
+	return tag.RowsAffected() > 0, err
+}
+
+func (s *AssessmentStore) ManagerCountTx(ctx context.Context, tx pgx.Tx, id uuid.UUID) (int, error) {
+	var count int
+	err := tx.QueryRow(ctx, `SELECT count(*) FROM assessment_members WHERE assessment_id=$1 AND role='manager'`, id).Scan(&count)
+	return count, err
+}
+
+const assessmentItemColumns = `id,assessment_id,problem_id,pinned_revision_id,ordinal,max_points,policy_overrides_json,created_at`
+
+func (s *AssessmentStore) CreateItemTx(ctx context.Context, tx pgx.Tx, item *AssessmentItem) error {
+	return tx.QueryRow(ctx, `INSERT INTO assessment_items (`+assessmentItemColumns+`)
+ VALUES ($1,$2,$3,$4,COALESCE($5,(SELECT COALESCE(max(ordinal),0)+1 FROM assessment_items WHERE assessment_id=$2)),$6,$7,$8) RETURNING ordinal`,
+		item.ID, item.AssessmentID, item.ProblemID, item.PinnedRevisionID, positiveOrdinal(item.Ordinal), item.MaxPoints, item.PolicyOverrides, item.CreatedAt).Scan(&item.Ordinal)
+}
+
+func positiveOrdinal(n int) *int {
+	if n == 0 {
+		return nil
+	}
+	return &n
+}
+
+func (s *AssessmentStore) GetItem(ctx context.Context, tx pgx.Tx, id, item uuid.UUID) (a AssessmentItem, err error) {
+	q := `SELECT ` + assessmentItemColumns + ` FROM assessment_items WHERE assessment_id=$1 AND id=$2`
+	row := pgx.Row(nil)
+	if tx != nil {
+		row = tx.QueryRow(ctx, q, id, item)
+	} else {
+		row = s.pool.QueryRow(ctx, q, id, item)
+	}
+	err = row.Scan(&a.ID, &a.AssessmentID, &a.ProblemID, &a.PinnedRevisionID, &a.Ordinal, &a.MaxPoints, &a.PolicyOverrides, &a.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = ErrNotFound
+	}
+	return
+}
+
+func (s *AssessmentStore) Items(ctx context.Context, id uuid.UUID) ([]AssessmentItem, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+assessmentItemColumns+` FROM assessment_items WHERE assessment_id=$1 ORDER BY ordinal`, id)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[AssessmentItem])
+}
+
+func (s *AssessmentStore) StartAttemptTx(ctx context.Context, tx pgx.Tx, a AssessmentAttempt) (AssessmentAttempt, error) {
+	_, err := tx.Exec(ctx, `INSERT INTO assessment_attempts (id,assessment_id,user_id,started_at,effective_deadline) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (assessment_id,user_id) DO NOTHING`, a.ID, a.AssessmentID, a.UserID, a.StartedAt, a.EffectiveDeadline)
+	if err != nil {
+		return AssessmentAttempt{}, err
+	}
+	return s.AttemptTx(ctx, tx, a.AssessmentID, a.UserID)
+}
+
+func (s *AssessmentStore) AttemptTx(ctx context.Context, tx pgx.Tx, id, user uuid.UUID) (a AssessmentAttempt, err error) {
+	err = tx.QueryRow(ctx, `SELECT id,assessment_id,user_id,started_at,effective_deadline FROM assessment_attempts WHERE assessment_id=$1 AND user_id=$2 FOR NO KEY UPDATE`, id, user).
+		Scan(&a.ID, &a.AssessmentID, &a.UserID, &a.StartedAt, &a.EffectiveDeadline)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = ErrNotFound
+	}
+	return
+}
+
+func (s *AssessmentStore) SubmissionUsageTx(ctx context.Context, tx pgx.Tx, attempt AssessmentAttempt, item uuid.UUID) (count int, last *time.Time, err error) {
+	err = tx.QueryRow(ctx, `SELECT count(*),max(s.created_at) FROM submissions s JOIN evaluations e ON e.id=s.active_evaluation_id
+ WHERE s.assessment_id=$1 AND s.user_id=$2 AND s.assessment_item_id=$3 AND e.verdict IS DISTINCT FROM 'SystemError'`, attempt.AssessmentID, attempt.UserID, item).Scan(&count, &last)
+	return
+}

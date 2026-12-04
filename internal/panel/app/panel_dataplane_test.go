@@ -271,7 +271,7 @@ func TestDataPlane_AuthIsolation_StreamingVerify_Range_Dedup_Quotas_AndStaging(t
 	}
 
 	// Student can download their own uploaded public attachment with HTTP Range support.
-	r = doRawDataReq(t, http.MethodGet, h.BaseURL()+"/data/v1/submissions/sub-own/artifacts/"+attachSHA, nil, map[string]string{
+	r = doRawDataReq(t, http.MethodGet, h.BaseURL()+"/data/v1/uploads/attachments/"+attachSHA, nil, map[string]string{
 		"Range": "bytes=0-6",
 	}, []*http.Cookie{student.SessionCookie})
 	subRange, _ := io.ReadAll(r.Body)
@@ -293,8 +293,8 @@ func TestDataPlane_AuthIsolation_StreamingVerify_Range_Dedup_Quotas_AndStaging(t
 	r = doRawDataReq(t, http.MethodGet, h.BaseURL()+"/data/v1/submissions/sub-999/artifacts/"+overflowRes.SHA256, nil, nil, []*http.Cookie{admin.SessionCookie})
 	code = decodeErrCode(t, r)
 	r.Body.Close()
-	if r.StatusCode != http.StatusForbidden || code != httpapi.CodeAccessDenied {
-		t.Fatalf("expected 403 ACCESS_DENIED for report_overflow direct download even as Admin, got %d %s", r.StatusCode, code)
+	if r.StatusCode != http.StatusForbidden || code != httpapi.CodeForbidden {
+		t.Fatalf("expected 403 FORBIDDEN without disclosing an artifact for an unauthorized submission, got %d %s", r.StatusCode, code)
 	}
 
 	// 6. Node Staging Commit & Node Remote Upload (PUT/HEAD) + Cross-Node Denial.

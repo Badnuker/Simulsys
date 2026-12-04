@@ -227,7 +227,10 @@ func (s *PluginService) List(ctx context.Context, actor *auth.Principal, onlyEna
 
 // GetByIDVersion loads a registered Plugin record and parsed manifest.
 func (s *PluginService) GetByIDVersion(ctx context.Context, pluginID, version string) (store.Plugin, PluginManifest, error) {
-	rec, err := s.plugins.GetByIDVersion(ctx, strings.TrimSpace(pluginID), strings.TrimSpace(version))
+	return decodeStoredPlugin(s.plugins.GetByIDVersion(ctx, strings.TrimSpace(pluginID), strings.TrimSpace(version)))
+}
+
+func decodeStoredPlugin(rec store.Plugin, err error) (store.Plugin, PluginManifest, error) {
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return store.Plugin{}, PluginManifest{}, ErrNotFound
