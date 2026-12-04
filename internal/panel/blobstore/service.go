@@ -1,0 +1,419 @@
+package blobstore
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"simulsys/internal/panel/store"
+	"simulsys/internal/shared/clock"
+	"simulsys/internal/shared/uuidv7"
+)
+
+// Quotas defines enforced storage size and file count limits.
+type Quotas struct {
+	MaxDatasetFiles         int
+	MaxDatasetTotalBytes    int64
+	MaxSubmissionAttachment int64
+	MaxReportAttachment     int64
+}
+
+// DefaultQuotas returns the standard Ticket 03 / ADR-0006 quotas.
+func DefaultQuotas() Quotas {
+	return Quotas{
+		MaxDatasetFiles:         DefaultMaxDatasetFiles,
+		MaxDatasetTotalBytes:    DefaultMaxDatasetTotalBytes,
+		MaxSubmissionAttachment: DefaultMaxSubmissionAttach,
+		MaxReportAttachment:     DefaultMaxReportAttach,
+	}
+}
+
+// ReferenceSpec describes a blob_references entry to register atomically with a blob write or business tx.
+type ReferenceSpec struct {
+	BlobSHA256 string
+	OwnerType  string
+	OwnerID    string
+	Visibility string
+	ExpiresAt  *time.Time // nil uses DefaultExpiresAt(OwnerType, now) unless Permanent=true
+	Permanent  bool       // explicitly force expires_at = NULL
+}
+
+// StoredBlobResult is returned after uploading or committing a blob through Service.
+type StoredBlobResult struct {
+	SHA256          string
+	SizeBytes       int64
+	MediaType       string
+	Deduplicated    bool
+	FellBackToCopy  bool
+	ReferenceID     string
+}
+
+// DefaultExpiresAt computes the standard retention policy expiration timestamp for ownerType.
+// Returns nil for permanent/long-term retention classes.
+func DefaultExpiresAt(ownerType string, now time.Time) *time.Time {
+	switch ownerType {
+	case store.BlobOwnerDraftDataset:
+		t := now.UTC().Add(DefaultDraftDatasetTTL)
+		return &t
+	case store.BlobOwnerDiagnosticOverflow:
+		t := now.UTC().Add(DefaultDiagnosticOverflowTTL)
+		return &t
+	case store.BlobOwnerIntermediateArtifact:
+		t := now.UTC().Add(DefaultIntermediateArtifactTTL)
+		return &t
+	case store.BlobOwnerDatasetManifest,
+		store.BlobOwnerSubmissionAttachment,
+		store.BlobOwnerReportAttachment,
+		store.BlobOwnerReportOverflow:
+		return nil
+	default:
+		return nil
+	}
+}
+
+// Service coordinates BlobStore (LocalFS) with PostgreSQL blob_objects, blob_references,
+// and dataset_manifests under strict row-level concurrency exclusion with two-phase GC.
+type Service struct {
+	pool      *pgxpool.Pool
+	dbStore   *store.BlobStore
+	backend   BlobStore
+	localFS   *LocalFS
+	clk       clock.Clock
+	quotas    Quotas
+}
+
+// NewService creates a blobstore Service backed by PostgreSQL and a BlobStore implementation.
+func NewService(pool *pgxpool.Pool, backend BlobStore, clk clock.Clock, quotas Quotas) *Service {
+	if clk == nil {
+		clk = clock.NewReal()
+	}
+	if quotas.MaxDatasetFiles <= 0 {
+		quotas.MaxDatasetFiles = DefaultMaxDatasetFiles
+	}
+	if quotas.MaxDatasetTotalBytes <= 0 {
+		quotas.MaxDatasetTotalBytes = DefaultMaxDatasetTotalBytes
+	}
+	if quotas.MaxSubmissionAttachment <= 0 {
+		quotas.MaxSubmissionAttachment = DefaultMaxSubmissionAttach
+	}
+	if quotas.MaxReportAttachment <= 0 {
+		quotas.MaxReportAttachment = DefaultMaxReportAttach
+	}
+	lfs, _ := backend.(*LocalFS)
+	return &Service{
+		pool:    pool,
+		dbStore: store.NewBlobStore(pool),
+		backend: backend,
+		localFS: lfs,
+		clk:     clk,
+		quotas:  quotas,
+	}
+}
+
+func (s *Service) Backend() BlobStore       { return s.backend }
+func (s *Service) LocalFS() *LocalFS        { return s.localFS }
+func (s *Service) Store() *store.BlobStore  { return s.dbStore }
+func (s *Service) Clock() clock.Clock       { return s.clk }
+func (s *Service) Quotas() Quotas           { return s.quotas }
+
+// CheckReady verifies backend storage readability/writability.
+func (s *Service) CheckReady(ctx context.Context) error {
+	return s.backend.CheckReady(ctx)
+}
+
+// CheckBlobStatus inspects a blob's DB state for dedup / HEAD checks.
+// Returns ErrNotFound if absent, ErrBlobDeleting if status=='deleting'.
+func (s *Service) CheckBlobStatus(ctx context.Context, sha256 string) (store.BlobObject, error) {
+	norm, err := NormalizeSHA256(sha256)
+	if err != nil {
+		return store.BlobObject{}, err
+	}
+	obj, err := s.dbStore.GetObject(ctx, norm)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return store.BlobObject{}, ErrNotFound
+		}
+		return store.BlobObject{}, err
+	}
+	if obj.Status == store.BlobStatusDeleting {
+		return store.BlobObject{}, ErrBlobDeleting
+	}
+	return obj, nil
+}
+
+// OpenBlob opens an active blob for streaming/Range reads.
+// Returns ErrBlobDeleting if the blob is currently being deleted by GC.
+func (s *Service) OpenBlob(ctx context.Context, sha256 string) (ReadSeekCloser, store.BlobObject, ObjectInfo, error) {
+	obj, err := s.CheckBlobStatus(ctx, sha256)
+	if err != nil {
+		return nil, store.BlobObject{}, ObjectInfo{}, err
+	}
+	rc, info, err := s.backend.Open(ctx, obj.SHA256)
+	if err != nil {
+		return nil, store.BlobObject{}, ObjectInfo{}, err
+	}
+	return rc, obj, info, nil
+}
+
+// PutBlob streams a blob into storage with SHA-256/length/quota verification and deduplication.
+// It strictly respects two-phase GC: if the same sha256 is in status='deleting', it returns
+// ErrBlobDeleting without touching the target blob path.
+func (s *Service) PutBlob(ctx context.Context, r io.Reader, opts PutOptions) (StoredBlobResult, error) {
+	return s.putBlobInternal(ctx, r, opts, nil)
+}
+
+// PutBlobWithReference streams a blob and registers a blob_references row atomically in the same DB transaction.
+func (s *Service) PutBlobWithReference(ctx context.Context, r io.Reader, opts PutOptions, ref ReferenceSpec) (StoredBlobResult, error) {
+	return s.putBlobInternal(ctx, r, opts, &ref)
+}
+
+func (s *Service) putBlobInternal(ctx context.Context, r io.Reader, opts PutOptions, refSpec *ReferenceSpec) (StoredBlobResult, error) {
+	mediaType := normalizeMediaType(opts.MediaType)
+
+	// 1. Stream & verify into temp file first — never touch blobs/<aa>/<bb>/<sha256> before locking DB!
+	staged, err := s.backend.StageStream(ctx, r, opts)
+	if err != nil {
+		return StoredBlobResult{}, err
+	}
+	defer staged.Cleanup()
+
+	now := s.clk.Now().UTC()
+	var result StoredBlobResult
+
+	err = store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		dedup, promote, err := s.lockOrInsertBlobTx(ctx, tx, staged.SHA256, staged.SizeBytes, mediaType, now)
+		if err != nil {
+			return err
+		}
+
+		if promote {
+			if _, err := s.backend.PromoteTemp(ctx, staged); err != nil {
+				return err
+			}
+		} else {
+			staged.Cleanup()
+		}
+
+		var refID string
+		if refSpec != nil {
+			spec := *refSpec
+			spec.BlobSHA256 = staged.SHA256
+			rec, err := s.insertRefLockedTx(ctx, tx, spec, now)
+			if err != nil {
+				return err
+			}
+			refID = rec.ID.String()
+		}
+
+		result = StoredBlobResult{
+			SHA256:       staged.SHA256,
+			SizeBytes:    staged.SizeBytes,
+			MediaType:    mediaType,
+			Deduplicated: dedup,
+			ReferenceID:  refID,
+		}
+		return nil
+	})
+	if err != nil {
+		return StoredBlobResult{}, err
+	}
+	return result, nil
+}
+
+// CommitStagedBlob verifies a file staged by a local Judge Node in storage/staging/<node_id>/<relPath>,
+// checks row-level GC status, atomically renames it into blobs/ (falling back to streaming copy cross-FS),
+// and persists blob_objects (+ optional blob_references) in one transaction.
+func (s *Service) CommitStagedBlob(ctx context.Context, nodeID, relPath string, opts PutOptions, refSpec *ReferenceSpec) (StoredBlobResult, error) {
+	if s.localFS == nil {
+		return StoredBlobResult{}, errors.New("staging commit is only supported on LocalFS backend")
+	}
+	mediaType := normalizeMediaType(opts.MediaType)
+
+	// 1. Verify staged file path safety, size, quota, and SHA-256 before DB lock.
+	verified, err := s.localFS.VerifyStagedFile(ctx, nodeID, relPath, opts)
+	if err != nil {
+		return StoredBlobResult{}, err
+	}
+
+	now := s.clk.Now().UTC()
+	var result StoredBlobResult
+
+	err = store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		dedup, promote, err := s.lockOrInsertBlobTx(ctx, tx, verified.SHA256, verified.SizeBytes, mediaType, now)
+		if err != nil {
+			return err
+		}
+
+		var fellBack bool
+		if promote {
+			_, fellBack, err = s.localFS.PromoteStagedFile(ctx, verified)
+			if err != nil {
+				return err
+			}
+		} else {
+			// Blob already active; remove the redundant staged copy cleanly.
+			_ = s.localFS.removeStagedCopy(verified.FullPath)
+		}
+
+		var refID string
+		if refSpec != nil {
+			spec := *refSpec
+			spec.BlobSHA256 = verified.SHA256
+			rec, err := s.insertRefLockedTx(ctx, tx, spec, now)
+			if err != nil {
+				return err
+			}
+			refID = rec.ID.String()
+		}
+
+		result = StoredBlobResult{
+			SHA256:         verified.SHA256,
+			SizeBytes:      verified.SizeBytes,
+			MediaType:      mediaType,
+			Deduplicated:   dedup,
+			FellBackToCopy: fellBack,
+			ReferenceID:    refID,
+		}
+		return nil
+	})
+	if err != nil {
+		return StoredBlobResult{}, err
+	}
+	return result, nil
+}
+
+// RegisterReferenceTx synchronously registers a blob_references entry inside a caller's DB transaction.
+// It acquires FOR UPDATE on blob_objects(sha256) to guarantee mutual exclusion with GC Phase 1.
+// Returns ErrNotFound if blob does not exist, or ErrBlobDeleting if GC has marked it for deletion.
+func (s *Service) RegisterReferenceTx(ctx context.Context, tx pgx.Tx, spec ReferenceSpec) (store.BlobReference, error) {
+	norm, err := NormalizeSHA256(spec.BlobSHA256)
+	if err != nil {
+		return store.BlobReference{}, err
+	}
+	obj, err := s.dbStore.LockObjectForUpdateTx(ctx, tx, norm)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return store.BlobReference{}, ErrNotFound
+		}
+		return store.BlobReference{}, err
+	}
+	if obj.Status == store.BlobStatusDeleting {
+		return store.BlobReference{}, ErrBlobDeleting
+	}
+	spec.BlobSHA256 = norm
+	return s.insertRefLockedTx(ctx, tx, spec, s.clk.Now().UTC())
+}
+
+// PruneOversizedReportAttachments marks report_attachment references exceeding minSizeBytes and
+// older than olderThan with pruned_at tombstones so GC can reclaim the underlying blobs while
+// preserving grades, report summaries, and tombstone audit records.
+func (s *Service) PruneOversizedReportAttachments(ctx context.Context, minSizeBytes int64, olderThan time.Duration) (int64, error) {
+	if minSizeBytes < 0 {
+		minSizeBytes = 0
+	}
+	if olderThan < 0 {
+		olderThan = 0
+	}
+	now := s.clk.Now().UTC()
+	cutoff := now.Add(-olderThan)
+	return s.dbStore.PruneOversizedReportAttachments(ctx, minSizeBytes, cutoff, now)
+}
+
+// lockOrInsertBlobTx enforces strict mutual exclusion with GC deleting rows.
+// Returns deduplicated=true if an active row already existed, or promote=true if a brand-new row was inserted.
+func (s *Service) lockOrInsertBlobTx(ctx context.Context, tx pgx.Tx, digest string, sizeBytes int64, mediaType string, now time.Time) (deduplicated bool, promote bool, err error) {
+	obj, err := s.dbStore.LockObjectForUpdateTx(ctx, tx, digest)
+	if err == nil {
+		if obj.Status == store.BlobStatusDeleting {
+			return false, false, ErrBlobDeleting
+		}
+		if obj.SizeBytes != sizeBytes {
+			return false, false, fmt.Errorf("%w: active blob %s has size %d, upload has %d", ErrSizeMismatch, digest, obj.SizeBytes, sizeBytes)
+		}
+		if err := s.dbStore.TouchObjectCreatedAtTx(ctx, tx, digest, now); err != nil {
+			return false, false, err
+		}
+		return true, false, nil
+	}
+	if !errors.Is(err, store.ErrNotFound) {
+		return false, false, err
+	}
+
+	inserted, err := s.dbStore.InsertObjectIfAbsentTx(ctx, tx, store.BlobObject{
+		SHA256:         digest,
+		SizeBytes:      sizeBytes,
+		MediaType:      mediaType,
+		StorageBackend: s.backend.BackendName(),
+		Status:         store.BlobStatusActive,
+		CreatedAt:      now,
+	})
+	if err != nil {
+		return false, false, err
+	}
+	if !inserted {
+		// Another concurrent transaction inserted the row between our SELECT and INSERT.
+		obj, err = s.dbStore.LockObjectForUpdateTx(ctx, tx, digest)
+		if err != nil {
+			return false, false, err
+		}
+		if obj.Status == store.BlobStatusDeleting {
+			return false, false, ErrBlobDeleting
+		}
+		if err := s.dbStore.TouchObjectCreatedAtTx(ctx, tx, digest, now); err != nil {
+			return false, false, err
+		}
+		return true, false, nil
+	}
+	return false, true, nil
+}
+
+func (s *Service) insertRefLockedTx(ctx context.Context, tx pgx.Tx, spec ReferenceSpec, now time.Time) (store.BlobReference, error) {
+	ownerType := strings.TrimSpace(spec.OwnerType)
+	if ownerType == "" {
+		return store.BlobReference{}, errors.New("blob reference owner_type is required")
+	}
+	ownerID := strings.TrimSpace(spec.OwnerID)
+	if ownerID == "" {
+		return store.BlobReference{}, errors.New("blob reference owner_id is required")
+	}
+	vis := strings.TrimSpace(spec.Visibility)
+	if vis == "" {
+		vis = store.BlobVisibilityHidden
+	}
+	var expiresAt *time.Time
+	if !spec.Permanent {
+		if spec.ExpiresAt != nil {
+			t := spec.ExpiresAt.UTC()
+			expiresAt = &t
+		} else {
+			expiresAt = DefaultExpiresAt(ownerType, now)
+		}
+	}
+	rec := store.BlobReference{
+		ID:         uuidv7.NewAt(now),
+		BlobSHA256: spec.BlobSHA256,
+		OwnerType:  ownerType,
+		OwnerID:    ownerID,
+		Visibility: vis,
+		ExpiresAt:  expiresAt,
+		CreatedAt:  now,
+	}
+	if err := s.dbStore.InsertReferenceTx(ctx, tx, rec); err != nil {
+		return store.BlobReference{}, err
+	}
+	return rec, nil
+}
+
+func normalizeMediaType(mt string) string {
+	s := strings.TrimSpace(mt)
+	if s == "" {
+		return "application/octet-stream"
+	}
+	return s
+}
