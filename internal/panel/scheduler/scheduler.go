@@ -21,7 +21,6 @@ import (
 	"simulsys/internal/panel/store"
 	"simulsys/internal/shared/clock"
 	"simulsys/internal/shared/gradereport"
-	"simulsys/internal/shared/redact"
 	"simulsys/internal/shared/uuidv7"
 )
 
@@ -61,6 +60,7 @@ type DiagnosticSummary struct {
 	NodeID        string              `json:"node_id,omitempty"`
 	LeaseID       string              `json:"lease_id,omitempty"`
 	AttemptNo     int                 `json:"attempt_no,omitempty"`
+	Overflow      bool                `json:"overflow,omitempty"`
 	StderrTail    string              `json:"stderr_tail,omitempty"`
 	Attempts      []DiagnosticAttempt `json:"attempts,omitempty"`
 }
@@ -75,10 +75,15 @@ type DiagnosticAttempt struct {
 	RecordedAt    time.Time `json:"recorded_at"`
 }
 
-type leaseReservation struct {
+type workLease struct {
+	workUnitID   uuid.UUID
+	evaluationID uuid.UUID
 	nodeID uuid.UUID
+	deadline     time.Time
+	reconciling  bool
+	expiryCause  string
 	class  simulsysv1.ExecutionClass
-	budget *simulsysv1.ResourceBudget
+	reserved     *simulsysv1.ResourceBudget
 }
 
 // Scheduler coordinates two-step hard-filtered Work Unit dispatch, Write-Ahead Lease persistence,
@@ -89,7 +94,8 @@ type Scheduler struct {
 	nodeControl   *controlplane.Service
 	dataTokens    *dataplane.TokenEngine
 	dataBaseURLFn func() string
-	blobStore     *store.BlobStore
+	blobService        *blobstore.Service
+	unmatchableTimeout time.Duration
 	submissions   *store.SubmissionStore
 	evaluations   *store.EvaluationStore
 	workUnits     *store.WorkUnitStore
@@ -99,10 +105,12 @@ type Scheduler struct {
 	logger        *slog.Logger
 
 	mu                  sync.Mutex
-	reservedByLease     map[string]leaseReservation
+	leases              map[string]workLease
 	gradebookProjectors []GradebookProjector
 	wakeCh              chan struct{}
 	dispatchMu          sync.Mutex
+	lastServed          [4]uuid.UUID
+	nextPrune           time.Time
 }
 
 // New constructs a core Panel Scheduler.
@@ -125,7 +133,6 @@ func New(
 		nodeControl:     nodeControl,
 		dataTokens:      dataTokens,
 		dataBaseURLFn:   dataBaseURLFn,
-		blobStore:       store.NewBlobStore(pool),
 		submissions:     store.NewSubmissionStore(pool),
 		evaluations:     store.NewEvaluationStore(pool),
 		workUnits:       store.NewWorkUnitStore(pool),
@@ -133,7 +140,8 @@ func New(
 		plugins:         store.NewPluginStore(pool),
 		clk:             clk,
 		logger:          logger,
-		reservedByLease: make(map[string]leaseReservation),
+		leases:             make(map[string]workLease),
+		unmatchableTimeout: 10 * time.Minute,
 		wakeCh:          make(chan struct{}, 1),
 	}
 }
@@ -152,21 +160,12 @@ func (s *Scheduler) AddGradebookProjector(p GradebookProjector) {
 // events into the Scheduler.
 func (s *Scheduler) StreamHooks() controlplane.StreamHooks {
 	return controlplane.StreamHooks{
-		OnNodeHello: func(ctx context.Context, nodeID uuid.UUID, hello *simulsysv1.NodeHello) (keepLeaseIDs, cancelLeaseIDs []string) {
-			s.clearNodeReservations(nodeID)
-			s.Wake()
-			return nil, nil
-		},
-		OnHeartbeat: func(nodeID uuid.UUID, hb *simulsysv1.CreditAndHeartbeat) {
-			s.reconcileNodeReservations(nodeID, hb.GetActiveLeaseIds())
-			s.Wake()
-		},
-		OnWorkUnitCompleted: func(nodeID uuid.UUID, completed *simulsysv1.WorkUnitCompleted) {
-			go s.HandleWorkUnitCompleted(nodeID, completed)
-		},
-		OnNodeDisconnected: func(nodeID uuid.UUID) {
-			s.clearNodeReservations(nodeID)
-		},
+		OnNodeHello:         s.reconcileHello,
+		OnNodeReady:         s.Wake,
+		OnHeartbeat:         s.renewNodeLeases,
+		OnWorkUnitProgress:  s.fenceProgress,
+		OnWorkUnitCompleted: s.HandleWorkUnitCompleted,
+		OnNodeDisconnected:  s.expireNodeLeases,
 	}
 }
 
@@ -210,91 +209,89 @@ func (s *Scheduler) DispatchOnce(ctx context.Context) {
 	s.dispatchMu.Lock()
 	defer s.dispatchMu.Unlock()
 
-	queued, err := s.workUnits.ListQueued(ctx)
+	now := s.clk.Now().UTC()
+	s.recoverExpired(ctx, now)
+	if !now.Before(s.nextPrune) {
+		if err := s.workUnits.PruneFinishedBefore(ctx, now.Add(-90*24*time.Hour)); err != nil {
+			if ctx.Err() == nil {
+				s.logger.Error("scheduler prune finished work units failed", "err", err)
+			}
+		} else {
+			s.nextPrune = now.Add(24 * time.Hour)
+		}
+	}
+	routing := s.routingSnapshot()
+	candidates, err := s.workUnits.ListDispatchCandidates(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
 			s.logger.Error("scheduler list queued work units failed", "err", err)
 		}
 		return
 	}
-	if len(queued) == 0 {
-		return
-	}
-
-	onlineNodes := s.nodeControl.OnlineNodes()
-	if len(onlineNodes) == 0 {
-		return
-	}
-
-	for _, wu := range queued {
-		if ctx.Err() != nil {
-			return
-		}
-		if err := s.tryDispatchWorkUnit(ctx, wu, onlineNodes); err != nil {
-			s.logger.Warn("scheduler dispatch work unit failed", "work_unit_id", wu.ID.String(), "err", err)
-		}
-	}
+	s.dispatchFairly(ctx, candidates, routing, now)
 }
 
-func (s *Scheduler) tryDispatchWorkUnit(ctx context.Context, wu store.WorkUnit, onlineNodes []controlplane.LiveNodeSnapshot) error {
-	eval, err := s.evaluations.GetByID(ctx, wu.EvaluationID)
-	if err != nil {
-		return fmt.Errorf("load evaluation %s: %w", wu.EvaluationID, err)
+func (s *Scheduler) tryDispatchWorkUnit(ctx context.Context, candidate store.DispatchCandidate, routing *dispatchRouting, now time.Time) (bool, error) {
+	wu := candidate.WorkUnit
+	route, ok := routing.revisions[candidate.RevisionID]
+	if !ok {
+		rev, err := s.problems.GetRevision(ctx, candidate.RevisionID)
+		if err != nil {
+			return false, fmt.Errorf("load problem revision %s: %w", candidate.RevisionID, err)
+		}
+		route = revisionRoute{revision: rev, capabilities: s.loadRequiredCapabilities(ctx, rev.PluginID, rev.PluginVersion)}
+		routing.revisions[candidate.RevisionID] = route
 	}
-	if eval.Status != gradereport.StatusPending && eval.Status != gradereport.StatusRunning {
-		return nil
-	}
-
-	sub, err := s.submissions.GetByID(ctx, eval.SubmissionID)
-	if err != nil {
-		return fmt.Errorf("load submission %s: %w", eval.SubmissionID, err)
-	}
-	rev, err := s.problems.GetRevision(ctx, sub.ProblemRevisionID)
-	if err != nil {
-		return fmt.Errorf("load problem revision %s: %w", sub.ProblemRevisionID, err)
-	}
-
-	reqCaps := s.loadRequiredCapabilities(ctx, rev.PluginID, rev.PluginVersion)
+	rev := route.revision
 	execClass := executionClassToProto(wu.ExecutionClass)
 	budget := defaultBudgetForClass(execClass)
-
-	resMap := s.snapshotReservedCredits()
-	filterRes := SelectNode(onlineNodes, DispatchRequirement{
+	requirement := DispatchRequirement{
 		PluginID:             rev.PluginID,
 		PluginVersion:        rev.PluginVersion,
-		RequiredCapabilities: reqCaps,
+		RequiredCapabilities: route.capabilities,
 		ExecutionClass:       execClass,
 		Budget:               budget,
-	}, resMap)
+	}
+	filterRes := SelectNode(routing.nodes, requirement, routing.reserved)
+	if len(filterRes.CompatibleNodes) == 0 {
+		return false, s.handleUnmatchable(ctx, wu, candidate.SubmissionID, now)
+	}
 	if filterRes.SelectedNode == nil {
-		return nil
+		if wu.UnmatchableSince != nil {
+			return false, s.workUnits.SetUnmatchableSince(ctx, wu.ID, nil)
+		}
+		return false, nil
 	}
 
 	targetNodeID := filterRes.SelectedNode.NodeID
-	now := s.clk.Now().UTC()
+	// A pass has stable queue and credit ordering; a newer hard stop must still prevent dispatch.
+	if node, ok := s.nodeControl.GetLiveNode(targetNodeID); !ok ||
+		SelectNode([]controlplane.LiveNodeSnapshot{node}, requirement, routing.reserved).SelectedNode == nil {
+		return false, nil
+	}
 	leaseID := uuidv7.NewAt(now)
 	attemptNo := wu.AttemptNo + 1
 
 	// Write-Ahead Lease persistence BEFORE sending DispatchWorkUnit!
-	err = store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		lockedSub, err := s.submissions.GetForUpdateTx(ctx, tx, sub.ID)
+	var sub store.Submission
+	err := store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		lockedSub, lockedEval, err := s.lockEvaluation(ctx, tx, candidate.SubmissionID, wu.EvaluationID)
 		if err != nil {
 			return err
 		}
-		lockedEval, err := s.evaluations.GetForUpdateTx(ctx, tx, eval.ID)
-		if err != nil {
-			return err
-		}
-		if lockedEval.Status != gradereport.StatusPending && lockedEval.Status != gradereport.StatusRunning {
+		if !executionOpen(lockedEval.Status) {
 			return store.ErrConflict
 		}
+		sub = lockedSub
 		if err := s.workUnits.MarkDispatchedTx(ctx, tx, wu.ID, targetNodeID, attemptNo, leaseID, now); err != nil {
 			return err
 		}
-		if err := s.evaluations.MarkRunningTx(ctx, tx, eval.ID, now); err != nil {
-			return err
+		if lockedEval.Status == gradereport.StatusPending {
+			if err := s.evaluations.MarkRunningTx(ctx, tx, lockedEval.ID, now); err != nil {
+				return err
+			}
 		}
-		if lockedSub.ActiveEvaluationID != nil && *lockedSub.ActiveEvaluationID == eval.ID && lockedSub.EffectiveStatus == gradereport.StatusPending {
+		if lockedSub.ActiveEvaluationID != nil && *lockedSub.ActiveEvaluationID == lockedEval.ID && lockedSub.EffectiveStatus == gradereport.StatusPending {
 			if err := s.submissions.UpdateEffectiveProjectionTx(ctx, tx, lockedSub.ID, gradereport.StatusRunning, nil, nil, nil); err != nil {
 				return err
 			}
@@ -303,11 +300,19 @@ func (s *Scheduler) tryDispatchWorkUnit(ctx context.Context, wu store.WorkUnit, 
 	})
 	if err != nil {
 		if errors.Is(err, store.ErrConflict) {
-			return nil
+			return false, nil
 		}
-		return fmt.Errorf("write-ahead persist dispatch: %w", err)
+		return false, fmt.Errorf("write-ahead persist dispatch: %w", err)
 	}
 
+	lease := workLease{
+		workUnitID: wu.ID, evaluationID: wu.EvaluationID, nodeID: targetNodeID,
+		deadline: s.clk.Now().Add(controlplane.DefaultLeaseTTL), class: execClass, reserved: budget,
+	}
+	s.mu.Lock()
+	s.leases[leaseID.String()] = lease
+	s.mu.Unlock()
+	routing.reserve(lease)
 	// Mint short-lived scoped sim_data_* token strictly bound to this node, dataset_digest, and unit attachments.
 	var datasetDigest string
 	if rev.DatasetDigest != nil {
@@ -328,23 +333,17 @@ func (s *Scheduler) tryDispatchWorkUnit(ctx context.Context, wu store.WorkUnit, 
 			MaxUploadBytes:       MaxReportArtifactUploadBytes,
 		}, DefaultWorkUnitDataTokenTTL)
 		if tokErr != nil {
-			s.logger.Error("mint scoped work unit data token failed", "work_unit_id", wu.ID.String(), "err", tokErr)
-			return tokErr
+			s.expireLease(leaseID.String(), "DISPATCH_FAILED")
+			return false, tokErr
 		}
 		dataToken = tok
 	}
-
-	s.addReservation(leaseID.String(), leaseReservation{
-		nodeID: targetNodeID,
-		class:  execClass,
-		budget: budget,
-	})
 
 	msg := &simulsysv1.PanelToNodeMessage{
 		Payload: &simulsysv1.PanelToNodeMessage_Dispatch{
 			Dispatch: &simulsysv1.DispatchWorkUnit{
 				WorkUnitId:        wu.ID.String(),
-				EvaluationId:      eval.ID.String(),
+				EvaluationId:      wu.EvaluationID.String(),
 				SubmissionId:      sub.ID.String(),
 				LeaseId:           leaseID.String(),
 				AttemptNo:         int32(attemptNo),
@@ -352,10 +351,10 @@ func (s *Scheduler) tryDispatchWorkUnit(ctx context.Context, wu store.WorkUnit, 
 				ExecutionClass:    execClass,
 				PluginId:          rev.PluginID,
 				PluginVersion:     rev.PluginVersion,
-				ProblemConfigJson: append([]byte(nil), rev.ProblemConfigJSON...),
+				ProblemConfigJson: rev.ProblemConfigJSON,
 				DatasetDigest:     datasetDigest,
-				AnswerPayloadJson: append([]byte(nil), sub.AnswerPayloadJSON...),
-				UnitPayloadJson:   append([]byte(nil), wu.UnitPayloadJSON...),
+				AnswerPayloadJson: sub.AnswerPayloadJSON,
+				UnitPayloadJson:   wu.UnitPayloadJSON,
 				Budget:            budget,
 				DataAccessToken:   dataToken,
 				DataBaseUrl:       dataBaseURL,
@@ -364,314 +363,10 @@ func (s *Scheduler) tryDispatchWorkUnit(ctx context.Context, wu store.WorkUnit, 
 	}
 
 	if err := s.nodeControl.SendToNode(targetNodeID, msg); err != nil {
-		s.removeReservation(leaseID.String())
-		return fmt.Errorf("send DispatchWorkUnit to node %s: %w", targetNodeID, err)
+		s.expireLease(leaseID.String(), "DISPATCH_FAILED")
+		return false, fmt.Errorf("send DispatchWorkUnit to node %s: %w", targetNodeID, err)
 	}
-	return nil
-}
-
-// HandleWorkUnitCompleted processes a terminal WorkUnitCompleted message from a Judge Node.
-// Hard Invariant: Panel MUST commit work_units + blob_references + evaluations + evaluation_reports
-// + submissions score projection (+ gradebook hooks) BEFORE sending WorkUnitAck(ACCEPTED).
-func (s *Scheduler) HandleWorkUnitCompleted(nodeID uuid.UUID, completed *simulsysv1.WorkUnitCompleted) {
-	if completed == nil {
-		return
-	}
-	leaseStr := strings.TrimSpace(completed.GetLeaseId())
-	s.removeReservation(leaseStr)
-
-	leaseID, err := uuid.Parse(leaseStr)
-	if err != nil {
-		s.sendAck(nodeID, leaseStr, completed.GetSeqNo(), simulsysv1.AckStatus_ACK_STATUS_STALE_LEASE)
-		s.sendCancel(nodeID, leaseStr, "invalid lease_id")
-		return
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-
-	var (
-		ackStatus  = simulsysv1.AckStatus_ACK_STATUS_ACCEPTED
-		sendCancel bool
-	)
-
-	now := s.clk.Now().UTC()
-
-	txErr := store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		// 1. Idempotent post-commit replay check (survives Panel restart!).
-		alreadyCommitted, err := s.workUnits.FindCommittedByLeaseSeqTx(ctx, tx, leaseID, completed.GetSeqNo())
-		if err != nil {
-			return err
-		}
-		if alreadyCommitted {
-			ackStatus = simulsysv1.AckStatus_ACK_STATUS_ACCEPTED
-			return nil
-		}
-
-		// 2. Lock work_unit by active lease_id; if missing or non-Dispatched -> STALE_LEASE fencing!
-		wu, err := s.workUnits.GetByLeaseIDForUpdateTx(ctx, tx, leaseID)
-		if err != nil {
-			if errors.Is(err, store.ErrNotFound) {
-				ackStatus = simulsysv1.AckStatus_ACK_STATUS_STALE_LEASE
-				sendCancel = true
-				return nil
-			}
-			return err
-		}
-		if wu.Status != store.WorkUnitStatusDispatched || wu.NodeID == nil || *wu.NodeID != nodeID {
-			ackStatus = simulsysv1.AckStatus_ACK_STATUS_STALE_LEASE
-			sendCancel = true
-			return nil
-		}
-
-		// 3. Global locking order: ALWAYS lock submissions BEFORE evaluations.
-		evalMeta, err := s.evaluations.GetByID(ctx, wu.EvaluationID)
-		if err != nil {
-			return err
-		}
-		sub, err := s.submissions.GetForUpdateTx(ctx, tx, evalMeta.SubmissionID)
-		if err != nil {
-			return err
-		}
-		eval, err := s.evaluations.GetForUpdateTx(ctx, tx, wu.EvaluationID)
-		if err != nil {
-			return err
-		}
-
-		// If evaluation was already finalized or canceled concurrently, fence the stale lease.
-		if eval.Status != gradereport.StatusPending && eval.Status != gradereport.StatusRunning {
-			ackStatus = simulsysv1.AckStatus_ACK_STATUS_STALE_LEASE
-			sendCancel = true
-			return nil
-		}
-
-		// 4. Panel-side dual output invariant validation!
-		validReport, failCategory, failMsg, failDetails, failStderr := s.validateCompletedPayload(completed)
-
-		if validReport == nil {
-			// Attribute to Failed (SystemError); still commit and ACK(ACCEPTED)!
-			diagBytes := buildDiagnosticSummaryJSON(DiagnosticSummary{
-				EvaluationID:  eval.ID.String(),
-				ErrorCategory: failCategory,
-				Message:       failMsg,
-				Details:       failDetails,
-				NodeID:        nodeID.String(),
-				LeaseID:       leaseID.String(),
-				AttemptNo:     wu.AttemptNo,
-				StderrTail:    failStderr,
-				Attempts: []DiagnosticAttempt{
-					{
-						AttemptNo:     wu.AttemptNo,
-						NodeID:        nodeID.String(),
-						LeaseID:       leaseID.String(),
-						ErrorCategory: failCategory,
-						Message:       failMsg,
-						RecordedAt:    now,
-					},
-				},
-			})
-
-			outcomeFailed := store.UnitOutcomeFailed
-			if err := s.workUnits.MarkTerminalTx(ctx, tx, wu.ID, store.WorkUnitStatusFailed, leaseID, completed.GetSeqNo(), &outcomeFailed, diagBytes, now); err != nil {
-				return err
-			}
-			sysErrVerdict := gradereport.VerdictSystemError
-			if err := s.evaluations.CompleteAutoTx(ctx, tx, eval.ID, gradereport.StatusFailed, &sysErrVerdict, nil, failCategory+": "+failMsg, now); err != nil {
-				return err
-			}
-			eval.Status = gradereport.StatusFailed
-			eval.Verdict = &sysErrVerdict
-			eval.AutoNormalizedScore = nil
-			eval.EffectiveNormalizedScore = nil
-
-			if sub.ActiveEvaluationID != nil && *sub.ActiveEvaluationID == eval.ID {
-				if err := s.submissions.UpdateEffectiveProjectionTx(ctx, tx, sub.ID, gradereport.StatusFailed, &sysErrVerdict, nil, nil); err != nil {
-					return err
-				}
-				sub.EffectiveStatus = gradereport.StatusFailed
-				sub.EffectiveVerdict = &sysErrVerdict
-				sub.EffectiveNormalizedScore = nil
-			}
-			return s.runGradebookProjectorsTx(ctx, tx, sub, eval)
-		}
-
-		// Populate dispatch_attempt on Case Runs if plugin omitted it.
-		for si := range validReport.Stages {
-			for ci := range validReport.Stages[si].CaseRuns {
-				if validReport.Stages[si].CaseRuns[ci].DispatchAttempt <= 0 {
-					validReport.Stages[si].CaseRuns[ci].DispatchAttempt = int32(wu.AttemptNo)
-				}
-			}
-		}
-
-		// Register blob_references for any exported report attachments inside this SAME transaction.
-		if err := s.registerExportedArtifactReferencesTx(ctx, tx, eval.ID, completed.GetExportedArtifacts(), now); err != nil {
-			// If an exported artifact references an invalid/missing/deleting blob, reject as SystemError!
-			diagBytes := buildDiagnosticSummaryJSON(DiagnosticSummary{
-				EvaluationID:  eval.ID.String(),
-				ErrorCategory: "INVALID_ARTIFACT_REF",
-				Message:       err.Error(),
-				NodeID:        nodeID.String(),
-				LeaseID:       leaseID.String(),
-				AttemptNo:     wu.AttemptNo,
-				Attempts: []DiagnosticAttempt{
-					{
-						AttemptNo:     wu.AttemptNo,
-						NodeID:        nodeID.String(),
-						LeaseID:       leaseID.String(),
-						ErrorCategory: "INVALID_ARTIFACT_REF",
-						Message:       err.Error(),
-						RecordedAt:    now,
-					},
-				},
-			})
-			outcomeFailed := store.UnitOutcomeFailed
-			if mErr := s.workUnits.MarkTerminalTx(ctx, tx, wu.ID, store.WorkUnitStatusFailed, leaseID, completed.GetSeqNo(), &outcomeFailed, diagBytes, now); mErr != nil {
-				return mErr
-			}
-			sysErrVerdict := gradereport.VerdictSystemError
-			if cErr := s.evaluations.CompleteAutoTx(ctx, tx, eval.ID, gradereport.StatusFailed, &sysErrVerdict, nil, "INVALID_ARTIFACT_REF", now); cErr != nil {
-				return cErr
-			}
-			eval.Status = gradereport.StatusFailed
-			eval.Verdict = &sysErrVerdict
-			if sub.ActiveEvaluationID != nil && *sub.ActiveEvaluationID == eval.ID {
-				if pErr := s.submissions.UpdateEffectiveProjectionTx(ctx, tx, sub.ID, gradereport.StatusFailed, &sysErrVerdict, nil, nil); pErr != nil {
-					return pErr
-				}
-			}
-			return s.runGradebookProjectorsTx(ctx, tx, sub, eval)
-		}
-
-		// Persist immutable evaluation_reports row ONCE.
-		reportBytes, err := json.Marshal(validReport)
-		if err != nil {
-			return fmt.Errorf("marshal validated grade report: %w", err)
-		}
-		if err := s.evaluations.InsertReportOnceTx(ctx, tx, store.EvaluationReport{
-			EvaluationID: eval.ID,
-			ReportJSON:   reportBytes,
-			CreatedAt:    now,
-		}); err != nil {
-			return err
-		}
-
-		outcomePassed := store.UnitOutcomePassed
-		if err := s.workUnits.MarkTerminalTx(ctx, tx, wu.ID, store.WorkUnitStatusSucceeded, leaseID, completed.GetSeqNo(), &outcomePassed, nil, now); err != nil {
-			return err
-		}
-
-		newEvalStatus := gradereport.StatusCompleted
-		if completed.GetCompletionMode() == simulsysv1.CompletionMode_COMPLETION_MODE_AWAITING_REVIEW {
-			newEvalStatus = gradereport.StatusAwaitingReview
-		}
-
-		if err := s.evaluations.CompleteAutoTx(ctx, tx, eval.ID, newEvalStatus, validReport.Verdict, validReport.NormalizedScore, validReport.Summary, now); err != nil {
-			return err
-		}
-		eval.Status = newEvalStatus
-		eval.Verdict = validReport.Verdict
-		eval.AutoNormalizedScore = validReport.NormalizedScore
-		eval.EffectiveNormalizedScore = validReport.NormalizedScore
-
-		// Same-tx effective projection update on submissions when this evaluation is active.
-		if sub.ActiveEvaluationID != nil && *sub.ActiveEvaluationID == eval.ID {
-			if err := s.submissions.UpdateEffectiveProjectionTx(ctx, tx, sub.ID, newEvalStatus, validReport.Verdict, validReport.NormalizedScore, nil); err != nil {
-				return err
-			}
-			sub.EffectiveStatus = newEvalStatus
-			sub.EffectiveVerdict = validReport.Verdict
-			sub.EffectiveNormalizedScore = validReport.NormalizedScore
-		}
-
-		return s.runGradebookProjectorsTx(ctx, tx, sub, eval)
-	})
-
-	if txErr != nil {
-		// DB transaction did NOT commit -> MUST NOT send WorkUnitAck(ACCEPTED)!
-		// Node retains its local retransmit cache and will retry cleanly.
-		s.logger.Error("commit work unit completion failed; withholding WorkUnitAck", "lease_id", leaseStr, "err", txErr)
-		return
-	}
-
-	// Hard Invariant satisfied: DB transaction committed -> NOW send WorkUnitAck!
-	s.sendAck(nodeID, leaseStr, completed.GetSeqNo(), ackStatus)
-	if sendCancel {
-		s.sendCancel(nodeID, leaseStr, "stale_lease")
-	}
-	s.Wake()
-}
-
-func (s *Scheduler) validateCompletedPayload(completed *simulsysv1.WorkUnitCompleted) (rep *gradereport.GradeReport, failCategory, failMsg string, failDetails any, failStderr string) {
-	if !completed.GetSucceeded() {
-		cat := "PLUGIN_EXECUTION_FAILED"
-		msg := "work unit failed on judge node"
-		if se := completed.GetError(); se != nil {
-			if strings.TrimSpace(se.GetCategory()) != "" {
-				cat = strings.TrimSpace(se.GetCategory())
-			}
-			if strings.TrimSpace(se.GetMessage()) != "" {
-				msg = se.GetMessage()
-			}
-			if strings.TrimSpace(se.GetDetailsJson()) != "" {
-				var parsed any
-				if err := json.Unmarshal([]byte(se.GetDetailsJson()), &parsed); err == nil {
-					failDetails = parsed
-				} else {
-					failDetails = se.GetDetailsJson()
-				}
-			}
-			failStderr = se.GetStderrTail()
-		}
-		return nil, cat, msg, failDetails, failStderr
-	}
-
-	rawReport := completed.GetGradeReportJson()
-	if len(rawReport) > MaxInlineReportBytes {
-		return nil, "REPORT_SIZE_EXCEEDED", fmt.Sprintf("grade_report_json size %d exceeds inline limit %d", len(rawReport), MaxInlineReportBytes), nil, ""
-	}
-
-	parsed, err := gradereport.ValidateAutoOutput(completed.GetCompletionMode(), rawReport)
-	if err != nil {
-		return nil, "INVALID_PLUGIN_OUTPUT", err.Error(), nil, ""
-	}
-	return parsed, "", "", nil, ""
-}
-
-func (s *Scheduler) registerExportedArtifactReferencesTx(ctx context.Context, tx pgx.Tx, evaluationID uuid.UUID, artifacts []*simulsysv1.ArtifactRef, now time.Time) error {
-	for _, art := range artifacts {
-		if art == nil {
-			continue
-		}
-		digest, err := blobstore.NormalizeSHA256(art.GetSha256())
-		if err != nil {
-			return fmt.Errorf("invalid exported artifact sha256 %q: %w", art.GetSha256(), err)
-		}
-		obj, err := s.blobStore.LockObjectForUpdateTx(ctx, tx, digest)
-		if err != nil {
-			return fmt.Errorf("exported artifact blob %s not found: %w", digest, err)
-		}
-		if obj.Status == store.BlobStatusDeleting {
-			return fmt.Errorf("exported artifact blob %s is deleting", digest)
-		}
-
-		vis := protoVisibilityToStore(art.GetVisibility())
-		ownerType := store.BlobOwnerReportAttachment
-		if art.GetPurpose() == simulsysv1.ArtifactPurpose_ARTIFACT_PURPOSE_INTERMEDIATE {
-			ownerType = store.BlobOwnerIntermediateArtifact
-		}
-		if err := s.blobStore.InsertReferenceTx(ctx, tx, store.BlobReference{
-			ID:         uuidv7.NewAt(now),
-			BlobSHA256: digest,
-			OwnerType:  ownerType,
-			OwnerID:    evaluationID.String(),
-			Visibility: vis,
-			CreatedAt:  now,
-		}); err != nil {
-			return err
-		}
-	}
-	return nil
+	return true, nil
 }
 
 func (s *Scheduler) runGradebookProjectorsTx(ctx context.Context, tx pgx.Tx, sub store.Submission, eval store.Evaluation) error {
@@ -738,83 +433,46 @@ func (s *Scheduler) sendCancel(nodeID uuid.UUID, leaseID, reason string) {
 	})
 }
 
-func (s *Scheduler) addReservation(leaseID string, res leaseReservation) {
-	s.mu.Lock()
-	s.reservedByLease[leaseID] = res
-	s.mu.Unlock()
+type revisionRoute struct {
+	revision     store.ProblemRevision
+	capabilities []string
 }
 
-func (s *Scheduler) removeReservation(leaseID string) {
-	s.mu.Lock()
-	delete(s.reservedByLease, leaseID)
-	s.mu.Unlock()
+type dispatchRouting struct {
+	nodes     []controlplane.LiveNodeSnapshot
+	reserved  map[uuid.UUID]ReservedCredits
+	revisions map[uuid.UUID]revisionRoute
 }
 
-func (s *Scheduler) clearNodeReservations(nodeID uuid.UUID) {
-	s.mu.Lock()
-	for lid, res := range s.reservedByLease {
-		if res.nodeID == nodeID {
-			delete(s.reservedByLease, lid)
-		}
-	}
-	s.mu.Unlock()
-}
-
-// reconcileNodeReservations drops Panel-side speculative reservations once the Judge Node's heartbeat
-// reports that lease as active (already deducted from AvailableCredits on the node).
-func (s *Scheduler) reconcileNodeReservations(nodeID uuid.UUID, activeLeaseIDs []string) {
-	if len(activeLeaseIDs) == 0 {
-		return
-	}
-	activeSet := make(map[string]struct{}, len(activeLeaseIDs))
-	for _, id := range activeLeaseIDs {
-		activeSet[id] = struct{}{}
-	}
-	s.mu.Lock()
-	for lid, res := range s.reservedByLease {
-		if res.nodeID == nodeID {
-			if _, ok := activeSet[lid]; ok {
-				delete(s.reservedByLease, lid)
-			}
-		}
-	}
-	s.mu.Unlock()
-}
-
-func (s *Scheduler) snapshotReservedCredits() map[uuid.UUID]ReservedCredits {
+func (s *Scheduler) routingSnapshot() dispatchRouting {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.reservedByLease) == 0 {
-		return nil
-	}
-	out := make(map[uuid.UUID]ReservedCredits)
-	for _, res := range s.reservedByLease {
-		cur := out[res.nodeID]
-		switch res.class {
-		case simulsysv1.ExecutionClass_EXECUTION_CLASS_LIGHTWEIGHT:
-			slots := int32(1)
-			if res.budget != nil && res.budget.GetLightweightSlots() > 0 {
-				slots = res.budget.GetLightweightSlots()
-			}
-			cur.LightweightSlots += slots
-		case simulsysv1.ExecutionClass_EXECUTION_CLASS_ISOLATED_SINGLE:
-			cur.IsolatedSingleSlots++
-			if res.budget != nil && res.budget.GetMemoryMb() > 0 {
-				cur.IsolatedSingleMemoryMB += res.budget.GetMemoryMb()
-			}
-		case simulsysv1.ExecutionClass_EXECUTION_CLASS_HEAVY_PARALLEL:
-			cores := int32(1)
-			if res.budget != nil && res.budget.GetCpuCores() > 0 {
-				cores = res.budget.GetCpuCores()
-			}
-			cur.HeavyParallelCPUCores += cores
-			if res.budget != nil && res.budget.GetMemoryMb() > 0 {
-				cur.HeavyParallelMemoryMB += res.budget.GetMemoryMb()
-			}
+	routing := dispatchRouting{nodes: s.nodeControl.OnlineNodes(), revisions: make(map[uuid.UUID]revisionRoute)}
+	for _, lease := range s.leases {
+		if lease.reserved != nil {
+			routing.reserve(lease)
 		}
-		out[res.nodeID] = cur
 	}
-	return out
+	return routing
+}
+
+func (r *dispatchRouting) reserve(lease workLease) {
+	if r.reserved == nil {
+		r.reserved = make(map[uuid.UUID]ReservedCredits)
+	}
+	cur := r.reserved[lease.nodeID]
+	budget := lease.reserved
+	switch lease.class {
+	case simulsysv1.ExecutionClass_EXECUTION_CLASS_LIGHTWEIGHT:
+		cur.LightweightSlots += budget.GetLightweightSlots()
+	case simulsysv1.ExecutionClass_EXECUTION_CLASS_ISOLATED_SINGLE:
+		cur.IsolatedSingleSlots++
+		cur.IsolatedSingleMemoryMB += budget.GetMemoryMb()
+	case simulsysv1.ExecutionClass_EXECUTION_CLASS_HEAVY_PARALLEL:
+		cur.HeavyParallelCPUCores += budget.GetCpuCores()
+		cur.HeavyParallelMemoryMB += budget.GetMemoryMb()
+	}
+	r.reserved[lease.nodeID] = cur
 }
 
 func executionClassToProto(c string) simulsysv1.ExecutionClass {
@@ -903,41 +561,4 @@ func extractAnswerAttachmentSHA256s(answerPayloadJSON []byte) []string {
 		}
 	}
 	return out
-}
-
-func buildDiagnosticSummaryJSON(d DiagnosticSummary) []byte {
-	d.Message = redact.String(d.Message)
-	d.StderrTail = redact.String(d.StderrTail)
-	for i := range d.Attempts {
-		d.Attempts[i].Message = redact.String(d.Attempts[i].Message)
-	}
-	if m, ok := d.Details.(map[string]any); ok {
-		d.Details = redact.Map(m)
-	}
-
-	b, err := json.Marshal(d)
-	if err == nil && len(b) <= MaxDiagnosticSummaryBytes {
-		return b
-	}
-	// Truncate stderr_tail & details if over 16KB budget.
-	if len(d.StderrTail) > 1024 {
-		d.StderrTail = d.StderrTail[:1024] + "...[truncated]"
-	}
-	d.Details = nil
-	if len(d.Message) > 2048 {
-		d.Message = d.Message[:2048] + "...[truncated]"
-	}
-	b, _ = json.Marshal(d)
-	if len(b) > MaxDiagnosticSummaryBytes {
-		fallback, _ := json.Marshal(DiagnosticSummary{
-			EvaluationID:  d.EvaluationID,
-			ErrorCategory: d.ErrorCategory,
-			Message:       "diagnostic summary truncated to fit 16KB limit",
-			NodeID:        d.NodeID,
-			LeaseID:       d.LeaseID,
-			AttemptNo:     d.AttemptNo,
-		})
-		return fallback
-	}
-	return b
 }

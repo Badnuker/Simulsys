@@ -42,9 +42,13 @@ const (
 )
 
 var (
+	ErrReportTooLarge = errors.New("grade_report_json exceeds 64 MiB")
 	// ErrInvalidOutput indicates a violation of dual-side plugin output invariants.
 	ErrInvalidOutput = errors.New("invalid plugin grade report output")
 )
+
+// MaxAutoReportBytes bounds automatic report payloads at both control-plane peers.
+const MaxAutoReportBytes = 64 * 1024 * 1024
 
 // GradeReport is the canonical immutable Grade Report JSON structure produced by an Evaluation.
 type GradeReport struct {
@@ -148,6 +152,9 @@ func NormalizeVisibility(vis string) string {
 
 // ValidateAutoOutput parses reportJSON and enforces dual-side (Judge Node & Panel) plugin output invariants.
 func ValidateAutoOutput(mode simulsysv1.CompletionMode, reportJSON []byte) (*GradeReport, error) {
+	if len(reportJSON) > MaxAutoReportBytes {
+		return nil, ErrReportTooLarge
+	}
 	if len(reportJSON) == 0 {
 		return nil, fmt.Errorf("%w: empty grade_report_json", ErrInvalidOutput)
 	}

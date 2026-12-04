@@ -152,10 +152,13 @@ func NewJudgeNode(cfg nodeconfig.NodeConfig, opts ...Option) (*JudgeNode, error)
 		}
 	}
 	if h.OnWelcome == nil {
-		h.OnWelcome = n.runner.HandleWelcome
+		h.OnWelcome = n.runner.Reconcile
+	}
+	if h.PendingCompletions == nil {
+		h.PendingCompletions = n.runner.PendingCompletions
 	}
 	if h.OnDispatchWork == nil {
-		h.OnDispatchWork = n.runner.HandleDispatchWork
+		h.OnDispatchWork = n.runner.StartDispatchWork
 	}
 	if h.OnCancelWork == nil {
 		h.OnCancelWork = n.runner.HandleCancelWork

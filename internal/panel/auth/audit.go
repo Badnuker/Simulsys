@@ -36,6 +36,7 @@ const (
 	AuditActionProblemRevisionPublished   = "problem.revision_published"
 	AuditActionProblemRevisionArchived    = "problem.revision_archived"
 	AuditActionProblemDatasetDownloaded   = "problem.dataset_downloaded"
+	AuditActionEvaluationCanceled         = "evaluation.canceled"
 )
 
 // AuditEntry describes a high-privilege control-plane or sensitive data-access event.
