@@ -19,6 +19,8 @@ import (
 	"simulsys/internal/node/ops"
 	"simulsys/internal/node/pluginhost"
 	"simulsys/internal/node/pool"
+	"simulsys/internal/node/runner"
+	"simulsys/internal/plugins/objective"
 	"simulsys/internal/shared/clock"
 )
 
@@ -76,8 +78,9 @@ type JudgeNode struct {
 	freeDiskFn func(string) (uint64, error)
 	pluginReg  *pluginhost.Registry
 
-	pool  *pool.Pool
-	agent *agent.Agent
+	pool   *pool.Pool
+	agent  *agent.Agent
+	runner *runner.Runner
 
 	mu          sync.Mutex
 	started     bool
@@ -111,6 +114,9 @@ func NewJudgeNode(cfg nodeconfig.NodeConfig, opts ...Option) (*JudgeNode, error)
 	}
 	if n.pluginReg == nil {
 		n.pluginReg = pluginhost.NewRegistry(cfg.EnabledPlugins)
+		// Static built-in plugins compiled into simulsys-node are registered as available,
+		// but stay strictly DISABLED unless explicitly enabled via cfg.EnabledPlugins (ADR-0005).
+		n.pluginReg.RegisterAvailable(objective.New())
 	} else {
 		n.pluginReg.SetEnabledSelectors(cfg.EnabledPlugins)
 	}
@@ -123,7 +129,16 @@ func NewJudgeNode(cfg nodeconfig.NodeConfig, opts ...Option) (*JudgeNode, error)
 		ag.SetFreeDiskFunc(n.freeDiskFn)
 	}
 
-	// Wire default pluginhost providers & ValidateProblem handler when caller did not override them.
+	dataDir := cfg.DataDir
+	datasetDirFn := func(digest string) string {
+		if dataDir == "" || digest == "" {
+			return ""
+		}
+		return filepath.Join(dataDir, digest)
+	}
+	n.runner = runner.New(n.pool, n.pluginReg, ag.Send, ag.SendUrgentHeartbeat, datasetDirFn, n.clk)
+
+	// Wire default pluginhost providers, ValidateProblem, and WorkUnit Runner handlers when caller did not override them.
 	h := n.handlers
 	if h.PluginsProvider == nil {
 		h.PluginsProvider = n.pluginReg.EnabledPluginInfos
@@ -132,16 +147,21 @@ func NewJudgeNode(cfg nodeconfig.NodeConfig, opts ...Option) (*JudgeNode, error)
 		h.CapabilitiesProvider = n.pluginReg.EnabledCapabilities
 	}
 	if h.OnValidateProblem == nil {
-		dataDir := cfg.DataDir
 		h.OnValidateProblem = func(ctx context.Context, req *simulsysv1.DispatchValidateProblem) {
-			datasetDirFn := func(digest string) string {
-				if dataDir == "" || digest == "" {
-					return ""
-				}
-				return filepath.Join(dataDir, digest)
-			}
 			n.pluginReg.HandleValidateProblem(ctx, req, n.pool, ag.Send, ag.SendUrgentHeartbeat, datasetDirFn, n.clk)
 		}
+	}
+	if h.OnWelcome == nil {
+		h.OnWelcome = n.runner.HandleWelcome
+	}
+	if h.OnDispatchWork == nil {
+		h.OnDispatchWork = n.runner.HandleDispatchWork
+	}
+	if h.OnCancelWork == nil {
+		h.OnCancelWork = n.runner.HandleCancelWork
+	}
+	if h.OnWorkUnitAck == nil {
+		h.OnWorkUnitAck = n.runner.HandleWorkUnitAck
 	}
 	ag.SetHandlers(h)
 	n.agent = ag
@@ -251,4 +271,8 @@ func (n *JudgeNode) NodeCredential() string {
 
 func (n *JudgeNode) PluginRegistry() *pluginhost.Registry {
 	return n.pluginReg
+}
+
+func (n *JudgeNode) Runner() *runner.Runner {
+	return n.runner
 }
