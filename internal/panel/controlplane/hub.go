@@ -24,6 +24,7 @@ import (
 
 var (
 	ErrNodeOffline     = errors.New("judge node is not currently connected")
+	ErrNodeUnavailable = errors.New("judge node is not accepting Work Units")
 	ErrSendQueueFull   = errors.New("judge node outbound stream queue is full")
 )
 
@@ -31,6 +32,7 @@ var (
 // cleanly without modifying core Connect stream management.
 type StreamHooks struct {
 	OnNodeHello               func(ctx context.Context, nodeID uuid.UUID, hello *simulsysv1.NodeHello) (keepLeaseIDs, cancelLeaseIDs []string)
+	OnNodeReady               func()
 	OnHeartbeat               func(nodeID uuid.UUID, hb *simulsysv1.CreditAndHeartbeat)
 	OnWorkUnitProgress        func(nodeID uuid.UUID, progress *simulsysv1.WorkUnitProgress)
 	OnWorkUnitCompleted       func(nodeID uuid.UUID, completed *simulsysv1.WorkUnitCompleted)
@@ -144,6 +146,7 @@ type nodeSession struct {
 	cancel        context.CancelFunc
 	revokeReason  string
 	sendCh        chan *simulsysv1.PanelToNodeMessage
+	ready         bool
 	connectedAt   time.Time
 	lastHeartbeat time.Time
 	heartbeatCnt  int64
@@ -206,10 +209,12 @@ func (s *nodeSession) snapshotLocked() LiveNodeSnapshot {
 }
 
 type nodeHub struct {
+	lifecycle          sync.Mutex // orders disconnect fencing before a subsequent Hello
 	mu                 sync.RWMutex
 	sessions           map[uuid.UUID]*nodeSession
 	hooks              StreamHooks
-	unmatchableCount   func() int
+	unmatchableCount   func(context.Context) (int, error)
+	shuttingDown       bool
 	pendingValidations map[string]*pendingValidation
 	dataTokenIssuer    DatasetTokenIssuer
 	dataBaseURLFn      func() string
@@ -230,7 +235,7 @@ func (s *Service) SetStreamHooks(hooks StreamHooks) {
 }
 
 // SetUnmatchableWorkUnitCounter plugs in Ticket 07's unmatchable work-unit red-flag count.
-func (s *Service) SetUnmatchableWorkUnitCounter(fn func() int) {
+func (s *Service) SetUnmatchableWorkUnitCounter(fn func(context.Context) (int, error)) {
 	s.hub.mu.Lock()
 	s.hub.unmatchableCount = fn
 	s.hub.mu.Unlock()
@@ -239,6 +244,7 @@ func (s *Service) SetUnmatchableWorkUnitCounter(fn func() int) {
 // CloseAllStreams cancels all active Judge Node control streams during graceful Panel shutdown.
 func (s *Service) CloseAllStreams() {
 	s.hub.mu.Lock()
+	s.hub.shuttingDown = true
 	for _, sess := range s.hub.sessions {
 		sess.revokeReason = "panel shutting down"
 		sess.cancel()
@@ -252,7 +258,9 @@ func (s *Service) OnlineNodes() []LiveNodeSnapshot {
 	defer s.hub.mu.RUnlock()
 	out := make([]LiveNodeSnapshot, 0, len(s.hub.sessions))
 	for _, sess := range s.hub.sessions {
-		out = append(out, sess.snapshotLocked())
+		if sess.ready && sess.ctx.Err() == nil {
+			out = append(out, sess.snapshotLocked())
+		}
 	}
 	return out
 }
@@ -262,7 +270,7 @@ func (s *Service) GetLiveNode(nodeID uuid.UUID) (LiveNodeSnapshot, bool) {
 	s.hub.mu.RLock()
 	defer s.hub.mu.RUnlock()
 	sess, ok := s.hub.sessions[nodeID]
-	if !ok {
+	if !ok || !sess.ready || sess.ctx.Err() != nil {
 		return LiveNodeSnapshot{}, false
 	}
 	return sess.snapshotLocked(), true
@@ -270,18 +278,27 @@ func (s *Service) GetLiveNode(nodeID uuid.UUID) (LiveNodeSnapshot, bool) {
 
 // SendToNode pushes a PanelToNodeMessage over the active bidirectional stream of nodeID.
 func (s *Service) SendToNode(nodeID uuid.UUID, msg *simulsysv1.PanelToNodeMessage) error {
-	s.hub.mu.RLock()
+	s.hub.mu.Lock()
+	defer s.hub.mu.Unlock()
 	sess, ok := s.hub.sessions[nodeID]
-	s.hub.mu.RUnlock()
-	if !ok {
+	if !ok || sess.ctx.Err() != nil {
 		return ErrNodeOffline
 	}
+	if msg.GetDispatch() != nil && (!sess.ready || sess.adminDraining || sess.nodeDraining || sess.telemetry.GetDiskRedline()) {
+		return ErrNodeUnavailable
+	}
+	control := msg.GetCancel() != nil || msg.GetWorkUnitAck() != nil
+	// Leave FIFO slots for ACK and cancellation, without letting Cancel overtake its Dispatch.
+	if !control && len(sess.sendCh) >= 64 {
+		return ErrSendQueueFull
+	}
 	select {
-	case <-sess.ctx.Done():
-		return ErrNodeOffline
 	case sess.sendCh <- msg:
 		return nil
 	default:
+		// A stuck peer must reconnect to reconcile any commands it could not receive.
+		sess.revokeReason = "control send queue exhausted"
+		sess.cancel()
 		return ErrSendQueueFull
 	}
 }
@@ -367,7 +384,7 @@ func (s *Service) Connect(stream simulsysv1.NodeControlService_ConnectServer) er
 		nodeName:         nodeName,
 		ctx:              sessCtx,
 		cancel:           sessCancel,
-		sendCh:           make(chan *simulsysv1.PanelToNodeMessage, 64),
+		sendCh:           make(chan *simulsysv1.PanelToNodeMessage, 128),
 		connectedAt:      now,
 		lastHeartbeat:    now,
 		capabilities:     append([]string(nil), hello.GetCapabilities()...),
@@ -379,7 +396,13 @@ func (s *Service) Connect(stream simulsysv1.NodeControlService_ConnectServer) er
 		adminDraining:    dbNode.Status == store.NodeStatusDraining,
 	}
 
+	s.hub.lifecycle.Lock()
 	s.hub.mu.Lock()
+	if s.hub.shuttingDown {
+		s.hub.mu.Unlock()
+		s.hub.lifecycle.Unlock()
+		return status.Error(codes.Unavailable, "panel shutting down")
+	}
 	if prev, exists := s.hub.sessions[p.NodeID]; exists {
 		prev.revokeReason = "replaced by newer Connect stream"
 		prev.cancel()
@@ -389,15 +412,21 @@ func (s *Service) Connect(stream simulsysv1.NodeControlService_ConnectServer) er
 	s.hub.mu.Unlock()
 
 	defer func() {
+		s.hub.lifecycle.Lock()
+		defer s.hub.lifecycle.Unlock()
 		s.hub.mu.Lock()
-		if cur, ok := s.hub.sessions[p.NodeID]; ok && cur == sess {
+		current := s.hub.sessions[p.NodeID] == sess
+		if current {
 			delete(s.hub.sessions, p.NodeID)
 		}
 		onDisc := s.hub.hooks.OnNodeDisconnected
+		shuttingDown := s.hub.shuttingDown
 		s.hub.mu.Unlock()
-		s.failPendingValidationsForNode(p.NodeID)
-		if onDisc != nil {
-			onDisc(p.NodeID)
+		if current {
+			s.failPendingValidationsForNode(p.NodeID)
+			if onDisc != nil && !shuttingDown {
+				onDisc(p.NodeID)
+			}
 		}
 	}()
 
@@ -406,6 +435,7 @@ func (s *Service) Connect(stream simulsysv1.NodeControlService_ConnectServer) er
 	if hooks.OnNodeHello != nil {
 		keepIDs, cancelIDs = hooks.OnNodeHello(sessCtx, p.NodeID, hello)
 	}
+	s.hub.lifecycle.Unlock()
 	welcome := &simulsysv1.PanelToNodeMessage{
 		Payload: &simulsysv1.PanelToNodeMessage_Welcome{
 			Welcome: &simulsysv1.PanelWelcome{
@@ -418,6 +448,12 @@ func (s *Service) Connect(stream simulsysv1.NodeControlService_ConnectServer) er
 	}
 	if err := stream.Send(welcome); err != nil {
 		return err
+	}
+	s.hub.mu.Lock()
+	sess.ready = true
+	s.hub.mu.Unlock()
+	if hooks.OnNodeReady != nil {
+		hooks.OnNodeReady()
 	}
 
 	// 6. Dedicated outbound writer goroutine (guarantees single-writer gRPC safety).
@@ -490,7 +526,7 @@ func (s *Service) Connect(stream simulsysv1.NodeControlService_ConnectServer) er
 }
 
 func (s *Service) handleInboundMessage(sess *nodeSession, msg *simulsysv1.NodeToPanelMessage) {
-	if msg == nil {
+	if msg == nil || sess.ctx.Err() != nil {
 		return
 	}
 	switch payload := msg.Payload.(type) {
@@ -741,7 +777,11 @@ func (s *Service) OpsStatus(ctx context.Context) (OpsStatusSummary, error) {
 	counter := s.hub.unmatchableCount
 	s.hub.mu.RUnlock()
 	if counter != nil {
-		summary.RedFlags.UnmatchableWorkUnits = counter()
+		count, err := counter(ctx)
+		if err != nil {
+			return OpsStatusSummary{}, err
+		}
+		summary.RedFlags.UnmatchableWorkUnits = count
 	}
 
 	return summary, nil

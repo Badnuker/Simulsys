@@ -147,6 +147,128 @@ func (s *WorkUnitStore) FindCommittedByLeaseSeqTx(ctx context.Context, tx pgx.Tx
 	return exists, err
 }
 
+// HasReportReceiptTx recognizes a committed report only for the node that sent it.
+func (s *WorkUnitStore) HasReportReceiptTx(ctx context.Context, tx pgx.Tx, nodeID, leaseID uuid.UUID, seqNo int64) (bool, error) {
+	var exists bool
+	err := tx.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM work_units
+			WHERE committed_lease_id = $1 AND committed_seq_no = $2 AND node_id = $3
+			UNION ALL
+			SELECT 1 FROM work_unit_retry_receipts
+			WHERE lease_id = $1 AND seq_no = $2 AND node_id = $3)`,
+		leaseID, seqNo, nodeID,
+	).Scan(&exists)
+	return exists, err
+}
+
+// RetryTx fences the old lease while retaining the attempt count and diagnostics.
+func (s *WorkUnitStore) RetryTx(ctx context.Context, tx pgx.Tx, wu WorkUnit, seqNo *int64, diagnostic []byte, now time.Time) error {
+	if seqNo != nil {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO work_unit_retry_receipts (lease_id, work_unit_id, node_id, seq_no)
+			VALUES ($1, $2, $3, $4)`, wu.LeaseID, wu.ID, wu.NodeID, *seqNo); err != nil {
+			return err
+		}
+	}
+	_, err := tx.Exec(ctx, `
+		UPDATE work_units SET status = 'Queued', node_id = NULL, lease_id = NULL,
+			dispatched_at = NULL, diagnostic_summary_json = $2, updated_at = $3
+		WHERE id = $1`, wu.ID, diagnostic, now)
+	return err
+}
+
+type DispatchCandidate struct {
+	WorkUnit
+	UserID       uuid.UUID
+	SubmissionID uuid.UUID
+	RevisionID   uuid.UUID
+}
+
+func (s *WorkUnitStore) ListDispatchCandidates(ctx context.Context) ([]DispatchCandidate, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+workUnitCols+`, s.user_id, s.id, s.problem_revision_id
+		FROM work_units w
+		JOIN evaluations e ON e.id = w.evaluation_id
+		JOIN submissions s ON s.id = e.submission_id
+		WHERE w.status = 'Queued' AND e.status IN ('Pending', 'Running')
+		ORDER BY w.updated_at, w.id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []DispatchCandidate
+	for rows.Next() {
+		var candidate DispatchCandidate
+		candidate.WorkUnit, err = scanWorkUnitWith(rows, &candidate.UserID, &candidate.SubmissionID, &candidate.RevisionID)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, candidate)
+	}
+	return out, rows.Err()
+}
+
+// ListInFlight loads only leases needing in-memory state during startup. Queued work remains in PostgreSQL.
+func (s *WorkUnitStore) ListInFlight(ctx context.Context) ([]WorkUnit, error) {
+	rows, err := s.pool.Query(ctx, selectWorkUnitCols+`
+		WHERE w.status = 'Dispatched' AND EXISTS (
+			SELECT 1 FROM evaluations e WHERE e.id = w.evaluation_id AND e.status IN ('Pending', 'Running'))`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanWorkUnits(rows)
+}
+
+func (s *WorkUnitStore) SetUnmatchableSince(ctx context.Context, id uuid.UUID, since *time.Time) error {
+	_, err := s.pool.Exec(ctx, `
+		UPDATE work_units SET unmatchable_since = $2
+		WHERE id = $1 AND status = 'Queued' AND unmatchable_since IS DISTINCT FROM $2`, id, since)
+	return err
+}
+
+func (s *WorkUnitStore) CountUnmatchableBefore(ctx context.Context, before time.Time) (int, error) {
+	var count int
+	err := s.pool.QueryRow(ctx, `
+		SELECT count(*) FROM work_units w JOIN evaluations e ON e.id = w.evaluation_id
+		WHERE w.status = 'Queued' AND w.unmatchable_since < $1 AND e.status IN ('Pending', 'Running')`, before).Scan(&count)
+	return count, err
+}
+
+// FailUnreportedTx records a failure that has no committed node report to acknowledge.
+func (s *WorkUnitStore) FailUnreportedTx(ctx context.Context, tx pgx.Tx, id uuid.UUID, diagnostic []byte, now time.Time) error {
+	_, err := tx.Exec(ctx, `
+		UPDATE work_units SET status = 'Failed', unit_outcome = 'FAILED', diagnostic_summary_json = $2,
+			unmatchable_since = NULL, finished_at = $3, updated_at = $3
+		WHERE id = $1`, id, diagnostic, now)
+	return err
+}
+
+func (s *WorkUnitStore) SetDiagnosticOverflowTx(ctx context.Context, tx pgx.Tx, id uuid.UUID, sha256 *string) error {
+	_, err := tx.Exec(ctx, `UPDATE work_units SET diagnostic_overflow_sha256 = $2 WHERE id = $1`, id, sha256)
+	return err
+}
+
+// CancelOpenForEvaluationTx cancels queued and dispatched units and returns the leases to notify.
+func (s *WorkUnitStore) CancelOpenForEvaluationTx(ctx context.Context, tx pgx.Tx, evaluationID uuid.UUID, now time.Time) ([]WorkUnit, error) {
+	rows, err := tx.Query(ctx, `
+		UPDATE work_units AS w SET status = 'Canceled', unmatchable_since = NULL, finished_at = $2, updated_at = $2
+		WHERE evaluation_id = $1 AND status IN ('Queued', 'Dispatched')
+		RETURNING `+workUnitCols, evaluationID, now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanWorkUnits(rows)
+}
+
+func (s *WorkUnitStore) PruneFinishedBefore(ctx context.Context, before time.Time) error {
+	_, err := s.pool.Exec(ctx, `
+		DELETE FROM work_units w USING evaluations e
+		WHERE w.evaluation_id = e.id AND e.status IN ('Completed', 'Failed', 'Canceled')
+			AND e.finished_at < $1`, before)
+	return err
+}
+
 // ListByEvaluation returns all Work Units belonging to evaluationID ordered by created_at ASC.
 func (s *WorkUnitStore) ListByEvaluation(ctx context.Context, evaluationID uuid.UUID) ([]WorkUnit, error) {
 	rows, err := s.pool.Query(ctx, selectWorkUnitCols+` WHERE evaluation_id = $1 ORDER BY created_at ASC`, evaluationID)
@@ -232,25 +354,30 @@ func (s *WorkUnitStore) MarkTerminalTx(
 	return nil
 }
 
-const selectWorkUnitCols = `
-	SELECT id, evaluation_id, stage_id, unit_id, kind, execution_class, priority,
-	       status, node_id, attempt_no, max_attempts, lease_id,
-	       committed_lease_id, committed_seq_no, unit_payload_json,
-	       unit_outcome, named_outputs_json, unit_result_json,
-	       unmatchable_since, diagnostic_summary_json, diagnostic_overflow_sha256,
-	       dispatched_at, finished_at, created_at, updated_at
-	FROM work_units`
+const workUnitCols = `w.id, w.evaluation_id, w.stage_id, w.unit_id, w.kind, w.execution_class, w.priority,
+	w.status, w.node_id, w.attempt_no, w.max_attempts, w.lease_id,
+	w.committed_lease_id, w.committed_seq_no, w.unit_payload_json,
+	w.unit_outcome, w.named_outputs_json, w.unit_result_json,
+	w.unmatchable_since, w.diagnostic_summary_json, w.diagnostic_overflow_sha256,
+	w.dispatched_at, w.finished_at, w.created_at, w.updated_at`
+
+const selectWorkUnitCols = `SELECT ` + workUnitCols + ` FROM work_units w`
 
 func scanWorkUnit(row rowScanner) (WorkUnit, error) {
+	return scanWorkUnitWith(row)
+}
+
+func scanWorkUnitWith(row rowScanner, extra ...any) (WorkUnit, error) {
 	var wu WorkUnit
-	err := row.Scan(
+	values := []any{
 		&wu.ID, &wu.EvaluationID, &wu.StageID, &wu.UnitID, &wu.Kind, &wu.ExecutionClass, &wu.Priority,
 		&wu.Status, &wu.NodeID, &wu.AttemptNo, &wu.MaxAttempts, &wu.LeaseID,
 		&wu.CommittedLeaseID, &wu.CommittedSeqNo, &wu.UnitPayloadJSON,
 		&wu.UnitOutcome, &wu.NamedOutputsJSON, &wu.UnitResultJSON,
 		&wu.UnmatchableSince, &wu.DiagnosticSummaryJSON, &wu.DiagnosticOverflowSHA256,
 		&wu.DispatchedAt, &wu.FinishedAt, &wu.CreatedAt, &wu.UpdatedAt,
-	)
+	}
+	err := row.Scan(append(values, extra...)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return WorkUnit{}, ErrNotFound
 	}

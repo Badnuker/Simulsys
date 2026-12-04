@@ -128,6 +128,8 @@ type CreateSubmissionResult struct {
 // SubmissionService manages immutable Submissions, initial Evaluation creation,
 // role- and visibility-redacted Grade Report queries, and /data/v1/ submission artifact authorization.
 type SubmissionService struct {
+	execution evaluationSupport
+
 	pool        *pgxpool.Pool
 	submissions *store.SubmissionStore
 	evaluations *store.EvaluationStore
@@ -496,33 +498,33 @@ func (s *SubmissionService) GetEvaluation(ctx context.Context, actor *auth.Princ
 	}
 
 	var report *gradereport.GradeReport
-	if repRec, rErr := s.evaluations.GetReport(ctx, ev.ID); rErr == nil {
-		var parsed gradereport.GradeReport
-		if uErr := json.Unmarshal(repRec.ReportJSON, &parsed); uErr == nil {
-			report = &parsed
+	if visibility.level != visibilityNone {
+		report, err = s.loadGradeReport(ctx, ev.ID)
+		if err != nil {
+			return EvaluationView{}, err
 		}
-	}
 
-	// Apply overlays before visibility so derived review feedback receives the same filtering.
-	if report != nil && visibility.level != visibilityNone {
-		report.InternalFullReportRef = nil
-		s.mu.RLock()
-		transformers := append([]ReportViewTransformer(nil), s.reportTransformers...)
-		s.mu.RUnlock()
-		for _, tr := range transformers {
-			report, err = tr.TransformReport(ctx, actor, role, sub, ev, report)
-			if err != nil {
-				return EvaluationView{}, err
+		// Apply overlays before visibility so derived review feedback receives the same filtering.
+		if report != nil {
+			report.InternalFullReportRef = nil
+			s.mu.RLock()
+			transformers := append([]ReportViewTransformer(nil), s.reportTransformers...)
+			s.mu.RUnlock()
+			for _, tr := range transformers {
+				report, err = tr.TransformReport(ctx, actor, role, sub, ev, report)
+				if err != nil {
+					return EvaluationView{}, err
+				}
 			}
 		}
-	}
-	if role == SubmissionRoleOwnerStudent {
-		report = visibility.redactReport(report)
+		if role == SubmissionRoleOwnerStudent {
+			report = visibility.redactReport(report)
+		}
 	}
 
 	// Load and 3-tier redact DiagnosticSummary when Evaluation failed.
 	var diagView any
-	if ev.Status == gradereport.StatusFailed {
+	if ev.Status == gradereport.StatusFailed && visibility.level != visibilityNone {
 		diagView = s.loadRedactedDiagnosticSummary(ctx, role, ev.ID)
 	}
 
@@ -646,42 +648,41 @@ func (s *SubmissionService) authorizeSubmissionRead(ctx context.Context, actor *
 }
 
 func (s *SubmissionService) loadRedactedDiagnosticSummary(ctx context.Context, role SubmissionAccessRole, evaluationID uuid.UUID) any {
-	if role == SubmissionRoleOwnerStudent || role == SubmissionRoleAssessmentGrader {
-		return map[string]any{
-			"evaluation_id": evaluationID.String(),
-			"verdict":       gradereport.VerdictSystemError,
-			"message":       "An internal evaluation error occurred.",
-		}
+	safe := map[string]any{
+		"evaluation_id": evaluationID.String(),
+		"verdict":       gradereport.VerdictSystemError,
+		"message":       failedEvaluationMessage,
+	}
+	if role != SubmissionRoleAdmin && role != SubmissionRoleMaintainer && role != SubmissionRoleAssessmentStaff {
+		return safe
 	}
 
 	wus, err := s.workUnits.ListByEvaluation(ctx, evaluationID)
-	if err != nil || len(wus) == 0 {
-		return map[string]any{
-			"evaluation_id":  evaluationID.String(),
-			"error_category": "SYSTEM_ERROR",
-		}
-	}
-
-	var rawDiag []byte
-	for i := len(wus) - 1; i >= 0; i-- {
-		if len(wus[i].DiagnosticSummaryJSON) > 0 {
-			rawDiag = wus[i].DiagnosticSummaryJSON
-			break
-		}
-	}
-	if len(rawDiag) == 0 {
-		return map[string]any{
-			"evaluation_id":  evaluationID.String(),
-			"error_category": "SYSTEM_ERROR",
-		}
+	if err != nil {
+		return safe
 	}
 
 	var parsed map[string]any
-	if err := json.Unmarshal(rawDiag, &parsed); err != nil {
-		return map[string]any{
-			"evaluation_id":  evaluationID.String(),
-			"error_category": "SYSTEM_ERROR",
+	for i := len(wus) - 1; i >= 0; i-- {
+		wu := wus[i]
+		if len(wu.DiagnosticSummaryJSON) == 0 {
+			continue
 		}
+		if err := json.Unmarshal(wu.DiagnosticSummaryJSON, &parsed); err != nil {
+			return safe
+		}
+		cat, _ := parsed["error_category"].(string)
+		if (role == SubmissionRoleAdmin || cat == "PROBLEM_CONFIG_INVALID") && wu.DiagnosticOverflowSHA256 != nil &&
+			s.clk.Now().Before(wu.UpdatedAt.Add(blobstore.DefaultDiagnosticOverflowTTL)) {
+			var full map[string]any
+			if err := s.decodeInternalJSON(ctx, *wu.DiagnosticOverflowSHA256, &full); err == nil {
+				parsed = full
+			}
+		}
+		break
+	}
+	if parsed == nil {
+		return safe
 	}
 
 	if role == SubmissionRoleAdmin {
@@ -756,6 +757,9 @@ func toSubmissionView(sub store.Submission) SubmissionView {
 }
 
 func toEvaluationView(ev store.Evaluation, report *gradereport.GradeReport, diag any) EvaluationView {
+	if ev.Status == gradereport.StatusFailed {
+		ev.Summary = failedEvaluationMessage
+	}
 	return EvaluationView{
 		ID:                       ev.ID,
 		SubmissionID:             ev.SubmissionID,

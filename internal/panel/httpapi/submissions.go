@@ -33,6 +33,7 @@ func (h *SubmissionHandler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/submissions/{submission_id}", h.middleware.RequireAuth(http.HandlerFunc(h.handleGetSubmission)))
 	mux.Handle("GET /api/v1/submissions/{submission_id}/evaluations", h.middleware.RequireAuth(http.HandlerFunc(h.handleListSubmissionEvaluations)))
 	mux.Handle("GET /api/v1/evaluations/{evaluation_id}", h.middleware.RequireAuth(http.HandlerFunc(h.handleGetEvaluation)))
+	mux.Handle("POST /api/v1/evaluations/{evaluation_id}/cancel", h.middleware.RequireAuth(http.HandlerFunc(h.handleCancelEvaluation)))
 }
 
 func (h *SubmissionHandler) handleCreateFreePracticeSubmission(w http.ResponseWriter, r *http.Request) {
@@ -141,6 +142,25 @@ func (h *SubmissionHandler) handleGetEvaluation(w http.ResponseWriter, r *http.R
 		return
 	}
 	view, err := h.submissions.GetEvaluation(r.Context(), p, evalID)
+	if err != nil {
+		h.writeSubmissionError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{"evaluation": view})
+}
+
+func (h *SubmissionHandler) handleCancelEvaluation(w http.ResponseWriter, r *http.Request) {
+	p, ok := auth.PrincipalFromContext(r.Context())
+	if !ok {
+		WriteError(w, r, http.StatusUnauthorized, CodeUnauthorized, "authentication required", nil)
+		return
+	}
+	evalID, err := uuid.Parse(r.PathValue("evaluation_id"))
+	if err != nil {
+		WriteError(w, r, http.StatusBadRequest, CodeBadRequest, "invalid evaluation_id", nil)
+		return
+	}
+	view, err := h.submissions.CancelEvaluation(r.Context(), p, evalID, ExtractClientIP(r, h.middleware.trustedProxies))
 	if err != nil {
 		h.writeSubmissionError(w, r, err)
 		return

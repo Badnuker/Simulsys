@@ -185,6 +185,18 @@ func (s *EvaluationStore) CompleteAutoTx(
 	return nil
 }
 
+// CancelTx transitions an open Evaluation to Canceled without preserving an automatic score.
+func (s *EvaluationStore) CancelTx(ctx context.Context, tx pgx.Tx, id uuid.UUID, now time.Time) error {
+	tag, err := tx.Exec(ctx, `
+		UPDATE evaluations SET status = 'Canceled', verdict = NULL, auto_normalized_score = NULL,
+			effective_normalized_score = NULL, summary = '', finished_at = $2, updated_at = $2
+		WHERE id = $1 AND status IN ('Pending', 'Running', 'AwaitingReview')`, id, now)
+	if err == nil && tag.RowsAffected() == 0 {
+		return ErrConflict
+	}
+	return err
+}
+
 // InsertReportOnceTx inserts the 1:1 immutable evaluation_reports record (written ONCE, never modified).
 func (s *EvaluationStore) InsertReportOnceTx(ctx context.Context, tx pgx.Tx, r EvaluationReport) error {
 	_, err := tx.Exec(ctx, `

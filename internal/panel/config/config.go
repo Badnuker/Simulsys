@@ -59,6 +59,7 @@ type PanelConfig struct {
 	DisableBackgroundGC      bool
 	BootstrapAdmin           BootstrapAdminConfig
 	BootstrapEnrollmentToken string
+	UnmatchableWaitTimeout      time.Duration
 }
 
 // DefaultPanelConfig returns PanelConfig populated with ADR-0010 defaults.
@@ -134,6 +135,9 @@ func LoadPanelConfigFromEnv() PanelConfig {
 				cfg.ControlInsecurePrivateCIDRs = append(cfg.ControlInsecurePrivateCIDRs, p)
 			}
 		}
+	}
+	if d, err := time.ParseDuration(strings.TrimSpace(os.Getenv("SIMULSYS_UNMATCHABLE_WAIT_TIMEOUT"))); err == nil && d > 0 {
+		cfg.UnmatchableWaitTimeout = d
 	}
 
 	cfg.BootstrapAdmin = BootstrapAdminConfig{

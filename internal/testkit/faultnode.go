@@ -240,6 +240,13 @@ func (f *FaultInjectingNode) Reconnect(t testing.TB, mutateHello func(*simulsysv
 	f.connectLocked(t, mutateHello)
 }
 
+// Welcome returns the most recent handshake response.
+func (f *FaultInjectingNode) Welcome() *simulsysv1.PanelWelcome {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return proto.Clone(f.welcome).(*simulsysv1.PanelWelcome)
+}
+
 // Close terminates any active stream and closes the underlying gRPC ClientConn.
 func (f *FaultInjectingNode) Close() {
 	f.DropStream()
@@ -252,6 +259,16 @@ func (f *FaultInjectingNode) Close() {
 func (f *FaultInjectingNode) connectLocked(t testing.TB, mutateHello func(*simulsysv1.NodeHello)) {
 	t.Helper()
 
+	// PanelHarness may have restarted on a new ephemeral port; keep the credential, not the connection.
+	if target := f.harness.ControlAddr(); f.conn.Target() != target {
+		conn, err := grpc.NewClient(target, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		if err != nil {
+			t.Fatalf("faultnode: dial restarted Panel: %v", err)
+		}
+		_ = f.conn.Close()
+		f.conn = conn
+		f.client = simulsysv1.NewNodeControlServiceClient(conn)
+	}
 	streamCtx, streamCancel := context.WithCancel(context.Background())
 	outCtx := metadata.NewOutgoingContext(streamCtx, metadata.Pairs(
 		"authorization", "Bearer "+f.nodeCredential,

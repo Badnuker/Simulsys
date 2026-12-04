@@ -173,8 +173,17 @@ func (s *Service) PutBlobWithReference(ctx context.Context, r io.Reader, opts Pu
 	return s.putBlobInternal(ctx, r, opts, &ref)
 }
 
+// PutBlobWithReferenceTx makes a server-owned artifact and its reference part of a business transaction.
+func (s *Service) PutBlobWithReferenceTx(ctx context.Context, tx pgx.Tx, r io.Reader, opts PutOptions, ref ReferenceSpec) (StoredBlobResult, error) {
+	staged, err := s.backend.StageStream(ctx, r, opts)
+	if err != nil {
+		return StoredBlobResult{}, err
+	}
+	defer staged.Cleanup()
+	return s.promoteBlobTx(ctx, tx, staged, normalizeMediaType(opts.MediaType), &ref, s.clk.Now().UTC())
+}
+
 func (s *Service) putBlobInternal(ctx context.Context, r io.Reader, opts PutOptions, refSpec *ReferenceSpec) (StoredBlobResult, error) {
-	mediaType := normalizeMediaType(opts.MediaType)
 
 	// 1. Stream & verify into temp file first — never touch blobs/<aa>/<bb>/<sha256> before locking DB!
 	staged, err := s.backend.StageStream(ctx, r, opts)
@@ -183,45 +192,41 @@ func (s *Service) putBlobInternal(ctx context.Context, r io.Reader, opts PutOpti
 	}
 	defer staged.Cleanup()
 
-	now := s.clk.Now().UTC()
 	var result StoredBlobResult
+	now := s.clk.Now().UTC()
+	mediaType := normalizeMediaType(opts.MediaType)
 
 	err = store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		dedup, promote, err := s.lockOrInsertBlobTx(ctx, tx, staged.SHA256, staged.SizeBytes, mediaType, now)
-		if err != nil {
-			return err
-		}
-
-		if promote {
-			if _, err := s.backend.PromoteTemp(ctx, staged); err != nil {
-				return err
-			}
-		} else {
-			staged.Cleanup()
-		}
-
-		var refID string
-		if refSpec != nil {
-			spec := *refSpec
-			spec.BlobSHA256 = staged.SHA256
-			rec, err := s.insertRefLockedTx(ctx, tx, spec, now)
-			if err != nil {
-				return err
-			}
-			refID = rec.ID.String()
-		}
-
-		result = StoredBlobResult{
-			SHA256:       staged.SHA256,
-			SizeBytes:    staged.SizeBytes,
-			MediaType:    mediaType,
-			Deduplicated: dedup,
-			ReferenceID:  refID,
-		}
-		return nil
+		result, err = s.promoteBlobTx(ctx, tx, staged, mediaType, refSpec, now)
+		return err
 	})
 	if err != nil {
 		return StoredBlobResult{}, err
+	}
+	return result, nil
+}
+
+func (s *Service) promoteBlobTx(ctx context.Context, tx pgx.Tx, staged *StagedTemp, mediaType string, refSpec *ReferenceSpec, now time.Time) (StoredBlobResult, error) {
+	dedup, promote, err := s.lockOrInsertBlobTx(ctx, tx, staged.SHA256, staged.SizeBytes, mediaType, now)
+	if err != nil {
+		return StoredBlobResult{}, err
+	}
+	if promote {
+		if _, err := s.backend.PromoteTemp(ctx, staged); err != nil {
+			return StoredBlobResult{}, err
+		}
+	}
+	result := StoredBlobResult{
+		SHA256: staged.SHA256, SizeBytes: staged.SizeBytes, MediaType: mediaType, Deduplicated: dedup,
+	}
+	if refSpec != nil {
+		spec := *refSpec
+		spec.BlobSHA256 = staged.SHA256
+		rec, err := s.insertRefLockedTx(ctx, tx, spec, now)
+		if err != nil {
+			return StoredBlobResult{}, err
+		}
+		result.ReferenceID = rec.ID.String()
 	}
 	return result, nil
 }
