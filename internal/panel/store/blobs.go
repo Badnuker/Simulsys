@@ -1,0 +1,419 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// Blob lifecycle statuses for two-phase Mark-and-Sweep GC.
+const (
+	BlobStatusActive   = "active"
+	BlobStatusDeleting = "deleting"
+)
+
+// Canonical blob_references owner types.
+const (
+	BlobOwnerDatasetManifest      = "dataset_manifest"
+	BlobOwnerDraftDataset         = "draft_dataset"
+	BlobOwnerSubmissionAttachment = "submission_attachment"
+	BlobOwnerIntermediateArtifact = "intermediate_artifact"
+	BlobOwnerReportAttachment     = "report_attachment"
+	BlobOwnerReportOverflow       = "report_overflow"
+	BlobOwnerDiagnosticOverflow   = "diagnostic_overflow"
+)
+
+// Canonical blob_references visibility tags.
+const (
+	BlobVisibilityPublic     = "public"
+	BlobVisibilityHidden     = "hidden"
+	BlobVisibilityAfterClose = "after_close"
+)
+
+// BlobObject mirrors a row in blob_objects.
+type BlobObject struct {
+	SHA256         string
+	SizeBytes      int64
+	MediaType      string
+	StorageBackend string
+	Status         string
+	CreatedAt      time.Time
+}
+
+// BlobReference mirrors a row in blob_references.
+type BlobReference struct {
+	ID         uuid.UUID
+	BlobSHA256 string
+	OwnerType  string
+	OwnerID    string
+	Visibility string
+	ExpiresAt  *time.Time
+	PrunedAt   *time.Time
+	CreatedAt  time.Time
+}
+
+// DatasetManifestRecord mirrors a row in dataset_manifests.
+type DatasetManifestRecord struct {
+	DatasetDigest      string
+	ManifestBlobSHA256 string
+	ManifestJSON       json.RawMessage
+	FileCount          int
+	TotalBytes         int64
+	CreatedAt          time.Time
+}
+
+// BlobStore provides SQL-first PostgreSQL access to blob_objects, blob_references, and dataset_manifests.
+type BlobStore struct {
+	pool *pgxpool.Pool
+}
+
+func NewBlobStore(pool *pgxpool.Pool) *BlobStore {
+	return &BlobStore{pool: pool}
+}
+
+func (s *BlobStore) Pool() *pgxpool.Pool {
+	return s.pool
+}
+
+// GetObject fetches a blob_objects row by sha256.
+func (s *BlobStore) GetObject(ctx context.Context, sha256 string) (BlobObject, error) {
+	var obj BlobObject
+	err := s.pool.QueryRow(ctx, `
+		SELECT sha256, size_bytes, media_type, storage_backend, status, created_at
+		FROM blob_objects
+		WHERE sha256 = $1
+	`, sha256).Scan(&obj.SHA256, &obj.SizeBytes, &obj.MediaType, &obj.StorageBackend, &obj.Status, &obj.CreatedAt)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return BlobObject{}, ErrNotFound
+		}
+		return BlobObject{}, fmt.Errorf("get blob_object: %w", err)
+	}
+	return obj, nil
+}
+
+// LockObjectForUpdateTx acquires a row-level FOR UPDATE lock on blob_objects(sha256).
+func (s *BlobStore) LockObjectForUpdateTx(ctx context.Context, tx pgx.Tx, sha256 string) (BlobObject, error) {
+	var obj BlobObject
+	err := tx.QueryRow(ctx, `
+		SELECT sha256, size_bytes, media_type, storage_backend, status, created_at
+		FROM blob_objects
+		WHERE sha256 = $1
+		FOR UPDATE
+	`, sha256).Scan(&obj.SHA256, &obj.SizeBytes, &obj.MediaType, &obj.StorageBackend, &obj.Status, &obj.CreatedAt)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return BlobObject{}, ErrNotFound
+		}
+		return BlobObject{}, fmt.Errorf("lock blob_object for update: %w", err)
+	}
+	return obj, nil
+}
+
+// InsertObjectIfAbsentTx inserts an active blob_objects row, returning inserted=false on PK conflict.
+func (s *BlobStore) InsertObjectIfAbsentTx(ctx context.Context, tx pgx.Tx, obj BlobObject) (inserted bool, err error) {
+	tag, err := tx.Exec(ctx, `
+		INSERT INTO blob_objects (sha256, size_bytes, media_type, storage_backend, status, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6)
+		ON CONFLICT (sha256) DO NOTHING
+	`, obj.SHA256, obj.SizeBytes, obj.MediaType, obj.StorageBackend, obj.Status, obj.CreatedAt)
+	if err != nil {
+		return false, fmt.Errorf("insert blob_object: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// TouchObjectCreatedAtTx refreshes created_at on an active blob during dedup upload so freshly
+// deduplicated unreferenced blobs receive a fresh GC grace period.
+func (s *BlobStore) TouchObjectCreatedAtTx(ctx context.Context, tx pgx.Tx, sha256 string, now time.Time) error {
+	_, err := tx.Exec(ctx, `
+		UPDATE blob_objects
+		SET created_at = GREATEST(created_at, $2)
+		WHERE sha256 = $1 AND status = 'active'
+	`, sha256, now)
+	if err != nil {
+		return fmt.Errorf("touch blob_object created_at: %w", err)
+	}
+	return nil
+}
+
+// InsertReferenceTx inserts a blob_references row inside an existing transaction.
+func (s *BlobStore) InsertReferenceTx(ctx context.Context, tx pgx.Tx, ref BlobReference) error {
+	_, err := tx.Exec(ctx, `
+		INSERT INTO blob_references (id, blob_sha256, owner_type, owner_id, visibility, expires_at, pruned_at, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+	`, ref.ID, ref.BlobSHA256, ref.OwnerType, ref.OwnerID, ref.Visibility, ref.ExpiresAt, ref.PrunedAt, ref.CreatedAt)
+	if err != nil {
+		return fmt.Errorf("insert blob_reference: %w", err)
+	}
+	return nil
+}
+
+// ListReferencesByOwner returns all blob_references rows for a given (owner_type, owner_id).
+func (s *BlobStore) ListReferencesByOwner(ctx context.Context, ownerType, ownerID string) ([]BlobReference, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, blob_sha256, owner_type, owner_id, visibility, expires_at, pruned_at, created_at
+		FROM blob_references
+		WHERE owner_type = $1 AND owner_id = $2
+		ORDER BY created_at ASC
+	`, ownerType, ownerID)
+	if err != nil {
+		return nil, fmt.Errorf("list blob_references by owner: %w", err)
+	}
+	defer rows.Close()
+	return scanBlobReferences(rows)
+}
+
+// ListReferencesByBlob returns all blob_references rows for a given blob_sha256.
+func (s *BlobStore) ListReferencesByBlob(ctx context.Context, sha256 string) ([]BlobReference, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, blob_sha256, owner_type, owner_id, visibility, expires_at, pruned_at, created_at
+		FROM blob_references
+		WHERE blob_sha256 = $1
+		ORDER BY created_at ASC
+	`, sha256)
+	if err != nil {
+		return nil, fmt.Errorf("list blob_references by blob: %w", err)
+	}
+	defer rows.Close()
+	return scanBlobReferences(rows)
+}
+
+// HasActiveReportOverflowRef reports whether sha256 is referenced as an internal report_overflow artifact.
+func (s *BlobStore) HasActiveReportOverflowRef(ctx context.Context, sha256 string) (bool, error) {
+	var exists bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			FROM blob_references
+			WHERE blob_sha256 = $1
+			  AND owner_type = 'report_overflow'
+			  AND pruned_at IS NULL
+		)
+	`, sha256).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("check report_overflow ref: %w", err)
+	}
+	return exists, nil
+}
+
+// PruneOversizedReportAttachments sets pruned_at tombstones on report_attachment references whose
+// underlying blob meets minSizeBytes and whose created_at <= cutoff.
+func (s *BlobStore) PruneOversizedReportAttachments(ctx context.Context, minSizeBytes int64, cutoff time.Time, prunedAt time.Time) (int64, error) {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE blob_references r
+		SET pruned_at = $3
+		FROM blob_objects b
+		WHERE r.blob_sha256 = b.sha256
+		  AND r.owner_type = 'report_attachment'
+		  AND r.pruned_at IS NULL
+		  AND b.size_bytes >= $1
+		  AND r.created_at <= $2
+	`, minSizeBytes, cutoff, prunedAt)
+	if err != nil {
+		return 0, fmt.Errorf("prune oversized report attachments: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}
+
+// UpsertDatasetManifestTx stores an immutable dataset_manifests record idempotently.
+func (s *BlobStore) UpsertDatasetManifestTx(ctx context.Context, tx pgx.Tx, rec DatasetManifestRecord) error {
+	_, err := tx.Exec(ctx, `
+		INSERT INTO dataset_manifests (dataset_digest, manifest_blob_sha256, manifest_json, file_count, total_bytes, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6)
+		ON CONFLICT (dataset_digest) DO NOTHING
+	`, rec.DatasetDigest, rec.ManifestBlobSHA256, rec.ManifestJSON, rec.FileCount, rec.TotalBytes, rec.CreatedAt)
+	if err != nil {
+		return fmt.Errorf("upsert dataset_manifest: %w", err)
+	}
+	return nil
+}
+
+// GetDatasetManifest retrieves a dataset_manifests record by dataset_digest.
+func (s *BlobStore) GetDatasetManifest(ctx context.Context, datasetDigest string) (DatasetManifestRecord, error) {
+	var rec DatasetManifestRecord
+	err := s.pool.QueryRow(ctx, `
+		SELECT dataset_digest, manifest_blob_sha256, manifest_json, file_count, total_bytes, created_at
+		FROM dataset_manifests
+		WHERE dataset_digest = $1
+	`, datasetDigest).Scan(&rec.DatasetDigest, &rec.ManifestBlobSHA256, &rec.ManifestJSON, &rec.FileCount, &rec.TotalBytes, &rec.CreatedAt)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return DatasetManifestRecord{}, ErrNotFound
+		}
+		return DatasetManifestRecord{}, fmt.Errorf("get dataset_manifest: %w", err)
+	}
+	return rec, nil
+}
+
+// ListAllDatasetManifests returns every dataset_manifests row ordered by created_at ASC (for rebuild-datasets).
+func (s *BlobStore) ListAllDatasetManifests(ctx context.Context) ([]DatasetManifestRecord, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT dataset_digest, manifest_blob_sha256, manifest_json, file_count, total_bytes, created_at
+		FROM dataset_manifests
+		ORDER BY created_at ASC
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("list dataset_manifests: %w", err)
+	}
+	defer rows.Close()
+
+	var out []DatasetManifestRecord
+	for rows.Next() {
+		var rec DatasetManifestRecord
+		if err := rows.Scan(&rec.DatasetDigest, &rec.ManifestBlobSHA256, &rec.ManifestJSON, &rec.FileCount, &rec.TotalBytes, &rec.CreatedAt); err != nil {
+			return nil, fmt.Errorf("scan dataset_manifest: %w", err)
+		}
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate dataset_manifests: %w", err)
+	}
+	return out, nil
+}
+
+// MarkGCTargetsTx runs GC Phase 1 inside tx: locks candidate unreferenced blobs older than graceCutoff
+// with FOR UPDATE SKIP LOCKED and transitions them to status='deleting'.
+func (s *BlobStore) MarkGCTargetsTx(ctx context.Context, tx pgx.Tx, graceCutoff, now time.Time, limit int) ([]string, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	rows, err := tx.Query(ctx, `
+		WITH candidates AS (
+			SELECT b.sha256
+			FROM blob_objects b
+			WHERE b.status = 'active'
+			  AND b.created_at <= $1
+			  AND NOT EXISTS (
+				  SELECT 1
+				  FROM blob_references r
+				  WHERE r.blob_sha256 = b.sha256
+					AND r.pruned_at IS NULL
+					AND (r.expires_at IS NULL OR r.expires_at > $2)
+			  )
+			ORDER BY b.created_at ASC
+			LIMIT $3
+			FOR UPDATE OF b SKIP LOCKED
+		)
+		UPDATE blob_objects b
+		SET status = 'deleting'
+		FROM candidates c
+		WHERE b.sha256 = c.sha256
+		RETURNING b.sha256
+	`, graceCutoff, now, limit)
+	if err != nil {
+		return nil, fmt.Errorf("mark gc deleting targets: %w", err)
+	}
+	defer rows.Close()
+
+	var marked []string
+	for rows.Next() {
+		var digest string
+		if err := rows.Scan(&digest); err != nil {
+			return nil, fmt.Errorf("scan marked gc target: %w", err)
+		}
+		marked = append(marked, digest)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate marked gc targets: %w", err)
+	}
+	return marked, nil
+}
+
+// ListDeletingObjects returns blob_objects currently in status='deleting' (for GC Phase 2 & crash recovery).
+func (s *BlobStore) ListDeletingObjects(ctx context.Context, limit int) ([]string, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT sha256
+		FROM blob_objects
+		WHERE status = 'deleting'
+		ORDER BY created_at ASC
+		LIMIT $1
+	`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list deleting blob_objects: %w", err)
+	}
+	defer rows.Close()
+
+	var out []string
+	for rows.Next() {
+		var digest string
+		if err := rows.Scan(&digest); err != nil {
+			return nil, fmt.Errorf("scan deleting blob_object: %w", err)
+		}
+		out = append(out, digest)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate deleting blob_objects: %w", err)
+	}
+	return out, nil
+}
+
+// FinalizeDeletingObjectTx completes GC Phase 2 in PostgreSQL after the disk object has been deleted:
+// removes expired non-tombstone blob_references (preserving pruned_at tombstones), returns any dataset_digests
+// whose manifest blob was swept and removes their dataset_manifests row, and deletes the blob_objects row.
+func (s *BlobStore) FinalizeDeletingObjectTx(ctx context.Context, tx pgx.Tx, sha256 string, now time.Time) (removedDatasetDigests []string, err error) {
+	// Clean expired non-tombstone references; keep pruned_at tombstones intact.
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM blob_references
+		WHERE blob_sha256 = $1
+		  AND pruned_at IS NULL
+		  AND expires_at IS NOT NULL
+		  AND expires_at <= $2
+	`, sha256, now); err != nil {
+		return nil, fmt.Errorf("delete expired blob_references: %w", err)
+	}
+
+	// Clean any dataset_manifests pointing to this manifest blob.
+	dmRows, err := tx.Query(ctx, `
+		DELETE FROM dataset_manifests
+		WHERE manifest_blob_sha256 = $1
+		RETURNING dataset_digest
+	`, sha256)
+	if err != nil {
+		return nil, fmt.Errorf("delete swept dataset_manifests: %w", err)
+	}
+	for dmRows.Next() {
+		var d string
+		if err := dmRows.Scan(&d); err != nil {
+			dmRows.Close()
+			return nil, fmt.Errorf("scan deleted dataset_digest: %w", err)
+		}
+		removedDatasetDigests = append(removedDatasetDigests, d)
+	}
+	dmRows.Close()
+	if err := dmRows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate deleted dataset_manifests: %w", err)
+	}
+
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM blob_objects
+		WHERE sha256 = $1 AND status = 'deleting'
+	`, sha256); err != nil {
+		return nil, fmt.Errorf("delete deleting blob_object: %w", err)
+	}
+	return removedDatasetDigests, nil
+}
+
+func scanBlobReferences(rows pgx.Rows) ([]BlobReference, error) {
+	var out []BlobReference
+	for rows.Next() {
+		var r BlobReference
+		if err := rows.Scan(&r.ID, &r.BlobSHA256, &r.OwnerType, &r.OwnerID, &r.Visibility, &r.ExpiresAt, &r.PrunedAt, &r.CreatedAt); err != nil {
+			return nil, fmt.Errorf("scan blob_reference: %w", err)
+		}
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate blob_references: %w", err)
+	}
+	return out, nil
+}

@@ -1,13 +1,19 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"simulsys/internal/panel/blobstore"
+	"simulsys/internal/panel/migrations"
 	"simulsys/internal/panel/store"
+	"simulsys/internal/shared/clock"
 	"simulsys/internal/testkit"
 )
 
@@ -19,6 +25,7 @@ func TestCLI_Migrate_BootstrapAdmin_SkipAutoMigrate_AndGracefulStop(t *testing.T
 	runCtx, cancelRun := context.WithCancel(ctx)
 	startedCh := make(chan string, 1)
 	errCh := make(chan error, 1)
+	storageDir := t.TempDir()
 	go func() {
 		errCh <- runWithHooks(runCtx, []string{
 			"--skip-auto-migrate",
@@ -26,6 +33,7 @@ func TestCLI_Migrate_BootstrapAdmin_SkipAutoMigrate_AndGracefulStop(t *testing.T
 			"--http-addr", "127.0.0.1:0",
 			"--control-addr", "127.0.0.1:0",
 			"--ops-addr", "127.0.0.1:0",
+			"--storage-dir", storageDir,
 		}, func(opsAddr string) {
 			startedCh <- opsAddr
 		})
@@ -64,6 +72,7 @@ func TestCLI_Migrate_BootstrapAdmin_SkipAutoMigrate_AndGracefulStop(t *testing.T
 		"--http-addr", "127.0.0.1:0",
 		"--control-addr", "127.0.0.1:0",
 		"--ops-addr", "127.0.0.1:0",
+		"--storage-dir", storageDir,
 	})
 	if !errors.Is(err2, store.ErrAdvisoryLockHeld) {
 		t.Fatalf("expected ErrAdvisoryLockHeld on second CLI instance, got: %v", err2)
@@ -104,5 +113,60 @@ func TestCLI_Migrate_BootstrapAdmin_SkipAutoMigrate_AndGracefulStop(t *testing.T
 	}
 	if adminCount != 1 {
 		t.Fatalf("expected exactly 1 admin after idempotent bootstrap-admin, got %d", adminCount)
+	}
+}
+
+func TestCLI_RebuildDatasets_RestoresHardlinkViewFromPGAndBlobs(t *testing.T) {
+	tdb := testkit.NewTestDB(t)
+	ctx := context.Background()
+	storageDir := t.TempDir()
+
+	if _, err := migrations.Run(ctx, tdb.Pool, clock.NewReal()); err != nil {
+		t.Fatalf("migrations.Run: %v", err)
+	}
+	lfs, err := blobstore.NewLocalFS(storageDir)
+	if err != nil {
+		t.Fatalf("NewLocalFS: %v", err)
+	}
+	svc := blobstore.NewService(tdb.Pool, lfs, clock.NewReal(), blobstore.DefaultQuotas())
+	ds, err := svc.CreateDatasetFromFiles(ctx, []blobstore.DatasetFileInput{
+		{Path: "cases/01.in", Mode: 0o644, Reader: bytes.NewReader([]byte("10 20\n"))},
+		{Path: "cases/01.out", Mode: 0o644, Reader: bytes.NewReader([]byte("30\n"))},
+	}, blobstore.DatasetOptions{OwnerType: store.BlobOwnerDatasetManifest})
+	if err != nil {
+		t.Fatalf("CreateDatasetFromFiles: %v", err)
+	}
+
+	// Wipe storage/datasets completely to simulate disaster recovery from backup (PG + storage/blobs).
+	datasetsDir := filepath.Join(storageDir, "datasets")
+	if err := os.RemoveAll(datasetsDir); err != nil {
+		t.Fatalf("RemoveAll datasets: %v", err)
+	}
+
+	if err := run(ctx, []string{
+		"rebuild-datasets",
+		"--database-url", tdb.DSN,
+		"--storage-dir", storageDir,
+	}); err != nil {
+		t.Fatalf("rebuild-datasets CLI failed: %v", err)
+	}
+
+	for _, entry := range ds.Manifest.Entries {
+		blobPath, err := lfs.BlobPath(entry.SHA256)
+		if err != nil {
+			t.Fatalf("BlobPath: %v", err)
+		}
+		rebuiltPath := filepath.Join(datasetsDir, ds.DatasetDigest, filepath.FromSlash(entry.Path))
+		fiBlob, err := os.Stat(blobPath)
+		if err != nil {
+			t.Fatalf("stat blob: %v", err)
+		}
+		fiRebuilt, err := os.Stat(rebuiltPath)
+		if err != nil {
+			t.Fatalf("stat rebuilt dataset file %s: %v", rebuiltPath, err)
+		}
+		if !os.SameFile(fiBlob, fiRebuilt) {
+			t.Fatalf("expected rebuilt %s to be hardlinked to blob", entry.Path)
+		}
 	}
 }

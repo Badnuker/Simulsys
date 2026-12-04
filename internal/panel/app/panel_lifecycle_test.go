@@ -16,12 +16,14 @@ import (
 	"simulsys/internal/testkit"
 )
 
-func testPanelConfig(dsn string) config.PanelConfig {
+func testPanelConfig(t *testing.T, dsn string) config.PanelConfig {
+	t.Helper()
 	cfg := config.DefaultPanelConfig()
 	cfg.DatabaseURL = dsn
 	cfg.HTTPAddr = "127.0.0.1:0"
 	cfg.ControlAddr = "127.0.0.1:0"
 	cfg.OpsAddr = "127.0.0.1:0"
+	cfg.StorageDir = t.TempDir()
 	return cfg
 }
 
@@ -29,7 +31,7 @@ func TestPanel_SingleActiveAdvisoryLock_AndGracefulTakeover(t *testing.T) {
 	tdb := testkit.NewTestDB(t)
 	fc := clock.NewFake(time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC))
 
-	p1, err := app.NewPanel(testPanelConfig(tdb.DSN), app.WithClock(fc))
+	p1, err := app.NewPanel(testPanelConfig(t, tdb.DSN), app.WithClock(fc))
 	if err != nil {
 		t.Fatalf("NewPanel p1: %v", err)
 	}
@@ -45,7 +47,7 @@ func TestPanel_SingleActiveAdvisoryLock_AndGracefulTakeover(t *testing.T) {
 	})
 
 	// Second Panel instance against the same DB MUST fail fast with ErrAdvisoryLockHeld.
-	p2, err := app.NewPanel(testPanelConfig(tdb.DSN), app.WithClock(fc))
+	p2, err := app.NewPanel(testPanelConfig(t, tdb.DSN), app.WithClock(fc))
 	if err != nil {
 		t.Fatalf("NewPanel p2: %v", err)
 	}
@@ -77,7 +79,7 @@ func TestPanel_SingleActiveAdvisoryLock_AndGracefulTakeover(t *testing.T) {
 	p1Stopped = true
 
 	// A new Panel instance can immediately take over the same database.
-	p3, err := app.NewPanel(testPanelConfig(tdb.DSN), app.WithClock(fc))
+	p3, err := app.NewPanel(testPanelConfig(t, tdb.DSN), app.WithClock(fc))
 	if err != nil {
 		t.Fatalf("NewPanel p3: %v", err)
 	}
@@ -100,7 +102,7 @@ func TestPanel_ThreePortIsolation_AndReadinessProbes(t *testing.T) {
 	tdb := testkit.NewTestDB(t)
 	fc := clock.NewFake(time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC))
 
-	p, err := app.NewPanel(testPanelConfig(tdb.DSN), app.WithClock(fc))
+	p, err := app.NewPanel(testPanelConfig(t, tdb.DSN), app.WithClock(fc))
 	if err != nil {
 		t.Fatalf("NewPanel: %v", err)
 	}

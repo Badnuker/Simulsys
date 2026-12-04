@@ -13,6 +13,7 @@ import (
 
 	"simulsys/internal/panel/app"
 	"simulsys/internal/panel/auth"
+	"simulsys/internal/panel/blobstore"
 	"simulsys/internal/panel/config"
 	"simulsys/internal/panel/migrations"
 	"simulsys/internal/panel/store"
@@ -43,6 +44,8 @@ func runWithHooks(ctx context.Context, args []string, onStarted func(opsAddr str
 			return runMigrate(ctx, args[1:])
 		case "bootstrap-admin":
 			return runBootstrapAdmin(ctx, args[1:])
+		case "rebuild-datasets":
+			return runRebuildDatasets(ctx, args[1:])
 		}
 	}
 	return runServe(ctx, args, onStarted)
@@ -149,5 +152,37 @@ func runBootstrapAdmin(ctx context.Context, args []string) error {
 		return err
 	}
 	slog.Info("bootstrap-admin completed", "created", created)
+	return nil
+}
+
+func runRebuildDatasets(ctx context.Context, args []string) error {
+	cfg := config.LoadPanelConfigFromEnv()
+
+	fs := flag.NewFlagSet("rebuild-datasets", flag.ContinueOnError)
+	fs.StringVar(&cfg.DatabaseURL, "database-url", cfg.DatabaseURL, "PostgreSQL 16+ connection string")
+	fs.StringVar(&cfg.StorageDir, "storage-dir", cfg.StorageDir, "LocalFS BlobStore root directory")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if cfg.DatabaseURL == "" {
+		return errors.New("rebuild-datasets: --database-url or DATABASE_URL is required")
+	}
+
+	pool, err := store.OpenPool(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+
+	lfs, err := blobstore.NewLocalFS(cfg.StorageDir)
+	if err != nil {
+		return fmt.Errorf("rebuild-datasets init localfs: %w", err)
+	}
+	svc := blobstore.NewService(pool, lfs, clock.NewReal(), blobstore.DefaultQuotas())
+	rebuilt, err := svc.RebuildDatasets(ctx)
+	if err != nil {
+		return fmt.Errorf("rebuild-datasets: %w", err)
+	}
+	slog.Info("rebuild-datasets completed", "rebuilt", rebuilt, "storage_dir", lfs.RootDir())
 	return nil
 }

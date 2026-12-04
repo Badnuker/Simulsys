@@ -48,7 +48,7 @@ func TestPanel_SessionSlidingDebounce15Min_AndChangePasswordImmediateEviction(t 
 	fc := clock.NewFake(startTime)
 	ctx := context.Background()
 
-	cfg := testPanelConfig(tdb.DSN)
+	cfg := testPanelConfig(t, tdb.DSN)
 	cfg.BootstrapAdmin = bootstrapAdminConfig()
 	cfg.SessionTTL = 1 * time.Hour
 	cfg.SessionCacheTTL = 60 * time.Second

@@ -17,7 +17,7 @@ func TestPanel_SkipAutoMigrate_AndStandaloneIdempotentMigrate(t *testing.T) {
 	ctx := context.Background()
 
 	// Start Panel with SkipAutoMigrate=true on an empty DB.
-	cfg := testPanelConfig(tdb.DSN)
+	cfg := testPanelConfig(t, tdb.DSN)
 	cfg.SkipAutoMigrate = true
 
 	p, err := app.NewPanel(cfg, app.WithClock(fc))
@@ -60,7 +60,7 @@ func TestPanel_SkipAutoMigrate_AndStandaloneIdempotentMigrate(t *testing.T) {
 	}
 
 	// Starting Panel normally (auto-migrate enabled) on already-migrated DB succeeds idempotently.
-	cfg2 := testPanelConfig(tdb.DSN)
+	cfg2 := testPanelConfig(t, tdb.DSN)
 	p2, err := app.NewPanel(cfg2, app.WithClock(fc))
 	if err != nil {
 		t.Fatalf("NewPanel #2: %v", err)
