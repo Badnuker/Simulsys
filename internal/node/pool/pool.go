@@ -91,6 +91,10 @@ func (p *Pool) TotalCapacity() *simulsysv1.PoolCapacity {
 func (p *Pool) AvailableCredits() *simulsysv1.PoolCredits {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.availableCreditsLocked()
+}
+
+func (p *Pool) availableCreditsLocked() *simulsysv1.PoolCredits {
 	if p.draining || p.diskRedline {
 		return &simulsysv1.PoolCredits{}
 	}
@@ -225,10 +229,21 @@ func (p *Pool) IsDiskRedline() bool {
 	return p.diskRedline
 }
 
+// CreditSnapshot captures the credits and lease deductions from the same instant.
+func (p *Pool) CreditSnapshot() (credits *simulsysv1.PoolCredits, leases []string, draining, diskRedline bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.availableCreditsLocked(), p.activeLeaseIDsLocked(), p.draining, p.diskRedline
+}
+
 // ActiveLeaseIDs returns a sorted snapshot of currently executing lease IDs.
 func (p *Pool) ActiveLeaseIDs() []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.activeLeaseIDsLocked()
+}
+
+func (p *Pool) activeLeaseIDsLocked() []string {
 	ids := make([]string, 0, len(p.leases))
 	for id := range p.leases {
 		ids = append(ids, id)

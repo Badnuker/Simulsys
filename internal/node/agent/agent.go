@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -32,6 +33,8 @@ import (
 // Handlers exposes downstream execution seams on Judge Node (Tickets 05, 06, 07).
 type Handlers struct {
 	OnWelcome         func(welcome *simulsysv1.PanelWelcome)
+	PendingCompletions func() []*simulsysv1.WorkUnitCompleted
+	// OnDispatchWork reserves the execution in stream order; it must not block on plugin execution.
 	OnDispatchWork    func(ctx context.Context, dispatch *simulsysv1.DispatchWorkUnit)
 	OnCancelWork      func(cancel *simulsysv1.CancelWorkUnit)
 	OnWorkUnitAck     func(ack *simulsysv1.WorkUnitAck)
@@ -393,6 +396,8 @@ func (a *Agent) runSingleStream() error {
 		plugins = handlers.PluginsProvider()
 	}
 	caps := mergeCapabilities(a.cfg.Capabilities, handlers.CapabilitiesProvider)
+	credits, leases, draining, _ := a.pool.CreditSnapshot()
+	leases = slices.DeleteFunc(leases, func(id string) bool { return strings.HasPrefix(id, "validate:") })
 	hello := &simulsysv1.NodeToPanelMessage{
 		Payload: &simulsysv1.NodeToPanelMessage_Hello{
 			Hello: &simulsysv1.NodeHello{
@@ -401,9 +406,9 @@ func (a *Agent) runSingleStream() error {
 				Capabilities:     caps,
 				Plugins:          plugins,
 				TotalCapacity:    a.pool.TotalCapacity(),
-				AvailableCredits: a.pool.AvailableCredits(),
-				InflightLeaseIds: a.pool.ActiveLeaseIDs(),
-				Draining:         a.pool.IsDraining(),
+				AvailableCredits: credits,
+				InflightLeaseIds: leases,
+				Draining:         draining,
 			},
 		},
 	}
@@ -450,36 +455,34 @@ func (a *Agent) runSingleStream() error {
 	go func() {
 		ticker := a.clk.NewTicker(hbInterval)
 		defer ticker.Stop()
-		for {
+		sendPending := func() error {
+			if handlers.PendingCompletions != nil {
+				for _, comp := range handlers.PendingCompletions() {
+					if err := stream.Send(&simulsysv1.NodeToPanelMessage{
+						Payload: &simulsysv1.NodeToPanelMessage_Completed{Completed: comp},
+					}); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		}
+		err := sendPending()
+		for err == nil {
 			select {
 			case <-streamCtx.Done():
 				return
 			case msg := <-sendCh:
-				if err := stream.Send(msg); err != nil {
-					select {
-					case sendErrCh <- err:
-					default:
-					}
-					return
-				}
+				err = stream.Send(msg)
 			case <-ticker.C():
-				if err := stream.Send(a.buildHeartbeatMessage()); err != nil {
-					select {
-					case sendErrCh <- err:
-					default:
-					}
-					return
+				if err = stream.Send(a.buildHeartbeatMessage()); err == nil {
+					err = sendPending()
 				}
 			case <-a.urgentHBCh:
-				if err := stream.Send(a.buildHeartbeatMessage()); err != nil {
-					select {
-					case sendErrCh <- err:
-					default:
-					}
-					return
-				}
+				err = stream.Send(a.buildHeartbeatMessage())
 			}
 		}
+		sendErrCh <- err
 	}()
 
 	// 4. Inbound receiver loop.
@@ -512,7 +515,7 @@ func (a *Agent) runSingleStream() error {
 			if res.err != nil {
 				return res.err
 			}
-			a.dispatchInbound(res.msg)
+			a.dispatchInbound(streamCtx, res.msg)
 		}
 	}
 }
@@ -528,7 +531,7 @@ func (a *Agent) buildHeartbeatMessage() *simulsysv1.NodeToPanelMessage {
 			freeDisk = int64(b)
 		}
 	}
-	diskRedline := a.pool.IsDiskRedline()
+	credits, leases, _, diskRedline := a.pool.CreditSnapshot()
 	watermark := "ok"
 	if diskRedline {
 		watermark = "hard_stop"
@@ -545,8 +548,8 @@ func (a *Agent) buildHeartbeatMessage() *simulsysv1.NodeToPanelMessage {
 	return &simulsysv1.NodeToPanelMessage{
 		Payload: &simulsysv1.NodeToPanelMessage_Heartbeat{
 			Heartbeat: &simulsysv1.CreditAndHeartbeat{
-				AvailableCredits: a.pool.AvailableCredits(),
-				ActiveLeaseIds:   a.pool.ActiveLeaseIDs(),
+				AvailableCredits: credits,
+				ActiveLeaseIds:   leases,
 				Telemetry: &simulsysv1.NodeTelemetry{
 					FreeDiskBytes:  freeDisk,
 					DiskWatermark:  watermark,
@@ -560,7 +563,7 @@ func (a *Agent) buildHeartbeatMessage() *simulsysv1.NodeToPanelMessage {
 	}
 }
 
-func (a *Agent) dispatchInbound(msg *simulsysv1.PanelToNodeMessage) {
+func (a *Agent) dispatchInbound(streamCtx context.Context, msg *simulsysv1.PanelToNodeMessage) {
 	if msg == nil {
 		return
 	}
@@ -571,7 +574,7 @@ func (a *Agent) dispatchInbound(msg *simulsysv1.PanelToNodeMessage) {
 	switch payload := msg.Payload.(type) {
 	case *simulsysv1.PanelToNodeMessage_Dispatch:
 		if handlers.OnDispatchWork != nil && payload.Dispatch != nil {
-			go handlers.OnDispatchWork(a.workCtx, payload.Dispatch)
+			handlers.OnDispatchWork(a.workCtx, payload.Dispatch)
 		}
 	case *simulsysv1.PanelToNodeMessage_Cancel:
 		if handlers.OnCancelWork != nil && payload.Cancel != nil {
@@ -583,7 +586,7 @@ func (a *Agent) dispatchInbound(msg *simulsysv1.PanelToNodeMessage) {
 		}
 	case *simulsysv1.PanelToNodeMessage_ValidateReq:
 		if handlers.OnValidateProblem != nil && payload.ValidateReq != nil {
-			go handlers.OnValidateProblem(a.workCtx, payload.ValidateReq)
+			go handlers.OnValidateProblem(streamCtx, payload.ValidateReq)
 		}
 	case *simulsysv1.PanelToNodeMessage_Prefetch:
 		if handlers.OnPrefetchDataset != nil && payload.Prefetch != nil {

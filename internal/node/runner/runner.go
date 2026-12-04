@@ -2,13 +2,12 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"google.golang.org/protobuf/proto"
 
 	simulsysv1 "simulsys/gen/proto/simulsys/v1"
 	"simulsys/internal/node/pluginhost"
@@ -74,37 +73,33 @@ func (r *Runner) HasUnackedLease(leaseID string) bool {
 	return ok
 }
 
-// HandleWelcome cancels any leases flagged in PanelWelcome.cancel_lease_ids and retransmits
-// all completed-but-unacknowledged Work Units over the newly established control stream.
-func (r *Runner) HandleWelcome(welcome *simulsysv1.PanelWelcome) {
-	if welcome != nil {
-		for _, leaseID := range welcome.GetCancelLeaseIds() {
-			r.cancelLease(leaseID)
+// Reconcile cancels executions rejected by Panel during the reconnect handshake.
+func (r *Runner) Reconcile(welcome *simulsysv1.PanelWelcome) {
+	for _, id := range welcome.GetCancelLeaseIds() {
+		r.cancelLease(id)
+	}
+}
+
+// PendingCompletions returns immutable terminal messages awaiting a Panel receipt.
+func (r *Runner) PendingCompletions() []*simulsysv1.WorkUnitCompleted {
+	r.mu.Lock()
+	var pending []*simulsysv1.WorkUnitCompleted
+	if len(r.unacked) > 0 {
+		pending = make([]*simulsysv1.WorkUnitCompleted, 0, len(r.unacked))
+		for _, comp := range r.unacked {
+			pending = append(pending, comp)
 		}
 	}
-
-	// Retransmit all unacked completed Work Units in deterministic lease order.
-	r.mu.Lock()
-	leaseIDs := make([]string, 0, len(r.unacked))
-	for id := range r.unacked {
-		leaseIDs = append(leaseIDs, id)
-	}
-	sort.Strings(leaseIDs)
-	toResend := make([]*simulsysv1.WorkUnitCompleted, 0, len(leaseIDs))
-	for _, id := range leaseIDs {
-		toResend = append(toResend, proto.Clone(r.unacked[id]).(*simulsysv1.WorkUnitCompleted))
-	}
 	r.mu.Unlock()
+	sort.Slice(pending, func(i, j int) bool { return pending[i].GetSeqNo() < pending[j].GetSeqNo() })
+	return pending
+}
 
-	if r.sendFn == nil {
-		return
-	}
-	for _, comp := range toResend {
-		_ = r.sendFn(&simulsysv1.NodeToPanelMessage{
-			Payload: &simulsysv1.NodeToPanelMessage_Completed{
-				Completed: comp,
-			},
-		})
+// HandleWelcome reconciles in-flight work and replays reports for standalone Runner consumers.
+func (r *Runner) HandleWelcome(welcome *simulsysv1.PanelWelcome) {
+	r.Reconcile(welcome)
+	for _, comp := range r.PendingCompletions() {
+		r.sendCompleted(comp)
 	}
 }
 
@@ -122,115 +117,137 @@ func (r *Runner) HandleWorkUnitAck(ack *simulsysv1.WorkUnitAck) {
 		return
 	}
 	switch ack.GetStatus() {
-	case simulsysv1.AckStatus_ACK_STATUS_ACCEPTED, simulsysv1.AckStatus_ACK_STATUS_STALE_LEASE:
+	case simulsysv1.AckStatus_ACK_STATUS_STALE_LEASE:
 		r.mu.Lock()
-		if cached, ok := r.unacked[ack.GetLeaseId()]; ok {
-			if ack.GetSeqNo() == 0 || cached.GetSeqNo() == ack.GetSeqNo() || ack.GetStatus() == simulsysv1.AckStatus_ACK_STATUS_STALE_LEASE {
-				delete(r.unacked, ack.GetLeaseId())
-			}
+		if cancel, ok := r.inflight[ack.GetLeaseId()]; ok {
+			cancel()
+		}
+		delete(r.unacked, ack.GetLeaseId())
+		r.mu.Unlock()
+	case simulsysv1.AckStatus_ACK_STATUS_ACCEPTED:
+		r.mu.Lock()
+		if cached, ok := r.unacked[ack.GetLeaseId()]; ok && cached.GetSeqNo() == ack.GetSeqNo() {
+			delete(r.unacked, ack.GetLeaseId())
 		}
 		r.mu.Unlock()
 	}
 }
 
-// HandleDispatchWork executes a dispatched Work Unit on Judge Node, validating output invariants
-// before caching and sending WorkUnitCompleted.
+// HandleDispatchWork executes a dispatched Work Unit to completion.
 func (r *Runner) HandleDispatchWork(ctx context.Context, dispatch *simulsysv1.DispatchWorkUnit) {
-	if dispatch == nil {
-		return
+	if run, ok := r.acceptDispatch(ctx, dispatch); ok {
+		r.runDispatch(run, dispatch)
 	}
+}
+
+// StartDispatchWork registers the cancellable execution in stream order before starting the plugin.
+func (r *Runner) StartDispatchWork(ctx context.Context, dispatch *simulsysv1.DispatchWorkUnit) {
+	if run, ok := r.acceptDispatch(ctx, dispatch); ok {
+		go r.runDispatch(run, dispatch)
+	}
+}
+
+func (r *Runner) acceptDispatch(ctx context.Context, dispatch *simulsysv1.DispatchWorkUnit) (context.Context, bool) {
 	leaseID := dispatch.GetLeaseId()
 	if leaseID == "" {
-		return
+		return nil, false
 	}
-
-	// Idempotent guard: if this exact lease already completed and awaits ACK, resend cached result.
 	r.mu.Lock()
-	if cached, exists := r.unacked[leaseID]; exists {
-		clone := proto.Clone(cached).(*simulsysv1.WorkUnitCompleted)
+	if _, exists := r.inflight[leaseID]; exists {
 		r.mu.Unlock()
-		r.sendCompleted(clone)
-		return
+		return nil, false
 	}
-	r.mu.Unlock()
-
+	if cached, exists := r.unacked[leaseID]; exists {
+		r.mu.Unlock()
+		r.sendCompleted(cached)
+		return nil, false
+	}
 	if err := r.pool.Acquire(leaseID, dispatch.GetExecutionClass(), dispatch.GetBudget()); err != nil {
-		r.finishAndCache(r.buildFailedCompleted(dispatch, simulsysv1.PluginErrorCode_PLUGIN_ERROR_CODE_TRANSIENT_INFRA_ERROR, "INSUFFICIENT_CREDIT", err.Error()))
-		return
+		comp := r.buildFailedCompleted(dispatch, simulsysv1.PluginErrorCode_PLUGIN_ERROR_CODE_TRANSIENT_INFRA_ERROR, "INSUFFICIENT_CREDIT", err.Error())
+		r.unacked[leaseID] = comp
+		r.mu.Unlock()
+		r.sendCompleted(comp)
+		return nil, false
 	}
-
 	runCtx, cancel := context.WithCancel(ctx)
-	r.mu.Lock()
 	r.inflight[leaseID] = cancel
 	r.mu.Unlock()
-
 	if r.urgentHB != nil {
 		r.urgentHB()
 	}
+	return runCtx, true
+}
 
-	defer func() {
-		cancel()
-		r.mu.Lock()
-		delete(r.inflight, leaseID)
-		r.mu.Unlock()
-		r.pool.Release(leaseID)
-		if r.urgentHB != nil {
-			r.urgentHB()
-		}
-	}()
+func (r *Runner) runDispatch(runCtx context.Context, dispatch *simulsysv1.DispatchWorkUnit) {
+	comp := r.execute(runCtx, dispatch)
+	leaseID := dispatch.GetLeaseId()
+	r.mu.Lock()
+	if runCtx.Err() != nil {
+		comp = nil
+	}
+	r.inflight[leaseID]()
+	delete(r.inflight, leaseID)
+	// Release before making the report visible to the cache or the wire: Hello only lists executing leases.
+	r.pool.Release(leaseID)
+	if comp != nil {
+		r.unacked[leaseID] = comp
+	}
+	r.mu.Unlock()
+	if r.urgentHB != nil {
+		r.urgentHB()
+	}
+	if comp != nil {
+		r.sendCompleted(comp)
+	}
+}
 
+func (r *Runner) execute(runCtx context.Context, dispatch *simulsysv1.DispatchWorkUnit) *simulsysv1.WorkUnitCompleted {
+	if runCtx.Err() != nil {
+		return nil
+	}
+	const (
+		invalid   = simulsysv1.PluginErrorCode_PLUGIN_ERROR_CODE_INVALID_REQUEST
+		transient = simulsysv1.PluginErrorCode_PLUGIN_ERROR_CODE_TRANSIENT_INFRA_ERROR
+	)
 	if dispatch.GetKind() != simulsysv1.WorkUnitKind_WORK_UNIT_KIND_SINGLE_SHOT {
-		r.finishAndCache(r.buildFailedCompleted(dispatch, simulsysv1.PluginErrorCode_PLUGIN_ERROR_CODE_INVALID_REQUEST, "UNSUPPORTED_WORK_UNIT_KIND", fmt.Sprintf("unsupported work unit kind %v", dispatch.GetKind())))
-		return
+		return r.buildFailedCompleted(dispatch, invalid, "UNSUPPORTED_WORK_UNIT_KIND", fmt.Sprintf("unsupported work unit kind %v", dispatch.GetKind()))
 	}
-
-	plugin, resolvedVersion, ok := r.reg.LookupEnabled(dispatch.GetPluginId(), dispatch.GetPluginVersion())
+	plugin, version, ok := r.reg.LookupEnabled(dispatch.GetPluginId(), dispatch.GetPluginVersion())
 	if !ok {
-		r.finishAndCache(r.buildFailedCompleted(
-			dispatch,
-			simulsysv1.PluginErrorCode_PLUGIN_ERROR_CODE_TRANSIENT_INFRA_ERROR,
-			"PLUGIN_UNAVAILABLE",
-			fmt.Sprintf("plugin %s@%s is not enabled or circuit-open on this node", dispatch.GetPluginId(), dispatch.GetPluginVersion()),
-		))
-		return
+		return r.buildFailedCompleted(dispatch, transient, "PLUGIN_UNAVAILABLE",
+			fmt.Sprintf("plugin %s@%s is not enabled or circuit-open on this node", dispatch.GetPluginId(), dispatch.GetPluginVersion()))
 	}
 
-	var timeoutTimer clock.Timer
-	timedOut := make(chan struct{}, 1)
-	if dispatch.GetBudget() != nil && dispatch.GetBudget().GetTimeoutMs() > 0 {
-		timeoutTimer = r.clk.NewTimer(time.Duration(dispatch.GetBudget().GetTimeoutMs()) * time.Millisecond)
-		defer timeoutTimer.Stop()
-		go func() {
-			select {
-			case <-timeoutTimer.C():
-				select {
-				case timedOut <- struct{}{}:
-				default:
-				}
-				cancel()
-			case <-runCtx.Done():
-			}
-		}()
+	pluginCtx, cancel := context.WithCancel(runCtx)
+	defer cancel()
+	var timeout <-chan time.Time
+	if ms := dispatch.GetBudget().GetTimeoutMs(); ms > 0 {
+		timer := r.clk.NewTimer(time.Duration(ms) * time.Millisecond)
+		defer timer.Stop()
+		timeout = timer.C()
+	}
+	timeoutResult := func() *simulsysv1.WorkUnitCompleted {
+		r.reg.RecordInfraFailure(dispatch.GetPluginId(), version, "PLUGIN_TIMEOUT")
+		return r.buildFailedCompleted(dispatch, transient, "PLUGIN_TIMEOUT", "EvaluateSingleShot exceeded resource budget timeout_ms")
 	}
 
 	var datasetDir string
 	if r.datasetDirFn != nil && dispatch.GetDatasetDigest() != "" {
 		datasetDir = r.datasetDirFn(dispatch.GetDatasetDigest())
 	}
-
 	type callResult struct {
 		resp     *simulsysv1.EvaluateSingleShotResponse
 		err      error
 		panicked any
 	}
-	doneCh := make(chan callResult, 1)
+	done := make(chan callResult, 1)
 	go func() {
 		defer func() {
 			if rec := recover(); rec != nil {
-				doneCh <- callResult{panicked: rec}
+				done <- callResult{panicked: rec}
 			}
 		}()
-		resp, err := plugin.EvaluateSingleShot(runCtx, &simulsysv1.EvaluateSingleShotRequest{
+		resp, err := plugin.EvaluateSingleShot(pluginCtx, &simulsysv1.EvaluateSingleShotRequest{
 			ProblemConfigJson: dispatch.GetProblemConfigJson(),
 			DatasetDir:        datasetDir,
 			DatasetDigest:     dispatch.GetDatasetDigest(),
@@ -238,91 +255,61 @@ func (r *Runner) HandleDispatchWork(ctx context.Context, dispatch *simulsysv1.Di
 			TaskToken:         dispatch.GetDataAccessToken(),
 			AttemptNo:         dispatch.GetAttemptNo(),
 		})
-		doneCh <- callResult{resp: resp, err: err}
+		done <- callResult{resp: resp, err: err}
 	}()
 
 	var res callResult
 	select {
-	case res = <-doneCh:
-	case <-timedOut:
-		cancel()
-		r.reg.RecordInfraFailure(dispatch.GetPluginId(), resolvedVersion, "PLUGIN_TIMEOUT")
-		r.finishAndCache(r.buildFailedCompleted(dispatch, simulsysv1.PluginErrorCode_PLUGIN_ERROR_CODE_TRANSIENT_INFRA_ERROR, "PLUGIN_TIMEOUT", "EvaluateSingleShot exceeded resource budget timeout_ms"))
-		return
+	case res = <-done:
+		select {
+		case <-timeout:
+			return timeoutResult()
+		default:
+		}
+	case <-timeout:
+		return timeoutResult()
 	case <-runCtx.Done():
-		// Explicitly canceled via CancelWorkUnit or node shutdown: do not report as completed result.
-		return
+		return nil
 	}
-
+	if runCtx.Err() != nil {
+		return nil
+	}
 	if res.panicked != nil {
-		r.reg.RecordInfraFailure(dispatch.GetPluginId(), resolvedVersion, "PLUGIN_CRASH")
-		r.finishAndCache(r.buildFailedCompleted(dispatch, simulsysv1.PluginErrorCode_PLUGIN_ERROR_CODE_TRANSIENT_INFRA_ERROR, "PLUGIN_CRASH", fmt.Sprintf("plugin panicked during EvaluateSingleShot: %v", res.panicked)))
-		return
+		r.reg.RecordInfraFailure(dispatch.GetPluginId(), version, "PLUGIN_CRASH")
+		return r.buildFailedCompleted(dispatch, transient, "PLUGIN_CRASH", fmt.Sprintf("plugin panicked during EvaluateSingleShot: %v", res.panicked))
 	}
 	if res.err != nil {
-		if runCtx.Err() != nil {
-			select {
-			case <-timedOut:
-				r.reg.RecordInfraFailure(dispatch.GetPluginId(), resolvedVersion, "PLUGIN_TIMEOUT")
-				r.finishAndCache(r.buildFailedCompleted(dispatch, simulsysv1.PluginErrorCode_PLUGIN_ERROR_CODE_TRANSIENT_INFRA_ERROR, "PLUGIN_TIMEOUT", res.err.Error()))
-			default:
-			}
-			return
-		}
-		r.reg.RecordInfraFailure(dispatch.GetPluginId(), resolvedVersion, "PLUGIN_ERROR")
-		r.finishAndCache(r.buildFailedCompleted(dispatch, simulsysv1.PluginErrorCode_PLUGIN_ERROR_CODE_TRANSIENT_INFRA_ERROR, "PLUGIN_ERROR", res.err.Error()))
-		return
+		r.reg.RecordInfraFailure(dispatch.GetPluginId(), version, "PLUGIN_ERROR")
+		return r.buildFailedCompleted(dispatch, transient, "PLUGIN_ERROR", res.err.Error())
 	}
 	if res.resp == nil {
-		r.reg.RecordInfraFailure(dispatch.GetPluginId(), resolvedVersion, "EMPTY_RESPONSE")
-		r.finishAndCache(r.buildFailedCompleted(dispatch, simulsysv1.PluginErrorCode_PLUGIN_ERROR_CODE_TRANSIENT_INFRA_ERROR, "EMPTY_RESPONSE", "plugin returned empty EvaluateSingleShot response"))
-		return
+		r.reg.RecordInfraFailure(dispatch.GetPluginId(), version, "EMPTY_RESPONSE")
+		return r.buildFailedCompleted(dispatch, transient, "EMPTY_RESPONSE", "plugin returned empty EvaluateSingleShot response")
 	}
-
-	if res.resp.GetError() != nil {
-		if res.resp.GetError().GetCode() == simulsysv1.PluginErrorCode_PLUGIN_ERROR_CODE_TRANSIENT_INFRA_ERROR {
-			r.reg.RecordInfraFailure(dispatch.GetPluginId(), resolvedVersion, "TRANSIENT_INFRA_ERROR")
+	if plugErr := res.resp.GetError(); plugErr != nil {
+		if plugErr.GetCode() == transient {
+			r.reg.RecordInfraFailure(dispatch.GetPluginId(), version, "TRANSIENT_INFRA_ERROR")
 		}
-		r.finishAndCache(&simulsysv1.WorkUnitCompleted{
-			LeaseId:     leaseID,
-			SeqNo:       r.seqNo.Add(1),
-			WorkUnitId:  dispatch.GetWorkUnitId(),
-			AttemptNo:   dispatch.GetAttemptNo(),
-			Succeeded:   false,
-			UnitOutcome: simulsysv1.UnitOutcome_UNIT_OUTCOME_FAILED,
-			Error:       proto.Clone(res.resp.GetError()).(*simulsysv1.StructuredError),
-		})
-		return
+		return &simulsysv1.WorkUnitCompleted{
+			LeaseId: dispatch.GetLeaseId(), SeqNo: r.seqNo.Add(1), WorkUnitId: dispatch.GetWorkUnitId(),
+			AttemptNo: dispatch.GetAttemptNo(), UnitOutcome: simulsysv1.UnitOutcome_UNIT_OUTCOME_FAILED, Error: plugErr,
+		}
 	}
-
-	// Node-side dual output invariant validation (ADR-0005).
 	if _, err := gradereport.ValidateAutoOutput(res.resp.GetCompletionMode(), res.resp.GetGradeReportJson()); err != nil {
-		r.reg.RecordInfraFailure(dispatch.GetPluginId(), resolvedVersion, "INVALID_PLUGIN_OUTPUT")
-		r.finishAndCache(r.buildFailedCompleted(dispatch, simulsysv1.PluginErrorCode_PLUGIN_ERROR_CODE_TRANSIENT_INFRA_ERROR, "INVALID_PLUGIN_OUTPUT", err.Error()))
-		return
+		category := "INVALID_PLUGIN_OUTPUT"
+		if errors.Is(err, gradereport.ErrReportTooLarge) {
+			category = "REPORT_SIZE_EXCEEDED"
+		}
+		r.reg.RecordInfraFailure(dispatch.GetPluginId(), version, category)
+		return r.buildFailedCompleted(dispatch, invalid, category, err.Error())
 	}
-
-	r.reg.RecordSuccess(dispatch.GetPluginId(), resolvedVersion)
-
-	completed := &simulsysv1.WorkUnitCompleted{
-		LeaseId:           leaseID,
-		SeqNo:             r.seqNo.Add(1),
-		WorkUnitId:        dispatch.GetWorkUnitId(),
-		AttemptNo:         dispatch.GetAttemptNo(),
-		Succeeded:         true,
-		CompletionMode:    res.resp.GetCompletionMode(),
+	r.reg.RecordSuccess(dispatch.GetPluginId(), version)
+	return &simulsysv1.WorkUnitCompleted{
+		LeaseId: dispatch.GetLeaseId(), SeqNo: r.seqNo.Add(1), WorkUnitId: dispatch.GetWorkUnitId(),
+		AttemptNo: dispatch.GetAttemptNo(), Succeeded: true, CompletionMode: res.resp.GetCompletionMode(),
 		UnitOutcome:       simulsysv1.UnitOutcome_UNIT_OUTCOME_PASSED,
-		GradeReportJson:   append([]byte(nil), res.resp.GetGradeReportJson()...),
-		ExportedArtifacts: res.resp.GetExportedArtifacts(),
+		GradeReportJson: res.resp.GetGradeReportJson(), ExportedArtifacts: res.resp.GetExportedArtifacts(),
 	}
-	r.finishAndCache(completed)
-}
-
-func (r *Runner) finishAndCache(comp *simulsysv1.WorkUnitCompleted) {
-	r.mu.Lock()
-	r.unacked[comp.GetLeaseId()] = proto.Clone(comp).(*simulsysv1.WorkUnitCompleted)
-	r.mu.Unlock()
-	r.sendCompleted(comp)
 }
 
 func (r *Runner) sendCompleted(comp *simulsysv1.WorkUnitCompleted) {
@@ -357,9 +344,8 @@ func (r *Runner) cancelLease(leaseID string) {
 		return
 	}
 	r.mu.Lock()
-	cancel, ok := r.inflight[leaseID]
-	r.mu.Unlock()
-	if ok && cancel != nil {
+	if cancel, ok := r.inflight[leaseID]; ok {
 		cancel()
 	}
+	r.mu.Unlock()
 }

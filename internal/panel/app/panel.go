@@ -28,6 +28,7 @@ import (
 	"simulsys/internal/panel/service"
 	"simulsys/internal/panel/store"
 	"simulsys/internal/shared/clock"
+	"simulsys/internal/shared/gradereport"
 )
 
 // GRPCRegistrar registers gRPC services onto the Panel node control plane server (:2078).
@@ -409,6 +410,18 @@ func (p *Panel) Start(ctx context.Context) error {
 	for _, gp := range p.gradebookProjectors {
 		p.scheduler.AddGradebookProjector(gp)
 	}
+	var workUnitsReady bool
+	if err := p.pool.QueryRow(ctx, "SELECT to_regclass('public.work_units') IS NOT NULL").Scan(&workUnitsReady); err != nil {
+		cleanupOnError()
+		return fmt.Errorf("check work unit schema: %w", err)
+	}
+	if workUnitsReady {
+		if err := p.scheduler.Restore(ctx, p.blobSvc, p.cfg.UnmatchableWaitTimeout); err != nil {
+			cleanupOnError()
+			return fmt.Errorf("restore work unit leases: %w", err)
+		}
+		p.nodeControl.SetUnmatchableWorkUnitCounter(p.scheduler.UnmatchableCount)
+	}
 	p.nodeControl.SetStreamHooks(p.scheduler.StreamHooks())
 	if p.cfg.BootstrapEnrollmentToken != "" {
 		if _, err := p.nodeControl.EnsureBootstrapEnrollmentToken(ctx, p.cfg.BootstrapEnrollmentToken); err != nil {
@@ -449,6 +462,7 @@ func (p *Panel) Start(ctx context.Context) error {
 	} else {
 		p.dataHandler.SetSubmissionArtifactAuthorizer(p.submissionSvc)
 	}
+	p.submissionSvc.SetEvaluationSupport(p.scheduler, p.blobSvc, p.auditSvc)
 
 	// 5. Bind the three physically separated listeners.
 	httpLn, err := net.Listen("tcp", p.cfg.HTTPAddr)
@@ -496,6 +510,7 @@ func (p *Panel) Start(ctx context.Context) error {
 		return p.nodeControl
 	}
 	grpcOpts := []grpc.ServerOption{
+		grpc.MaxRecvMsgSize(gradereport.MaxAutoReportBytes + 1024*1024),
 		grpc.ChainUnaryInterceptor(auth.NodeGRPCUnaryInterceptor(getNodeAuth, unauthenticatedNodeMethods...)),
 		grpc.ChainStreamInterceptor(auth.NodeGRPCStreamInterceptor(getNodeAuth, unauthenticatedNodeMethods...)),
 	}
@@ -570,8 +585,7 @@ func (p *Panel) Start(ctx context.Context) error {
 		}()
 	}
 
-	var workUnitsReady bool
-	if err := p.pool.QueryRow(ctx, "SELECT to_regclass('public.work_units') IS NOT NULL").Scan(&workUnitsReady); err == nil && workUnitsReady {
+	if workUnitsReady {
 		p.wg.Add(1)
 		go func() {
 			defer p.wg.Done()
