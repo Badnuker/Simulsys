@@ -421,6 +421,44 @@ func (s *Service) GetDatasetManifest(ctx context.Context, datasetDigest string) 
 	return m, rec.ManifestJSON, nil
 }
 
+// PinDatasetForRevisionTx registers permanent (expires_at = NULL) blob_references with
+// owner_type = 'dataset_manifest' for the manifest blob and every unique member blob
+// inside the caller's Problem Revision publish transaction, acquiring FOR UPDATE locks
+// in sorted digest order to maintain strict exclusion with GC Phase 1.
+func (s *Service) PinDatasetForRevisionTx(ctx context.Context, tx pgx.Tx, datasetDigest, revisionID string) error {
+	norm, err := NormalizeSHA256(datasetDigest)
+	if err != nil {
+		return err
+	}
+	manifest, _, err := s.GetDatasetManifest(ctx, norm)
+	if err != nil {
+		return err
+	}
+	digestSet := make(map[string]struct{}, len(manifest.Entries)+1)
+	digestSet[norm] = struct{}{}
+	for _, entry := range manifest.Entries {
+		digestSet[entry.SHA256] = struct{}{}
+	}
+	sorted := make([]string, 0, len(digestSet))
+	for d := range digestSet {
+		sorted = append(sorted, d)
+	}
+	sort.Strings(sorted)
+
+	for _, d := range sorted {
+		if _, err := s.RegisterReferenceTx(ctx, tx, ReferenceSpec{
+			BlobSHA256: d,
+			OwnerType:  store.BlobOwnerDatasetManifest,
+			OwnerID:    revisionID,
+			Visibility: store.BlobVisibilityHidden,
+			Permanent:  true,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // RebuildDatasets reconstructs every storage/datasets/<dataset_digest>/ read-only hardlink view
 // from PostgreSQL dataset_manifests and storage/blobs/ (disaster recovery command).
 func (s *Service) RebuildDatasets(ctx context.Context) (int, error) {

@@ -27,6 +27,15 @@ const (
 	AuditActionNodeEnrolled               = "node.enrolled"
 	AuditActionNodeDrainingSet            = "node.draining_set"
 	AuditActionNodeCredentialRevoked      = "node.credential_revoked"
+	AuditActionPluginRegistered           = "plugin.registered"
+	AuditActionPluginEnabled              = "plugin.enabled"
+	AuditActionPluginDisabled             = "plugin.disabled"
+	AuditActionPluginUninstalled          = "plugin.uninstalled"
+	AuditActionProblemMaintainerGranted   = "problem.maintainer_granted"
+	AuditActionProblemMaintainerRevoked   = "problem.maintainer_revoked"
+	AuditActionProblemRevisionPublished   = "problem.revision_published"
+	AuditActionProblemRevisionArchived    = "problem.revision_archived"
+	AuditActionProblemDatasetDownloaded   = "problem.dataset_downloaded"
 )
 
 // AuditEntry describes a high-privilege control-plane or sensitive data-access event.

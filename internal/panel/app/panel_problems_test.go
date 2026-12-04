@@ -1,0 +1,321 @@
+package app_test
+
+import (
+	"archive/tar"
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"simulsys/internal/panel/httpapi"
+	"simulsys/internal/testkit"
+)
+
+func buildTestTar(t *testing.T, files map[string]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	for name, content := range files {
+		hdr := &tar.Header{
+			Name: name,
+			Mode: 0o644,
+			Size: int64(len(content)),
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			t.Fatalf("write tar header %s: %v", name, err)
+		}
+		if _, err := tw.Write([]byte(content)); err != nil {
+			t.Fatalf("write tar body %s: %v", name, err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatalf("close tar: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func validObjectiveDraftConfig(answerKey string) map[string]any {
+	return map[string]any{
+		"items": []map[string]any{
+			{
+				"item_id":    "q1",
+				"kind":       "single_choice",
+				"prompt":     "2 + 2 = ?",
+				"options":    []string{"3", "4", "5"},
+				"points":     10,
+				"answer_key": answerKey,
+			},
+		},
+	}
+}
+
+func TestPanel_ProblemDraftRBAC_SchemaValidation_DatasetBinding_AndDownloadAudit(t *testing.T) {
+	h := testkit.NewPanelHarness(t)
+	admin := h.Login(t, h.AdminUsername, h.AdminPassword)
+
+	// Import 2 instructors and 1 student.
+	imp := admin.DoJSON(t, http.MethodPost, "/api/v1/admin/users/import", map[string]any{
+		"users": []map[string]string{
+			{"username": "inst_a", "email": "inst_a@simulsys.local", "display_name": "Inst A", "password": "InstPass123!", "global_role": "instructor"},
+			{"username": "inst_b", "email": "inst_b@simulsys.local", "display_name": "Inst B", "password": "InstPass123!", "global_role": "instructor"},
+			{"username": "stu_a", "email": "stu_a@simulsys.local", "display_name": "Stu A", "password": "StuPass123!", "global_role": "student"},
+		},
+	})
+	var impBody struct {
+		Users []struct {
+			ID       string `json:"id"`
+			Username string `json:"username"`
+		} `json:"users"`
+	}
+	_ = json.NewDecoder(imp.Body).Decode(&impBody)
+	imp.Body.Close()
+	if imp.StatusCode != http.StatusCreated {
+		t.Fatalf("import users failed: %d", imp.StatusCode)
+	}
+	userIDs := map[string]string{}
+	for _, u := range impBody.Users {
+		userIDs[u.Username] = u.ID
+	}
+
+	instA := h.Login(t, "inst_a", "InstPass123!")
+	instB := h.Login(t, "inst_b", "InstPass123!")
+	student := h.Login(t, "stu_a", "StuPass123!")
+
+	// Register builtin.objective manifest on Panel.
+	regResp := admin.DoJSON(t, http.MethodPost, "/api/v1/admin/plugins", map[string]any{"manifest": sampleObjectiveManifest("1.0.0")})
+	regResp.Body.Close()
+	if regResp.StatusCode != http.StatusCreated {
+		t.Fatalf("register plugin failed: %d", regResp.StatusCode)
+	}
+
+	// 1. Student CANNOT create problems (403).
+	r := student.DoJSON(t, http.MethodPost, "/api/v1/problems", map[string]any{
+		"title":          "Unauthorized",
+		"plugin_id":      "builtin.objective",
+		"plugin_version": "1.0.0",
+		"draft_config":   validObjectiveDraftConfig("4"),
+	})
+	r.Body.Close()
+	if r.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for student creating problem, got %d", r.StatusCode)
+	}
+
+	// 2. Server-side JSON Schema strong validation on draft create (missing required answer_key -> 400).
+	r = instA.DoJSON(t, http.MethodPost, "/api/v1/problems", map[string]any{
+		"title":          "Bad Schema Draft",
+		"plugin_id":      "builtin.objective",
+		"plugin_version": "1.0.0",
+		"draft_config": map[string]any{
+			"items": []map[string]any{
+				{"item_id": "q1", "kind": "single_choice", "prompt": "no answer", "points": 5},
+			},
+		},
+	})
+	code := decodeErrCode(t, r)
+	r.Body.Close()
+	if r.StatusCode != http.StatusBadRequest || code != httpapi.CodeValidationError {
+		t.Fatalf("expected 400 VALIDATION_ERROR on invalid draft_config, got %d %s", r.StatusCode, code)
+	}
+
+	// 3. Inst A creates valid Problem -> defaults to private, draft_version=1, auto-granted Problem Maintainer.
+	createResp := instA.DoJSON(t, http.MethodPost, "/api/v1/problems", map[string]any{
+		"title":          "Math Quiz 1",
+		"statement_md":   "# Solve carefully",
+		"plugin_id":      "builtin.objective",
+		"plugin_version": "1.0.0",
+		"draft_config":   validObjectiveDraftConfig("4"),
+	})
+	var created struct {
+		Problem struct {
+			ID           string `json:"id"`
+			Visibility   string `json:"visibility"`
+			DraftVersion int64  `json:"draft_version"`
+		} `json:"problem"`
+	}
+	_ = json.NewDecoder(createResp.Body).Decode(&created)
+	createResp.Body.Close()
+	if createResp.StatusCode != http.StatusCreated || created.Problem.Visibility != "private" || created.Problem.DraftVersion != 1 {
+		t.Fatalf("unexpected create problem response: status=%d body=%+v", createResp.StatusCode, created)
+	}
+	probID := created.Problem.ID
+
+	// 4. Strict private isolation: Inst B and Student CANNOT read, list, or edit Inst A's private draft!
+	for name, client := range map[string]*testkit.CookieClient{"inst_b": instB, "student": student} {
+		gr := client.DoJSON(t, http.MethodGet, "/api/v1/problems/"+probID, nil)
+		gr.Body.Close()
+		if gr.StatusCode != http.StatusForbidden {
+			t.Fatalf("expected 403 for %s reading private problem, got %d", name, gr.StatusCode)
+		}
+		pr := client.DoJSON(t, http.MethodPatch, "/api/v1/problems/"+probID, map[string]any{"title": "Hacked"})
+		pr.Body.Close()
+		if pr.StatusCode != http.StatusForbidden {
+			t.Fatalf("expected 403 for %s editing private problem, got %d", name, pr.StatusCode)
+		}
+		lr := client.DoJSON(t, http.MethodGet, "/api/v1/problems", nil)
+		var lb struct {
+			Problems []map[string]any `json:"problems"`
+		}
+		_ = json.NewDecoder(lr.Body).Decode(&lb)
+		lr.Body.Close()
+		if lr.StatusCode != http.StatusOK || len(lb.Problems) != 0 {
+			t.Fatalf("expected %s to list 0 private problems, got status=%d len=%d", name, lr.StatusCode, len(lb.Problems))
+		}
+	}
+
+	// 5. Grant Problem Maintainer to Inst B -> Audit Log + Inst B can edit draft (with schema validation & draft_version++).
+	grantResp := instA.DoJSON(t, http.MethodPost, "/api/v1/problems/"+probID+"/maintainers", map[string]string{
+		"user_id": userIDs["inst_b"],
+	})
+	grantResp.Body.Close()
+	if grantResp.StatusCode != http.StatusCreated {
+		t.Fatalf("grant maintainer failed: %d", grantResp.StatusCode)
+	}
+
+	// Inst B invalid draft update rejected by schema validation.
+	badPatch := instB.DoJSON(t, http.MethodPatch, "/api/v1/problems/"+probID, map[string]any{
+		"draft_config": map[string]any{"items": []any{}}, // violates minItems: 1
+	})
+	badPatch.Body.Close()
+	if badPatch.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 on invalid draft PATCH, got %d", badPatch.StatusCode)
+	}
+
+	// Inst B valid draft update increments draft_version to 2.
+	okPatch := instB.DoJSON(t, http.MethodPatch, "/api/v1/problems/"+probID, map[string]any{
+		"title":        "Math Quiz 1 (Edited)",
+		"draft_config": validObjectiveDraftConfig("4"),
+	})
+	var patched struct {
+		Problem struct {
+			DraftVersion int64 `json:"draft_version"`
+		} `json:"problem"`
+	}
+	_ = json.NewDecoder(okPatch.Body).Decode(&patched)
+	okPatch.Body.Close()
+	if okPatch.StatusCode != http.StatusOK || patched.Problem.DraftVersion != 2 {
+		t.Fatalf("expected 200 & draft_version=2 on valid PATCH, got %d %+v", okPatch.StatusCode, patched)
+	}
+
+	// Revoke Inst B -> Audit Log + Inst B immediately loses access.
+	revResp := instA.DoJSON(t, http.MethodDelete, "/api/v1/problems/"+probID+"/maintainers/"+userIDs["inst_b"], nil)
+	revResp.Body.Close()
+	if revResp.StatusCode != http.StatusOK {
+		t.Fatalf("revoke maintainer failed: %d", revResp.StatusCode)
+	}
+	afterRev := instB.DoJSON(t, http.MethodGet, "/api/v1/problems/"+probID, nil)
+	afterRev.Body.Close()
+	if afterRev.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for revoked maintainer, got %d", afterRev.StatusCode)
+	}
+
+	// 6. CAS Dataset upload & binding to Problem draft + pre-assembled hardlink view storage/datasets/<digest>/.
+	badTar := buildTestTar(t, map[string]string{"../escape.txt": "nope"})
+	badDS := doRawDataReq(t, http.MethodPost, h.BaseURL()+"/api/v1/problems/"+probID+"/dataset", badTar, map[string]string{
+		httpapi.CSRFHeaderName: instA.CSRFToken,
+		"Content-Type":         "application/x-tar",
+	}, []*http.Cookie{instA.SessionCookie, instA.CSRFCookie})
+	badDS.Body.Close()
+	if badDS.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 rejecting path traversal dataset tar, got %d", badDS.StatusCode)
+	}
+
+	goodTar := buildTestTar(t, map[string]string{
+		"cases/01.in":  "2 2\n",
+		"cases/01.out": "4\n",
+	})
+	upDS := doRawDataReq(t, http.MethodPost, h.BaseURL()+"/api/v1/problems/"+probID+"/dataset", goodTar, map[string]string{
+		httpapi.CSRFHeaderName: instA.CSRFToken,
+		"Content-Type":         "application/x-tar",
+	}, []*http.Cookie{instA.SessionCookie, instA.CSRFCookie})
+	var dsOut struct {
+		DatasetDigest string `json:"dataset_digest"`
+		FileCount     int    `json:"file_count"`
+		DraftVersion  int64  `json:"draft_version"`
+		Manifest      struct {
+			Entries []struct {
+				Path   string `json:"path"`
+				SHA256 string `json:"sha256"`
+			} `json:"entries"`
+		} `json:"manifest"`
+	}
+	_ = json.NewDecoder(upDS.Body).Decode(&dsOut)
+	upDS.Body.Close()
+	if upDS.StatusCode != http.StatusOK && upDS.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 200/201 uploading dataset tar, got %d", upDS.StatusCode)
+	}
+	if dsOut.DatasetDigest == "" || dsOut.FileCount != 2 || dsOut.DraftVersion != 3 {
+		t.Fatalf("unexpected dataset upload output: %+v", dsOut)
+	}
+	// Verify single-node hardlink pre-assembly exists at storage/datasets/<digest>/cases/01.in!
+	assembledFile := filepath.Join(h.StorageDir, "datasets", dsOut.DatasetDigest, "cases", "01.in")
+	gotBytes, err := os.ReadFile(assembledFile)
+	if err != nil || string(gotBytes) != "2 2\n" {
+		t.Fatalf("expected pre-assembled dataset file at %s, got %q err=%v", assembledFile, string(gotBytes), err)
+	}
+
+	// 7. Switch problem to public and verify raw dataset download authz + Audit Log!
+	pubPatch := instA.DoJSON(t, http.MethodPatch, "/api/v1/problems/"+probID, map[string]any{"visibility": "public"})
+	pubPatch.Body.Close()
+	if pubPatch.StatusCode != http.StatusOK {
+		t.Fatalf("switch problem to public failed: %d", pubPatch.StatusCode)
+	}
+
+	// Non-maintainer Inst B & Student MUST still be DENIED raw dataset download even on a public problem!
+	for name, client := range map[string]*testkit.CookieClient{"inst_b": instB, "student": student} {
+		r1 := doRawDataReq(t, http.MethodGet, h.BaseURL()+"/data/v1/datasets/"+dsOut.DatasetDigest+"/manifest", nil, nil, []*http.Cookie{client.SessionCookie})
+		r1.Body.Close()
+		if r1.StatusCode != http.StatusForbidden {
+			t.Fatalf("expected 403 for %s downloading /data/v1/datasets/.../manifest on public problem, got %d", name, r1.StatusCode)
+		}
+		r2 := client.DoJSON(t, http.MethodGet, "/api/v1/problems/"+probID+"/dataset", nil)
+		r2.Body.Close()
+		if r2.StatusCode != http.StatusForbidden {
+			t.Fatalf("expected 403 for %s downloading /api/v1/problems/{id}/dataset on public problem, got %d", name, r2.StatusCode)
+		}
+	}
+
+	// Problem Maintainer (Inst A) downloads raw dataset via /data/v1/ AND /api/v1/problems/{id}/dataset -> 200 + Audit Log!
+	mResp := doRawDataReq(t, http.MethodGet, h.BaseURL()+"/data/v1/datasets/"+dsOut.DatasetDigest+"/blobs/"+dsOut.Manifest.Entries[0].SHA256, nil, nil, []*http.Cookie{instA.SessionCookie})
+	blobBytes, _ := io.ReadAll(mResp.Body)
+	mResp.Body.Close()
+	if mResp.StatusCode != http.StatusOK || len(blobBytes) == 0 {
+		t.Fatalf("expected 200 for Problem Maintainer /data/v1/ dataset blob download, got %d", mResp.StatusCode)
+	}
+
+	pDSResp := instA.DoJSON(t, http.MethodGet, "/api/v1/problems/"+probID+"/dataset", nil)
+	tarBytes, _ := io.ReadAll(pDSResp.Body)
+	pDSResp.Body.Close()
+	if pDSResp.StatusCode != http.StatusOK || len(tarBytes) == 0 {
+		t.Fatalf("expected 200 for Problem Maintainer /api/v1/problems/{id}/dataset download, got %d", pDSResp.StatusCode)
+	}
+
+	// Admin also succeeds!
+	adminDSResp := admin.DoJSON(t, http.MethodGet, "/api/v1/problems/"+probID+"/dataset", nil)
+	adminDSResp.Body.Close()
+	if adminDSResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for Admin /api/v1/problems/{id}/dataset download, got %d", adminDSResp.StatusCode)
+	}
+
+	// Verify Audit Log contains maintainer_granted, maintainer_revoked, and 3 dataset_downloaded entries!
+	for _, want := range []struct {
+		action string
+		minCnt int
+	}{
+		{"problem.maintainer_granted", 1},
+		{"problem.maintainer_revoked", 1},
+		{"problem.dataset_downloaded", 3},
+	} {
+		ar := admin.DoJSON(t, http.MethodGet, "/api/v1/admin/audit-logs?action="+want.action, nil)
+		var ab struct {
+			AuditLogs []map[string]any `json:"audit_logs"`
+		}
+		_ = json.NewDecoder(ar.Body).Decode(&ab)
+		ar.Body.Close()
+		if ar.StatusCode != http.StatusOK || len(ab.AuditLogs) < want.minCnt {
+			t.Fatalf("expected >=%d audit logs for %q, got status=%d len=%d", want.minCnt, want.action, ar.StatusCode, len(ab.AuditLogs))
+		}
+	}
+}
