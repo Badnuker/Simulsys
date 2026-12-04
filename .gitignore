@@ -1,0 +1,47 @@
+# Binaries and build outputs
+*.exe
+*.dll
+*.so
+*.dylib
+/bin/
+/simulsys-panel
+/simulsys-node
+/simulsys-plugin-oi-coding
+/dist/
+*.test
+*.out
+coverage.txt
+
+# Local runtime storage and environment
+/storage/
+/node-work/
+/cookies.txt
+node_credential.json
+/.worktrees/
+/.gocache-tmp/
+.env
+.env.local
+
+# IDE / OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Node / pnpm / Web SPA / E2E
+node_modules/
+.vite/
+*.tsbuildinfo
+web/**/dist/
+playwright-report/
+test-results/
+# Built SPA assets emitted for go:embed (keep placeholder.txt tracked so go test works without Node)
+internal/panel/webui/dist/*
+!internal/panel/webui/dist/placeholder.txt
