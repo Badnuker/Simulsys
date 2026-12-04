@@ -1,0 +1,170 @@
+syntax = "proto3";
+
+package simulsys.v1;
+
+import "simulsys/v1/common.proto";
+
+option go_package = "simulsys/gen/proto/simulsys/v1;simulsysv1";
+
+// NodeControlService is the sole control-plane interface between Panel and Judge Nodes (ADR-0003).
+// Both single-node and multi-node deployments strictly reuse this exact gRPC contract and Node Credential auth.
+service NodeControlService {
+  // Enroll exchanges a short-lived single-use Enrollment Token for a persistent Node Credential.
+  rpc Enroll(EnrollRequest) returns (EnrollResponse);
+
+  // Connect establishes a node-initiated bidirectional control stream using Credit / Pull-over-Stream flow control.
+  rpc Connect(stream NodeToPanelMessage) returns (stream PanelToNodeMessage);
+}
+
+message EnrollRequest {
+  string enrollment_token = 1;
+  string node_name = 2;
+  string host_arch = 3;
+  string hostname = 4;
+}
+
+message EnrollResponse {
+  string node_id = 1;
+  string node_credential = 2; // Plaintext sim_node_* returned once; Panel stores only SHA-256 hash.
+}
+
+message NodeToPanelMessage {
+  oneof payload {
+    NodeHello hello = 1;
+    CreditAndHeartbeat heartbeat = 2;
+    WorkUnitProgress progress = 3;
+    WorkUnitCompleted completed = 4;
+    ValidateProblemResponse validate_resp = 5;
+  }
+}
+
+message PanelToNodeMessage {
+  oneof payload {
+    PanelWelcome welcome = 1;
+    DispatchWorkUnit dispatch = 2;
+    CancelWorkUnit cancel = 3;
+    WorkUnitAck work_unit_ack = 4;
+    PrefetchDataset prefetch = 5;
+    DispatchValidateProblem validate_req = 6;
+  }
+}
+
+// NodeHello is sent as the first message on Connect to register capabilities, total pool capacity,
+// and still-executing inflight lease_ids for Panel startup/reconnect reconciliation.
+message NodeHello {
+  string node_id = 1;
+  string node_name = 2;
+  repeated string capabilities = 3;
+  repeated PluginInfo plugins = 4;
+  PoolCapacity total_capacity = 5;
+  PoolCredits available_credits = 6;
+  repeated string inflight_lease_ids = 7; // Only still-executing leases; completed-unacked leases are resent after PanelWelcome.
+  bool draining = 8;
+}
+
+// CreditAndHeartbeat is sent every 5s (and urgently on drain/credit changes).
+// Panel processes heartbeats purely in memory with zero PostgreSQL writes.
+message CreditAndHeartbeat {
+  PoolCredits available_credits = 1;
+  repeated string active_lease_ids = 2;
+  NodeTelemetry telemetry = 3;
+  int64 timestamp_unix_ms = 4;
+}
+
+// WorkUnitProgress streams bounded execution progress coalesced over 200ms windows.
+// Cumulative log_chunk bytes for a single Work Unit MUST NOT exceed 64KB (65536 bytes).
+message WorkUnitProgress {
+  string lease_id = 1;
+  int64 seq_no = 2;
+  int32 completed_cases = 3;
+  int32 total_cases = 4;
+  bytes log_chunk = 5;
+}
+
+// WorkUnitCompleted carries the idempotent terminal report keyed by (lease_id, seq_no).
+// Judge Node retains completed entries in its retransmit cache until WorkUnitAck(ACCEPTED | STALE_LEASE).
+message WorkUnitCompleted {
+  string lease_id = 1;
+  int64 seq_no = 2;
+  string work_unit_id = 3;
+  int32 attempt_no = 4;
+  bool succeeded = 5;
+  CompletionMode completion_mode = 6;
+  UnitOutcome unit_outcome = 7;
+  bytes grade_report_json = 8;
+  bytes unit_result_json = 9;
+  repeated ArtifactRef exported_artifacts = 10;
+  StructuredError error = 11;
+}
+
+// ValidateProblemResponse returns the result of an independent non-Evaluation ValidateProblem call (FP-1).
+message ValidateProblemResponse {
+  string validation_request_id = 1;
+  bool valid = 2;
+  repeated ValidationDiagnostic diagnostics = 3;
+  bytes derived_summary_json = 4;
+  StructuredError error = 5;
+}
+
+// PanelWelcome completes the Connect handshake and communicates reconciliation decisions and timing.
+message PanelWelcome {
+  repeated string keep_lease_ids = 1;
+  repeated string cancel_lease_ids = 2;
+  int64 lease_ttl_ms = 3;
+  int64 heartbeat_interval_ms = 4;
+}
+
+// DispatchWorkUnit dispatches a single Work Unit within the node's advertised Credits.
+message DispatchWorkUnit {
+  string work_unit_id = 1;
+  string evaluation_id = 2;
+  string submission_id = 3;
+  string lease_id = 4;
+  int32 attempt_no = 5;
+  WorkUnitKind kind = 6;
+  ExecutionClass execution_class = 7;
+  string plugin_id = 8;
+  string plugin_version = 9;
+  bytes problem_config_json = 10;
+  string dataset_digest = 11;
+  bytes answer_payload_json = 12;
+  bytes unit_payload_json = 13;
+  ResourceBudget budget = 14;
+  string data_access_token = 15;
+  string data_base_url = 16;
+}
+
+// CancelWorkUnit immediately cancels an in-flight lease and ALWAYS bypasses node Credit limits.
+message CancelWorkUnit {
+  string lease_id = 1;
+  string reason = 2;
+}
+
+// WorkUnitAck acknowledges terminal Work Unit persistence or flags a fenced stale lease.
+// ALWAYS bypasses node Credit limits.
+message WorkUnitAck {
+  string lease_id = 1;
+  int64 seq_no = 2;
+  AckStatus status = 3;
+}
+
+// PrefetchDataset reserves the v1 wire format for optional low-priority remote dataset cache warming (Slice 5).
+message PrefetchDataset {
+  string dataset_digest = 1;
+  string manifest_blob_sha256 = 2;
+  string data_access_token = 3;
+  string data_base_url = 4;
+}
+
+// DispatchValidateProblem routes an independent non-Evaluation ValidateProblem request (FP-1)
+// onto a matching node's lightweight slot without creating Evaluation or Work Unit records.
+message DispatchValidateProblem {
+  string validation_request_id = 1;
+  string plugin_id = 2;
+  string plugin_version = 3;
+  bytes problem_config_json = 4;
+  string dataset_digest = 5;
+  int64 deadline_ms = 6;
+  string data_access_token = 7;
+  string data_base_url = 8;
+}
