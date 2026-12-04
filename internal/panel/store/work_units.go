@@ -1,0 +1,270 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// Work Unit kinds.
+const (
+	WorkUnitKindSingleShot  = "single_shot"
+	WorkUnitKindPlan        = "plan"
+	WorkUnitKindExecuteUnit = "execute_unit"
+	WorkUnitKindAggregate   = "aggregate"
+)
+
+// Execution Class labels stored in work_units.execution_class.
+const (
+	ExecutionClassLightweight    = "lightweight"
+	ExecutionClassIsolatedSingle = "isolated_single"
+	ExecutionClassHeavyParallel  = "heavy_parallel"
+)
+
+// 4-tier scheduling priorities stored in work_units.priority.
+const (
+	WorkUnitPriorityInteractiveRealtime = "interactive_realtime"
+	WorkUnitPriorityNormalSubmission    = "normal_submission"
+	WorkUnitPrioritySingleRejudge       = "single_rejudge"
+	WorkUnitPriorityBatchRejudge        = "batch_rejudge"
+)
+
+// Work Unit discrete lifecycle statuses.
+const (
+	WorkUnitStatusQueued     = "Queued"
+	WorkUnitStatusDispatched = "Dispatched"
+	WorkUnitStatusSucceeded  = "Succeeded"
+	WorkUnitStatusFailed     = "Failed"
+	WorkUnitStatusCanceled   = "Canceled"
+	WorkUnitStatusSkipped    = "Skipped"
+)
+
+// Unit outcomes.
+const (
+	UnitOutcomePassed = "PASSED"
+	UnitOutcomeFailed = "FAILED"
+)
+
+// WorkUnit mirrors a row in work_units (discrete transitions only; zero 5s heartbeat DB writes).
+type WorkUnit struct {
+	ID                       uuid.UUID
+	EvaluationID             uuid.UUID
+	StageID                  string
+	UnitID                   string
+	Kind                     string
+	ExecutionClass           string
+	Priority                 string
+	Status                   string
+	NodeID                   *uuid.UUID
+	AttemptNo                int
+	MaxAttempts              int
+	LeaseID                  *uuid.UUID
+	CommittedLeaseID         *uuid.UUID
+	CommittedSeqNo           *int64
+	UnitPayloadJSON          []byte
+	UnitOutcome              *string
+	NamedOutputsJSON         []byte
+	UnitResultJSON           []byte
+	UnmatchableSince         *time.Time
+	DiagnosticSummaryJSON    []byte
+	DiagnosticOverflowSHA256 *string
+	DispatchedAt             *time.Time
+	FinishedAt               *time.Time
+	CreatedAt                time.Time
+	UpdatedAt                time.Time
+}
+
+// WorkUnitStore provides typed SQL-first PostgreSQL access to work_units.
+type WorkUnitStore struct {
+	pool *pgxpool.Pool
+}
+
+func NewWorkUnitStore(pool *pgxpool.Pool) *WorkUnitStore {
+	return &WorkUnitStore{pool: pool}
+}
+
+func (s *WorkUnitStore) CreateTx(ctx context.Context, tx pgx.Tx, wu WorkUnit) error {
+	payload := wu.UnitPayloadJSON
+	if len(payload) == 0 {
+		payload = []byte(`{}`)
+	}
+	_, err := tx.Exec(ctx, `
+		INSERT INTO work_units (
+			id, evaluation_id, stage_id, unit_id, kind, execution_class, priority,
+			status, node_id, attempt_no, max_attempts, lease_id,
+			committed_lease_id, committed_seq_no, unit_payload_json,
+			unit_outcome, named_outputs_json, unit_result_json,
+			unmatchable_since, diagnostic_summary_json, diagnostic_overflow_sha256,
+			dispatched_at, finished_at, created_at, updated_at
+		) VALUES (
+			$1, $2, $3, $4, $5, $6, $7,
+			$8, $9, $10, $11, $12,
+			$13, $14, $15,
+			$16, $17, $18,
+			$19, $20, $21,
+			$22, $23, $24, $25
+		)`,
+		wu.ID, wu.EvaluationID, wu.StageID, wu.UnitID, wu.Kind, wu.ExecutionClass, wu.Priority,
+		wu.Status, wu.NodeID, wu.AttemptNo, wu.MaxAttempts, wu.LeaseID,
+		wu.CommittedLeaseID, wu.CommittedSeqNo, payload,
+		wu.UnitOutcome, wu.NamedOutputsJSON, wu.UnitResultJSON,
+		wu.UnmatchableSince, wu.DiagnosticSummaryJSON, wu.DiagnosticOverflowSHA256,
+		wu.DispatchedAt, wu.FinishedAt, wu.CreatedAt, wu.UpdatedAt,
+	)
+	if IsUniqueViolation(err) {
+		return ErrConflict
+	}
+	return err
+}
+
+func (s *WorkUnitStore) GetByID(ctx context.Context, id uuid.UUID) (WorkUnit, error) {
+	return scanWorkUnit(s.pool.QueryRow(ctx, selectWorkUnitCols+` WHERE id = $1`, id))
+}
+
+func (s *WorkUnitStore) GetForUpdateTx(ctx context.Context, tx pgx.Tx, id uuid.UUID) (WorkUnit, error) {
+	return scanWorkUnit(tx.QueryRow(ctx, selectWorkUnitCols+` WHERE id = $1 FOR UPDATE`, id))
+}
+
+func (s *WorkUnitStore) GetByLeaseIDForUpdateTx(ctx context.Context, tx pgx.Tx, leaseID uuid.UUID) (WorkUnit, error) {
+	return scanWorkUnit(tx.QueryRow(ctx, selectWorkUnitCols+` WHERE lease_id = $1 FOR UPDATE`, leaseID))
+}
+
+// FindCommittedByLeaseSeqTx checks whether (lease_id, seq_no) was already durably committed,
+// enabling idempotent WorkUnitAck(ACCEPTED) replay even after Panel restart.
+func (s *WorkUnitStore) FindCommittedByLeaseSeqTx(ctx context.Context, tx pgx.Tx, leaseID uuid.UUID, seqNo int64) (bool, error) {
+	var exists bool
+	err := tx.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			FROM work_units
+			WHERE committed_lease_id = $1
+			  AND committed_seq_no = $2
+		)`, leaseID, seqNo).Scan(&exists)
+	return exists, err
+}
+
+// ListByEvaluation returns all Work Units belonging to evaluationID ordered by created_at ASC.
+func (s *WorkUnitStore) ListByEvaluation(ctx context.Context, evaluationID uuid.UUID) ([]WorkUnit, error) {
+	rows, err := s.pool.Query(ctx, selectWorkUnitCols+` WHERE evaluation_id = $1 ORDER BY created_at ASC`, evaluationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanWorkUnits(rows)
+}
+
+// ListQueued returns all currently Queued Work Units ordered by created_at ASC.
+func (s *WorkUnitStore) ListQueued(ctx context.Context) ([]WorkUnit, error) {
+	rows, err := s.pool.Query(ctx, selectWorkUnitCols+` WHERE status = 'Queued' ORDER BY created_at ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanWorkUnits(rows)
+}
+
+// MarkDispatchedTx executes Write-Ahead Lease persistence BEFORE sending DispatchWorkUnit to a Judge Node.
+func (s *WorkUnitStore) MarkDispatchedTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	id uuid.UUID,
+	nodeID uuid.UUID,
+	attemptNo int,
+	leaseID uuid.UUID,
+	now time.Time,
+) error {
+	tag, err := tx.Exec(ctx, `
+		UPDATE work_units
+		SET status = 'Dispatched',
+		    node_id = $2,
+		    attempt_no = $3,
+		    lease_id = $4,
+		    unmatchable_since = NULL,
+		    dispatched_at = $5,
+		    updated_at = $5
+		WHERE id = $1 AND status = 'Queued'`,
+		id, nodeID, attemptNo, leaseID, now,
+	)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrConflict
+	}
+	return nil
+}
+
+// MarkTerminalTx transitions a Dispatched Work Unit to Succeeded or Failed and records
+// (committed_lease_id, committed_seq_no) for idempotent post-commit ACK replay.
+func (s *WorkUnitStore) MarkTerminalTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	id uuid.UUID,
+	status string,
+	leaseID uuid.UUID,
+	seqNo int64,
+	unitOutcome *string,
+	diagnosticSummaryJSON []byte,
+	now time.Time,
+) error {
+	tag, err := tx.Exec(ctx, `
+		UPDATE work_units
+		SET status = $2,
+		    committed_lease_id = $3,
+		    committed_seq_no = $4,
+		    unit_outcome = $5,
+		    diagnostic_summary_json = COALESCE($6, diagnostic_summary_json),
+		    finished_at = $7,
+		    updated_at = $7
+		WHERE id = $1 AND status = 'Dispatched' AND lease_id = $3`,
+		id, status, leaseID, seqNo, unitOutcome, diagnosticSummaryJSON, now,
+	)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrConflict
+	}
+	return nil
+}
+
+const selectWorkUnitCols = `
+	SELECT id, evaluation_id, stage_id, unit_id, kind, execution_class, priority,
+	       status, node_id, attempt_no, max_attempts, lease_id,
+	       committed_lease_id, committed_seq_no, unit_payload_json,
+	       unit_outcome, named_outputs_json, unit_result_json,
+	       unmatchable_since, diagnostic_summary_json, diagnostic_overflow_sha256,
+	       dispatched_at, finished_at, created_at, updated_at
+	FROM work_units`
+
+func scanWorkUnit(row rowScanner) (WorkUnit, error) {
+	var wu WorkUnit
+	err := row.Scan(
+		&wu.ID, &wu.EvaluationID, &wu.StageID, &wu.UnitID, &wu.Kind, &wu.ExecutionClass, &wu.Priority,
+		&wu.Status, &wu.NodeID, &wu.AttemptNo, &wu.MaxAttempts, &wu.LeaseID,
+		&wu.CommittedLeaseID, &wu.CommittedSeqNo, &wu.UnitPayloadJSON,
+		&wu.UnitOutcome, &wu.NamedOutputsJSON, &wu.UnitResultJSON,
+		&wu.UnmatchableSince, &wu.DiagnosticSummaryJSON, &wu.DiagnosticOverflowSHA256,
+		&wu.DispatchedAt, &wu.FinishedAt, &wu.CreatedAt, &wu.UpdatedAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return WorkUnit{}, ErrNotFound
+	}
+	return wu, err
+}
+
+func scanWorkUnits(rows pgx.Rows) ([]WorkUnit, error) {
+	var out []WorkUnit
+	for rows.Next() {
+		wu, err := scanWorkUnit(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, wu)
+	}
+	return out, rows.Err()
+}
