@@ -1,0 +1,21 @@
+# Binaries and build outputs
+*.exe
+*.dll
+*.so
+*.dylib
+/bin/
+/dist/
+*.test
+*.out
+coverage.txt
+
+# Local runtime storage and environment
+/storage/
+.env
+.env.local
+
+# IDE / OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

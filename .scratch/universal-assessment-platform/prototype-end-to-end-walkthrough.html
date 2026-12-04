@@ -1,0 +1,2929 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PROTOTYPE — Universal Assessment Platform 端到端协议与插件契约走查</title>
+  <style>
+    :root {
+      --bg: #f7f8fa;
+      --surface: #ffffff;
+      --surface-subtle: #f1f5f9;
+      --border: #dde3ec;
+      --border-strong: #cbd5e1;
+      --text: #0f172a;
+      --text-muted: #475569;
+      --text-soft: #64748b;
+      --accent: #1d4ed8;
+      --accent-soft: #eff6ff;
+      --accent-border: #bfdbfe;
+      --ok: #15803d;
+      --ok-bg: #f0fdf4;
+      --warn: #b45309;
+      --warn-bg: #fffbeb;
+      --err: #b91c1c;
+      --err-bg: #fef2f2;
+      --changed-bg: #fef9c3;
+      --changed-border: #eab308;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      color: var(--text);
+      background: var(--bg);
+      line-height: 1.5;
+      font-size: 14px;
+    }
+
+    .container {
+      max-width: 1360px;
+      margin: 0 auto;
+      padding: 20px 24px 48px;
+    }
+
+    header.proto-header {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--accent);
+      border-radius: 8px;
+      padding: 18px 20px;
+      margin-bottom: 18px;
+    }
+
+    .proto-badge {
+      display: inline-block;
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      color: var(--accent);
+      background: var(--accent-soft);
+      border: 1px solid var(--accent-border);
+      padding: 2px 8px;
+      border-radius: 4px;
+      margin-bottom: 8px;
+    }
+
+    h1 {
+      margin: 0 0 8px;
+      font-size: 20px;
+      font-weight: 700;
+    }
+
+    .question-box {
+      margin: 0;
+      color: var(--text-muted);
+      font-size: 14px;
+    }
+
+    section.panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 16px 18px;
+      margin-bottom: 16px;
+    }
+
+    .panel-title-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    h2 {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 700;
+    }
+
+    h3 {
+      margin: 0 0 8px;
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+
+    .banner {
+      padding: 10px 14px;
+      border-radius: 6px;
+      margin-bottom: 14px;
+      font-size: 13px;
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+    }
+
+    .banner.ok { background: var(--ok-bg); border-color: #bbf7d0; color: #14532d; }
+    .banner.warn { background: var(--warn-bg); border-color: #fde68a; color: #78350f; }
+    .banner.err { background: var(--err-bg); border-color: #fecaca; color: #7f1d1d; }
+    .banner.info { background: var(--accent-soft); border-color: var(--accent-border); color: #1e3a8a; }
+
+    .changed-pill {
+      display: inline-block;
+      font-size: 11px;
+      font-weight: 600;
+      background: var(--changed-bg);
+      border: 1px solid var(--changed-border);
+      color: #854d0e;
+      padding: 1px 6px;
+      border-radius: 4px;
+      margin-left: 6px;
+    }
+
+    .changed-highlight {
+      background: var(--changed-bg) !important;
+      outline: 1px solid var(--changed-border);
+    }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+    }
+
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .grid-4 {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    @media (max-width: 1024px) {
+      .grid-2, .grid-3, .grid-4 { grid-template-columns: 1fr; }
+    }
+
+    .kv-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(185px, 1fr));
+      gap: 10px;
+    }
+
+    .kv-card {
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px 10px;
+    }
+
+    .kv-label {
+      font-size: 11px;
+      color: var(--text-soft);
+      margin-bottom: 2px;
+    }
+
+    .kv-value {
+      font-weight: 600;
+      font-size: 13px;
+      word-break: break-word;
+    }
+
+    .mono {
+      font-family: var(--mono);
+      font-size: 12px;
+    }
+
+    .badge {
+      display: inline-block;
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 999px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface-subtle);
+      color: var(--text);
+    }
+
+    .badge.ok { background: var(--ok-bg); border-color: #86efac; color: var(--ok); }
+    .badge.warn { background: var(--warn-bg); border-color: #fcd34d; color: var(--warn); }
+    .badge.err { background: var(--err-bg); border-color: #fca5a5; color: var(--err); }
+    .badge.accent { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent); }
+
+    .node-card {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 10px 12px;
+      background: var(--surface);
+    }
+
+    .node-card.offline {
+      opacity: 0.65;
+      border-style: dashed;
+      background: #fafafa;
+    }
+
+    .node-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 6px;
+    }
+
+    .tag-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      margin-top: 6px;
+    }
+
+    .tag {
+      font-family: var(--mono);
+      font-size: 11px;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      padding: 1px 6px;
+      border-radius: 4px;
+      color: var(--text-muted);
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12.5px;
+    }
+
+    th, td {
+      text-align: left;
+      padding: 7px 9px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+
+    th {
+      background: var(--surface-subtle);
+      color: var(--text-muted);
+      font-weight: 600;
+      font-size: 12px;
+    }
+
+    .btn-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+
+    button {
+      font-family: var(--sans);
+      font-size: 12.5px;
+      font-weight: 500;
+      padding: 6px 11px;
+      border-radius: 6px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--text);
+      cursor: pointer;
+    }
+
+    button:hover:not(:disabled) {
+      border-color: var(--accent);
+      color: var(--accent);
+      background: var(--accent-soft);
+    }
+
+    button.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+    }
+
+    button.primary:hover:not(:disabled) {
+      background: #1e40af;
+      color: #ffffff;
+    }
+
+    button.danger {
+      border-color: #fca5a5;
+      color: var(--err);
+      background: #fff5f5;
+    }
+
+    button.danger:hover:not(:disabled) {
+      background: #fee2e2;
+      border-color: var(--err);
+    }
+
+    button.step-done {
+      background: var(--ok-bg);
+      border-color: #86efac;
+      color: var(--ok);
+    }
+
+    button.step-next {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+      font-weight: 600;
+    }
+
+    button:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 12px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 10px;
+    }
+
+    .tab-btn.active {
+      background: var(--accent);
+      color: #ffffff;
+      border-color: var(--accent);
+    }
+
+    .scenario-desc {
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 10px 14px;
+      margin-bottom: 12px;
+      font-size: 13px;
+    }
+
+    .step-list {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+
+    .step-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .step-note {
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .controls-inline {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      font-size: 12.5px;
+    }
+
+    select {
+      font-family: var(--sans);
+      font-size: 12.5px;
+      padding: 4px 8px;
+      border-radius: 5px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--text);
+    }
+
+    pre.code-box {
+      margin: 6px 0 0;
+      padding: 10px 12px;
+      background: #0f172a;
+      color: #e2e8f0;
+      border-radius: 6px;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      overflow-x: auto;
+      max-height: 280px;
+      overflow-y: auto;
+      line-height: 1.45;
+    }
+
+    details {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px 10px;
+      background: var(--surface-subtle);
+      margin-top: 8px;
+    }
+
+    summary {
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 12.5px;
+      color: var(--text);
+    }
+
+    .wire-log {
+      max-height: 260px;
+      overflow-y: auto;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--surface);
+    }
+
+    .wire-item {
+      padding: 7px 10px;
+      border-bottom: 1px solid var(--border);
+      font-size: 12px;
+    }
+
+    .wire-item:last-child { border-bottom: none; }
+
+    .wire-meta {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 2px;
+    }
+
+    .friction-item {
+      border: 1px solid #fde68a;
+      background: var(--warn-bg);
+      border-radius: 6px;
+      padding: 10px 12px;
+      margin-bottom: 8px;
+      font-size: 12.5px;
+    }
+
+    .friction-item strong { color: #78350f; }
+
+    .small-muted { font-size: 12px; color: var(--text-soft); }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header class="proto-header">
+      <div class="proto-badge">THROWAWAY LOGIC PROTOTYPE · TICKET #10 · PURE IN-MEMORY ENGINE</div>
+      <h1>通用测评平台 — 四类代表性题型端到端协议与插件契约走查</h1>
+      <p class="question-box">
+        <strong>正在验证的设计问题：</strong>在已落定的 ADR-0001 至 ADR-0010 架构约束下，将<strong>客观题、主观简答题、OI 编程/交互题、Verilog/Chisel 仿真题</strong>四类代表性 <code>Problem Plugin</code> 跑通完整的“发布校验 → 考生前端加载与裁剪 → 提交入队 → 异构 <code>Judge Node</code> 能力路由与三级 <code>Execution Class</code> 调度 → <code>HostService</code> 沙箱原语与 CAS 产物物化 → 早停/容错/人工评阅/重测”链路时，<strong>状态机、插件 6 方法契约、通信协议与安全裁剪边界是否自洽顺手，是否存在漏项或摩擦点？</strong>
+      </p>
+    </header>
+
+    <div id="status-banner" class="banner info">加载中…</div>
+
+    <!-- 1. Guided Walkthroughs & Free-Play Controls -->
+    <section class="panel">
+      <div class="panel-title-row">
+        <h2>一、引导式端到端走查（按题型与边界场景切换）</h2>
+        <div class="controls-inline">
+          <button id="btn-reset-scenario">重置当前场景</button>
+        </div>
+      </div>
+      <div id="scenario-tabs" class="tabs"></div>
+      <div id="scenario-body"></div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-title-row">
+        <h2>二、自由探索操作（随时以任意顺序探测状态机与非法边界）</h2>
+        <span class="small-muted">所有按钮直接调用纯逻辑引擎 <code>dispatch(state, action)</code>，非法操作会被不变量守卫拒绝</span>
+      </div>
+      <div id="freeplay-controls"></div>
+    </section>
+
+    <!-- 2. Current State: Evaluation & DAG -->
+    <section class="panel">
+      <div class="panel-title-row">
+        <h2>三、控制面状态：Submission / Evaluation 生命周期与评分投影</h2>
+        <div class="controls-inline">
+          <span>当前 <code>Problem Plugin</code>：</span>
+          <strong id="active-plugin-name" class="mono">-</strong>
+        </div>
+      </div>
+      <div id="eval-state-panel"></div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-title-row">
+        <h2>四、Execution Plan 阶段 DAG、Work Unit 调度与 HostService 沙箱/产物轨迹</h2>
+        <span class="small-muted">单一并发源：跨用例/跨节点并行完全由 <code>Stage Unit</code> → <code>Work Unit</code> 驱动</span>
+      </div>
+      <div id="dag-panel"></div>
+    </section>
+
+    <!-- 3. Cluster & Data Plane -->
+    <section class="panel">
+      <div class="panel-title-row">
+        <h2>五、异构 Judge Node 集群（三级 Execution Class 池、Node Capability 与 CAS 缓存）</h2>
+        <span class="small-muted">点击节点状态按钮可模拟 <code>Draining</code> 或磁盘红线（Credit 置 0）</span>
+      </div>
+      <div id="cluster-panel"></div>
+    </section>
+
+    <!-- 4. Frontend Security Projection & UI Slot -->
+    <section class="panel">
+      <div class="panel-title-row">
+        <h2>六、前端渲染视角、可见性裁剪与 Plugin UI Slot 隔离边界</h2>
+        <div class="controls-inline">
+          <label>查看身份：
+            <select id="select-viewer-role">
+              <option value="Student">Student（考生本人）</option>
+              <option value="AssessmentGrader">Assessment Grader（评阅助教）</option>
+              <option value="ProblemMaintainer">Problem Maintainer（出题人）</option>
+              <option value="Admin">Admin（平台管理员）</option>
+            </select>
+          </label>
+          <label>活动阶段：
+            <select id="select-assessment-phase">
+              <option value="during_assessment">during_assessment（进行中）</option>
+              <option value="after_assessment">after_assessment（已结束）</option>
+            </select>
+          </label>
+          <label>
+            <input type="checkbox" id="chk-grader-is-submitter" />
+            模拟评阅人与提交者为同一人（测防自评）
+          </label>
+        </div>
+      </div>
+      <div id="projection-panel"></div>
+    </section>
+
+    <!-- 5. Wire Log & Manifest / Contract Inspector -->
+    <div class="grid-2">
+      <section class="panel">
+        <div class="panel-title-row">
+          <h2>七、协议消息与 HostService 调用流水（按最新倒序）</h2>
+          <span class="small-muted" id="wire-count">0 条</span>
+        </div>
+        <div id="wire-log-panel" class="wire-log"></div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-title-row">
+          <h2>八、当前题型 Plugin Manifest 与本次走查暴露的契约摩擦点</h2>
+        </div>
+        <div id="manifest-and-friction-panel"></div>
+      </section>
+    </div>
+  </div>
+
+  <!-- =========================================================================
+       PURE PORTABLE LOGIC MODULE (NO DOM, NO WINDOW, NO DOCUMENT REFERENCES)
+       Liftable state machine + protocol/plugin contract simulator
+       ========================================================================= -->
+  <script id="pure-protocol-engine">
+    const SimulsysProtocolEngine = (() => {
+      // ---------- 1. Canonical Constants (from GLOSSARY + ADR-0001..0010) ----------
+      const EVAL_STATES = ["Pending", "Running", "AwaitingReview", "Completed", "Failed", "Canceled"];
+      const VERDICTS = [
+        "Accepted", "Partial", "WrongAnswer", "CompileError",
+        "TimeLimitExceeded", "MemoryLimitExceeded", "OutputLimitExceeded",
+        "RuntimeError", "SystemError", "Skipped", "Graded"
+      ];
+      const EXECUTION_CLASSES = ["lightweight", "isolated_single", "heavy_parallel"];
+      const VISIBILITY_RANK = { none: 0, score_and_verdict_only: 1, case_summary: 2, full_feedback: 3 };
+
+      // ---------- 2. Four Representative Problem Plugins ----------
+      const PLUGINS = {
+        "builtin.objective": {
+          manifest: {
+            plugin_id: "builtin.objective",
+            version: "1.0.0",
+            plugin_api_version: "v1",
+            runtime: "compiled_in_same_contract",
+            execution_mode: "single_shot",
+            sandbox_tier: "Tier 0 (Plugin-Internal, No Untrusted Code)",
+            base_capabilities: ["plugin:builtin.objective@^1.0"],
+            ui_slots: {}, // Zero custom frontend! Pure schema + built-in widgets.
+            problem_config_schema: {
+              $schema: "https://json-schema.org/draft/2020-12/schema",
+              type: "object",
+              properties: {
+                items: {
+                  type: "array",
+                  "x-student-visible": true,
+                  items: {
+                    type: "object",
+                    properties: {
+                      item_id: { type: "string", "x-student-visible": true },
+                      kind: { enum: ["single_choice", "multi_choice", "fill_blank"], "x-student-visible": true },
+                      prompt: { type: "string", "x-student-visible": true },
+                      options: { type: "array", "x-student-visible": true },
+                      points: { type: "number", "x-student-visible": true },
+                      answer_key: { description: "默认拒绝，不标注 x-student-visible，永不下发考生" }
+                    }
+                  }
+                }
+              }
+            },
+            ui_schema: { items: { "ui:widget": "builtin:option_and_blank_group" } }
+          },
+          sampleProblem: {
+            problem_id: "prob_obj_01",
+            revision_no: 2,
+            dataset_digest: null,
+            max_points: 20,
+            late_penalty_ratio: 0,
+            problem_config: {
+              items: [
+                { item_id: "q1", kind: "single_choice", prompt: "Linux cgroup v2 物理内存峰值文件是？", options: ["A. memory.peak", "B. RLIMIT_AS", "C. rss.max"], points: 10, answer_key: "A" },
+                { item_id: "q2", kind: "fill_blank", prompt: "默认防写放大租约心跳周期（秒）", points: 10, answer_key: "5" }
+              ]
+            },
+            sampleAnswer: {
+              schema_version: "1.0",
+              content: { q1: "A", q2: "10" }, // 1 right, 1 wrong => Partial 0.5
+              attachments: []
+            }
+          }
+        },
+
+        "builtin.short_answer": {
+          manifest: {
+            plugin_id: "builtin.short_answer",
+            version: "1.0.0",
+            plugin_api_version: "v1",
+            runtime: "compiled_in_same_contract",
+            execution_mode: "single_shot",
+            sandbox_tier: "Tier 0 (Precheck Only, Suspends to AwaitingReview)",
+            base_capabilities: ["plugin:builtin.short_answer@^1.0"],
+            ui_slots: {}, // Built-in Markdown/LaTeX + Managed Attachment Uploader + Host Review Form
+            problem_config_schema: {
+              $schema: "https://json-schema.org/draft/2020-12/schema",
+              type: "object",
+              properties: {
+                min_words: { type: "integer", "x-student-visible": true },
+                allow_attachments: { type: "boolean", "x-student-visible": true },
+                rubric: {
+                  type: "array",
+                  "x-student-visible": true,
+                  items: { type: "object", properties: { id: { type: "string" }, label: { type: "string" }, max_points: { type: "number" } } }
+                },
+                reference_solution: { type: "string", description: "仅评阅人与出题人可见，默认拒绝下发考生" }
+              }
+            },
+            ui_schema: {
+              text: { "ui:widget": "builtin:markdown_latex_editor" },
+              attachments: { "ui:widget": "builtin:file_uploader" }
+            }
+          },
+          sampleProblem: {
+            problem_id: "prob_essay_01",
+            revision_no: 1,
+            dataset_digest: null,
+            max_points: 30,
+            late_penalty_ratio: 0.2, // Late submission with 20% penalty to test waive_late_penalty
+            problem_config: {
+              min_words: 20,
+              allow_attachments: true,
+              rubric: [
+                { id: "r_concept", label: "核心概念准确性", max_points: 15 },
+                { id: "r_tradeoff", label: "权衡分析深度", max_points: 15 }
+              ],
+              reference_solution: "应指出：单活 Panel 内存续约 + 重启 30s 对账窗口避免 PG MVCC 写放大。"
+            },
+            sampleAnswer: {
+              schema_version: "1.0",
+              content: { text: "使用 5s 内存心跳续约并在重启时开启 30s 握手对账窗口，可避免 PostgreSQL 高频更新 lease_expires_at 引发死元组膨胀与 WAL 写放大。" },
+              attachments: [{ artifact_id: "att_diagram_pdf", sha256: "sha256:9f2a...110b", size_bytes: 184320, kind: "blob", visibility: "public" }]
+            }
+          }
+        },
+
+        "plugin.oi_cpp": {
+          manifest: {
+            plugin_id: "plugin.oi_cpp",
+            version: "1.2.0",
+            plugin_api_version: "v1",
+            runtime: "out_of_process_grpc_uds",
+            execution_mode: "staged_dag",
+            sandbox_tier: "Tier 1 (precision_sandbox -> criyle/go-judge sidecar)",
+            base_capabilities: ["plugin:plugin.oi_cpp@^1.2"],
+            ui_slots: {
+              report_viewer: {
+                entry: "/plugin-assets/plugin.oi_cpp/1.2.0/interactive-replay.html",
+                mode: "augment",
+                needs_wasm: false
+              }
+            },
+            problem_config_schema: {
+              $schema: "https://json-schema.org/draft/2020-12/schema",
+              type: "object",
+              properties: {
+                mode: { enum: ["standard_oi", "interactive_oi"], "x-student-visible": true },
+                languages: { type: "array", "x-student-visible": true },
+                time_limit_ms: { type: "integer", "x-student-visible": true },
+                memory_limit_mb: { type: "integer", "x-student-visible": true },
+                subtasks: { type: "array", description: "隐藏测试点映射不暴露给考生" }
+              }
+            },
+            ui_schema: { source_code: { "ui:widget": "builtin:code_editor" } }
+          },
+          sampleProblemStandard: {
+            problem_id: "prob_oi_std_01",
+            revision_no: 4,
+            dataset_digest: "sha256:ds_oi_std_v4_88c1",
+            max_points: 100,
+            late_penalty_ratio: 0,
+            problem_config: {
+              mode: "standard_oi",
+              languages: ["cpp20"],
+              time_limit_ms: 1000,
+              memory_limit_mb: 256,
+              subtasks: [
+                { id: "subtask_1", score: 40, cases: ["01", "02", "03", "04"], batch_size: 2, fail_fast: true, visibility: "public" },
+                { id: "subtask_2", score: 60, depends_on: ["subtask_1"], cases: ["05", "06", "07", "08"], batch_size: 2, fail_fast: true, visibility: "hidden" }
+              ]
+            },
+            sampleAnswer: {
+              schema_version: "1.0",
+              content: { language: "cpp20", source_code: "#include <bits/stdc++.h>\nint main(){ /* O(N^2) solution passes subtask 1, TLE on subtask 2 */ }" },
+              attachments: []
+            }
+          },
+          sampleProblemInteractive: {
+            problem_id: "prob_oi_inter_01",
+            revision_no: 2,
+            dataset_digest: "sha256:ds_oi_inter_v2_41a9",
+            max_points: 100,
+            late_penalty_ratio: 0,
+            problem_config: {
+              mode: "interactive_oi",
+              languages: ["cpp20"],
+              time_limit_ms: 1000,
+              clock_limit_ms: 3000,
+              memory_limit_mb: 256,
+              interactor_source: "interactor.cpp",
+              rounds: ["round_01_small", "round_02_adversarial"]
+            },
+            sampleAnswer: {
+              schema_version: "1.0",
+              content: { language: "cpp20", source_code: "#include <iostream>\nint main(){ /* crashes on adversarial query before reading EOF */ }" },
+              attachments: []
+            }
+          }
+        },
+
+        "plugin.hdl_chisel_verilator": {
+          manifest: {
+            plugin_id: "plugin.hdl_chisel_verilator",
+            version: "1.0.0",
+            plugin_api_version: "v1",
+            runtime: "out_of_process_grpc_uds",
+            execution_mode: "staged_dag",
+            sandbox_tier: "Tier 2 (toolchain_container -> Rootless Podman / crun)",
+            base_capabilities: ["plugin:plugin.hdl_chisel_verilator@^1.0"],
+            ui_slots: {
+              report_viewer: {
+                entry: "/plugin-assets/plugin.hdl_chisel_verilator/1.0.0/fst-wave-viewer.html",
+                mode: "augment",
+                needs_wasm: true
+              }
+            },
+            problem_config_schema: {
+              $schema: "https://json-schema.org/draft/2020-12/schema",
+              type: "object",
+              properties: {
+                top_module: { type: "string", "x-student-visible": true },
+                chisel_toolchain: { type: "string", "x-student-visible": true },
+                verilator_toolchain: { type: "string", "x-student-visible": true },
+                testbenches: { type: "array", description: "含隐藏压力激励，默认不向考生暴露" }
+              }
+            },
+            ui_schema: { files: { "ui:widget": "builtin:file_uploader" } }
+          },
+          sampleProblem: {
+            problem_id: "prob_chisel_alu_01",
+            revision_no: 3,
+            dataset_digest: "sha256:ds_chisel_alu_v3_f702",
+            max_points: 100,
+            late_penalty_ratio: 0,
+            problem_config: {
+              top_module: "PipelinedALU",
+              chisel_toolchain: "toolchain:chisel-jdk17@6.5",
+              verilator_toolchain: "toolchain:verilator@5.024",
+              testbenches: [
+                { id: "tb_basic", points: 40, visibility: "public", max_cycles: 50000, export_fst: true },
+                { id: "tb_hazard_stress", points: 60, visibility: "after_close", max_cycles: 500000, export_fst: true }
+              ]
+            },
+            sampleAnswer: {
+              schema_version: "1.0",
+              content: { top_module: "PipelinedALU" },
+              attachments: [{ artifact_id: "src_alu_scala", sha256: "sha256:55bc...771e", size_bytes: 12480, kind: "blob", visibility: "public" }]
+            }
+          }
+        }
+      };
+
+      // ---------- 3. Heterogeneous Judge Node Fleet ----------
+      function createInitialNodes() {
+        return [
+          {
+            node_id: "node-local",
+            mode: "single_node_zero_copy (:ro datasets + staging/)",
+            online: true,
+            draining: false,
+            disk_redline: false,
+            circuit_open_plugins: [],
+            sandbox_engines: ["go-judge"],
+            capabilities: [
+              "plugin:builtin.objective@^1.0",
+              "plugin:builtin.short_answer@^1.0",
+              "plugin:plugin.oi_cpp@^1.2",
+              "sandbox:precision_sandbox",
+              "gcc=13"
+            ],
+            pools: {
+              lightweight: { total: 4, used: 0 },
+              isolated_single: { total: 1, used: 0, exclusive_cores: ["core#0"] },
+              heavy_parallel: { total_cores: 0, used_cores: 0, total_mem_mb: 0, used_mem_mb: 0 }
+            },
+            cached_datasets: ["sha256:ds_oi_std_v4_88c1", "sha256:ds_oi_inter_v2_41a9"],
+            cached_artifacts: [],
+            active_leases: []
+          },
+          {
+            node_id: "node-oi-02",
+            mode: "remote_http_cas",
+            online: true,
+            draining: false,
+            disk_redline: false,
+            circuit_open_plugins: [],
+            sandbox_engines: ["go-judge"],
+            capabilities: [
+              "plugin:builtin.objective@^1.0",
+              "plugin:builtin.short_answer@^1.0",
+              "plugin:plugin.oi_cpp@^1.2",
+              "sandbox:precision_sandbox",
+              "gcc=13"
+            ],
+            pools: {
+              lightweight: { total: 2, used: 0 },
+              isolated_single: { total: 1, used: 0, exclusive_cores: ["core#0"] },
+              heavy_parallel: { total_cores: 4, used_cores: 0, total_mem_mb: 8192, used_mem_mb: 0 }
+            },
+            cached_datasets: [],
+            cached_artifacts: [],
+            active_leases: []
+          },
+          {
+            node_id: "node-hdl-01",
+            mode: "remote_baremetal_systemd (Tier 2 crun)",
+            online: true,
+            draining: false,
+            disk_redline: false,
+            circuit_open_plugins: [],
+            sandbox_engines: ["oci-crun"],
+            capabilities: [
+              "plugin:plugin.hdl_chisel_verilator@^1.0",
+              "sandbox:toolchain_container",
+              "toolchain:chisel-jdk17@6.5",
+              "toolchain:verilator@5.024",
+              "overlayfs-coursier-cache"
+            ],
+            pools: {
+              lightweight: { total: 2, used: 0 },
+              isolated_single: { total: 0, used: 0, exclusive_cores: [] },
+              heavy_parallel: { total_cores: 8, used_cores: 0, total_mem_mb: 32768, used_mem_mb: 0 }
+            },
+            cached_datasets: ["sha256:ds_chisel_alu_v3_f702"],
+            cached_artifacts: [],
+            active_leases: []
+          },
+          {
+            node_id: "node-hdl-02",
+            mode: "remote_baremetal_systemd (Tier 2 crun — Verilator only)",
+            online: true,
+            draining: false,
+            disk_redline: false,
+            circuit_open_plugins: [],
+            sandbox_engines: ["oci-crun"],
+            capabilities: [
+              "plugin:plugin.hdl_chisel_verilator@^1.0",
+              "sandbox:toolchain_container",
+              "toolchain:verilator@5.024"
+            ],
+            pools: {
+              lightweight: { total: 2, used: 0 },
+              isolated_single: { total: 0, used: 0, exclusive_cores: [] },
+              heavy_parallel: { total_cores: 8, used_cores: 0, total_mem_mb: 16384, used_mem_mb: 0 }
+            },
+            cached_datasets: [],
+            cached_artifacts: [],
+            active_leases: []
+          }
+        ];
+      }
+
+      // ---------- 4. Pure Helpers ----------
+      function clone(obj) {
+        return JSON.parse(JSON.stringify(obj));
+      }
+
+      function addWire(state, channel, direction, summary, payload) {
+        state.seq += 1;
+        state.wire_log.unshift({
+          seq: state.seq,
+          channel,
+          direction,
+          summary,
+          payload: payload || null
+        });
+        if (state.wire_log.length > 60) state.wire_log.pop();
+      }
+
+      function setBanner(state, kind, text, changedAreas) {
+        state.last_banner = { kind, text };
+        state.changed_areas = changedAreas || [];
+      }
+
+      function projectStudentConfig(config, schema) {
+        if (!config || typeof config !== "object" || !schema || !schema.properties) return {};
+        const out = {};
+        for (const [k, propSchema] of Object.entries(schema.properties)) {
+          if (propSchema["x-student-visible"] === true && k in config) {
+            if (propSchema.type === "array" && Array.isArray(config[k]) && propSchema.items && propSchema.items.properties) {
+              out[k] = config[k].map((elem) => projectStudentConfig(elem, propSchema.items));
+            } else {
+              out[k] = clone(config[k]);
+            }
+          }
+        }
+        return out;
+      }
+
+      function computeEffectiveScore(evaluation, problem) {
+        if (!evaluation) return null;
+        const reviews = evaluation.review_records || [];
+        const latestReview = reviews.length > 0 ? reviews[reviews.length - 1] : null;
+        const autoNorm = evaluation.grade_report ? evaluation.grade_report.normalized_score : null;
+        const effNorm = latestReview ? latestReview.normalized_score : autoNorm;
+        if (effNorm === null || effNorm === undefined) return null;
+        const waived = reviews.some((r) => r.waive_late_penalty === true);
+        const penalty = waived ? 0 : (problem.late_penalty_ratio || 0);
+        const finalRatio = Math.max(0, effNorm * (1 - penalty));
+        return {
+          effective_normalized_score: Number(effNorm.toFixed(4)),
+          late_penalty_applied: penalty,
+          late_penalty_waived: waived,
+          assessment_points: Number((finalRatio * problem.max_points).toFixed(2)),
+          max_points: problem.max_points,
+          source: latestReview ? `ReviewRecord #${reviews.length} (${latestReview.kind})` : "Auto GradeReport"
+        };
+      }
+
+      function nodeHasCredit(node, execClass, budget) {
+        if (!node.online || node.draining || node.disk_redline) return false;
+        if (execClass === "lightweight") return node.pools.lightweight.total - node.pools.lightweight.used >= 1;
+        if (execClass === "isolated_single") return node.pools.isolated_single.total - node.pools.isolated_single.used >= 1;
+        if (execClass === "heavy_parallel") {
+          const c = (budget && budget.cpu_cores) || 2;
+          const m = (budget && budget.memory_mb) || 2048;
+          return (node.pools.heavy_parallel.total_cores - node.pools.heavy_parallel.used_cores >= c) &&
+                 (node.pools.heavy_parallel.total_mem_mb - node.pools.heavy_parallel.used_mem_mb >= m);
+        }
+        return false;
+      }
+
+      function allocateCredit(node, execClass, budget) {
+        if (execClass === "lightweight") node.pools.lightweight.used += 1;
+        else if (execClass === "isolated_single") node.pools.isolated_single.used += 1;
+        else if (execClass === "heavy_parallel") {
+          node.pools.heavy_parallel.used_cores += (budget && budget.cpu_cores) || 2;
+          node.pools.heavy_parallel.used_mem_mb += (budget && budget.memory_mb) || 2048;
+        }
+      }
+
+      function releaseCredit(node, execClass, budget) {
+        if (!node) return;
+        if (execClass === "lightweight") node.pools.lightweight.used = Math.max(0, node.pools.lightweight.used - 1);
+        else if (execClass === "isolated_single") node.pools.isolated_single.used = Math.max(0, node.pools.isolated_single.used - 1);
+        else if (execClass === "heavy_parallel") {
+          node.pools.heavy_parallel.used_cores = Math.max(0, node.pools.heavy_parallel.used_cores - ((budget && budget.cpu_cores) || 2));
+          node.pools.heavy_parallel.used_mem_mb = Math.max(0, node.pools.heavy_parallel.used_mem_mb - ((budget && budget.memory_mb) || 2048));
+        }
+      }
+
+      function pickBestNode(state, unit) {
+        const pluginId = state.plugin_id;
+        const reqCaps = unit.required_capabilities || [];
+        const inputShas = Object.values(unit.resolved_input_refs || {}).map((r) => r.sha256);
+        const dsDigest = state.problem.dataset_digest;
+
+        const candidates = state.nodes.filter((n) => {
+          if (n.circuit_open_plugins.includes(pluginId)) return false;
+          if (!nodeHasCredit(n, unit.execution_class, unit.resource_budget)) return false;
+          return reqCaps.every((c) => n.capabilities.includes(c));
+        });
+
+        if (candidates.length === 0) return { node: null, reason: "无满足硬能力约束且有空闲 Credit 的在线节点" };
+
+        const scored = candidates.map((n) => {
+          const artifactHits = inputShas.filter((s) => n.cached_artifacts.includes(s)).length;
+          const dsHit = dsDigest && n.cached_datasets.includes(dsDigest) ? 1 : 0;
+          const freeRatio = unit.execution_class === "heavy_parallel"
+            ? (n.pools.heavy_parallel.total_cores - n.pools.heavy_parallel.used_cores) / Math.max(1, n.pools.heavy_parallel.total_cores)
+            : (n.pools[unit.execution_class].total - n.pools[unit.execution_class].used) / Math.max(1, n.pools[unit.execution_class].total);
+          return { node: n, artifactHits, dsHit, freeRatio };
+        });
+
+        scored.sort((a, b) =>
+          (b.artifactHits - a.artifactHits) ||
+          (b.dsHit - a.dsHit) ||
+          (b.freeRatio - a.freeRatio)
+        );
+        const best = scored[0];
+        const reason = best.artifactHits > 0
+          ? `软亲和命中 artifact_locality (${best.artifactHits})`
+          : best.dsHit > 0
+            ? "软亲和命中 dataset_locality"
+            : "跨节点无缝溢出 / 负载均衡";
+        return { node: best.node, reason };
+      }
+
+      function getCurrentEval(state) {
+        return state.evaluations.find((e) => e.evaluation_id === state.current_evaluation_id) || null;
+      }
+
+      function getActiveEval(state) {
+        return state.evaluations.find((e) => e.evaluation_id === state.submission.active_evaluation_id) || null;
+      }
+
+      // ---------- 5. Execution Plan Generators (Plugin.Plan Logic) ----------
+      function buildExecutionPlan(pluginId, problem) {
+        if (pluginId === "plugin.oi_cpp" && problem.problem_config.mode === "standard_oi") {
+          return {
+            stages: [
+              {
+                stage_id: "build",
+                kind: "build",
+                depends_on: [],
+                gate_policy: "all_units_passed",
+                units: [
+                  {
+                    unit_id: "compile_cpp",
+                    kind: "execute_unit",
+                    execution_class: "heavy_parallel",
+                    sandbox_profile: "precision_sandbox",
+                    required_capabilities: ["plugin:plugin.oi_cpp@^1.2", "sandbox:precision_sandbox", "gcc=13"],
+                    resource_budget: { cpu_cores: 2, memory_mb: 1024 },
+                    input_artifacts: {},
+                    expected_outputs: ["compiled_bin"],
+                    fail_fast_group: null,
+                    description: "g++ -O2 -std=c++20 编译用户代码 → ExportArtifact(compiled_bin, blob)"
+                  }
+                ]
+              },
+              {
+                stage_id: "subtask_1",
+                kind: "run",
+                depends_on: ["build"],
+                gate_policy: "all_units_passed",
+                units: [
+                  {
+                    unit_id: "st1_batch_1",
+                    kind: "execute_unit",
+                    execution_class: "isolated_single",
+                    sandbox_profile: "precision_sandbox",
+                    required_capabilities: ["plugin:plugin.oi_cpp@^1.2", "sandbox:precision_sandbox"],
+                    resource_budget: { cpu_cores: 1, memory_mb: 256, time_limit_ms: 1000 },
+                    input_artifacts: { bin: { from_stage: "build", from_unit: "compile_cpp", output_name: "compiled_bin" } },
+                    expected_outputs: [],
+                    fail_fast_group: "ff_subtask_1",
+                    cases: ["01", "02"],
+                    description: "独占核 RunProcess 顺序跑测试点 01~02（FileHandle 复用 compiled_bin）"
+                  },
+                  {
+                    unit_id: "st1_batch_2",
+                    kind: "execute_unit",
+                    execution_class: "isolated_single",
+                    sandbox_profile: "precision_sandbox",
+                    required_capabilities: ["plugin:plugin.oi_cpp@^1.2", "sandbox:precision_sandbox"],
+                    resource_budget: { cpu_cores: 1, memory_mb: 256, time_limit_ms: 1000 },
+                    input_artifacts: { bin: { from_stage: "build", from_unit: "compile_cpp", output_name: "compiled_bin" } },
+                    expected_outputs: [],
+                    fail_fast_group: "ff_subtask_1",
+                    cases: ["03", "04"],
+                    description: "独占核 RunProcess 顺序跑测试点 03~04（可跨节点并行）"
+                  }
+                ]
+              },
+              {
+                stage_id: "subtask_2",
+                kind: "run",
+                depends_on: ["subtask_1"],
+                gate_policy: "all_units_passed",
+                units: [
+                  {
+                    unit_id: "st2_batch_1",
+                    kind: "execute_unit",
+                    execution_class: "isolated_single",
+                    sandbox_profile: "precision_sandbox",
+                    required_capabilities: ["plugin:plugin.oi_cpp@^1.2", "sandbox:precision_sandbox"],
+                    resource_budget: { cpu_cores: 1, memory_mb: 256, time_limit_ms: 1000 },
+                    input_artifacts: { bin: { from_stage: "build", from_unit: "compile_cpp", output_name: "compiled_bin" } },
+                    expected_outputs: [],
+                    fail_fast_group: "ff_subtask_2",
+                    cases: ["05", "06"],
+                    description: "隐藏 Subtask 2 批次 1（测试点 05~06，含早停组 ff_subtask_2）"
+                  },
+                  {
+                    unit_id: "st2_batch_2",
+                    kind: "execute_unit",
+                    execution_class: "isolated_single",
+                    sandbox_profile: "precision_sandbox",
+                    required_capabilities: ["plugin:plugin.oi_cpp@^1.2", "sandbox:precision_sandbox"],
+                    resource_budget: { cpu_cores: 1, memory_mb: 256, time_limit_ms: 1000 },
+                    input_artifacts: { bin: { from_stage: "build", from_unit: "compile_cpp", output_name: "compiled_bin" } },
+                    expected_outputs: [],
+                    fail_fast_group: "ff_subtask_2",
+                    cases: ["07", "08"],
+                    description: "隐藏 Subtask 2 批次 2（测试点 07~08，同属 ff_subtask_2）"
+                  }
+                ]
+              }
+            ]
+          };
+        }
+
+        if (pluginId === "plugin.oi_cpp" && problem.problem_config.mode === "interactive_oi") {
+          return {
+            stages: [
+              {
+                stage_id: "build",
+                kind: "build",
+                depends_on: [],
+                gate_policy: "all_units_passed",
+                units: [
+                  {
+                    unit_id: "compile_pair",
+                    kind: "execute_unit",
+                    execution_class: "heavy_parallel",
+                    sandbox_profile: "precision_sandbox",
+                    required_capabilities: ["plugin:plugin.oi_cpp@^1.2", "sandbox:precision_sandbox", "gcc=13"],
+                    resource_budget: { cpu_cores: 2, memory_mb: 1024 },
+                    input_artifacts: {},
+                    expected_outputs: ["user_bin", "interactor_bin"],
+                    fail_fast_group: null,
+                    description: "编译用户程序与 dataset_dir/interactor.cpp → 导出 user_bin & interactor_bin"
+                  }
+                ]
+              },
+              {
+                stage_id: "interactive_run",
+                kind: "run",
+                depends_on: ["build"],
+                gate_policy: "always",
+                units: [
+                  {
+                    unit_id: "round_01_small",
+                    kind: "execute_unit",
+                    execution_class: "isolated_single",
+                    sandbox_profile: "precision_sandbox",
+                    required_capabilities: ["plugin:plugin.oi_cpp@^1.2", "sandbox:precision_sandbox"],
+                    resource_budget: { cpu_cores: 1, memory_mb: 256, clock_limit_ms: 3000 },
+                    input_artifacts: {
+                      user: { from_stage: "build", from_unit: "compile_pair", output_name: "user_bin" },
+                      interactor: { from_stage: "build", from_unit: "compile_pair", output_name: "interactor_bin" }
+                    },
+                    expected_outputs: ["replay_r1"],
+                    fail_fast_group: null,
+                    description: "RunProcessGroup 双独立沙箱 + 双向 pipe_mappings（clock_limit=3s, grace=2s）"
+                  },
+                  {
+                    unit_id: "round_02_adversarial",
+                    kind: "execute_unit",
+                    execution_class: "isolated_single",
+                    sandbox_profile: "precision_sandbox",
+                    required_capabilities: ["plugin:plugin.oi_cpp@^1.2", "sandbox:precision_sandbox"],
+                    resource_budget: { cpu_cores: 1, memory_mb: 256, clock_limit_ms: 3000 },
+                    input_artifacts: {
+                      user: { from_stage: "build", from_unit: "compile_pair", output_name: "user_bin" },
+                      interactor: { from_stage: "build", from_unit: "compile_pair", output_name: "interactor_bin" }
+                    },
+                    expected_outputs: ["replay_r2"],
+                    fail_fast_group: null,
+                    description: "RunProcessGroup 对抗交互测试（检验用户崩溃 exit_order=1 与交互器 SIGPIPE）"
+                  }
+                ]
+              }
+            ]
+          };
+        }
+
+        if (pluginId === "plugin.hdl_chisel_verilator") {
+          return {
+            stages: [
+              {
+                stage_id: "chisel_gen",
+                kind: "build",
+                depends_on: [],
+                gate_policy: "all_units_passed",
+                units: [
+                  {
+                    unit_id: "emit_sv",
+                    kind: "execute_unit",
+                    execution_class: "heavy_parallel",
+                    sandbox_profile: "toolchain_container",
+                    toolchain_image: "toolchain:chisel-jdk17@6.5",
+                    required_capabilities: ["plugin:plugin.hdl_chisel_verilator@^1.0", "sandbox:toolchain_container", "toolchain:chisel-jdk17@6.5", "overlayfs-coursier-cache"],
+                    resource_budget: { cpu_cores: 4, memory_mb: 8192 },
+                    input_artifacts: {},
+                    expected_outputs: ["rtl_sv_dir"],
+                    fail_fast_group: null,
+                    description: "OCI/crun + OverlayFS 离线 Coursier 缓存 + SIMULSYS_MEMORY_MB→-Xmx（禁用 RLIMIT_AS）→ ExportArtifact(rtl_sv_dir, dir_archive)"
+                  }
+                ]
+              },
+              {
+                stage_id: "verilator_build",
+                kind: "build",
+                depends_on: ["chisel_gen"],
+                gate_policy: "all_units_passed",
+                units: [
+                  {
+                    unit_id: "compile_sim",
+                    kind: "execute_unit",
+                    execution_class: "heavy_parallel",
+                    sandbox_profile: "toolchain_container",
+                    toolchain_image: "toolchain:verilator@5.024",
+                    required_capabilities: ["plugin:plugin.hdl_chisel_verilator@^1.0", "sandbox:toolchain_container", "toolchain:verilator@5.024"],
+                    resource_budget: { cpu_cores: 4, memory_mb: 6144 },
+                    input_artifacts: { rtl: { from_stage: "chisel_gen", from_unit: "emit_sv", output_name: "rtl_sv_dir" } },
+                    expected_outputs: ["sim_binary"],
+                    fail_fast_group: null,
+                    description: "Verilator --build-jobs=$SIMULSYS_CPU_CORES 编译仿真二进制 → ExportArtifact(sim_binary, blob)"
+                  }
+                ]
+              },
+              {
+                stage_id: "sim_run",
+                kind: "run",
+                depends_on: ["verilator_build"],
+                gate_policy: "always",
+                units: [
+                  {
+                    unit_id: "tb_basic",
+                    kind: "execute_unit",
+                    execution_class: "heavy_parallel",
+                    sandbox_profile: "toolchain_container",
+                    toolchain_image: "toolchain:verilator@5.024",
+                    required_capabilities: ["plugin:plugin.hdl_chisel_verilator@^1.0", "sandbox:toolchain_container", "toolchain:verilator@5.024"],
+                    resource_budget: { cpu_cores: 6, memory_mb: 4096 },
+                    input_artifacts: { sim: { from_stage: "verilator_build", from_unit: "compile_sim", output_name: "sim_binary" } },
+                    expected_outputs: ["wave_basic_fst"],
+                    fail_fast_group: null,
+                    description: "基础功能 Testbench（6核，50k cycles）→ ExportArtifact(wave_basic_fst, report_attachment, public)"
+                  },
+                  {
+                    unit_id: "tb_hazard_stress",
+                    kind: "execute_unit",
+                    execution_class: "heavy_parallel",
+                    sandbox_profile: "toolchain_container",
+                    toolchain_image: "toolchain:verilator@5.024",
+                    required_capabilities: ["plugin:plugin.hdl_chisel_verilator@^1.0", "sandbox:toolchain_container", "toolchain:verilator@5.024"],
+                    resource_budget: { cpu_cores: 6, memory_mb: 4096 },
+                    input_artifacts: { sim: { from_stage: "verilator_build", from_unit: "compile_sim", output_name: "sim_binary" } },
+                    expected_outputs: ["wave_stress_fst"],
+                    fail_fast_group: null,
+                    description: "隐藏冒险压力 Testbench（6核，无缝溢出至 node-hdl-02 跨机并行！）→ ExportArtifact(wave_stress_fst, after_close)"
+                  }
+                ]
+              }
+            ]
+          };
+        }
+
+        return { stages: [] };
+      }
+
+      // ---------- 6. Stage DAG Readiness & Gate Progression ----------
+      function advanceDag(state, ev) {
+        if (!ev || ev.state !== "Running" || !ev.plan_ready) return;
+
+        // Check each stage's dependencies
+        for (const st of ev.stages) {
+          if (st.stage_id === "plan" || st.stage_id === "aggregate") continue;
+          const stageUnits = ev.work_units.filter((u) => u.stage_id === st.stage_id);
+          if (stageUnits.every((u) => u.status === "WaitingDeps")) {
+            const deps = st.depends_on || [];
+            const depStates = deps.map((depId) => {
+              const depStage = ev.stages.find((s) => s.stage_id === depId);
+              const depUnits = ev.work_units.filter((u) => u.stage_id === depId);
+              const allTerminal = depUnits.every((u) => ["Succeeded", "Skipped", "Canceled", "Failed"].includes(u.status));
+              if (!allTerminal) return "pending";
+              const policy = (depStage && depStage.gate_policy) || "all_units_passed";
+              if (policy === "always") return "open";
+              if (policy === "any_unit_passed") return depUnits.some((u) => u.unit_outcome === "PASSED") ? "open" : "blocked";
+              return depUnits.every((u) => u.unit_outcome === "PASSED") ? "open" : "blocked";
+            });
+
+            if (depStates.includes("blocked")) {
+              for (const u of stageUnits) {
+                u.status = "Skipped";
+                u.unit_outcome = "FAILED";
+                u.result_summary = "前置阶段门控未通过，由 Panel 标为 Skipped";
+              }
+              addWire(state, "Panel DAG", "Panel", `Stage [${st.stage_id}] 门控未通过 → 整阶段标为 Skipped`, { stage_id: st.stage_id });
+            } else if (depStates.every((d) => d === "open")) {
+              for (const u of stageUnits) {
+                // Resolve input_artifacts from central CAS descriptors
+                u.resolved_input_refs = {};
+                for (const [alias, refSpec] of Object.entries(u.input_artifacts || {})) {
+                  const producer = ev.work_units.find((p) => p.stage_id === refSpec.from_stage && p.unit_id === refSpec.from_unit);
+                  if (producer && producer.named_outputs && producer.named_outputs[refSpec.output_name]) {
+                    u.resolved_input_refs[alias] = producer.named_outputs[refSpec.output_name];
+                  }
+                }
+                u.status = "Queued";
+              }
+              addWire(state, "Panel DAG", "Panel", `Stage [${st.stage_id}] 依赖已就绪，释放 ${stageUnits.length} 个 Work Unit 入队`, {
+                stage_id: st.stage_id,
+                units: stageUnits.map((u) => u.unit_id)
+              });
+            }
+          }
+        }
+
+        // Check if all non-aggregate stages are terminal -> unlock implicit Aggregate!
+        const nonAggUnits = ev.work_units.filter((u) => u.stage_id !== "aggregate");
+        const aggUnit = ev.work_units.find((u) => u.stage_id === "aggregate");
+        if (aggUnit && aggUnit.status === "WaitingDeps" && nonAggUnits.every((u) => ["Succeeded", "Skipped", "Canceled"].includes(u.status))) {
+          aggUnit.status = "Queued";
+          addWire(state, "Panel DAG", "Panel", "前置全部 Stage 进入终态 → 自动解锁隐式终结阶段 [aggregate]（仅传 ArtifactRef 描述符，不拉取大文件）", {
+            stage_id: "aggregate",
+            execution_class: "lightweight"
+          });
+        }
+      }
+
+      // ---------- 7. State Initialization ----------
+      function createScenarioState(scenarioId) {
+        const scenarioMap = {
+          objective: { pluginId: "builtin.objective", problem: PLUGINS["builtin.objective"].sampleProblem, uiSlot: "native_widget" },
+          short_answer: { pluginId: "builtin.short_answer", problem: PLUGINS["builtin.short_answer"].sampleProblem, uiSlot: "native_widget" },
+          oi_standard: { pluginId: "plugin.oi_cpp", problem: PLUGINS["plugin.oi_cpp"].sampleProblemStandard, uiSlot: "native_widget" },
+          oi_interactive: { pluginId: "plugin.oi_cpp", problem: PLUGINS["plugin.oi_cpp"].sampleProblemInteractive, uiSlot: "sandboxed_iframe" },
+          hdl_chisel: { pluginId: "plugin.hdl_chisel_verilator", problem: PLUGINS["plugin.hdl_chisel_verilator"].sampleProblem, uiSlot: "sandboxed_iframe" },
+          fault_edge: { pluginId: "plugin.oi_cpp", problem: PLUGINS["plugin.oi_cpp"].sampleProblemStandard, uiSlot: "native_widget" }
+        };
+        const cfg = scenarioMap[scenarioId] || scenarioMap.objective;
+        const plugin = PLUGINS[cfg.pluginId];
+
+        const state = {
+          scenario_id: scenarioId,
+          seq: 0,
+          plugin_id: cfg.pluginId,
+          manifest: clone(plugin.manifest),
+          problem: clone(cfg.problem),
+          assessment: {
+            assessment_id: "asm_2026_lab3",
+            title: "2026 计算机系统综合实验",
+            visibility_during: "case_summary",
+            visibility_after: "full_feedback",
+            late_mode: cfg.problem.late_penalty_ratio > 0 ? "accept_with_penalty" : "reject"
+          },
+          validation_status: "not_run",
+          submission: {
+            submission_id: null,
+            submitter_id: "stu_alice",
+            is_late: cfg.problem.late_penalty_ratio > 0,
+            answer_payload: clone(cfg.problem.sampleAnswer),
+            active_evaluation_id: null
+          },
+          evaluations: [],
+          current_evaluation_id: null,
+          nodes: createInitialNodes(),
+          cas_store: {},
+          ui_slot_state: {
+            slot: "report_viewer",
+            status: cfg.uiSlot, // native_widget | sandboxed_iframe | fallback_to_native
+            sandbox_attr: 'sandbox="allow-scripts"',
+            csp: cfg.uiSlot === "sandboxed_iframe"
+              ? `default-src 'none'; script-src /plugin-assets/${cfg.pluginId}/${plugin.manifest.version}/${plugin.manifest.ui_slots.report_viewer && plugin.manifest.ui_slots.report_viewer.needs_wasm ? " 'wasm-unsafe-eval'" : ""}; connect-src 'none'; form-action 'none'`
+              : "N/A（原生内置 Widget）",
+            last_bridge_msg: null
+          },
+          wire_log: [],
+          last_banner: { kind: "info", text: `已初始化场景 [${scenarioId}]：当前插件 ${cfg.pluginId} (${plugin.manifest.execution_mode})，尚未提交。` },
+          changed_areas: []
+        };
+
+        // Pre-seed submission attachments in CAS
+        for (const att of state.submission.answer_payload.attachments || []) {
+          state.cas_store[att.sha256] = {
+            artifact_id: att.artifact_id,
+            sha256: att.sha256,
+            kind: att.kind,
+            size_bytes: att.size_bytes,
+            purpose: "submission_attachment",
+            visibility: att.visibility || "public"
+          };
+        }
+
+        return state;
+      }
+
+      // ---------- 8. Pure Reducer: dispatch(state, action) => newState ----------
+      function dispatch(prevState, action) {
+        const state = clone(prevState);
+
+        switch (action.type) {
+          case "LOAD_SCENARIO":
+            return createScenarioState(action.scenarioId);
+
+          case "VALIDATE_PROBLEM": {
+            const node = state.nodes.find((n) => n.online && !n.draining && !n.disk_redline && n.capabilities.includes(state.manifest.base_capabilities[0]) && nodeHasCredit(n, "lightweight"));
+            if (!node) {
+              setBanner(state, "err", "ValidateProblem 无法派发：无在线且具备轻量槽与对应插件能力的 Judge Node。", ["cluster"]);
+              return state;
+            }
+            const dsMsg = state.problem.dataset_digest ? `挂载只读 dataset_dir (${state.problem.dataset_digest})` : "无数据包（仅校验 problem_config）";
+            state.validation_status = "passed";
+            addWire(state, "Panel ↔ Node (gRPC)", `Panel → ${node.node_id}`, `Dispatch ValidateProblem [lightweight] (${dsMsg})`, {
+              rpc: "ProblemPlugin.ValidateProblem",
+              note: "摩擦点提示：ADR-0003 Work Unit 4类负载未显式列出 validate_problem（无 evaluation_id）",
+              problem_id: state.problem.problem_id,
+              dataset_digest: state.problem.dataset_digest
+            });
+            addWire(state, "Node → Panel (gRPC)", `${node.node_id} → Panel`, "ValidateProblem 返回 OK + 推导摘要（Panel 零插件代码执行）", {
+              valid: true,
+              required_heavy_capabilities: state.plugin_id === "plugin.hdl_chisel_verilator" ? ["toolchain:chisel-jdk17@6.5", "toolchain:verilator@5.024"] : []
+            });
+            setBanner(state, "ok", `发布期 ValidateProblem 已在 ${node.node_id} (lightweight 池) 通过，Problem Revision #${state.problem.revision_no} 已冻结。`, ["eval", "wire"]);
+            return state;
+          }
+
+          case "SUBMIT": {
+            const isRejudge = action.isRejudge === true;
+            const forceRejudge = action.force === true;
+            const prevActive = getActiveEval(state);
+
+            if (isRejudge) {
+              if (!state.submission.submission_id) {
+                setBanner(state, "err", "非法操作：尚无 Submission，不能触发 Rejudge。", []);
+                return state;
+              }
+              const hasReview = prevActive && prevActive.review_records && prevActive.review_records.length > 0;
+              if (hasReview && !forceRejudge) {
+                addWire(state, "Panel Guard", "Panel", "批量 Rejudge 默认跳过保护：当前 active_evaluation 已有 Review Record，未指定 force=true 拒绝重测", {
+                  submission_id: state.submission.submission_id,
+                  review_count: prevActive.review_records.length
+                });
+                setBanner(state, "warn", "不变量保护生效：该提交已存在人工 Review Record，默认 Rejudge 自动跳过保护；如需强测必须由管理员显式传 force=true。", ["eval", "wire"]);
+                return state;
+              }
+            } else if (state.submission.submission_id) {
+              setBanner(state, "warn", "当前场景已有 Submission；如需重新评测请使用「触发 Rejudge」。", []);
+              return state;
+            }
+
+            if (!state.submission.submission_id) {
+              state.submission.submission_id = `sub_${state.scenario_id}_001`;
+            }
+
+            const evalNo = state.evaluations.length + 1;
+            const evalId = `eval_${String(evalNo).padStart(2, "0")}`;
+            const isSingleShot = state.manifest.execution_mode === "single_shot";
+
+            const newEval = {
+              evaluation_id: evalId,
+              trigger: isRejudge ? (forceRejudge ? "force_rejudge" : "rejudge") : "initial_submit",
+              state: "Pending",
+              verdict: null,
+              plan_ready: isSingleShot,
+              stages: isSingleShot
+                ? [{ stage_id: "single_shot", kind: "run", depends_on: [], gate_policy: "always" }]
+                : [{ stage_id: "plan", kind: "precheck", depends_on: [], gate_policy: "all_units_passed" }],
+              work_units: [
+                {
+                  unit_id: isSingleShot ? "single_shot_eval" : "plan_dag",
+                  stage_id: isSingleShot ? "single_shot" : "plan",
+                  kind: isSingleShot ? "single_shot" : "plan",
+                  execution_class: "lightweight",
+                  sandbox_profile: "none (Tier 0)",
+                  required_capabilities: clone(state.manifest.base_capabilities),
+                  resource_budget: { cpu_cores: 0.25, memory_mb: 128 },
+                  status: "Queued",
+                  attempt_no: 0,
+                  max_attempts: 3,
+                  lease_id: null,
+                  stale_leases: [],
+                  node_id: null,
+                  unit_outcome: null,
+                  input_artifacts: {},
+                  resolved_input_refs: {},
+                  named_outputs: {},
+                  host_calls: [],
+                  diagnostic: null,
+                  result_summary: ""
+                }
+              ],
+              grade_report: null,
+              review_records: [],
+              diagnostic_summary: null
+            };
+
+            state.evaluations.push(newEval);
+            state.current_evaluation_id = evalId;
+            if (!state.submission.active_evaluation_id) {
+              state.submission.active_evaluation_id = evalId;
+            }
+
+            addWire(state, "Web → Panel (HTTP)", "Client → Panel", isRejudge ? `触发 ${newEval.trigger} → 新建不可变 ${evalId}（原 active_evaluation 保持对外可见）` : `提交 Answer Payload → 创建 ${state.submission.submission_id} & ${evalId} (Pending)`, {
+              submission_id: state.submission.submission_id,
+              evaluation_id: evalId,
+              execution_mode: state.manifest.execution_mode,
+              active_evaluation_id: state.submission.active_evaluation_id
+            });
+            setBanner(state, "ok", isRejudge
+              ? `已新建独立不可变 ${evalId}（${newEval.trigger}）。重测完成前，Submission.active_evaluation 仍锁定为 ${state.submission.active_evaluation_id}。`
+              : `已创建 ${state.submission.submission_id} 与 ${evalId}（状态 Pending），首个 ${isSingleShot ? "single_shot" : "plan"} Work Unit 已入队。`,
+              ["eval", "dag", "wire"]
+            );
+            return state;
+          }
+
+          case "DISPATCH_NEXT": {
+            const ev = getCurrentEval(state);
+            if (!ev) {
+              setBanner(state, "err", "非法操作：尚无 Evaluation，请先提交作答。", []);
+              return state;
+            }
+            if (["Completed", "Failed", "Canceled", "AwaitingReview"].includes(ev.state)) {
+              setBanner(state, "err", `非法操作：${ev.evaluation_id} 当前处于 ${ev.state}，无法继续派发 Work Unit。`, []);
+              return state;
+            }
+            const targetUnit = action.unitId
+              ? ev.work_units.find((u) => u.unit_id === action.unitId && u.status === "Queued")
+              : ev.work_units.find((u) => u.status === "Queued");
+            if (!targetUnit) {
+              setBanner(state, "warn", "当前没有处于 Queued 态的 Work Unit（请先完成在途任务或检查阻塞依赖）。", []);
+              return state;
+            }
+
+            const picked = pickBestNode(state, targetUnit);
+            if (!picked.node) {
+              addWire(state, "Panel Scheduler", "Panel", `派发 [${targetUnit.unit_id}] 暂缓：${picked.reason}`, {
+                required_capabilities: targetUnit.required_capabilities,
+                execution_class: targetUnit.execution_class
+              });
+              setBanner(state, "warn", `Work Unit [${targetUnit.unit_id}] 保持排队等待：${picked.reason}（符合 Pending/Queued 宽容等待策略）。`, ["cluster", "dag", "wire"]);
+              return state;
+            }
+
+            const node = picked.node;
+            allocateCredit(node, targetUnit.execution_class, targetUnit.resource_budget);
+            targetUnit.attempt_no += 1;
+            targetUnit.lease_id = `lease_${ev.evaluation_id}_${targetUnit.unit_id}_a${targetUnit.attempt_no}`;
+            targetUnit.node_id = node.node_id;
+            targetUnit.status = "Running";
+            node.active_leases.push(targetUnit.lease_id);
+            if (ev.state === "Pending") ev.state = "Running";
+
+            // Simulate data plane materialization (Dataset & input_artifacts)
+            const transfers = [];
+            if (state.problem.dataset_digest && targetUnit.kind !== "aggregate") {
+              if (node.cached_datasets.includes(state.problem.dataset_digest)) {
+                transfers.push(node.mode.startsWith("single_node") ? `数据集零拷贝 :ro 挂载 (${state.problem.dataset_digest})` : `命中本机 CAS 数据集缓存 (${state.problem.dataset_digest})`);
+              } else {
+                node.cached_datasets.push(state.problem.dataset_digest);
+                transfers.push(`HTTP 数据面 singleflight 批量拉取缺失 Blob (tar.zst) → 装配 ${state.problem.dataset_digest}`);
+              }
+            }
+            for (const [alias, ref] of Object.entries(targetUnit.resolved_input_refs || {})) {
+              if (node.cached_artifacts.includes(ref.sha256)) {
+                transfers.push(`输入产物 [${alias}] 命中本机 CAS 零下载 (${ref.kind})`);
+              } else {
+                node.cached_artifacts.push(ref.sha256);
+                transfers.push(`HTTP 数据面拉取输入产物 [${alias}] (${ref.kind}, ${ref.size_bytes}B${ref.kind === "dir_archive" ? " → 解包 unpacked/" : ""})`);
+              }
+            }
+            if (targetUnit.kind === "aggregate") {
+              transfers.push("Aggregate 阶段仅收 ArtifactRef 描述符元数据，零大文件下载");
+            }
+
+            addWire(state, "Panel → Node (gRPC Stream)", `Panel → ${node.node_id}`, `Write-Ahead 落库并派发 [${targetUnit.unit_id}] (${targetUnit.execution_class}) · ${picked.reason}`, {
+              lease_id: targetUnit.lease_id,
+              attempt_no: targetUnit.attempt_no,
+              execution_class: targetUnit.execution_class,
+              resource_budget: targetUnit.resource_budget,
+              data_plane: transfers
+            });
+            setBanner(state, "ok", `已将 [${targetUnit.unit_id}] 派发至 ${node.node_id}（${picked.reason}，租约 ${targetUnit.lease_id}）。`, ["eval", "dag", "cluster", "wire"]);
+            return state;
+          }
+
+          case "COMPLETE_UNIT": {
+            const ev = getCurrentEval(state);
+            if (!ev) {
+              setBanner(state, "err", "尚无 Evaluation。", []);
+              return state;
+            }
+            const unit = action.unitId
+              ? ev.work_units.find((u) => u.unit_id === action.unitId && u.status === "Running")
+              : ev.work_units.find((u) => u.status === "Running");
+            if (!unit) {
+              setBanner(state, "warn", "当前没有正在运行的 Work Unit。", []);
+              return state;
+            }
+            const node = state.nodes.find((n) => n.node_id === unit.node_id);
+            const outcomeMode = action.outcomeMode || "pass"; // pass | fail_user | compile_error | config_invalid
+
+            // Release credit & active lease
+            releaseCredit(node, unit.execution_class, unit.resource_budget);
+            if (node) node.active_leases = node.active_leases.filter((l) => l !== unit.lease_id);
+
+            // Handle Layer 2 error: PROBLEM_CONFIG_INVALID (non-retryable, NO circuit break!)
+            if (outcomeMode === "config_invalid") {
+              unit.status = "Failed";
+              unit.unit_outcome = "FAILED";
+              unit.result_summary = "PROBLEM_CONFIG_INVALID：测试数据包缺少 05.in（确定性配置错，不重试、不熔断节点）";
+              unit.diagnostic = {
+                error_code: "PROBLEM_CONFIG_INVALID",
+                student_msg: "系统评测异常（题目配置错误），请联系任课教师或管理员。",
+                maintainer_msg: "dataset_dir 校验失败：Subtask 2 引用的 05.in 缺失（Problem Revision #4）。",
+                admin_msg: `node=${node.node_id}, lease=${unit.lease_id}, plugin=${state.plugin_id}, path=/var/lib/simulsys/datasets/.../05.in ENOENT`
+              };
+              ev.state = "Failed";
+              ev.verdict = "SystemError";
+              ev.diagnostic_summary = unit.diagnostic;
+              addWire(state, "Plugin → Node → Panel", `${node.node_id} → Panel`, `返回 PROBLEM_CONFIG_INVALID → 立即终态 Failed (SystemError)，不重试、节点插件保持健康未熔断`, unit.diagnostic);
+              setBanner(state, "err", `${ev.evaluation_id} 因题目配置缺陷（PROBLEM_CONFIG_INVALID）立即终止，未消耗重试预算且未误触发 ${node.node_id} 插件熔断。`, ["eval", "dag", "projection", "wire"]);
+              return state;
+            }
+
+            // 1) single_shot plugins
+            if (unit.kind === "single_shot") {
+              unit.status = "Succeeded";
+              unit.unit_outcome = "PASSED";
+              if (state.plugin_id === "builtin.objective") {
+                unit.host_calls.push("Tier 0 进程内比对（零沙箱启动，耗时 0.8ms）");
+                unit.result_summary = "EvaluateSingleShot 返回 COMPLETED（q1 正确 10/10，q2 错误 0/10）";
+                ev.state = "Completed";
+                ev.verdict = "Partial";
+                ev.grade_report = {
+                  verdict: "Partial",
+                  normalized_score: 0.5,
+                  raw_score: 10,
+                  raw_max_score: 20,
+                  summary: "客观题自动评分完成：2 题中答对 1 题。",
+                  stages: [{ stage_id: "single_shot", kind: "run", verdict: "Partial", case_runs: [
+                    { case_id: "q1", verdict: "Accepted", visibility: "public", note: "选 A，正确" },
+                    { case_id: "q2", verdict: "WrongAnswer", visibility: "after_close", note: "填 10，标准答案 5（截止后可见）" }
+                  ]}],
+                  score_items: [
+                    { id: "q1", label: "第 1 题（单选）", score: 10, max_score: 10, verdict: "Accepted" },
+                    { id: "q2", label: "第 2 题（填空）", score: 0, max_score: 10, verdict: "WrongAnswer" }
+                  ],
+                  metrics: { exec_time_ms: 0.8, sandbox_tier: "Tier 0" },
+                  artifacts: []
+                };
+                state.submission.active_evaluation_id = ev.evaluation_id;
+                addWire(state, "Node → Panel (gRPC Stream)", `${node.node_id} → Panel`, "single_shot 1-RTT 完成 → Evaluation 进入 Completed (Partial, 0.5)", ev.grade_report);
+                setBanner(state, "ok", `客观题 1-RTT 完成：${node.node_id} 已释放 lightweight 槽位，${ev.evaluation_id} 进入 Completed (Partial, 10/20 分)。`, ["eval", "dag", "cluster", "projection", "wire"]);
+                return state;
+              }
+
+              if (state.plugin_id === "builtin.short_answer") {
+                unit.host_calls.push("Tier 0 自动预检：字数=68 (>=20)，附件 1 份校验通过");
+                unit.result_summary = "EvaluateSingleShot 返回 completion_mode=AWAITING_REVIEW + 预填 Rubric Grade Report 草案";
+                ev.state = "AwaitingReview";
+                ev.verdict = null; // Orthogonal: verdict stays empty until Review Record completes!
+                ev.grade_report = {
+                  verdict: null,
+                  normalized_score: null,
+                  summary: "自动预检通过（68 字，附 1 份 PDF），已释放 Judge Node 槽位，挂起等待人工按 Rubric 评阅。",
+                  stages: [{ stage_id: "single_shot", kind: "precheck", verdict: "Accepted", case_runs: [
+                    { case_id: "word_count_check", verdict: "Accepted", visibility: "public", note: "68 字 >= 20 字要求" },
+                    { case_id: "attachment_check", verdict: "Accepted", visibility: "public", note: "PDF 180KB 校验通过" }
+                  ]}],
+                  score_items: [
+                    { id: "r_concept", label: "核心概念准确性（待评阅）", score: null, max_score: 15, verdict: null },
+                    { id: "r_tradeoff", label: "权衡分析深度（待评阅）", score: null, max_score: 15, verdict: null }
+                  ],
+                  metrics: { word_count: 68, precheck_ms: 1.2 },
+                  artifacts: [
+                    { artifact_id: "att_diagram_pdf", sha256: "sha256:9f2a...110b", kind: "blob", visibility: "public", label: "学生作答架构图.pdf" }
+                  ]
+                };
+                state.submission.active_evaluation_id = ev.evaluation_id;
+                addWire(state, "Node → Panel (gRPC Stream)", `${node.node_id} → Panel`, "single_shot 返回 AWAITING_REVIEW + Rubric 草案；Judge Node 立即释放槽位", {
+                  completion_mode: "AWAITING_REVIEW",
+                  verdict: null,
+                  rubric_items: ev.grade_report.score_items
+                });
+                setBanner(state, "ok", `主观简答题自动预检完成：${node.node_id} 已立刻释放槽位，${ev.evaluation_id} 挂起进入 AwaitingReview（verdict 为空），等待人工评阅。`, ["eval", "dag", "cluster", "projection", "wire"]);
+                return state;
+              }
+            }
+
+            // 2) staged_dag: Plan
+            if (unit.kind === "plan") {
+              unit.status = "Succeeded";
+              unit.unit_outcome = "PASSED";
+              unit.host_calls.push("读取 problem_config + 只读 dataset_dir + Answer Payload → 静态展开 Execution Plan");
+              const plan = buildExecutionPlan(state.plugin_id, state.problem);
+              for (const st of plan.stages) {
+                ev.stages.push({ stage_id: st.stage_id, kind: st.kind, depends_on: st.depends_on, gate_policy: st.gate_policy });
+                for (const su of st.units) {
+                  ev.work_units.push({
+                    unit_id: su.unit_id,
+                    stage_id: st.stage_id,
+                    kind: "execute_unit",
+                    execution_class: su.execution_class,
+                    sandbox_profile: su.sandbox_profile,
+                    toolchain_image: su.toolchain_image || null,
+                    required_capabilities: su.required_capabilities,
+                    resource_budget: su.resource_budget,
+                    status: "WaitingDeps",
+                    attempt_no: 0,
+                    max_attempts: 3,
+                    lease_id: null,
+                    stale_leases: [],
+                    node_id: null,
+                    unit_outcome: null,
+                    input_artifacts: su.input_artifacts || {},
+                    expected_outputs: su.expected_outputs || [],
+                    resolved_input_refs: {},
+                    named_outputs: {},
+                    fail_fast_group: su.fail_fast_group || null,
+                    cases: su.cases || null,
+                    host_calls: [],
+                    diagnostic: null,
+                    description: su.description,
+                    result_summary: ""
+                  });
+                }
+              }
+              // Implicit final Aggregate stage (never hand-wired by plugin!)
+              ev.stages.push({ stage_id: "aggregate", kind: "aggregate", depends_on: ["*implicit_all*"], gate_policy: "always" });
+              ev.work_units.push({
+                unit_id: "implicit_aggregate",
+                stage_id: "aggregate",
+                kind: "aggregate",
+                execution_class: "lightweight",
+                sandbox_profile: "none (Tier 0)",
+                required_capabilities: clone(state.manifest.base_capabilities),
+                resource_budget: { cpu_cores: 0.25, memory_mb: 128 },
+                status: "WaitingDeps",
+                attempt_no: 0,
+                max_attempts: 3,
+                lease_id: null,
+                stale_leases: [],
+                node_id: null,
+                unit_outcome: null,
+                input_artifacts: {},
+                resolved_input_refs: {},
+                named_outputs: {},
+                host_calls: [],
+                diagnostic: null,
+                description: "Panel 隐式终结阶段：汇总全部 Stage/Case Run 与 ArtifactRef 描述符产出 Grade Report",
+                result_summary: ""
+              });
+              ev.plan_ready = true;
+              unit.result_summary = `静态展开 ${plan.stages.length} 个 Stage（+ 隐式 Aggregate）`;
+              addWire(state, "Plugin → Node → Panel", `${node.node_id} → Panel`, `Plan 返回声明式 Execution Plan（${plan.stages.length} Stages + 隐式 Aggregate）`, {
+                stages: plan.stages.map((s) => ({ stage_id: s.stage_id, depends_on: s.depends_on, gate_policy: s.gate_policy, units: s.units.map((u) => u.unit_id) }))
+              });
+              advanceDag(state, ev);
+              setBanner(state, "ok", `Plan 阶段完成，Panel 已自动展开 DAG 并将无前置依赖的 Stage Unit 释放入队。`, ["dag", "cluster", "wire"]);
+              return state;
+            }
+
+            // 3) staged_dag: ExecuteUnit
+            if (unit.kind === "execute_unit") {
+              unit.status = "Succeeded";
+              const isCompileFail = outcomeMode === "compile_error";
+              const isUserFail = outcomeMode === "fail_user" || isCompileFail;
+              unit.unit_outcome = isUserFail ? "FAILED" : "PASSED";
+
+              // Record realistic HostService / Sandbox calls & Eager Artifact exports
+              if (state.plugin_id === "plugin.oi_cpp" && state.problem.problem_config.mode === "standard_oi") {
+                if (unit.stage_id === "build") {
+                  unit.host_calls.push("HostService.RunProcess(profile=precision_sandbox, g++ -O2, cgroup.memory.max=1024MB, RLIMIT_AS=disabled)");
+                  if (isCompileFail) {
+                    unit.result_summary = "CompileError：main.cpp:3:12 syntax error（正常业务返回，unit_outcome=FAILED）";
+                    unit.case_runs = [{ case_id: "compile", verdict: "CompileError", visibility: "public", cpu_ms: 140, mem_mb: 64, note: "g++ exit_code=1" }];
+                  } else {
+                    const sha = `sha256:bin_${ev.evaluation_id}_a71f`;
+                    const ref = { artifact_id: `art_${unit.unit_id}`, sha256: sha, kind: "blob", size_bytes: 42800, purpose: "intermediate", visibility: "hidden" };
+                    unit.named_outputs["compiled_bin"] = ref;
+                    state.cas_store[sha] = ref;
+                    if (node && !node.cached_artifacts.includes(sha)) node.cached_artifacts.push(sha);
+                    unit.host_calls.push(`HostService.ExportArtifact(name=compiled_bin, blob) → Eager 入库 CAS (${sha})`);
+                    unit.result_summary = "编译成功（180ms）并 Eager 导出 compiled_bin";
+                    unit.case_runs = [{ case_id: "compile", verdict: "Accepted", visibility: "public", cpu_ms: 180, mem_mb: 72, note: "g++ exit_code=0" }];
+                  }
+                } else {
+                  unit.host_calls.push(`HostService.StageFile(resolved_inputs[bin]) → FileHandle 复用，独占物理核顺序跑 ${(unit.cases || []).join(",")}`);
+                  if (isUserFail) {
+                    unit.result_summary = `测试点 ${unit.cases[0]} 触发 TimeLimitExceeded (1000ms) → unit_outcome=FAILED；批次内就地短路跳过 ${unit.cases[1]}`;
+                    unit.case_runs = [
+                      { case_id: unit.cases[0], verdict: "TimeLimitExceeded", visibility: unit.stage_id === "subtask_1" ? "public" : "hidden", cpu_ms: 1002, mem_mb: 48, note: "cgroup cpu.stat 超限 + cgroup.kill" },
+                      { case_id: unit.cases[1], verdict: "Skipped", visibility: unit.stage_id === "subtask_1" ? "public" : "hidden", cpu_ms: 0, mem_mb: 0, note: "case_batch 节点内早停短路" }
+                    ];
+                  } else {
+                    unit.result_summary = `测试点 ${(unit.cases || []).join(",")} 全部 Accepted（独占核精准计量）`;
+                    unit.case_runs = (unit.cases || []).map((cid) => ({
+                      case_id: cid, verdict: "Accepted", visibility: unit.stage_id === "subtask_1" ? "public" : "hidden", cpu_ms: 42, mem_mb: 18, note: "memory.peak=18MB"
+                    }));
+                  }
+                }
+              } else if (state.plugin_id === "plugin.oi_cpp" && state.problem.problem_config.mode === "interactive_oi") {
+                if (unit.stage_id === "build") {
+                  unit.host_calls.push("HostService.RunProcess ×2 编译 user.cpp 与 dataset_dir/interactor.cpp");
+                  const shaU = `sha256:user_${ev.evaluation_id}_11c2`;
+                  const shaI = `sha256:inter_${ev.evaluation_id}_99d4`;
+                  unit.named_outputs["user_bin"] = { artifact_id: "art_user_bin", sha256: shaU, kind: "blob", size_bytes: 38000, purpose: "intermediate", visibility: "hidden" };
+                  unit.named_outputs["interactor_bin"] = { artifact_id: "art_inter_bin", sha256: shaI, kind: "blob", size_bytes: 45000, purpose: "intermediate", visibility: "hidden" };
+                  state.cas_store[shaU] = unit.named_outputs["user_bin"];
+                  state.cas_store[shaI] = unit.named_outputs["interactor_bin"];
+                  if (node) { node.cached_artifacts.push(shaU, shaI); }
+                  unit.host_calls.push("HostService.ExportArtifact(user_bin & interactor_bin) → Eager CAS");
+                  unit.result_summary = "编译用户程序与交互器成功";
+                  unit.case_runs = [{ case_id: "compile_pair", verdict: "Accepted", visibility: "public", cpu_ms: 310, mem_mb: 96, note: "双二进制就绪" }];
+                } else {
+                  unit.host_calls.push("HostService.RunProcessGroup(user[fd1→0,fd0←1]interactor, clock_limit=3s, eof_grace=2s, pipe_proxy=mgmt_core)");
+                  const shaRep = `sha256:replay_${unit.unit_id}_44a1`;
+                  const repRef = { artifact_id: `art_${unit.unit_id}_replay`, sha256: shaRep, kind: "blob", size_bytes: 4096, purpose: "report_attachment", visibility: unit.unit_id === "round_01_small" ? "public" : "after_close", label: `${unit.unit_id} 交互对局日志.json` };
+                  unit.named_outputs[unit.expected_outputs[0]] = repRef;
+                  state.cas_store[shaRep] = repRef;
+                  if (isUserFail) {
+                    unit.host_calls.push("宿主原语回报原始事实：user(exit_order=1, signal=SIGSEGV) → 关管道写端发 EOF → interactor(exit_order=2, signal=SIGPIPE) → cgroup.kill 清场");
+                    unit.result_summary = "插件据 exit_order 裁决 RuntimeError（拒绝误判 SystemError！）";
+                    unit.case_runs = [{ case_id: unit.unit_id, verdict: "RuntimeError", visibility: "after_close", cpu_ms: 19, mem_mb: 14, note: "user exit_order=1 (SIGSEGV), interactor exit_order=2 (SIGPIPE 忽略)" }];
+                  } else {
+                    unit.host_calls.push("宿主原语回报原始事实：user(exit_order=1, code=0), interactor(exit_order=2, code=0) → cgroup.kill 清场");
+                    unit.result_summary = "交互对局通过 Accepted（14 次查询命中）";
+                    unit.case_runs = [{ case_id: unit.unit_id, verdict: "Accepted", visibility: "public", cpu_ms: 28, mem_mb: 16, note: "queries=14/20" }];
+                  }
+                }
+              } else if (state.plugin_id === "plugin.hdl_chisel_verilator") {
+                if (unit.stage_id === "chisel_gen") {
+                  unit.host_calls.push("HostService.RunProcess(profile=toolchain_container, image=chisel-jdk17@6.5, --network=none, OverlayFS Coursier cache, SIMULSYS_MEMORY_MB=8192→-Xmx6g, RLIMIT_AS=off)");
+                  const shaDir = `sha256:rtl_dir_${ev.evaluation_id}_bb21`;
+                  const dirRef = { artifact_id: "art_rtl_dir", sha256: shaDir, kind: "dir_archive", size_bytes: 185000, purpose: "intermediate", visibility: "hidden", label: "generated_sv.tar.zst" };
+                  unit.named_outputs["rtl_sv_dir"] = dirRef;
+                  state.cas_store[shaDir] = dirRef;
+                  if (node) node.cached_artifacts.push(shaDir);
+                  unit.host_calls.push(`HostService.ExportArtifact(rtl_sv_dir, dir_archive) → Eager 入库 CAS (${shaDir})`);
+                  unit.result_summary = "Chisel 生成 SystemVerilog 成功（9.4s，memory.peak=3120MB）并导出 dir_archive";
+                  unit.case_runs = [{ case_id: "chisel_emit", verdict: "Accepted", visibility: "public", cpu_ms: 9400, mem_mb: 3120, note: "mill --no-server + firtool 离线成功" }];
+                } else if (unit.stage_id === "verilator_build") {
+                  unit.host_calls.push("HostService.RunProcess(profile=toolchain_container, image=verilator@5.024, --build-jobs=$SIMULSYS_CPU_CORES=4, resolved_inputs[rtl] 已解包)");
+                  const shaSim = `sha256:sim_bin_${ev.evaluation_id}_cc33`;
+                  const simRef = { artifact_id: "art_sim_bin", sha256: shaSim, kind: "blob", size_bytes: 4820000, purpose: "intermediate", visibility: "hidden", label: "VTop_sim" };
+                  unit.named_outputs["sim_binary"] = simRef;
+                  state.cas_store[shaSim] = simRef;
+                  if (node) node.cached_artifacts.push(shaSim);
+                  unit.host_calls.push(`HostService.ExportArtifact(sim_binary, blob, 4.8MB) → Eager 入库 CAS`);
+                  unit.result_summary = "Verilator C++ 仿真器编译成功（6.1s）并 Eager 导出 sim_binary";
+                  unit.case_runs = [{ case_id: "verilator_compile", verdict: "Accepted", visibility: "public", cpu_ms: 6100, mem_mb: 1480, note: "4核并发编译完成" }];
+                } else {
+                  const isBasic = unit.unit_id === "tb_basic";
+                  unit.host_calls.push(`HostService.RunProcess(profile=toolchain_container, stream_output=true[≤64KB], workspace_quota=512MB, sim_binary)`);
+                  const shaWave = `sha256:wave_${unit.unit_id}_ee90`;
+                  const waveRef = {
+                    artifact_id: isBasic ? "wave_basic_fst" : "wave_stress_fst",
+                    sha256: shaWave,
+                    kind: "blob",
+                    size_bytes: isBasic ? 3200000 : 18400000,
+                    purpose: "report_attachment",
+                    visibility: isBasic ? "public" : "after_close",
+                    label: `${unit.unit_id}.fst（压缩波形）`
+                  };
+                  unit.named_outputs[unit.expected_outputs[0]] = waveRef;
+                  state.cas_store[shaWave] = waveRef;
+                  if (node) node.cached_artifacts.push(shaWave);
+                  unit.host_calls.push(`HostService.ExportArtifact(${waveRef.artifact_id}, report_attachment, visibility=${waveRef.visibility})`);
+                  unit.result_summary = isUserFail
+                    ? `${unit.unit_id} 仿真断言失败（cycle=18422, WrongAnswer），已导出波形 ArtifactRef`
+                    : `${unit.unit_id} 仿真通过（cycles=${isBasic ? "50,000" : "500,000"}），已导出 FST 波形 ArtifactRef`;
+                  unit.case_runs = [{
+                    case_id: unit.unit_id,
+                    verdict: isUserFail ? "WrongAnswer" : "Accepted",
+                    visibility: waveRef.visibility,
+                    cpu_ms: isBasic ? 1200 : 7800,
+                    mem_mb: 420,
+                    note: isUserFail ? "Assertion failed @ cycle 18422 (forwarding hazard)" : "All assertions passed"
+                  }];
+                }
+              }
+
+              addWire(state, "Node → Panel (gRPC Stream)", `${node.node_id} → Panel`, `[${unit.unit_id}] 完成：unit_outcome=${unit.unit_outcome}`, {
+                lease_id: unit.lease_id,
+                unit_outcome: unit.unit_outcome,
+                named_outputs: unit.named_outputs
+              });
+
+              // Fail-Fast broadcast if unit failed inside a fail_fast_group!
+              if (unit.unit_outcome === "FAILED" && unit.fail_fast_group) {
+                const peers = ev.work_units.filter((u) => u.fail_fast_group === unit.fail_fast_group && u.unit_id !== unit.unit_id && ["Queued", "Running"].includes(u.status));
+                for (const p of peers) {
+                  if (p.status === "Running") {
+                    const pNode = state.nodes.find((n) => n.node_id === p.node_id);
+                    releaseCredit(pNode, p.execution_class, p.resource_budget);
+                    if (pNode) pNode.active_leases = pNode.active_leases.filter((l) => l !== p.lease_id);
+                    p.stale_leases.push(p.lease_id);
+                    addWire(state, "Panel → Node (Cancel)", `Panel → ${p.node_id}`, `fail_fast_group [${unit.fail_fast_group}] 触发 → 下推 CancelWorkUnit(${p.lease_id}) + cgroup.kill`, {
+                      canceled_unit: p.unit_id,
+                      reason: "fail_fast_group"
+                    });
+                  }
+                  p.status = "Skipped";
+                  p.unit_outcome = "FAILED";
+                  p.result_summary = `同组 [${unit.fail_fast_group}] 触发早停，Panel 已取消并标为 Skipped`;
+                  p.case_runs = (p.cases || [p.unit_id]).map((cid) => ({ case_id: cid, verdict: "Skipped", visibility: "hidden", cpu_ms: 0, mem_mb: 0, note: "fail_fast_group 跨节点早停" }));
+                }
+              }
+
+              advanceDag(state, ev);
+              setBanner(state, isUserFail ? "warn" : "ok", `Work Unit [${unit.unit_id}] 在 ${node.node_id} 完成（${unit.unit_outcome}），槽位已释放，DAG 已自动推进。`, ["dag", "cluster", "wire"]);
+              return state;
+            }
+
+            // 4) staged_dag: Implicit Aggregate
+            if (unit.kind === "aggregate") {
+              unit.status = "Succeeded";
+              unit.unit_outcome = "PASSED";
+              unit.host_calls.push("汇总全量 Stage/Case Run 元数据与 report_attachment ArtifactRef 描述符（零大文件下载）");
+
+              const execUnits = ev.work_units.filter((u) => u.kind === "execute_unit");
+              const stagesSummary = [];
+              const reportArtifacts = [];
+              for (const st of ev.stages.filter((s) => !["plan", "aggregate"].includes(s.stage_id))) {
+                const stUnits = execUnits.filter((u) => u.stage_id === st.stage_id);
+                const crs = stUnits.flatMap((u) => u.case_runs || []);
+                for (const u of stUnits) {
+                  for (const ref of Object.values(u.named_outputs || {})) {
+                    if (ref.purpose === "report_attachment") reportArtifacts.push(ref);
+                  }
+                }
+                const stVerdict = crs.some((c) => c.verdict === "CompileError") ? "CompileError"
+                  : crs.every((c) => c.verdict === "Accepted") && crs.length > 0 ? "Accepted"
+                  : crs.every((c) => c.verdict === "Skipped") ? "Skipped"
+                  : crs.find((c) => !["Accepted", "Skipped"].includes(c.verdict))?.verdict || "WrongAnswer";
+                stagesSummary.push({ stage_id: st.stage_id, kind: st.kind, verdict: stVerdict, case_runs: crs });
+              }
+
+              // Compute plugin-specific Score Items & Verdict
+              let scoreItems = [];
+              let normScore = 0;
+              let topVerdict = "Accepted";
+
+              if (state.plugin_id === "plugin.oi_cpp" && state.problem.problem_config.mode === "standard_oi") {
+                const buildFailed = stagesSummary[0]?.verdict === "CompileError";
+                const st1Pass = !buildFailed && stagesSummary[1]?.verdict === "Accepted";
+                const st2Pass = st1Pass && stagesSummary[2]?.verdict === "Accepted";
+                scoreItems = [
+                  { id: "subtask_1", label: "Subtask 1（公开，min 计分）", score: st1Pass ? 40 : 0, max_score: 40, verdict: buildFailed ? "Skipped" : stagesSummary[1]?.verdict },
+                  { id: "subtask_2", label: "Subtask 2（隐藏，依赖 Subtask 1）", score: st2Pass ? 60 : 0, max_score: 60, verdict: st1Pass ? stagesSummary[2]?.verdict : "Skipped" }
+                ];
+                normScore = ((st1Pass ? 40 : 0) + (st2Pass ? 60 : 0)) / 100;
+                topVerdict = buildFailed ? "CompileError" : normScore === 1 ? "Accepted" : normScore > 0 ? "Partial" : (stagesSummary[1]?.verdict || "WrongAnswer");
+              } else if (state.plugin_id === "plugin.oi_cpp" && state.problem.problem_config.mode === "interactive_oi") {
+                const r1 = execUnits.find((u) => u.unit_id === "round_01_small");
+                const r2 = execUnits.find((u) => u.unit_id === "round_02_adversarial");
+                const s1 = r1?.unit_outcome === "PASSED" ? 50 : 0;
+                const s2 = r2?.unit_outcome === "PASSED" ? 50 : 0;
+                scoreItems = [
+                  { id: "round_01_small", label: "交互局 #1（小规模）", score: s1, max_score: 50, verdict: r1?.case_runs?.[0]?.verdict || "Skipped" },
+                  { id: "round_02_adversarial", label: "交互局 #2（对抗测试）", score: s2, max_score: 50, verdict: r2?.case_runs?.[0]?.verdict || "Skipped" }
+                ];
+                normScore = (s1 + s2) / 100;
+                topVerdict = normScore === 1 ? "Accepted" : normScore > 0 ? "Partial" : (r2?.case_runs?.[0]?.verdict || "RuntimeError");
+              } else if (state.plugin_id === "plugin.hdl_chisel_verilator") {
+                const tb1 = execUnits.find((u) => u.unit_id === "tb_basic");
+                const tb2 = execUnits.find((u) => u.unit_id === "tb_hazard_stress");
+                const s1 = tb1?.unit_outcome === "PASSED" ? 40 : 0;
+                const s2 = tb2?.unit_outcome === "PASSED" ? 60 : 0;
+                scoreItems = [
+                  { id: "tb_basic", label: "基础功能仿真（50k cycles）", score: s1, max_score: 40, verdict: tb1?.case_runs?.[0]?.verdict || "Skipped" },
+                  { id: "tb_hazard_stress", label: "冒险压力仿真（500k cycles）", score: s2, max_score: 60, verdict: tb2?.case_runs?.[0]?.verdict || "Skipped" }
+                ];
+                normScore = (s1 + s2) / 100;
+                topVerdict = normScore === 1 ? "Accepted" : normScore > 0 ? "Partial" : "WrongAnswer";
+              }
+
+              ev.state = "Completed";
+              ev.verdict = topVerdict;
+              ev.grade_report = {
+                verdict: topVerdict,
+                normalized_score: normScore,
+                raw_score: Math.round(normScore * 100),
+                raw_max_score: 100,
+                summary: `Aggregate 汇总完成：Verdict=${topVerdict}，归一化得分 ${(normScore * 100).toFixed(0)}%。`,
+                stages: stagesSummary,
+                score_items: scoreItems,
+                metrics: {
+                  total_units: execUnits.length,
+                  report_json_size_kb: 4.2,
+                  blob_references_indexed: reportArtifacts.length
+                },
+                artifacts: reportArtifacts
+              };
+              // Atomic switch of Submission.active_evaluation upon Completed!
+              state.submission.active_evaluation_id = ev.evaluation_id;
+              unit.result_summary = `产出 Grade Report (${topVerdict}, ${(normScore * 100).toFixed(0)}%) 并原子切换 active_evaluation`;
+
+              addWire(state, "Node → Panel (gRPC Stream)", `${node.node_id} → Panel`, `Aggregate 完成 → 落库 evaluation_reports & blob_references，原子切换 active_evaluation=${ev.evaluation_id}`, {
+                verdict: topVerdict,
+                normalized_score: normScore,
+                artifacts: reportArtifacts.map((a) => `${a.artifact_id} (${a.visibility})`)
+              });
+              setBanner(state, "ok", `${ev.evaluation_id} 已完成（Completed / ${topVerdict}），active_evaluation 已原子切换，可在下方查看多角色可见性裁剪与 UI 槽位。`, ["eval", "dag", "projection", "wire"]);
+              return state;
+            }
+
+            return state;
+          }
+
+          case "SIMULATE_TRANSIENT_DISCONNECT": {
+            const ev = getCurrentEval(state);
+            const unit = ev && ev.work_units.find((u) => u.status === "Running");
+            if (!unit) {
+              setBanner(state, "warn", "请先派发一个处于 Running 态的 Work Unit 再模拟节点断连/租约过期。", []);
+              return state;
+            }
+            const node = state.nodes.find((n) => n.node_id === unit.node_id);
+            releaseCredit(node, unit.execution_class, unit.resource_budget);
+            if (node) node.active_leases = node.active_leases.filter((l) => l !== unit.lease_id);
+            const expiredLease = unit.lease_id;
+            unit.stale_leases.push(expiredLease);
+
+            if (unit.attempt_no >= unit.max_attempts) {
+              unit.status = "Failed";
+              unit.result_summary = `瞬态重试耗尽 (${unit.attempt_no}/${unit.max_attempts}) → Evaluation 终态 Failed (SystemError)`;
+              ev.state = "Failed";
+              ev.verdict = "SystemError";
+              ev.diagnostic_summary = {
+                error_code: "TRANSIENT_RETRIES_EXHAUSTED",
+                student_msg: "评测节点暂时不可用（SystemError），本次提交不消耗您的提交配额。",
+                maintainer_msg: `Work Unit [${unit.unit_id}] 连续 ${unit.max_attempts} 次基础设施重试耗尽。`,
+                admin_msg: `last_node=${node?.node_id}, expired_lease=${expiredLease}, attempts=${unit.attempt_no}`
+              };
+              addWire(state, "Panel Lease Monitor", "Panel", `${expiredLease} 超时且重试耗尽 → ${ev.evaluation_id} 转 Failed (SystemError)；不覆盖历史 active_evaluation`, {
+                active_evaluation_preserved: state.submission.active_evaluation_id
+              });
+              setBanner(state, "err", `${unit.unit_id} 重试耗尽，${ev.evaluation_id} 进入 Failed (SystemError)。注意：原 active_evaluation (${state.submission.active_evaluation_id}) 未被覆盖！`, ["eval", "dag", "cluster", "wire"]);
+            } else {
+              unit.status = "Queued";
+              unit.node_id = null;
+              unit.lease_id = null;
+              unit.result_summary = `租约 ${expiredLease} 断连过期 → 留在同一 ${ev.evaluation_id} 内重新排队（已尝试 ${unit.attempt_no}/${unit.max_attempts}）`;
+              addWire(state, "Panel Lease Monitor", "Panel", `租约 ${expiredLease} 过期 → 内聚于同一 ${ev.evaluation_id} 重入队（Evaluation 保持 Running，绝不回退 Pending）`, {
+                stale_lease: expiredLease,
+                attempts_used: unit.attempt_no,
+                max_attempts: unit.max_attempts
+              });
+              setBanner(state, "warn", `节点断连导致 ${expiredLease} 过期：${unit.unit_id} 已在同一 ${ev.evaluation_id} 内重新排队（宏观仍为 Running），旧租约已加入 Fencing 拒绝列表。`, ["eval", "dag", "cluster", "wire"]);
+            }
+            return state;
+          }
+
+          case "DELIVER_STALE_LEASE": {
+            const ev = getCurrentEval(state);
+            const unitWithStale = ev && ev.work_units.find((u) => u.stale_leases && u.stale_leases.length > 0);
+            if (!unitWithStale) {
+              setBanner(state, "warn", "当前没有已过期的旧 lease_id（可先模拟「节点断连/早停取消」再测试过期租约回报）。", []);
+              return state;
+            }
+            const staleId = unitWithStale.stale_leases[unitWithStale.stale_leases.length - 1];
+            addWire(state, "Fencing Guard", "Old Node → Panel", `旧节点上报 ${staleId} 结果 → Panel 校验 Fencing Token 不匹配，返回 STALE_LEASE 并下推 CancelWorkUnit`, {
+              rejected_lease_id: staleId,
+              current_lease_id: unitWithStale.lease_id,
+              code: "STALE_LEASE"
+            });
+            setBanner(state, "ok", `Fencing Token 生效：过期租约 ${staleId} 的迟到回报被 Panel 拒收（STALE_LEASE），零脑裂脏写！`, ["wire"]);
+            return state;
+          }
+
+          case "SUBMIT_REVIEW": {
+            const ev = getCurrentEval(state);
+            if (!ev) {
+              setBanner(state, "err", "非法操作：尚无 Evaluation。", []);
+              return state;
+            }
+            if (!["AwaitingReview", "Completed"].includes(ev.state)) {
+              setBanner(state, "err", `非法操作：仅 AwaitingReview 或 Completed 态允许追加 Review Record，当前为 ${ev.state}。`, []);
+              return state;
+            }
+            const role = action.reviewerRole || "AssessmentGrader";
+            if (role === "Student") {
+              setBanner(state, "err", "权限拒绝（ADR-0007）：Student 无权写入 Review Record。", []);
+              return state;
+            }
+            if (role === "AssessmentGrader" && action.graderIsSubmitter) {
+              addWire(state, "RBAC Guard", "Panel", "拒绝写入 Review Record：Assessment Grader 不得评阅本人提交（防自评不变量）", {
+                reviewer_role: role,
+                submitter_id: state.submission.submitter_id
+              });
+              setBanner(state, "err", "防自评不变量触发（ADR-0007）：Assessment Grader 禁止评阅本人提交！", ["wire"]);
+              return state;
+            }
+            if (action.waiveLatePenalty && role === "AssessmentGrader") {
+              addWire(state, "RBAC Guard", "Panel", "拒绝迟交豁免：仅 Assessment Manager / Admin 有权设置 waive_late_penalty=true", {
+                reviewer_role: role
+              });
+              setBanner(state, "err", "权限拒绝（ADR-0007）：Assessment Grader 不可豁免迟交扣分，须由 Assessment Manager / Admin 执行。", ["wire"]);
+              return state;
+            }
+
+            const isInitial = ev.state === "AwaitingReview";
+            const recNo = ev.review_records.length + 1;
+            const norm = action.normalizedScore !== undefined ? action.normalizedScore : (isInitial ? 0.85 : 0.95);
+            const record = {
+              review_id: `rev_${ev.evaluation_id}_${recNo}`,
+              kind: isInitial ? "initial_review" : "score_override",
+              reviewer: role === "AssessmentGrader" ? "ta_bob (Assessment Grader)" : "prof_chen (Assessment Manager)",
+              normalized_score: norm,
+              rubric_breakdown: state.plugin_id === "builtin.short_answer"
+                ? [
+                    { id: "r_concept", score: Math.round(norm * 15), max_score: 15 },
+                    { id: "r_tradeoff", score: Math.round(norm * 15), max_score: 15 }
+                  ]
+                : null,
+              waive_late_penalty: Boolean(action.waiveLatePenalty),
+              comment: action.comment || (isInitial ? "概念清晰，准确抓住了 MVCC 写放大与对账窗口权衡。" : "复核后上调分值并豁免迟交扣分。"),
+              internal_note: "内部评阅备注（仅评阅人/管理者/管理员可见，永不暴露给考生）"
+            };
+            ev.review_records.push(record);
+            if (isInitial) {
+              ev.state = "Completed";
+              ev.verdict = "Graded";
+              if (ev.grade_report) {
+                ev.grade_report.verdict = "Graded";
+                ev.grade_report.summary = "人工评阅已完成（Graded）。";
+                if (record.rubric_breakdown) {
+                  ev.grade_report.score_items = ev.grade_report.score_items.map((item) => {
+                    const hit = record.rubric_breakdown.find((b) => b.id === item.id);
+                    return hit ? { ...item, score: hit.score, verdict: "Graded" } : item;
+                  });
+                }
+              }
+            }
+            addWire(state, "Review → Panel (HTTP)", record.reviewer, `追加不可变 Review Record (${record.kind}, norm=${norm}, waive_late=${record.waive_late_penalty}) + 同事务更新生效得分投影`, record);
+            setBanner(state, "ok", `已追加不可变 ${record.review_id}（${record.kind}）：${ev.evaluation_id} 状态为 ${ev.state}，生效得分投影已同事务更新。`, ["eval", "projection", "wire"]);
+            return state;
+          }
+
+          case "CANCEL_EVAL": {
+            const ev = getCurrentEval(state);
+            if (!ev || ["Completed", "Failed", "Canceled"].includes(ev.state)) {
+              setBanner(state, "err", "当前 Evaluation 已处于终态或不存在，不可取消。", []);
+              return state;
+            }
+            for (const u of ev.work_units) {
+              if (u.status === "Running") {
+                const n = state.nodes.find((x) => x.node_id === u.node_id);
+                releaseCredit(n, u.execution_class, u.resource_budget);
+                if (n) n.active_leases = n.active_leases.filter((l) => l !== u.lease_id);
+                u.stale_leases.push(u.lease_id);
+                addWire(state, "Panel → Node (Cancel)", `Panel → ${u.node_id}`, `CancelWorkUnit(${u.lease_id}) → Host Sandbox Broker cgroup.kill 原子清空进程树`, { unit_id: u.unit_id });
+              }
+              if (["Queued", "WaitingDeps", "Running"].includes(u.status)) {
+                u.status = "Canceled";
+              }
+            }
+            ev.state = "Canceled";
+            setBanner(state, "warn", `${ev.evaluation_id} 已取消（Canceled），所有在途节点槽位已通过 cgroup.kill 回收；若存在历史 active_evaluation 则不受影响。`, ["eval", "dag", "cluster", "wire"]);
+            return state;
+          }
+
+          case "TOGGLE_NODE_DRAIN": {
+            const node = state.nodes.find((n) => n.node_id === action.nodeId);
+            if (!node) return state;
+            node.draining = !node.draining;
+            addWire(state, "Node Control", node.node_id, `${node.node_id} 切换 Draining=${node.draining}（对外可用 Credit ${node.draining ? "置 0" : "恢复"}）`, null);
+            setBanner(state, "info", `节点 ${node.node_id} 已${node.draining ? "进入 Draining（拒接新单，在途任务照常完成）" : "恢复接单"}。`, ["cluster", "wire"]);
+            return state;
+          }
+
+          case "TOGGLE_NODE_DISK_REDLINE": {
+            const node = state.nodes.find((n) => n.node_id === action.nodeId);
+            if (!node) return state;
+            node.disk_redline = !node.disk_redline;
+            addWire(state, "Node Heartbeat (5s)", `${node.node_id} → Panel`, `磁盘水位${node.disk_redline ? "触及红线 → Credit 自动置 0 + 运维页红灯告警" : "恢复正常 → 恢复 Credit"}`, null);
+            setBanner(state, node.disk_redline ? "warn" : "ok", `节点 ${node.node_id} 磁盘背压已${node.disk_redline ? "触发红线（Credit 置 0，防 ENOSPC）" : "解除"}。`, ["cluster", "wire"]);
+            return state;
+          }
+
+          case "BRIDGE_READ_ARTIFACT": {
+            const ev = getActiveEval(state);
+            const arts = (ev && ev.grade_report && ev.grade_report.artifacts) || [];
+            if (state.ui_slot_state.status !== "sandboxed_iframe") {
+              setBanner(state, "warn", "当前题型使用原生内置 Widget（或已降级），未挂载自定义沙箱 iframe 槽位。", []);
+              return state;
+            }
+            if (arts.length === 0) {
+              setBanner(state, "warn", "当前尚无已生成的 report_attachment 产物（请先运行至 Aggregate 完成）。", []);
+              return state;
+            }
+            const targetArt = arts[0];
+            state.ui_slot_state.last_bridge_msg = {
+              via: "Point-to-point MessageChannel (MessagePort)",
+              request: `bridge.readArtifact("${targetArt.artifact_id}", { offset: 0, length: 65536 })`,
+              host_action: "宿主 SPA 凭用户 HttpOnly Cookie 向 Panel 数据面发起 Range 请求 → 零拷贝 Transferable ArrayBuffer 回传给 Origin: null iframe",
+              network_from_iframe: "被 CSP connect-src 'none' 强制阻断（零直连、零 Cookie 暴露）"
+            };
+            addWire(state, "Browser MessageChannel", "iframe ↔ Host SPA", `宿主代理分块读取 ${targetArt.artifact_id}（64KB Transferable ArrayBuffer）`, state.ui_slot_state.last_bridge_msg);
+            setBanner(state, "ok", `已验证零外联沙箱 iframe 代理读取：${targetArt.artifact_id} 经宿主 SPA 代理 Range 拉取并以 Transferable ArrayBuffer 零拷贝回传。`, ["projection", "wire"]);
+            return state;
+          }
+
+          case "SIMULATE_UI_SLOT_TIMEOUT": {
+            if (state.ui_slot_state.status === "native_widget") {
+              setBanner(state, "info", "当前题型零自定义前端（仅使用宿主原生内置 Widget），不存在 iframe 超时风险。", []);
+              return state;
+            }
+            const nextStatus = state.ui_slot_state.status === "fallback_to_native" ? "sandboxed_iframe" : "fallback_to_native";
+            state.ui_slot_state.status = nextStatus;
+            addWire(state, "Frontend Host Guard", "Host SPA", nextStatus === "fallback_to_native"
+              ? "Plugin UI Slot 握手超过 5s 超时 → 卸载故障 iframe，确定性降级至宿主标准 Grade Report + 原始 ArtifactRef 下载列表"
+              : "用户点击「重试加载」→ 重新挂载沙箱 iframe 并完成 READY 握手", null);
+            setBanner(state, nextStatus === "fallback_to_native" ? "warn" : "ok", nextStatus === "fallback_to_native"
+              ? "5s 握手超时熔断触发：故障 iframe 已卸载，确定性降级至宿主标准报告视图与原始文件下载，主流程零阻断。"
+              : "已重新加载并恢复沙箱 iframe 槽位。", ["projection", "wire"]);
+            return state;
+          }
+
+          default:
+            return state;
+        }
+      }
+
+      // ---------- 9. Pure Visibility & Redaction Projection ----------
+      function getProjectedView(state, viewerRole, assessmentPhase) {
+        const isStudent = viewerRole === "Student";
+        const isAdmin = viewerRole === "Admin";
+        const isStaff = !isStudent;
+
+        // 1) problem_config projection (default-deny x-student-visible)
+        const visibleProblemConfig = isStudent
+          ? projectStudentConfig(state.problem.problem_config, state.manifest.problem_config_schema)
+          : clone(state.problem.problem_config);
+
+        const strippedKeys = isStudent
+          ? Object.keys(state.problem.problem_config).filter((k) => !(k in visibleProblemConfig))
+          : [];
+
+        // 2) Assessment policy intersection for Grade Report & Artifacts
+        const policyLevel = assessmentPhase === "during_assessment"
+          ? state.assessment.visibility_during
+          : state.assessment.visibility_after;
+        const activeEv = getActiveEval(state);
+        let projectedArtifacts = [];
+        let projectedCasesNote = "无评测结果";
+
+        if (activeEv && activeEv.grade_report) {
+          const allArts = activeEv.grade_report.artifacts || [];
+          projectedArtifacts = allArts.filter((a) => {
+            if (isStaff) return true;
+            if (VISIBILITY_RANK[policyLevel] < VISIBILITY_RANK.case_summary) return false;
+            if (a.visibility === "public") return true;
+            if (a.visibility === "after_close" && assessmentPhase === "after_assessment") return true;
+            return false;
+          });
+          projectedCasesNote = isStaff
+            ? `完整可见（${viewerRole} 可查看全部 hidden/after_close 明细${viewerRole === "AssessmentGrader" ? "，但无权下载他人的原始测试数据包" : ""}）`
+            : `按活动策略 [${policyLevel}] 与测试点标签取更严格交集：${assessmentPhase === "during_assessment" ? "仅展示 public 项，隐藏 hidden & after_close" : "已结束，开放 public & after_close，仍隐藏 hidden"}`;
+        }
+
+        // 3) DiagnosticSummary 3-tier redaction (ADR-0010)
+        const diag = (getCurrentEval(state) && getCurrentEval(state).diagnostic_summary) || null;
+        let visibleDiagnostic = null;
+        if (diag) {
+          visibleDiagnostic = isAdmin ? diag.admin_msg : isStudent ? diag.student_msg : diag.maintainer_msg;
+        }
+
+        // 4) Review Record internal note redaction
+        const visibleReviews = activeEv
+          ? (activeEv.review_records || []).map((r) => ({
+              review_id: r.review_id,
+              kind: r.kind,
+              reviewer: r.reviewer,
+              normalized_score: r.normalized_score,
+              waive_late_penalty: r.waive_late_penalty,
+              comment: r.comment,
+              internal_note: isStaff ? r.internal_note : "[服务端已剥离内部评阅备注]"
+            }))
+          : [];
+
+        return {
+          viewerRole,
+          assessmentPhase,
+          policyLevel,
+          visibleProblemConfig,
+          strippedKeys,
+          projectedArtifacts,
+          projectedCasesNote,
+          visibleDiagnostic,
+          visibleReviews,
+          effectiveScore: computeEffectiveScore(activeEv, state.problem)
+        };
+      }
+
+      // ---------- 10. Guided Walkthrough Scenarios ----------
+      const SCENARIOS = [
+        {
+          id: "objective",
+          title: "1. 客观题（单选/填空）",
+          summary: "验证最小插件契约：Tier 0、零自定义前端（仅 JSON Schema + ui_schema）、single_shot 1-RTT 轻量路径，以及服务端默认拒绝 x-student-visible 剥离标准答案 answer_key。",
+          watchFor: "观察：① 下方「前端视角」切换到 Student 时，answer_key 被服务端自动剥离；② 提交后 1 次派发即 Completed (Partial)，零沙箱冷启动。",
+          steps: [
+            { label: "步骤 1：发布期 ValidateProblem 校验题目配置", action: { type: "VALIDATE_PROBLEM" } },
+            { label: "步骤 2：学生提交作答（1 题对、1 题错）", action: { type: "SUBMIT" } },
+            { label: "步骤 3：Panel 派发 single_shot Work Unit 至轻量池", action: { type: "DISPATCH_NEXT" } },
+            { label: "步骤 4：节点 Tier 0 完成比对并 1-RTT 回传 Grade Report", action: { type: "COMPLETE_UNIT", outcomeMode: "pass" } }
+          ]
+        },
+        {
+          id: "short_answer",
+          title: "2. 主观简答题（人工评阅闭环）",
+          summary: "验证“自动预检 → 释放节点槽位并挂起 AwaitingReview → 人工按 Rubric 录分 Completed (Graded) → 批量 Rejudge 默认保护 → 事后改分并豁免迟交扣分”的完整审计链。",
+          watchFor: "观察：① 预检完立即释放 Judge Node 槽位且顶层 verdict 为空；② 批量 Rejudge 自动跳过保护已有 Review Record 的提交；③ 勾选「评阅人与提交者为同一人」可测试防自评。",
+          steps: [
+            { label: "步骤 1：学生迟交简答题（含 1 份 PDF 附件，20% 迟交扣分）", action: { type: "SUBMIT" } },
+            { label: "步骤 2：派发 single_shot 自动预检（字数/附件）", action: { type: "DISPATCH_NEXT" } },
+            { label: "步骤 3：预检通过，返回 AWAITING_REVIEW + 预填 Rubric 草案", action: { type: "COMPLETE_UNIT", outcomeMode: "pass" } },
+            { label: "步骤 4：Assessment Grader 写入首次 Review Record (initial_review)", action: { type: "SUBMIT_REVIEW", reviewerRole: "AssessmentGrader", normalizedScore: 0.85 } },
+            { label: "步骤 5：尝试普通批量 Rejudge（验证默认跳过保护）", action: { type: "SUBMIT", isRejudge: true, force: false } },
+            { label: "步骤 6：Assessment Manager 追加 score_override 并豁免迟交扣分", action: { type: "SUBMIT_REVIEW", reviewerRole: "AssessmentManager", normalizedScore: 0.95, waiveLatePenalty: true } }
+          ]
+        },
+        {
+          id: "oi_standard",
+          title: "3. OI 编程题（跨节点并发 + 早停）",
+          summary: "验证 staged_dag：Plan 静态展开 → 编译导出 compiled_bin → Subtask 1 跨节点独占核并行 → Subtask 2 触发 TLE 广播 fail_fast_group 取消同组批次 → 隐式 Aggregate 汇总 Subtask 得分。",
+          watchFor: "观察：① st1_batch_1 与 st1_batch_2 同时派发时自动跨 node-local 与 node-oi-02 并行；② st2_batch_1 TLE 时自动取消在途的 st2_batch_2；③ Aggregate 隐式解锁无需插件手工连边。",
+          steps: [
+            { label: "步骤 1：提交 C++20 代码（创建 Evaluation）", action: { type: "SUBMIT" } },
+            { label: "步骤 2：派发并执行 Plan 阶段（lightweight）", action: { type: "DISPATCH_NEXT" } },
+            { label: "步骤 3：Plan 返回 3 个 Stage + 隐式 Aggregate", action: { type: "COMPLETE_UNIT", outcomeMode: "pass" } },
+            { label: "步骤 4：派发 build/compile_cpp（heavy_parallel）", action: { type: "DISPATCH_NEXT" } },
+            { label: "步骤 5：编译成功并 Eager 导出 compiled_bin 至 CAS", action: { type: "COMPLETE_UNIT", outcomeMode: "pass" } },
+            { label: "步骤 6：并发派发 Subtask 1 批次 1（独占核）", action: { type: "DISPATCH_NEXT", unitId: "st1_batch_1" } },
+            { label: "步骤 7：并发派发 Subtask 1 批次 2（跨节点独占核）", action: { type: "DISPATCH_NEXT", unitId: "st1_batch_2" } },
+            { label: "步骤 8：完成 st1_batch_1 (AC) 与解锁检查", action: { type: "COMPLETE_UNIT", unitId: "st1_batch_1", outcomeMode: "pass" } },
+            { label: "步骤 9：完成 st1_batch_2 (AC) → 解锁隐藏 Subtask 2", action: { type: "COMPLETE_UNIT", unitId: "st1_batch_2", outcomeMode: "pass" } },
+            { label: "步骤 10：并发派发 Subtask 2 两个批次", action: { type: "DISPATCH_NEXT", unitId: "st2_batch_1" } },
+            { label: "步骤 11：派发 Subtask 2 批次 2（同时在途）", action: { type: "DISPATCH_NEXT", unitId: "st2_batch_2" } },
+            { label: "步骤 12：st2_batch_1 命中 TLE → 触发 fail_fast_group 取消 st2_batch_2！", action: { type: "COMPLETE_UNIT", unitId: "st2_batch_1", outcomeMode: "fail_user" } },
+            { label: "步骤 13：派发隐式 Aggregate 阶段", action: { type: "DISPATCH_NEXT", unitId: "implicit_aggregate" } },
+            { label: "步骤 14：Aggregate 产出 Partial (40/100) Grade Report", action: { type: "COMPLETE_UNIT", unitId: "implicit_aggregate", outcomeMode: "pass" } }
+          ]
+        },
+        {
+          id: "oi_interactive",
+          title: "4. OI 交互题（双进程原语 + UI 降级）",
+          summary: "验证 HostService.RunProcessGroup 双独立沙箱管道拓扑、用户先崩 (exit_order=1) 致交互器收 SIGPIPE (exit_order=2) 时正确裁决 RuntimeError，以及沙箱 iframe 回放器的 5s 超时降级。",
+          watchFor: "观察：① Host Sandbox Broker 只回传 exit_order 与信号原始事实，插件据以区分 RE 与 SE；② 沙箱 iframe 可代理读取回放日志，并在 5s 超时后无损降级。",
+          steps: [
+            { label: "步骤 1：提交交互题代码", action: { type: "SUBMIT" } },
+            { label: "步骤 2：派发 Plan", action: { type: "DISPATCH_NEXT" } },
+            { label: "步骤 3：Plan 展开编译双二进制 + 2 局 RunProcessGroup", action: { type: "COMPLETE_UNIT", outcomeMode: "pass" } },
+            { label: "步骤 4：派发并完成编译（导出 user_bin & interactor_bin）", action: { type: "DISPATCH_NEXT" } },
+            { label: "步骤 5：完成编译阶段", action: { type: "COMPLETE_UNIT", outcomeMode: "pass" } },
+            { label: "步骤 6：派发交互局 #1（RunProcessGroup）", action: { type: "DISPATCH_NEXT", unitId: "round_01_small" } },
+            { label: "步骤 7：交互局 #1 通过（AC）", action: { type: "COMPLETE_UNIT", unitId: "round_01_small", outcomeMode: "pass" } },
+            { label: "步骤 8：派发对抗交互局 #2", action: { type: "DISPATCH_NEXT", unitId: "round_02_adversarial" } },
+            { label: "步骤 9：用户 SIGSEGV (exit_order=1) → 交互器 SIGPIPE (exit_order=2) → 裁决 RE", action: { type: "COMPLETE_UNIT", unitId: "round_02_adversarial", outcomeMode: "fail_user" } },
+            { label: "步骤 10：派发并完成隐式 Aggregate", action: { type: "DISPATCH_NEXT", unitId: "implicit_aggregate" } },
+            { label: "步骤 11：完成 Aggregate（50/100 + 回放 ArtifactRef）", action: { type: "COMPLETE_UNIT", unitId: "implicit_aggregate", outcomeMode: "pass" } },
+            { label: "步骤 12：测试沙箱 iframe 经 MessageChannel 代理读取回放日志", action: { type: "BRIDGE_READ_ARTIFACT" } },
+            { label: "步骤 13：模拟自定义 UI 5s 握手超时 → 确定性降级至宿主标准视图", action: { type: "SIMULATE_UI_SLOT_TIMEOUT" } }
+          ]
+        },
+        {
+          id: "hdl_chisel",
+          title: "5. Verilog / Chisel（异构路由 + 多阶段产物）",
+          summary: "验证 Chisel→Verilog(dir_archive)→Verilator编译(blob)→2 组重型仿真跨异构节点无缝溢出并行（node-hdl-01 含 Chisel，node-hdl-02 仅含 Verilator），及 FST 波形沙箱分块读取。",
+          watchFor: "观察：① chisel_gen 硬约束仅能路由至 node-hdl-01；② verilator_build 软亲和命中 node-hdl-01；③ 并发派发两个仿真时，tb_hazard_stress 自动无缝溢出至 node-hdl-02 并经 HTTP 拉取 sim_binary；④ Aggregate 零下载大波形！",
+          steps: [
+            { label: "步骤 1：发布期 ValidateProblem（推导重型工具链需求提示）", action: { type: "VALIDATE_PROBLEM" } },
+            { label: "步骤 2：提交 Chisel ALU 工程", action: { type: "SUBMIT" } },
+            { label: "步骤 3：派发并完成 Plan（展开 3 阶段重型 DAG）", action: { type: "DISPATCH_NEXT" } },
+            { label: "步骤 4：Plan 输出 chisel_gen → verilator_build → sim_run", action: { type: "COMPLETE_UNIT", outcomeMode: "pass" } },
+            { label: "步骤 5：派发 chisel_gen（硬过滤仅命中 node-hdl-01！）", action: { type: "DISPATCH_NEXT", unitId: "emit_sv" } },
+            { label: "步骤 6：完成 chisel_gen（OverlayFS 离线缓存 + 导出 rtl_sv_dir dir_archive）", action: { type: "COMPLETE_UNIT", unitId: "emit_sv", outcomeMode: "pass" } },
+            { label: "步骤 7：派发 verilator_build（软亲和命中 node-hdl-01 零下载）", action: { type: "DISPATCH_NEXT", unitId: "compile_sim" } },
+            { label: "步骤 8：完成 verilator_build（Eager 导出 4.8MB sim_binary）", action: { type: "COMPLETE_UNIT", unitId: "compile_sim", outcomeMode: "pass" } },
+            { label: "步骤 9：派发 tb_basic（命中 node-hdl-01，占 6/8 核）", action: { type: "DISPATCH_NEXT", unitId: "tb_basic" } },
+            { label: "步骤 10：并发派发 tb_hazard_stress（观察跨节点并行至 node-hdl-02！）", action: { type: "DISPATCH_NEXT", unitId: "tb_hazard_stress" } },
+            { label: "步骤 11：tb_basic 通过并导出 wave_basic.fst (public)", action: { type: "COMPLETE_UNIT", unitId: "tb_basic", outcomeMode: "pass" } },
+            { label: "步骤 12：tb_hazard_stress 断言失败并导出 wave_stress.fst (after_close)", action: { type: "COMPLETE_UNIT", unitId: "tb_hazard_stress", outcomeMode: "fail_user" } },
+            { label: "步骤 13：派发隐式 Aggregate（验证零大文件下载）", action: { type: "DISPATCH_NEXT", unitId: "implicit_aggregate" } },
+            { label: "步骤 14：完成 Aggregate → 产出 Partial (40/100) + 双波形引用", action: { type: "COMPLETE_UNIT", unitId: "implicit_aggregate", outcomeMode: "pass" } },
+            { label: "步骤 15：FST 波形查看器经 MessageChannel 分块读取 Transferable ArrayBuffer", action: { type: "BRIDGE_READ_ARTIFACT" } }
+          ]
+        },
+        {
+          id: "fault_edge",
+          title: "6. 异常边界（断连 Fencing / 坏题不熔断 / 重测保活）",
+          summary: "集中验证容易在纸面上忽略的容错不变量：① 节点断连租约过期后同 Evaluation 内部重试 + STALE_LEASE 拒收；② PROBLEM_CONFIG_INVALID 三级脱敏诊断且绝不熔断健康节点；③ Rejudge 失败不覆写原 active_evaluation。",
+          watchFor: "观察：执行完「坏题配置错误」后，切换「前端视角」的 Student / Problem Maintainer / Admin，对比三级脱敏的 DiagnosticSummary；同时确认原 active_evaluation 完好无损！",
+          steps: [
+            { label: "步骤 1：初次提交并走完 Plan → Build 准备环境", action: { type: "SUBMIT" } },
+            { label: "步骤 2：派发 Plan", action: { type: "DISPATCH_NEXT" } },
+            { label: "步骤 3：模拟节点突然断连（租约过期，同 Evaluation 内部重入队！）", action: { type: "SIMULATE_TRANSIENT_DISCONNECT" } },
+            { label: "步骤 4：模拟断连旧节点复活提交过期租约 → 校验 STALE_LEASE 拒收", action: { type: "DELIVER_STALE_LEASE" } },
+            { label: "步骤 5：重新派发 Plan（attempt_no=2）并完成", action: { type: "DISPATCH_NEXT" } },
+            { label: "步骤 6：完成 Plan", action: { type: "COMPLETE_UNIT", outcomeMode: "pass" } },
+            { label: "步骤 7：派发 build，模拟编译失败 (CE) 快速走完初版 active_evaluation", action: { type: "DISPATCH_NEXT", unitId: "compile_cpp" } },
+            { label: "步骤 8：build 返回 CompileError → 自动跳过全部 run 阶段", action: { type: "COMPLETE_UNIT", unitId: "compile_cpp", outcomeMode: "compile_error" } },
+            { label: "步骤 9：派发并完成隐式 Aggregate（eval_01 成为 active_evaluation）", action: { type: "DISPATCH_NEXT", unitId: "implicit_aggregate" } },
+            { label: "步骤 10：eval_01 完成（CompileError）", action: { type: "COMPLETE_UNIT", unitId: "implicit_aggregate", outcomeMode: "pass" } },
+            { label: "步骤 11：触发 Rejudge 新建 eval_02，并派发 Plan", action: { type: "SUBMIT", isRejudge: true, force: false } },
+            { label: "步骤 12：派发 eval_02 的 Plan", action: { type: "DISPATCH_NEXT" } },
+            { label: "步骤 13：模拟坏题返回 PROBLEM_CONFIG_INVALID（验证不重试、不熔断、三级脱敏且保留 eval_01！）", action: { type: "COMPLETE_UNIT", outcomeMode: "config_invalid" } }
+          ]
+        }
+      ];
+
+      // ---------- 11. Surfaced Contract Friction Points for Human Review ----------
+      const FRICTION_POINTS = [
+        {
+          id: "FP-1",
+          title: "ValidateProblem 的调度载体未纳入 ADR-0003 的 4 类 Work Unit 负载枚举",
+          detail: "ADR-0003 仅定义了 single_shot / plan / execute_unit / aggregate 四类归属于 Evaluation 的 Work Unit；而 ADR-0005 新增的发布期 ValidateProblem 同样路由至 lightweight 池但没有 evaluation_id。建议在协议 Spec 中明确将其列为独立控制面请求（或第 5 类无 evaluation_id 的验证任务），避免复用 evaluations 表外键产生空值污染。"
+        },
+        {
+          id: "FP-2",
+          title: "Aggregate 阶段的 ArtifactRef 传参需明确「按描述符传递、默认不下载落盘」",
+          detail: "在 Verilog/Chisel 场景下，各仿真单元导出的 FST 波形可达数十 MB；运行在 lightweight 池的 Aggregate 只需将 ArtifactRef 描述符写入 Grade Report.artifacts[]，不应像 ExecuteUnit.resolved_inputs 那样自动物化下载到本地磁盘，否则会拖垮轻量池并浪费带宽。"
+        },
+        {
+          id: "FP-3",
+          title: "Review Record 需显式支持 Rubric score_item_adjustments[] 结构化分项",
+          detail: "主观简答题预检返回的 Grade Report 草案含 Rubric Score Item 占位；若 Review Record 仅存单一标量 normalized_score，人工按细则录分后将无法回填各 Rubric 分项明细。建议在 Review Record 契约中纳入可选 score_item_scores[] 并由服务端校验加总与 normalized_score 一致性。"
+        },
+        {
+          id: "FP-4",
+          title: "OI 交互器 / SPJ / Verilator 公共测试框架的每次提交重复编译开销",
+          detail: "本走查中交互题 build 阶段每份提交都需重新编译 dataset_dir/interactor.cpp。首期按提交编译可保持绝对无状态与零缓存失效风险，但 Spec 需明确：首期由插件按提交编译（或允许出题人在数据包放预编译可执行件），将 dataset 级共享构建缓存明确留作未来优化项。"
+        },
+        {
+          id: "FP-5",
+          title: "ADR-0004 (Issue 07) 与 ADR-0010 (Issue 12) 关于 Compose 档 Tier 2 的口径收口",
+          detail: "Issue 07 末尾曾提及 Compose 下受控容器 socket 的可选口径，而 ADR-0010 已正式收紧为「Docker Compose 仅覆盖 Tier 0/1 且严禁挂载 docker.sock；Tier 2 统一使用裸机/VM systemd + Rootless Podman/crun」。收敛最终 Spec 时须统一以 ADR-0010 为准。"
+        },
+        {
+          id: "FP-6",
+          title: "Assessment Grader 查看 problem_config（如参考答案/Rubric）vs 禁止下载原始数据集的边界",
+          detail: "ADR-0007 明确 Assessment Grader 不可下载跨作者 public 题目的原始测试数据包；主观题评阅时，Grader 需要读取 problem_config 中的 reference_solution 与 rubric。Spec 应显式确认：problem_config 的非 x-student-visible 字段对 Assessment Grader / Manager 可读（用于评阅），唯独原始 Dataset 打包下载权严格归 Problem Maintainer / Admin。"
+        }
+      ];
+
+      return {
+        EVAL_STATES,
+        VERDICTS,
+        EXECUTION_CLASSES,
+        PLUGINS,
+        SCENARIOS,
+        FRICTION_POINTS,
+        createScenarioState,
+        dispatch,
+        getProjectedView,
+        getCurrentEval,
+        getActiveEval,
+        computeEffectiveScore
+      };
+    })();
+  </script>
+
+  <!-- =========================================================================
+       THIN THROWAWAY UI SHELL (calls into SimulsysProtocolEngine only)
+       ========================================================================= -->
+  <script id="ui-shell">
+    (() => {
+      const E = SimulsysProtocolEngine;
+      let state = E.createScenarioState("objective");
+      let completedSteps = new Set();
+      let viewerRole = "Student";
+      let assessmentPhase = "during_assessment";
+      let graderIsSubmitter = false;
+
+      const esc = (s) => String(s ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+
+      const stateBadgeClass = (st) => {
+        if (["Completed", "Succeeded", "PASSED", "Accepted", "Graded"].includes(st)) return "ok";
+        if (["Running", "AwaitingReview", "Partial", "Queued"].includes(st)) return "accent";
+        if (["Skipped", "WaitingDeps", "Pending", "Canceled"].includes(st)) return "warn";
+        if (["Failed", "FAILED", "SystemError", "CompileError", "WrongAnswer", "TimeLimitExceeded", "RuntimeError"].includes(st)) return "err";
+        return "";
+      };
+
+      function runAction(action, stepIdx) {
+        const enriched = { ...action };
+        if (enriched.type === "SUBMIT_REVIEW") {
+          enriched.graderIsSubmitter = graderIsSubmitter;
+        }
+        state = E.dispatch(state, enriched);
+        if (stepIdx !== undefined) completedSteps.add(stepIdx);
+        render();
+      }
+
+      function selectScenario(id) {
+        state = E.createScenarioState(id);
+        completedSteps = new Set();
+        render();
+      }
+
+      function renderBanner() {
+        const el = document.getElementById("status-banner");
+        el.className = `banner ${state.last_banner.kind || "info"}`;
+        const changed = (state.changed_areas || []).length
+          ? ` <span class="changed-pill">已更新：${state.changed_areas.join(" / ")}</span>`
+          : "";
+        el.innerHTML = `<strong>最新状态变化：</strong>${esc(state.last_banner.text)}${changed}`;
+      }
+
+      function renderScenarios() {
+        const tabsEl = document.getElementById("scenario-tabs");
+        tabsEl.innerHTML = E.SCENARIOS.map((sc) => `
+          <button class="tab-btn ${sc.id === state.scenario_id ? "active" : ""}" data-sc="${sc.id}">${esc(sc.title)}</button>
+        `).join("");
+        tabsEl.querySelectorAll("button").forEach((b) => {
+          b.onclick = () => selectScenario(b.dataset.sc);
+        });
+
+        const sc = E.SCENARIOS.find((s) => s.id === state.scenario_id);
+        const nextIdx = sc.steps.findIndex((_, i) => !completedSteps.has(i));
+        const bodyEl = document.getElementById("scenario-body");
+        bodyEl.innerHTML = `
+          <div class="scenario-desc">
+            <div><strong>场景目标：</strong>${esc(sc.summary)}</div>
+            <div style="margin-top:4px;color:var(--accent);"><strong>观察要点：</strong>${esc(sc.watchFor)}</div>
+          </div>
+          <div class="step-list">
+            ${sc.steps.map((st, idx) => {
+              const done = completedSteps.has(idx);
+              const isNext = idx === nextIdx;
+              const cls = done ? "step-done" : isNext ? "step-next" : "";
+              return `<div class="step-row">
+                <button class="${cls}" data-step="${idx}">${done ? "✓ " : isNext ? "▶ " : ""}${esc(st.label)}</button>
+              </div>`;
+            }).join("")}
+          </div>
+        `;
+        bodyEl.querySelectorAll("button[data-step]").forEach((b) => {
+          const idx = Number(b.dataset.step);
+          b.onclick = () => runAction(sc.steps[idx].action, idx);
+        });
+      }
+
+      function renderFreeplay() {
+        const el = document.getElementById("freeplay-controls");
+        el.innerHTML = `
+          <div class="btn-group">
+            <button data-act="validate">发布期 ValidateProblem</button>
+            <button class="primary" data-act="submit">提交作答 (SUBMIT)</button>
+            <button class="primary" data-act="dispatch">派发下一个就绪 Work Unit</button>
+            <button data-act="complete-pass">完成在途任务（通过）</button>
+            <button data-act="complete-fail">完成在途任务（用户失败 / 早停）</button>
+            <button data-act="complete-ce">完成在途任务（编译错误 CE）</button>
+            <button class="danger" data-act="complete-cfg-err">模拟坏题（PROBLEM_CONFIG_INVALID）</button>
+          </div>
+          <div class="btn-group">
+            <button data-act="disconnect">模拟节点断连（租约过期重调度）</button>
+            <button data-act="stale">旧节点迟到回报（测 STALE_LEASE）</button>
+            <button data-act="review-grader">Grader 写入 Review Record</button>
+            <button data-act="review-grader-waive">Grader 尝试豁免迟交（测非法）</button>
+            <button data-act="review-mgr">Manager 改分 + 豁免迟交</button>
+            <button data-act="rejudge">触发普通 Rejudge</button>
+            <button class="danger" data-act="rejudge-force">管理员强制 Rejudge (force=true)</button>
+            <button class="danger" data-act="cancel">取消当前 Evaluation (cgroup.kill)</button>
+          </div>
+          <div class="btn-group" style="margin-bottom:0">
+            <button data-act="bridge-read">沙箱 iframe 代理读取 ArtifactRef</button>
+            <button data-act="ui-timeout">切换自定义 UI 槽位 5s 超时降级</button>
+          </div>
+        `;
+
+        const map = {
+          "validate": { type: "VALIDATE_PROBLEM" },
+          "submit": { type: "SUBMIT" },
+          "dispatch": { type: "DISPATCH_NEXT" },
+          "complete-pass": { type: "COMPLETE_UNIT", outcomeMode: "pass" },
+          "complete-fail": { type: "COMPLETE_UNIT", outcomeMode: "fail_user" },
+          "complete-ce": { type: "COMPLETE_UNIT", outcomeMode: "compile_error" },
+          "complete-cfg-err": { type: "COMPLETE_UNIT", outcomeMode: "config_invalid" },
+          "disconnect": { type: "SIMULATE_TRANSIENT_DISCONNECT" },
+          "stale": { type: "DELIVER_STALE_LEASE" },
+          "review-grader": { type: "SUBMIT_REVIEW", reviewerRole: "AssessmentGrader", normalizedScore: 0.85 },
+          "review-grader-waive": { type: "SUBMIT_REVIEW", reviewerRole: "AssessmentGrader", normalizedScore: 0.9, waiveLatePenalty: true },
+          "review-mgr": { type: "SUBMIT_REVIEW", reviewerRole: "AssessmentManager", normalizedScore: 0.95, waiveLatePenalty: true },
+          "rejudge": { type: "SUBMIT", isRejudge: true, force: false },
+          "rejudge-force": { type: "SUBMIT", isRejudge: true, force: true },
+          "cancel": { type: "CANCEL_EVAL" },
+          "bridge-read": { type: "BRIDGE_READ_ARTIFACT" },
+          "ui-timeout": { type: "SIMULATE_UI_SLOT_TIMEOUT" }
+        };
+        el.querySelectorAll("button[data-act]").forEach((b) => {
+          b.onclick = () => runAction(map[b.dataset.act]);
+        });
+      }
+
+      function renderEvalState() {
+        document.getElementById("active-plugin-name").textContent = `${state.plugin_id}@${state.manifest.version} (${state.manifest.execution_mode})`;
+        const ev = E.getCurrentEval(state);
+        const activeEv = E.getActiveEval(state);
+        const eff = E.computeEffectiveScore(activeEv, state.problem);
+        const changed = state.changed_areas.includes("eval") ? "changed-highlight" : "";
+
+        const el = document.getElementById("eval-state-panel");
+        el.innerHTML = `
+          <div class="kv-grid ${changed}" style="padding:4px;border-radius:6px;">
+            <div class="kv-card">
+              <div class="kv-label">Problem Revision / 校验状态</div>
+              <div class="kv-value mono">${esc(state.problem.problem_id)} #${state.problem.revision_no} · <span class="badge ${state.validation_status === "passed" ? "ok" : ""}">${esc(state.validation_status)}</span></div>
+            </div>
+            <div class="kv-card">
+              <div class="kv-label">Submission（不可变）</div>
+              <div class="kv-value mono">${esc(state.submission.submission_id || "未提交")}${state.submission.is_late ? ' <span class="badge warn">迟交 -20%</span>' : ""}</div>
+            </div>
+            <div class="kv-card">
+              <div class="kv-label">当前关注 Evaluation</div>
+              <div class="kv-value">${ev ? `<span class="mono">${esc(ev.evaluation_id)}</span> <span class="badge ${stateBadgeClass(ev.state)}">${esc(ev.state)}</span>` : "—"}</div>
+            </div>
+            <div class="kv-card">
+              <div class="kv-label">顶层 Verdict（与状态正交）</div>
+              <div class="kv-value">${ev && ev.verdict ? `<span class="badge ${stateBadgeClass(ev.verdict)}">${esc(ev.verdict)}</span>` : '<span class="small-muted">null（未出最终判定）</span>'}</div>
+            </div>
+            <div class="kv-card">
+              <div class="kv-label">active_evaluation（对外生效）</div>
+              <div class="kv-value mono">${esc(state.submission.active_evaluation_id || "—")} ${activeEv ? `<span class="badge ${stateBadgeClass(activeEv.state)}">${esc(activeEv.state)}</span>` : ""}</div>
+            </div>
+            <div class="kv-card">
+              <div class="kv-label">活动生效得分投影</div>
+              <div class="kv-value">${eff ? `${eff.assessment_points} / ${eff.max_points} 分（norm=${eff.effective_normalized_score}${eff.late_penalty_waived ? "，已豁免迟交" : eff.late_penalty_applied > 0 ? `，扣减 ${eff.late_penalty_applied * 100}%` : ""}）` : "待出分"}</div>
+            </div>
+          </div>
+
+          ${state.evaluations.length > 1 ? `
+            <div style="margin-top:10px;font-size:12.5px;">
+              <strong>1:N 不可变 Evaluation 历史：</strong>
+              ${state.evaluations.map((e) => `
+                <span class="badge ${stateBadgeClass(e.state)}" style="margin-right:6px;">
+                  ${esc(e.evaluation_id)} (${esc(e.trigger)}): ${esc(e.state)}${e.verdict ? "/" + esc(e.verdict) : ""}${e.evaluation_id === state.submission.active_evaluation_id ? " ★ACTIVE" : ""}
+                </span>
+              `).join("")}
+            </div>
+          ` : ""}
+
+          ${activeEv && activeEv.grade_report ? `
+            <div style="margin-top:12px;">
+              <h3>Grade Report · Score Item 评分拆分（${esc(activeEv.evaluation_id)}）</h3>
+              <table>
+                <thead><tr><th>Score Item</th><th>说明</th><th>得分</th><th>Verdict</th></tr></thead>
+                <tbody>
+                  ${activeEv.grade_report.score_items.map((si) => `
+                    <tr>
+                      <td class="mono">${esc(si.id)}</td>
+                      <td>${esc(si.label)}</td>
+                      <td class="mono">${si.score === null ? "待评阅" : `${si.score} / ${si.max_score}`}</td>
+                      <td>${si.verdict ? `<span class="badge ${stateBadgeClass(si.verdict)}">${esc(si.verdict)}</span>` : '<span class="small-muted">null</span>'}</td>
+                    </tr>
+                  `).join("")}
+                </tbody>
+              </table>
+            </div>
+          ` : ""}
+        `;
+      }
+
+      function renderDag() {
+        const el = document.getElementById("dag-panel");
+        const ev = E.getCurrentEval(state);
+        if (!ev) {
+          el.innerHTML = `<div class="small-muted">提交作答后，此处将实时展示 Stage DAG、Work Unit 租约状态、HostService 沙箱调用与 CAS 产物引用。</div>`;
+          return;
+        }
+        const changed = state.changed_areas.includes("dag") ? "changed-highlight" : "";
+        el.innerHTML = `
+          <div style="margin-bottom:10px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+            <strong>Stage 拓扑：</strong>
+            ${ev.stages.map((s) => `<span class="tag">${esc(s.stage_id)} [${esc(s.kind)}]${s.depends_on && s.depends_on.length ? ` ← ${esc(s.depends_on.join(","))}` : ""} (gate=${esc(s.gate_policy)})</span>`).join(" → ")}
+          </div>
+          <div class="${changed}" style="border-radius:6px;overflow-x:auto;">
+            <table>
+              <thead>
+                <tr>
+                  <th>Stage / Unit</th>
+                  <th>Execution Class & 沙箱</th>
+                  <th>状态 & 租约 (attempt)</th>
+                  <th>节点</th>
+                  <th>输入/输出 ArtifactRef</th>
+                  <th>HostService 原语与结果摘要</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${ev.work_units.map((u) => {
+                  const ins = Object.entries(u.resolved_input_refs || {}).map(([a, r]) => `IN ${a}→${r.artifact_id}(${r.kind})`).join("<br/>");
+                  const outs = Object.entries(u.named_outputs || {}).map(([n, r]) => `OUT ${n}→${r.artifact_id}(${r.kind})`).join("<br/>");
+                  return `<tr>
+                    <td>
+                      <div class="mono"><strong>${esc(u.stage_id)} / ${esc(u.unit_id)}</strong></div>
+                      ${u.fail_fast_group ? `<span class="tag">fail_fast: ${esc(u.fail_fast_group)}</span>` : ""}
+                      <div class="small-muted">${esc(u.description || "")}</div>
+                    </td>
+                    <td>
+                      <span class="badge accent">${esc(u.execution_class)}</span>
+                      <div class="small-muted mono" style="margin-top:3px;">${esc(u.sandbox_profile || "")}${u.toolchain_image ? `<br/>${esc(u.toolchain_image)}` : ""}</div>
+                    </td>
+                    <td>
+                      <span class="badge ${stateBadgeClass(u.status)}">${esc(u.status)}</span>
+                      ${u.unit_outcome ? ` <span class="badge ${stateBadgeClass(u.unit_outcome)}">${esc(u.unit_outcome)}</span>` : ""}
+                      <div class="small-muted mono" style="margin-top:3px;">attempt=${u.attempt_no}/${u.max_attempts}<br/>${esc(u.lease_id || "—")}</div>
+                    </td>
+                    <td class="mono">${esc(u.node_id || "—")}</td>
+                    <td class="mono" style="font-size:11px;">${ins || ""}${ins && outs ? "<br/>" : ""}${outs || (!ins ? '<span class="small-muted">—</span>' : "")}</td>
+                    <td>
+                      <div>${esc(u.result_summary || "等待执行")}</div>
+                      ${u.host_calls && u.host_calls.length ? `<div class="small-muted mono" style="margin-top:4px;">${u.host_calls.map((c) => "• " + esc(c)).join("<br/>")}</div>` : ""}
+                    </td>
+                  </tr>`;
+                }).join("")}
+              </tbody>
+            </table>
+          </div>
+        `;
+      }
+
+      function renderCluster() {
+        const el = document.getElementById("cluster-panel");
+        const changed = state.changed_areas.includes("cluster") ? "changed-highlight" : "";
+        el.innerHTML = `
+          <div class="grid-4 ${changed}" style="padding:4px;border-radius:6px;">
+            ${state.nodes.map((n) => `
+              <div class="node-card ${n.draining || n.disk_redline ? "offline" : ""}">
+                <div class="node-header">
+                  <strong class="mono">${esc(n.node_id)}</strong>
+                  <span>
+                    ${n.draining ? '<span class="badge warn">Draining</span>' : n.disk_redline ? '<span class="badge err">Disk Credit=0</span>' : '<span class="badge ok">Ready</span>'}
+                  </span>
+                </div>
+                <div class="small-muted" style="margin-bottom:6px;">${esc(n.mode)}</div>
+                <div class="mono" style="font-size:11.5px;">
+                  lightweight: ${n.pools.lightweight.used}/${n.pools.lightweight.total}<br/>
+                  isolated_single: ${n.pools.isolated_single.used}/${n.pools.isolated_single.total}<br/>
+                  heavy_parallel: ${n.pools.heavy_parallel.used_cores}/${n.pools.heavy_parallel.total_cores}c, ${n.pools.heavy_parallel.used_mem_mb}/${n.pools.heavy_parallel.total_mem_mb}MB
+                </div>
+                <div class="tag-list">
+                  ${n.capabilities.filter((c) => !c.startsWith("plugin:")).map((c) => `<span class="tag">${esc(c)}</span>`).join("")}
+                </div>
+                <div class="small-muted mono" style="margin-top:6px;">
+                  缓存数据集: ${n.cached_datasets.length} · 缓存产物: ${n.cached_artifacts.length} · 在途租约: ${n.active_leases.length}
+                </div>
+                <div class="btn-group" style="margin-top:8px;margin-bottom:0;">
+                  <button data-drain="${n.node_id}">${n.draining ? "恢复接单" : "切换 Draining"}</button>
+                  <button data-disk="${n.node_id}">${n.disk_redline ? "解除磁盘红线" : "模拟磁盘红线"}</button>
+                </div>
+              </div>
+            `).join("")}
+          </div>
+        `;
+        el.querySelectorAll("button[data-drain]").forEach((b) => {
+          b.onclick = () => runAction({ type: "TOGGLE_NODE_DRAIN", nodeId: b.dataset.drain });
+        });
+        el.querySelectorAll("button[data-disk]").forEach((b) => {
+          b.onclick = () => runAction({ type: "TOGGLE_NODE_DISK_REDLINE", nodeId: b.dataset.disk });
+        });
+      }
+
+      function renderProjection() {
+        const view = E.getProjectedView(state, viewerRole, assessmentPhase);
+        const changed = state.changed_areas.includes("projection") ? "changed-highlight" : "";
+        const el = document.getElementById("projection-panel");
+
+        el.innerHTML = `
+          <div class="grid-2 ${changed}" style="padding:4px;border-radius:6px;">
+            <div>
+              <h3>服务端裁剪后的 problem_config（身份：${esc(view.viewerRole)}）</h3>
+              <div class="small-muted" style="margin-bottom:6px;">
+                ${view.viewerRole === "Student"
+                  ? `严格默认拒绝 <code>x-student-visible</code>：已自动剥离敏感字段（${view.strippedKeys.length ? view.strippedKeys.join(", ") : "嵌套 answer_key 等未标注字段"}）`
+                  : "非考生角色可读完整题目配置；但跨作者原始 Dataset 打包下载仍仅限 Problem Maintainer / Admin。"}
+              </div>
+              <pre class="code-box">${esc(JSON.stringify(view.visibleProblemConfig, null, 2))}</pre>
+
+              <h3 style="margin-top:12px;">可见产物与诊断裁切（策略：${esc(view.policyLevel)}）</h3>
+              <div class="small-muted" style="margin-bottom:6px;">${esc(view.projectedCasesNote)}</div>
+              <div>
+                <strong>可见报告 ArtifactRef：</strong>
+                ${view.projectedArtifacts.length
+                  ? view.projectedArtifacts.map((a) => `<span class="tag">${esc(a.artifact_id)} (${esc(a.visibility)}, ${Math.round(a.size_bytes / 1024)}KB)</span>`).join(" ")
+                  : '<span class="small-muted">当前视角无可下载产物</span>'}
+              </div>
+              ${view.visibleDiagnostic ? `
+                <div class="banner err" style="margin-top:8px;margin-bottom:0;">
+                  <strong>DiagnosticSummary（${esc(view.viewerRole)} 级脱敏）：</strong>${esc(view.visibleDiagnostic)}
+                </div>
+              ` : ""}
+            </div>
+
+            <div>
+              <h3>Plugin UI Slot 运行与隔离状态</h3>
+              <div class="kv-grid" style="margin-bottom:8px;">
+                <div class="kv-card">
+                  <div class="kv-label">渲染通道</div>
+                  <div class="kv-value"><span class="badge ${state.ui_slot_state.status === "fallback_to_native" ? "warn" : "accent"}">${esc(state.ui_slot_state.status)}</span></div>
+                </div>
+                <div class="kv-card">
+                  <div class="kv-label">iframe Sandbox 属性</div>
+                  <div class="kv-value mono">${state.ui_slot_state.status === "sandboxed_iframe" ? esc(state.ui_slot_state.sandbox_attr) + " (Origin: null)" : "无 iframe（宿主原生）"}</div>
+                </div>
+              </div>
+              <div class="small-muted mono" style="margin-bottom:8px;">CSP: ${esc(state.ui_slot_state.csp)}</div>
+              ${state.ui_slot_state.last_bridge_msg ? `<pre class="code-box">${esc(JSON.stringify(state.ui_slot_state.last_bridge_msg, null, 2))}</pre>` : ""}
+
+              <h3 style="margin-top:12px;">Review Record 追加式审计链（${view.visibleReviews.length} 条）</h3>
+              ${view.visibleReviews.length ? `
+                <table>
+                  <thead><tr><th>ID / 类型</th><th>评阅人</th><th>得分 / 迟交</th><th>评语与内部备注</th></tr></thead>
+                  <tbody>
+                    ${view.visibleReviews.map((r) => `
+                      <tr>
+                        <td class="mono">${esc(r.review_id)}<br/><span class="tag">${esc(r.kind)}</span></td>
+                        <td>${esc(r.reviewer)}</td>
+                        <td class="mono">norm=${r.normalized_score}<br/>${r.waive_late_penalty ? '<span class="badge ok">豁免迟交</span>' : "不豁免"}</td>
+                        <td>${esc(r.comment)}<div class="small-muted">内部：${esc(r.internal_note)}</div></td>
+                      </tr>
+                    `).join("")}
+                  </tbody>
+                </table>
+              ` : '<div class="small-muted">尚无 Review Record</div>'}
+            </div>
+          </div>
+        `;
+      }
+
+      function renderWireLog() {
+        document.getElementById("wire-count").textContent = `${state.wire_log.length} 条`;
+        const el = document.getElementById("wire-log-panel");
+        if (!state.wire_log.length) {
+          el.innerHTML = `<div class="wire-item small-muted">暂无协议消息。请点击上方引导步骤或自由操作按钮。</div>`;
+          return;
+        }
+        el.innerHTML = state.wire_log.map((item, idx) => `
+          <div class="wire-item ${idx === 0 && state.changed_areas.includes("wire") ? "changed-highlight" : ""}">
+            <div class="wire-meta">
+              <span><span class="badge accent">${esc(item.channel)}</span> <strong class="mono">${esc(item.direction)}</strong></span>
+              <span class="small-muted mono">#${item.seq}</span>
+            </div>
+            <div>${esc(item.summary)}</div>
+            ${item.payload ? `<details><summary>查看结构化载荷</summary><pre class="code-box">${esc(JSON.stringify(item.payload, null, 2))}</pre></details>` : ""}
+          </div>
+        `).join("");
+      }
+
+      function renderManifestAndFriction() {
+        const el = document.getElementById("manifest-and-friction-panel");
+        el.innerHTML = `
+          <details open>
+            <summary>当前题型 Plugin Manifest（${esc(state.plugin_id)}@${esc(state.manifest.version)}）</summary>
+            <pre class="code-box">${esc(JSON.stringify(state.manifest, null, 2))}</pre>
+          </details>
+          <h3 style="margin-top:14px;">本次原型构建中暴露出的 6 个契约/协议细节摩擦点（待您确认收口）</h3>
+          ${E.FRICTION_POINTS.map((fp) => `
+            <div class="friction-item">
+              <div><strong>[${esc(fp.id)}] ${esc(fp.title)}</strong></div>
+              <div style="margin-top:3px;">${esc(fp.detail)}</div>
+            </div>
+          `).join("")}
+        `;
+      }
+
+      function render() {
+        renderBanner();
+        renderScenarios();
+        renderFreeplay();
+        renderEvalState();
+        renderDag();
+        renderCluster();
+        renderProjection();
+        renderWireLog();
+        renderManifestAndFriction();
+      }
+
+      // Bind static controls
+      document.getElementById("btn-reset-scenario").onclick = () => selectScenario(state.scenario_id);
+      document.getElementById("select-viewer-role").onchange = (e) => { viewerRole = e.target.value; renderProjection(); };
+      document.getElementById("select-assessment-phase").onchange = (e) => { assessmentPhase = e.target.value; renderProjection(); };
+      document.getElementById("chk-grader-is-submitter").onchange = (e) => { graderIsSubmitter = e.target.checked; };
+
+      render();
+    })();
+  </script>
+</body>
+</html>
