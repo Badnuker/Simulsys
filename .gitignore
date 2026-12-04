@@ -11,6 +11,7 @@ coverage.txt
 
 # Local runtime storage and environment
 /storage/
+/.worktrees/
 .env
 .env.local
 
