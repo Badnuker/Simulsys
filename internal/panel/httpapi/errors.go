@@ -11,21 +11,22 @@ import (
 
 // Standard unified JSON error codes across Panel HTTP APIs.
 const (
-	CodeBadRequest                = "BAD_REQUEST"
-	CodeValidationError           = "VALIDATION_ERROR"
-	CodeUnauthorized              = "UNAUTHORIZED"
-	CodeSessionExpired            = "SESSION_EXPIRED"
-	CodeTokenInvalid              = "TOKEN_INVALID"
-	CodePrincipalIsolation        = "PRINCIPAL_ISOLATION_VIOLATION"
-	CodeForbidden                 = "FORBIDDEN"
-	CodeCSRFInvalid               = "CSRF_INVALID"
-	CodeAccountDisabled           = "ACCOUNT_DISABLED"
-	CodeNotFound                  = "NOT_FOUND"
-	CodeConflict                  = "CONFLICT"
-	CodeRateLimited               = "RATE_LIMITED"
-	CodeServiceUnavailable        = "SERVICE_UNAVAILABLE"
-	CodeNotReady                  = "NOT_READY"
-	CodeInternalError             = "INTERNAL_ERROR"
+	CodeBadRequest               = "BAD_REQUEST"
+	CodeValidationError          = "VALIDATION_ERROR"
+	CodeUnauthorized             = "UNAUTHORIZED"
+	CodeSessionExpired           = "SESSION_EXPIRED"
+	CodeTokenInvalid             = "TOKEN_INVALID"
+	CodePrincipalIsolation       = "PRINCIPAL_ISOLATION_VIOLATION"
+	CodeForbidden                = "FORBIDDEN"
+	CodeCSRFInvalid              = "CSRF_INVALID"
+	CodeSelfRegistrationDisabled = "SELF_REGISTRATION_DISABLED"
+	CodeAccountDisabled          = "ACCOUNT_DISABLED"
+	CodeNotFound                 = "NOT_FOUND"
+	CodeConflict                 = "CONFLICT"
+	CodeRateLimited              = "RATE_LIMITED"
+	CodeServiceUnavailable       = "SERVICE_UNAVAILABLE"
+	CodeNotReady                 = "NOT_READY"
+	CodeInternalError            = "INTERNAL_ERROR"
 )
 
 type requestIDKey struct{}

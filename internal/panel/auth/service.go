@@ -22,19 +22,22 @@ import (
 )
 
 var (
-	ErrInvalidCredentials = errors.New("invalid username or password")
-	ErrAccountDisabled    = errors.New("user account is disabled")
-	ErrSessionInvalid     = errors.New("session is invalid or expired")
-	ErrWeakPassword       = errors.New("password must be at least 8 characters")
+	ErrInvalidCredentials       = errors.New("invalid username or password")
+	ErrAccountDisabled          = errors.New("user account is disabled")
+	ErrSessionInvalid           = errors.New("session is invalid or expired")
+	ErrWeakPassword             = errors.New("password must be at least 8 characters")
+	ErrSelfRegistrationDisabled = errors.New("self-registration is disabled")
+	ErrInvalidInput             = errors.New("invalid input")
+	ErrConflict                 = errors.New("resource already exists")
 )
 
 // LoginResult is returned upon successful local credential login.
 type LoginResult struct {
-	User        store.User
-	SessionID   uuid.UUID
-	RawToken    string
-	CSRFToken   string
-	ExpiresAt   time.Time
+	User      store.User
+	SessionID uuid.UUID
+	RawToken  string
+	CSRFToken string
+	ExpiresAt time.Time
 }
 
 // Service manages local user authentication, bootstrap Admin creation, HumanSession lifecycle,
@@ -43,6 +46,8 @@ type Service struct {
 	pool            *pgxpool.Pool
 	users           *store.UserStore
 	sessions        *store.SessionStore
+	settings        *store.SettingsStore
+	audit           *AuditService
 	cache           SessionCache
 	clk             clock.Clock
 	sessionTTL      time.Duration
@@ -73,10 +78,19 @@ func NewService(
 		pool:            pool,
 		users:           store.NewUserStore(pool),
 		sessions:        store.NewSessionStore(pool),
+		settings:        store.NewSettingsStore(pool),
+		audit:           NewAuditService(pool, clk),
 		cache:           cache,
 		clk:             clk,
 		sessionTTL:      sessionTTL,
 		sessionDebounce: sessionDebounce,
+	}
+}
+
+// SetAuditService overrides the AuditService used by auth.Service.
+func (s *Service) SetAuditService(a *AuditService) {
+	if a != nil {
+		s.audit = a
 	}
 }
 
@@ -316,6 +330,88 @@ func (s *Service) ChangePassword(ctx context.Context, userID uuid.UUID, currentP
 	// Synchronous cache eviction guarantees immediate invalidation of all existing cookies.
 	s.cache.DeleteByUser(userID)
 	return nil
+}
+
+// GetSelfRegistrationEnabled returns whether anonymous self-registration is currently enabled.
+func (s *Service) GetSelfRegistrationEnabled(ctx context.Context) (bool, error) {
+	return s.settings.GetBool(ctx, store.SettingSelfRegistrationEnabled, false)
+}
+
+// SetSelfRegistrationEnabled updates the self-registration toggle and records an Audit Log entry.
+func (s *Service) SetSelfRegistrationEnabled(ctx context.Context, actor *Principal, enabled bool, ipAddress string) error {
+	now := s.clk.Now().UTC()
+	return store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := s.settings.SetBoolTx(ctx, tx, store.SettingSelfRegistrationEnabled, enabled, now); err != nil {
+			return err
+		}
+		if s.audit != nil {
+			actorUserID, actorType := ActorFromPrincipal(actor)
+			if err := s.audit.RecordTx(ctx, tx, AuditEntry{
+				ActorUserID: actorUserID,
+				ActorType:   actorType,
+				Action:      AuditActionSettingsUpdated,
+				TargetType:  "system_setting",
+				TargetID:    store.SettingSelfRegistrationEnabled,
+				Metadata: map[string]any{
+					"key":   store.SettingSelfRegistrationEnabled,
+					"value": enabled,
+				},
+				IPAddress: ipAddress,
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// Register creates a new local Student account when self-registration is enabled.
+func (s *Service) Register(ctx context.Context, username, email, displayName, password string) (store.User, error) {
+	enabled, err := s.GetSelfRegistrationEnabled(ctx)
+	if err != nil {
+		return store.User{}, err
+	}
+	if !enabled {
+		return store.User{}, ErrSelfRegistrationDisabled
+	}
+
+	username = strings.TrimSpace(username)
+	email = strings.TrimSpace(email)
+	displayName = strings.TrimSpace(displayName)
+	if username == "" || email == "" {
+		return store.User{}, fmt.Errorf("%w: username and email are required", ErrInvalidInput)
+	}
+	if len(password) < 8 {
+		return store.User{}, ErrWeakPassword
+	}
+	if displayName == "" {
+		displayName = username
+	}
+
+	hash, err := HashPassword(password)
+	if err != nil {
+		return store.User{}, fmt.Errorf("hash password: %w", err)
+	}
+
+	now := s.clk.Now().UTC()
+	u := store.User{
+		ID:           uuidv7.NewAt(now),
+		Username:     username,
+		Email:        email,
+		DisplayName:  displayName,
+		PasswordHash: hash,
+		GlobalRole:   store.RoleStudent,
+		IsActive:     true,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}
+	if err := s.users.Insert(ctx, u); err != nil {
+		if store.IsUniqueViolation(err) {
+			return store.User{}, ErrConflict
+		}
+		return store.User{}, err
+	}
+	return u, nil
 }
 
 func generateOpaqueToken(numBytes int) (string, error) {

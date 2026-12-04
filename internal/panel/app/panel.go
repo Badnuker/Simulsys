@@ -64,6 +64,15 @@ func WithTokenAuthenticator(ta auth.TokenAuthenticator) Option {
 	}
 }
 
+// WithNodeAuthenticator injects a Judge Node credential authenticator for the gRPC control plane (Ticket 04 seam).
+func WithNodeAuthenticator(na auth.NodeAuthenticator) Option {
+	return func(p *Panel) {
+		if na != nil {
+			p.nodeAuth = na
+		}
+	}
+}
+
 // WithRateLimiter injects a RateLimiter implementation (Ticket 02 seam).
 func WithRateLimiter(rl auth.RateLimiter) Option {
 	return func(p *Panel) {
@@ -119,6 +128,7 @@ type Panel struct {
 
 	sessionCache         auth.SessionCache
 	tokenAuth            auth.TokenAuthenticator
+	nodeAuth             auth.NodeAuthenticator
 	rateLimiter          auth.RateLimiter
 	eventBroker          auth.EventBroker
 	extraReadyCheckers   []httpapi.ReadyChecker
@@ -129,7 +139,10 @@ type Panel struct {
 	started      bool
 	advisoryLock *store.AdvisoryLock
 	pool         *pgxpool.Pool
+	auditSvc     *auth.AuditService
 	authSvc      *auth.Service
+	patSvc       *auth.PATService
+	userAdminSvc *auth.UserAdminService
 	authMW       *httpapi.AuthMiddleware
 
 	httpListener    net.Listener
@@ -179,7 +192,6 @@ func NewPanel(cfg config.PanelConfig, opts ...Option) (*Panel, error) {
 		clk:            clock.NewReal(),
 		logger:         slog.Default(),
 		trustedProxies: trustedProxies,
-		rateLimiter:    auth.NoopRateLimiter{},
 		eventBroker:    auth.NewMemoryEventBroker(),
 	}
 	for _, opt := range opts {
@@ -189,6 +201,9 @@ func NewPanel(cfg config.PanelConfig, opts ...Option) (*Panel, error) {
 	}
 	if p.sessionCache == nil {
 		p.sessionCache = auth.NewMemorySessionCache(p.clk, cfg.SessionCacheTTL)
+	}
+	if p.rateLimiter == nil {
+		p.rateLimiter = auth.NewMemoryBackoffRateLimiter(p.clk, auth.DefaultBackoffRateLimitConfig())
 	}
 	return p, nil
 }
@@ -245,8 +260,11 @@ func (p *Panel) Start(ctx context.Context) error {
 		}
 	}
 
-	// 4. Initialize auth service & idempotent first-Admin bootstrap.
+	// 4. Initialize audit, PAT, auth, and user-admin services + idempotent first-Admin bootstrap.
+	p.auditSvc = auth.NewAuditService(pool, p.clk)
+	p.patSvc = auth.NewPATService(pool, p.clk)
 	p.authSvc = auth.NewService(pool, p.sessionCache, p.clk, p.cfg.SessionTTL, p.cfg.SessionDebounce)
+	p.authSvc.SetAuditService(p.auditSvc)
 	if p.cfg.BootstrapAdmin.Enabled() {
 		if _, err := p.authSvc.BootstrapFirstAdmin(ctx, p.cfg.BootstrapAdmin); err != nil {
 			cleanupOnError()
@@ -254,8 +272,16 @@ func (p *Panel) Start(ctx context.Context) error {
 		}
 	}
 
-	p.authMW = httpapi.NewAuthMiddleware(p.authSvc, p.tokenAuth, p.trustedProxies)
+	tokenAuth := p.tokenAuth
+	if tokenAuth == nil {
+		tokenAuth = p.patSvc
+	}
+	p.authMW = httpapi.NewAuthMiddleware(p.authSvc, tokenAuth, p.trustedProxies)
+	p.userAdminSvc = auth.NewUserAdminService(pool, p.sessionCache, p.auditSvc, p.patSvc, p.clk)
 	authHandler := httpapi.NewAuthHandler(p.authSvc, p.authMW, p.trustedProxies)
+	authHandler.SetRateLimiter(p.rateLimiter)
+	tokenHandler := httpapi.NewTokenHandler(p.patSvc, p.authMW, p.clk)
+	adminHandler := httpapi.NewAdminHandler(p.authSvc, p.userAdminSvc, p.auditSvc, p.authMW, p.trustedProxies)
 
 	// 5. Bind the three physically separated listeners.
 	httpLn, err := net.Listen("tcp", p.cfg.HTTPAddr)
@@ -280,8 +306,8 @@ func (p *Panel) Start(ctx context.Context) error {
 	p.opsListener = opsLn
 
 	// 6. Wire routers and servers.
-	registrars := make([]httpapi.RouteRegistrar, 0, 1+len(p.extraRouteRegistrars))
-	registrars = append(registrars, authHandler.RegisterRoutes)
+	registrars := make([]httpapi.RouteRegistrar, 0, 3+len(p.extraRouteRegistrars))
+	registrars = append(registrars, authHandler.RegisterRoutes, tokenHandler.RegisterRoutes, adminHandler.RegisterRoutes)
 	registrars = append(registrars, p.extraRouteRegistrars...)
 
 	p.router = httpapi.NewRouter(p.clk, registrars...)
@@ -290,7 +316,16 @@ func (p *Panel) Start(ctx context.Context) error {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
-	p.grpcServer = grpc.NewServer()
+	unauthenticatedNodeMethods := []string{
+		"/simulsys.v1.NodeControlService/Enroll",
+		"/grpc.health.v1.Health/Check",
+		"/grpc.health.v1.Health/Watch",
+	}
+	getNodeAuth := func() auth.NodeAuthenticator { return p.nodeAuth }
+	p.grpcServer = grpc.NewServer(
+		grpc.ChainUnaryInterceptor(auth.NodeGRPCUnaryInterceptor(getNodeAuth, unauthenticatedNodeMethods...)),
+		grpc.ChainStreamInterceptor(auth.NodeGRPCStreamInterceptor(getNodeAuth, unauthenticatedNodeMethods...)),
+	)
 	for _, reg := range p.grpcRegistrars {
 		reg(p.grpcServer)
 	}
@@ -427,6 +462,11 @@ func (p *Panel) Clock() clock.Clock {
 // AuthService returns the Panel's auth service.
 func (p *Panel) AuthService() *auth.Service {
 	return p.authSvc
+}
+
+// AuditService returns the Panel's append-only AuditService for downstream domain services.
+func (p *Panel) AuditService() *auth.AuditService {
+	return p.auditSvc
 }
 
 // AuthMiddleware returns the Panel's authentication middleware for downstream route registrars.

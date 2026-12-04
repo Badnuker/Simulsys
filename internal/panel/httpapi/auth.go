@@ -4,13 +4,16 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"math"
 	"net"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"strings"
 	"time"
 
 	"simulsys/internal/panel/auth"
+	"simulsys/internal/panel/rbac"
 	"simulsys/internal/panel/store"
 )
 
@@ -50,6 +53,77 @@ func (m *AuthMiddleware) RequireAuth(next http.Handler) http.Handler {
 	})
 }
 
+// RequireGlobalRole enforces that the authenticated principal holds one of the allowed global roles.
+// Must be layered inside RequireAuth (or will authenticate if not yet present in context).
+func (m *AuthMiddleware) RequireGlobalRole(roles ...string) func(http.Handler) http.Handler {
+	allowed := make(map[string]struct{}, len(roles))
+	for _, role := range roles {
+		allowed[role] = struct{}{}
+	}
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			p, ok := auth.PrincipalFromContext(r.Context())
+			if !ok {
+				p, ok = m.authenticateRequest(w, r)
+				if !ok {
+					return
+				}
+				r = r.WithContext(auth.ContextWithPrincipal(r.Context(), p))
+			}
+			if _, ok := allowed[p.User.GlobalRole]; !ok {
+				WriteError(w, r, http.StatusForbidden, CodeForbidden, "insufficient global role permissions", nil)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// RequireScope enforces coarse PAT scope narrowing when the request is authenticated via PersonalAPIToken.
+// HumanSession principals pass through without PAT scope narrowing.
+func (m *AuthMiddleware) RequireScope(scope string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			p, ok := auth.PrincipalFromContext(r.Context())
+			if !ok {
+				p, ok = m.authenticateRequest(w, r)
+				if !ok {
+					return
+				}
+				r = r.WithContext(auth.ContextWithPrincipal(r.Context(), p))
+			}
+			if p.Type == auth.PrincipalPersonalAPIToken && !rbac.HasScope(p.TokenScopes, scope) {
+				WriteError(w, r, http.StatusForbidden, CodeForbidden, "API token scope does not permit this operation", map[string]string{
+					"required_scope": scope,
+				})
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// RequireAdmin enforces authenticated Admin global role plus the "admin" PAT scope when using a PAT.
+func (m *AuthMiddleware) RequireAdmin(next http.Handler) http.Handler {
+	return m.RequireAuth(
+		m.RequireGlobalRole(rbac.RoleAdmin)(
+			m.RequireScope(rbac.ScopeAdmin)(next),
+		),
+	)
+}
+
+// RequireHumanSession enforces that the caller authenticated via a HumanSession cookie (not a PAT).
+func (m *AuthMiddleware) RequireHumanSession(next http.Handler) http.Handler {
+	return m.RequireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p, ok := auth.PrincipalFromContext(r.Context())
+		if !ok || p.Type != auth.PrincipalHumanSession {
+			WriteError(w, r, http.StatusForbidden, CodeForbidden, "HumanSession authentication is required for this endpoint", nil)
+			return
+		}
+		next.ServeHTTP(w, r)
+	}))
+}
+
 func (m *AuthMiddleware) authenticateRequest(w http.ResponseWriter, r *http.Request) (*auth.Principal, bool) {
 	// 1. Check Authorization: Bearer header first (PAT or forbidden Node Credential).
 	if authHeader := strings.TrimSpace(r.Header.Get("Authorization")); authHeader != "" {
@@ -83,6 +157,11 @@ func (m *AuthMiddleware) authenticateRequest(w http.ResponseWriter, r *http.Requ
 	cookie, err := r.Cookie(SessionCookieName)
 	if err != nil || strings.TrimSpace(cookie.Value) == "" {
 		WriteError(w, r, http.StatusUnauthorized, CodeUnauthorized, "authentication required", nil)
+		return nil, false
+	}
+	// Hard Principal Isolation (ADR-0007): reject Node Credentials or PATs smuggled into session cookies.
+	if strings.HasPrefix(cookie.Value, NodeCredentialPrefix) || strings.HasPrefix(cookie.Value, PATPrefix) {
+		WriteError(w, r, http.StatusUnauthorized, CodePrincipalIsolation, "non-session credentials are not permitted in HumanSession cookie", nil)
 		return nil, false
 	}
 
@@ -134,6 +213,7 @@ func isMutatingMethod(method string) bool {
 type AuthHandler struct {
 	authSvc        *auth.Service
 	middleware     *AuthMiddleware
+	rateLimiter    auth.RateLimiter
 	trustedProxies []netip.Prefix
 }
 
@@ -145,9 +225,15 @@ func NewAuthHandler(authSvc *auth.Service, middleware *AuthMiddleware, trustedPr
 	}
 }
 
+// SetRateLimiter attaches a RateLimiter (interface-isolated per ADR-0009) to protect login.
+func (h *AuthHandler) SetRateLimiter(rl auth.RateLimiter) {
+	h.rateLimiter = rl
+}
+
 // RegisterRoutes mounts the auth endpoints on the business ServeMux.
 func (h *AuthHandler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/auth/login", h.handleLogin)
+	mux.HandleFunc("POST /api/v1/auth/register", h.handleRegister)
 	mux.Handle("POST /api/v1/auth/logout", h.middleware.RequireAuth(http.HandlerFunc(h.handleLogout)))
 	mux.Handle("GET /api/v1/auth/me", h.middleware.RequireAuth(http.HandlerFunc(h.handleMe)))
 	mux.Handle("POST /api/v1/auth/change-password", h.middleware.RequireAuth(http.HandlerFunc(h.handleChangePassword)))
@@ -183,6 +269,26 @@ func (h *AuthHandler) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	rateKey := "login:" + ExtractClientIP(r, h.trustedProxies) + ":" + strings.ToLower(strings.TrimSpace(req.Username))
+	if h.rateLimiter != nil {
+		allowed, retryAfter, err := h.rateLimiter.Allow(r.Context(), rateKey)
+		if err != nil {
+			WriteError(w, r, http.StatusInternalServerError, CodeInternalError, "rate limit check failed", nil)
+			return
+		}
+		if !allowed {
+			secs := int(math.Ceil(retryAfter.Seconds()))
+			if secs < 1 {
+				secs = 1
+			}
+			w.Header().Set("Retry-After", strconv.Itoa(secs))
+			WriteError(w, r, http.StatusTooManyRequests, CodeRateLimited, "too many login attempts, please retry later", map[string]any{
+				"retry_after_seconds": secs,
+			})
+			return
+		}
+	}
+
 	res, err := h.authSvc.Login(r.Context(), req.Username, req.Password)
 	if err != nil {
 		switch {
@@ -194,6 +300,10 @@ func (h *AuthHandler) handleLogin(w http.ResponseWriter, r *http.Request) {
 			WriteError(w, r, http.StatusInternalServerError, CodeInternalError, "login failed", nil)
 		}
 		return
+	}
+
+	if resetter, ok := h.rateLimiter.(auth.RateLimiterResetter); ok {
+		resetter.Reset(rateKey)
 	}
 
 	secure := IsSecureRequest(r, h.trustedProxies)
@@ -223,6 +333,38 @@ func (h *AuthHandler) handleLogin(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (h *AuthHandler) handleRegister(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Username    string `json:"username"`
+		Email       string `json:"email"`
+		DisplayName string `json:"display_name"`
+		Password    string `json:"password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		WriteError(w, r, http.StatusBadRequest, CodeBadRequest, "invalid JSON body", nil)
+		return
+	}
+
+	user, err := h.authSvc.Register(r.Context(), req.Username, req.Email, req.DisplayName, req.Password)
+	if err != nil {
+		switch {
+		case errors.Is(err, auth.ErrSelfRegistrationDisabled):
+			WriteError(w, r, http.StatusForbidden, CodeSelfRegistrationDisabled, "self-registration is disabled", nil)
+		case errors.Is(err, auth.ErrWeakPassword), errors.Is(err, auth.ErrInvalidInput):
+			WriteError(w, r, http.StatusBadRequest, CodeValidationError, err.Error(), nil)
+		case errors.Is(err, auth.ErrConflict):
+			WriteError(w, r, http.StatusConflict, CodeConflict, "username or email already exists", nil)
+		default:
+			WriteError(w, r, http.StatusInternalServerError, CodeInternalError, "registration failed", nil)
+		}
+		return
+	}
+
+	WriteJSON(w, http.StatusCreated, map[string]any{
+		"user": toUserResponse(user),
+	})
+}
+
 func (h *AuthHandler) handleMe(w http.ResponseWriter, r *http.Request) {
 	p, ok := auth.PrincipalFromContext(r.Context())
 	if !ok {
@@ -236,6 +378,9 @@ func (h *AuthHandler) handleMe(w http.ResponseWriter, r *http.Request) {
 	}
 	if p.Type == auth.PrincipalHumanSession {
 		resp["csrf_token"] = p.CSRFToken
+	}
+	if p.Type == auth.PrincipalPersonalAPIToken {
+		resp["scopes"] = p.TokenScopes
 	}
 	WriteJSON(w, http.StatusOK, resp)
 }
@@ -354,4 +499,29 @@ func IsSecureRequest(r *http.Request, trustedProxies []netip.Prefix) bool {
 	}
 	first := strings.TrimSpace(strings.Split(xfp, ",")[0])
 	return strings.EqualFold(first, "https")
+}
+
+// ExtractClientIP extracts the caller IP, trusting X-Forwarded-For only from TRUSTED_PROXIES.
+func ExtractClientIP(r *http.Request, trustedProxies []netip.Prefix) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return host
+	}
+	addr = addr.Unmap()
+	for _, prefix := range trustedProxies {
+		if prefix.Contains(addr) {
+			if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+				first := strings.TrimSpace(strings.Split(xff, ",")[0])
+				if first != "" {
+					return first
+				}
+			}
+			break
+		}
+	}
+	return addr.String()
 }
