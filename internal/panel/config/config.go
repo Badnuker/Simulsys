@@ -1,0 +1,141 @@
+package config
+
+import (
+	"fmt"
+	"net/netip"
+	"os"
+	"strings"
+	"time"
+)
+
+const (
+	DefaultHTTPAddr        = ":2077"
+	DefaultControlAddr     = ":2078"
+	DefaultOpsAddr         = "127.0.0.1:2079"
+	DefaultSessionTTL      = 7 * 24 * time.Hour
+	DefaultSessionCacheTTL = 60 * time.Second
+	DefaultSessionDebounce = 15 * time.Minute
+)
+
+// BootstrapAdminConfig specifies credentials for idempotent first-start Admin creation.
+type BootstrapAdminConfig struct {
+	Username    string
+	Email       string
+	DisplayName string
+	Password    string
+}
+
+// Enabled reports whether bootstrap admin creation is configured.
+func (b BootstrapAdminConfig) Enabled() bool {
+	return strings.TrimSpace(b.Username) != "" && strings.TrimSpace(b.Password) != ""
+}
+
+// PanelConfig holds runtime configuration for simulsys-panel.
+type PanelConfig struct {
+	DatabaseURL            string
+	HTTPAddr               string
+	ControlAddr            string
+	OpsAddr                string
+	StorageDir             string
+	PublicBaseURL          string
+	InternalDataBaseURL    string
+	LocalInsecureTransport bool
+	SkipAutoMigrate        bool
+	TrustedProxies         []string
+	SessionTTL             time.Duration
+	SessionCacheTTL        time.Duration
+	SessionDebounce        time.Duration
+	BootstrapAdmin         BootstrapAdminConfig
+}
+
+// DefaultPanelConfig returns PanelConfig populated with ADR-0010 defaults.
+func DefaultPanelConfig() PanelConfig {
+	return PanelConfig{
+		HTTPAddr:        DefaultHTTPAddr,
+		ControlAddr:     DefaultControlAddr,
+		OpsAddr:         DefaultOpsAddr,
+		StorageDir:      "./storage",
+		SessionTTL:      DefaultSessionTTL,
+		SessionCacheTTL: DefaultSessionCacheTTL,
+		SessionDebounce: DefaultSessionDebounce,
+	}
+}
+
+// LoadPanelConfigFromEnv loads PanelConfig from standard SIMULSYS_* environment variables.
+func LoadPanelConfigFromEnv() PanelConfig {
+	cfg := DefaultPanelConfig()
+	if v := strings.TrimSpace(os.Getenv("DATABASE_URL")); v != "" {
+		cfg.DatabaseURL = v
+	}
+	if v := strings.TrimSpace(os.Getenv("SIMULSYS_DATABASE_URL")); v != "" {
+		cfg.DatabaseURL = v
+	}
+	if v := strings.TrimSpace(os.Getenv("SIMULSYS_HTTP_ADDR")); v != "" {
+		cfg.HTTPAddr = v
+	}
+	if v := strings.TrimSpace(os.Getenv("SIMULSYS_CONTROL_ADDR")); v != "" {
+		cfg.ControlAddr = v
+	}
+	if v := strings.TrimSpace(os.Getenv("SIMULSYS_OPS_ADDR")); v != "" {
+		cfg.OpsAddr = v
+	}
+	if v := strings.TrimSpace(os.Getenv("SIMULSYS_STORAGE_DIR")); v != "" {
+		cfg.StorageDir = v
+	}
+	if v := strings.TrimSpace(os.Getenv("PUBLIC_BASE_URL")); v != "" {
+		cfg.PublicBaseURL = v
+	}
+	if v := strings.TrimSpace(os.Getenv("INTERNAL_DATA_BASE_URL")); v != "" {
+		cfg.InternalDataBaseURL = v
+	}
+	if v := strings.TrimSpace(os.Getenv("TRUSTED_PROXIES")); v != "" {
+		for _, part := range strings.Split(v, ",") {
+			if p := strings.TrimSpace(part); p != "" {
+				cfg.TrustedProxies = append(cfg.TrustedProxies, p)
+			}
+		}
+	}
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("SIMULSYS_SKIP_AUTO_MIGRATE")), "true") {
+		cfg.SkipAutoMigrate = true
+	}
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("SIMULSYS_LOCAL_INSECURE_TRANSPORT")), "true") {
+		cfg.LocalInsecureTransport = true
+	}
+
+	cfg.BootstrapAdmin = BootstrapAdminConfig{
+		Username:    strings.TrimSpace(os.Getenv("SIMULSYS_BOOTSTRAP_ADMIN_USERNAME")),
+		Email:       strings.TrimSpace(os.Getenv("SIMULSYS_BOOTSTRAP_ADMIN_EMAIL")),
+		DisplayName: strings.TrimSpace(os.Getenv("SIMULSYS_BOOTSTRAP_ADMIN_DISPLAY_NAME")),
+		Password:    os.Getenv("SIMULSYS_BOOTSTRAP_ADMIN_PASSWORD"),
+	}
+	return cfg
+}
+
+// ParseTrustedProxies parses CIDR prefixes or single IP addresses into netip.Prefix entries.
+func ParseTrustedProxies(entries []string) ([]netip.Prefix, error) {
+	if len(entries) == 0 {
+		return nil, nil
+	}
+	prefixes := make([]netip.Prefix, 0, len(entries))
+	for _, raw := range entries {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			continue
+		}
+		if strings.Contains(s, "/") {
+			p, err := netip.ParsePrefix(s)
+			if err != nil {
+				return nil, fmt.Errorf("invalid trusted proxy CIDR %q: %w", s, err)
+			}
+			prefixes = append(prefixes, p)
+			continue
+		}
+		addr, err := netip.ParseAddr(s)
+		if err != nil {
+			return nil, fmt.Errorf("invalid trusted proxy IP %q: %w", s, err)
+		}
+		addr = addr.Unmap()
+		prefixes = append(prefixes, netip.PrefixFrom(addr, addr.BitLen()))
+	}
+	return prefixes, nil
+}
