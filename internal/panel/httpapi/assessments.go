@@ -1,0 +1,156 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/netip"
+
+	"github.com/google/uuid"
+	"simulsys/internal/panel/auth"
+	"simulsys/internal/panel/service"
+)
+
+type AssessmentHandler struct {
+	assessments    *service.AssessmentService
+	submissions    *SubmissionHandler
+	trustedProxies []netip.Prefix
+}
+
+func NewAssessmentHandler(assessments *service.AssessmentService, submissions *SubmissionHandler, trustedProxies []netip.Prefix) *AssessmentHandler {
+	return &AssessmentHandler{assessments, submissions, trustedProxies}
+}
+
+func (h *AssessmentHandler) RegisterRoutes(mux *http.ServeMux) {
+	register := func(route string, status int, item bool, run assessmentOperation) {
+		mux.Handle(route, h.submissions.middleware.RequireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			actor, _ := auth.PrincipalFromContext(r.Context())
+			var id, itemID uuid.UUID
+			var err error
+			if raw := r.PathValue("assessment_id"); raw != "" {
+				id, err = uuid.Parse(raw)
+			}
+			if err == nil && item {
+				itemID, err = uuid.Parse(r.PathValue("item_id"))
+			}
+			if err != nil {
+				h.submissions.writeSubmissionError(w, r, service.ErrInvalidInput)
+				return
+			}
+			result, err := run(r, actor, id, itemID)
+			if err != nil {
+				h.submissions.writeSubmissionError(w, r, err)
+				return
+			}
+			if status == http.StatusNoContent {
+				w.WriteHeader(status)
+				return
+			}
+			WriteJSON(w, status, result)
+		})))
+	}
+	register("POST /api/v1/assessments", http.StatusCreated, false, func(r *http.Request, p *auth.Principal, _, _ uuid.UUID) (any, error) {
+		var in service.CreateAssessmentInput
+		if err := decodeAssessment(r, &in); err != nil {
+			return nil, err
+		}
+		a, err := h.assessments.Create(r.Context(), p, in)
+		return map[string]any{"assessment": a}, err
+	})
+	register("GET /api/v1/assessments/{assessment_id}", http.StatusOK, false, func(r *http.Request, p *auth.Principal, id, _ uuid.UUID) (any, error) {
+		a, items, err := h.assessments.Get(r.Context(), p, id)
+		return map[string]any{"assessment": a, "items": items}, err
+	})
+	register("POST /api/v1/assessments/{assessment_id}/close", http.StatusNoContent, false, func(r *http.Request, p *auth.Principal, id, _ uuid.UUID) (any, error) {
+		return nil, h.assessments.Close(r.Context(), p, id)
+	})
+	register("GET /api/v1/assessments/{assessment_id}/members", http.StatusOK, false, func(r *http.Request, p *auth.Principal, id, _ uuid.UUID) (any, error) {
+		members, err := h.assessments.Members(r.Context(), p, id)
+		return map[string]any{"members": members}, err
+	})
+	register("POST /api/v1/assessments/{assessment_id}/members", http.StatusCreated, false, func(r *http.Request, p *auth.Principal, id, _ uuid.UUID) (any, error) {
+		var in struct {
+			User uuid.UUID `json:"user_id"`
+			Role string    `json:"role"`
+		}
+		if err := decodeAssessment(r, &in); err != nil {
+			return nil, err
+		}
+		return map[string]any{"member": in}, h.assessments.SetMember(r.Context(), p, id, in.User, in.Role, true, ExtractClientIP(r, h.trustedProxies))
+	})
+	register("DELETE /api/v1/assessments/{assessment_id}/members/{user_id}", http.StatusNoContent, false, func(r *http.Request, p *auth.Principal, id, _ uuid.UUID) (any, error) {
+		user, err := uuid.Parse(r.PathValue("user_id"))
+		if err != nil {
+			return nil, service.ErrInvalidInput
+		}
+		return nil, h.assessments.SetMember(r.Context(), p, id, user, r.URL.Query().Get("role"), false, ExtractClientIP(r, h.trustedProxies))
+	})
+	register("POST /api/v1/assessments/{assessment_id}/items", http.StatusCreated, false, func(r *http.Request, p *auth.Principal, id, _ uuid.UUID) (any, error) {
+		var in service.AddAssessmentItemInput
+		if err := decodeAssessment(r, &in); err != nil {
+			return nil, err
+		}
+		item, err := h.assessments.AddItem(r.Context(), p, id, in)
+		return map[string]any{"item": item}, err
+	})
+	register("GET /api/v1/assessments/{assessment_id}/items/{item_id}/revision", http.StatusOK, true, func(r *http.Request, p *auth.Principal, id, item uuid.UUID) (any, error) {
+		rev, err := h.assessments.ItemRevision(r.Context(), p, id, item)
+		return map[string]any{"revision": rev}, err
+	})
+	register("POST /api/v1/assessments/{assessment_id}/join", http.StatusOK, false, func(r *http.Request, p *auth.Principal, id, _ uuid.UUID) (any, error) {
+		var in struct {
+			InviteCode string `json:"invite_code"`
+		}
+		if err := decodeAssessment(r, &in); err != nil {
+			return nil, err
+		}
+		return map[string]bool{"joined": true}, h.assessments.Join(r.Context(), p, id, in.InviteCode)
+	})
+	register("POST /api/v1/assessments/{assessment_id}/attempts", http.StatusCreated, false, func(r *http.Request, p *auth.Principal, id, _ uuid.UUID) (any, error) {
+		attempt, err := h.assessments.Start(r.Context(), p, id)
+		return map[string]any{"attempt": attempt}, err
+	})
+	register("POST /api/v1/assessments/{assessment_id}/items/{item_id}/submissions", http.StatusCreated, true, func(r *http.Request, p *auth.Principal, id, item uuid.UUID) (any, error) {
+		var in struct {
+			service.AnswerPayload
+			Payload   *service.AnswerPayload `json:"answer_payload"`
+			AttemptID *uuid.UUID             `json:"assessment_attempt_id"`
+		}
+		if err := decodeAssessment(r, &in); err != nil {
+			return nil, err
+		}
+		if in.Payload != nil {
+			in.AnswerPayload = *in.Payload
+		}
+		return h.submissions.submissions.CreateAssessmentSubmission(r.Context(), p, h.assessments, id, item, in.AttemptID, in.AnswerPayload)
+	})
+	register("GET /api/v1/assessments/{assessment_id}/submissions", http.StatusOK, false, func(r *http.Request, p *auth.Principal, id, _ uuid.UUID) (any, error) {
+		var after *uuid.UUID
+		if raw := r.URL.Query().Get("after"); raw != "" {
+			cursor, err := uuid.Parse(raw)
+			if err != nil {
+				return nil, service.ErrInvalidInput
+			}
+			after = &cursor
+		}
+		submissions, next, err := h.submissions.submissions.ListAssessmentSubmissions(r.Context(), p, h.assessments, id, after)
+		return map[string]any{"submissions": submissions, "next_cursor": next}, err
+	})
+	register("GET /api/v1/assessments/{assessment_id}/gradebook", http.StatusOK, false, func(r *http.Request, p *auth.Principal, id, _ uuid.UUID) (any, error) {
+		scores, err := h.assessments.Gradebook(r.Context(), p, id)
+		return map[string]any{"scores": scores}, err
+	})
+	register("POST /api/v1/assessments/{assessment_id}/gradebook/rebuild", http.StatusNoContent, false, func(r *http.Request, p *auth.Principal, id, _ uuid.UUID) (any, error) {
+		return nil, h.assessments.RebuildGradebook(r.Context(), p, id)
+	})
+}
+
+type assessmentOperation func(*http.Request, *auth.Principal, uuid.UUID, uuid.UUID) (any, error)
+
+func decodeAssessment(r *http.Request, dst any) error {
+	d := json.NewDecoder(r.Body)
+	d.DisallowUnknownFields()
+	if err := d.Decode(dst); err != nil {
+		return service.ErrInvalidInput
+	}
+	return nil
+}

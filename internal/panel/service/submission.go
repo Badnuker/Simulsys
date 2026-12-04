@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -137,9 +138,11 @@ type SubmissionService struct {
 	enqueuer    WorkUnitEnqueuer
 	clk         clock.Clock
 
-	mu                  sync.RWMutex
-	assessmentAuthz     AssessmentSubmissionAuthorizer
-	reportTransformers  []ReportViewTransformer
+	mu                   sync.RWMutex
+	assessmentAuthz      AssessmentSubmissionAuthorizer
+	reportTransformers   []ReportViewTransformer
+	assessmentVisibility *AssessmentService
+	maxAttachmentBytes   int64
 }
 
 func NewSubmissionService(
@@ -153,15 +156,16 @@ func NewSubmissionService(
 	}
 	blobs := store.NewBlobStore(pool)
 	return &SubmissionService{
-		pool:        pool,
-		submissions: store.NewSubmissionStore(pool),
-		evaluations: store.NewEvaluationStore(pool),
-		workUnits:   store.NewWorkUnitStore(pool),
-		problems:    store.NewProblemStore(pool),
-		blobs:       blobs,
-		pluginSvc:   pluginSvc,
-		enqueuer:    enqueuer,
-		clk:         clk,
+		pool:               pool,
+		submissions:        store.NewSubmissionStore(pool),
+		evaluations:        store.NewEvaluationStore(pool),
+		workUnits:          store.NewWorkUnitStore(pool),
+		problems:           store.NewProblemStore(pool),
+		blobs:              blobs,
+		pluginSvc:          pluginSvc,
+		enqueuer:           enqueuer,
+		clk:                clk,
+		maxAttachmentBytes: blobstore.DefaultMaxSubmissionAttach,
 	}
 }
 
@@ -175,6 +179,13 @@ func (s *SubmissionService) SetAssessmentAuthorizer(a AssessmentSubmissionAuthor
 	s.mu.Lock()
 	s.assessmentAuthz = a
 	s.mu.Unlock()
+}
+
+// SetAssessmentPolicy wires assessment read and phase policy at startup.
+func (s *SubmissionService) SetAssessmentPolicy(a *AssessmentService, maxAttachmentBytes int64) {
+	s.SetAssessmentAuthorizer(a)
+	s.assessmentVisibility = a
+	s.maxAttachmentBytes = maxAttachmentBytes
 }
 
 // AddReportViewTransformer registers a Ticket 08 / Ticket 09 report overlay or visibility transformer.
@@ -241,137 +252,122 @@ func (s *SubmissionService) CreateFreePracticeSubmission(
 		return CreateSubmissionResult{}, fmt.Errorf("%w: target problem revision is archived", ErrInvalidInput)
 	}
 
-	pluginRec, manifest, err := s.pluginSvc.GetByIDVersion(ctx, rev.PluginID, rev.PluginVersion)
+	sub := store.Submission{UserID: actor.User.ID, ProblemID: problemID, ProblemRevisionID: rev.ID, CreatedAt: s.clk.Now().UTC()}
+	var result CreateSubmissionResult
+	var workID uuid.UUID
+	err = store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		result, workID, err = s.createSubmissionTx(ctx, tx, sub, rev, in.AnswerPayload, store.WorkUnitPriorityNormalSubmission)
+		return err
+	})
+	if err == nil && s.enqueuer != nil {
+		s.enqueuer.Enqueue(workID)
+	}
+	return result, err
+}
+
+func (s *SubmissionService) createSubmissionTx(ctx context.Context, tx pgx.Tx, sub store.Submission, rev store.ProblemRevision, payload AnswerPayload, priority string) (CreateSubmissionResult, uuid.UUID, error) {
+	var result CreateSubmissionResult
+	pluginRec, manifest, err := decodeStoredPlugin(s.pluginSvc.plugins.GetByIDVersionTx(ctx, tx, rev.PluginID, rev.PluginVersion))
 	if err != nil {
-		return CreateSubmissionResult{}, err
+		return result, uuid.Nil, err
 	}
 	if !pluginRec.Enabled {
-		return CreateSubmissionResult{}, fmt.Errorf("%w: plugin %s@%s is disabled", ErrPluginDisabled, rev.PluginID, rev.PluginVersion)
+		return result, uuid.Nil, fmt.Errorf("%w: plugin %s@%s is disabled", ErrPluginDisabled, rev.PluginID, rev.PluginVersion)
 	}
-
-	canonicalPayloadBytes, normalizedAttachments, err := ValidateAndCanonicalizeAnswerPayload(manifest, in.AnswerPayload)
+	canonical, attachments, err := ValidateAndCanonicalizeAnswerPayload(manifest, payload)
 	if err != nil {
-		return CreateSubmissionResult{}, err
+		return result, uuid.Nil, err
 	}
+	now := sub.CreatedAt
+	sub.ID = uuidv7.NewAt(now)
+	sub.AnswerPayloadJSON = canonical
+	sub.EffectiveStatus = gradereport.StatusPending
+	if err := s.submissions.CreateTx(ctx, tx, sub); err != nil {
+		return result, uuid.Nil, err
+	}
+	seq, err := s.submissions.AllocateNextEvalSeqTx(ctx, tx, sub.ID)
+	if err != nil {
+		return result, uuid.Nil, err
+	}
+	ev := store.Evaluation{
+		ID: uuidv7.NewAt(now), SubmissionID: sub.ID, EvalSeq: seq, TriggerKind: store.EvalTriggerInitial,
+		Status: gradereport.StatusPending, CreatedAt: now, UpdatedAt: now,
+	}
+	if err := s.evaluations.CreateTx(ctx, tx, ev); err != nil {
+		return result, uuid.Nil, err
+	}
+	if err := s.submissions.SetActiveEvaluationTx(ctx, tx, sub.ID, ev.ID); err != nil {
+		return result, uuid.Nil, err
+	}
+	if err := s.referenceAttachmentsTx(ctx, tx, sub, attachments); err != nil {
+		return result, uuid.Nil, err
+	}
+	kind := store.WorkUnitKindSingleShot
+	if manifest.ExecutionMode == store.ExecutionModeStagedDAG {
+		kind = store.WorkUnitKindPlan
+	}
+	workID := uuidv7.NewAt(now)
+	if err := s.workUnits.CreateTx(ctx, tx, store.WorkUnit{
+		ID: workID, EvaluationID: ev.ID, StageID: "single_shot", UnitID: "single_shot",
+		Kind: kind, ExecutionClass: store.ExecutionClassLightweight, Priority: priority,
+		Status: store.WorkUnitStatusQueued, MaxAttempts: 3, UnitPayloadJSON: []byte(`{}`), CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		return result, uuid.Nil, err
+	}
+	sub.ActiveEvaluationID = &ev.ID
+	sub.NextEvalSeq = seq
+	return CreateSubmissionResult{Submission: toSubmissionView(sub), Evaluation: toEvaluationView(ev, nil, nil)}, workID, nil
+}
 
-	now := s.clk.Now().UTC()
-	subID := uuidv7.NewAt(now)
-	evalID := uuidv7.NewAt(now)
-	wuID := uuidv7.NewAt(now)
-
-	var (
-		createdSub  store.Submission
-		createdEval store.Evaluation
-	)
-
-	err = store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		sub := store.Submission{
-			ID:                subID,
-			UserID:            actor.User.ID,
-			ProblemID:         problemID,
-			ProblemRevisionID: rev.ID,
-			AssessmentID:      nil,
-			AssessmentItemID:  nil,
-			AssessmentAttemptID: nil,
-			AnswerPayloadJSON: canonicalPayloadBytes,
-			IsLate:            false,
-			LatePenaltyRatio:  0,
-			NextEvalSeq:       0,
-			EffectiveStatus:   gradereport.StatusPending,
-			EffectiveVerdict:  nil,
-			CreatedAt:         now,
+func (s *SubmissionService) referenceAttachmentsTx(ctx context.Context, tx pgx.Tx, sub store.Submission, attachments []AnswerAttachment) error {
+	remaining := s.maxAttachmentBytes
+	for _, att := range attachments {
+		if att.SizeBytes > remaining {
+			return fmt.Errorf("%w: submission attachments exceed the total size limit", ErrInvalidInput)
 		}
-		if err := s.submissions.CreateTx(ctx, tx, sub); err != nil {
-			return err
+		remaining -= att.SizeBytes
+	}
+	// Lock distinct digests in deterministic order across concurrent submissions.
+	digests := make(map[string]int64, len(attachments))
+	keys := make([]string, 0, len(attachments))
+	for _, att := range attachments {
+		if size, exists := digests[att.SHA256]; exists {
+			if size != att.SizeBytes {
+				return fmt.Errorf("%w: conflicting attachment sizes", ErrInvalidInput)
+			}
+			continue
 		}
-
-		// Allocate eval_seq = 1 under Submission row lock.
-		seq, err := s.submissions.AllocateNextEvalSeqTx(ctx, tx, sub.ID)
+		keys = append(keys, att.SHA256)
+		digests[att.SHA256] = att.SizeBytes
+	}
+	sort.Strings(keys)
+	userID := sub.UserID.String()
+	for _, digest := range keys {
+		obj, err := s.blobs.LockObjectForUpdateTx(ctx, tx, digest)
+		if errors.Is(err, store.ErrNotFound) {
+			return fmt.Errorf("%w: attachment is not a live upload by this user", ErrInvalidInput)
+		}
 		if err != nil {
 			return err
 		}
-
-		ev := store.Evaluation{
-			ID:           evalID,
-			SubmissionID: sub.ID,
-			EvalSeq:      seq,
-			TriggerKind:  store.EvalTriggerInitial,
-			Status:       gradereport.StatusPending,
-			Verdict:      nil,
-			CreatedAt:    now,
-			UpdatedAt:    now,
+		if obj.Status == store.BlobStatusDeleting {
+			return blobstore.ErrBlobDeleting
 		}
-		if err := s.evaluations.CreateTx(ctx, tx, ev); err != nil {
+		owned, err := s.blobs.HasLiveUpload(ctx, tx, userID, digest, sub.CreatedAt)
+		if err != nil {
 			return err
 		}
-		if err := s.submissions.SetActiveEvaluationTx(ctx, tx, sub.ID, ev.ID); err != nil {
-			return err
+		if !owned || obj.SizeBytes != digests[digest] {
+			return fmt.Errorf("%w: attachment is not a live upload of the declared size by this user", ErrInvalidInput)
 		}
-
-		// Register submission attachment blob_references in the same transaction when blobs exist.
-		for _, att := range normalizedAttachments {
-			obj, lockErr := s.blobs.LockObjectForUpdateTx(ctx, tx, att.SHA256)
-			if lockErr != nil {
-				if errors.Is(lockErr, store.ErrNotFound) {
-					return fmt.Errorf("%w: attachment blob %s not found in storage", ErrInvalidInput, att.SHA256)
-				}
-				return lockErr
-			}
-			if obj.Status == store.BlobStatusDeleting {
-				return blobstore.ErrBlobDeleting
-			}
-			if err := s.blobs.InsertReferenceTx(ctx, tx, store.BlobReference{
-				ID:         uuidv7.NewAt(now),
-				BlobSHA256: att.SHA256,
-				OwnerType:  store.BlobOwnerSubmissionAttachment,
-				OwnerID:    sub.ID.String(),
-				Visibility: store.BlobVisibilityPublic,
-				CreatedAt:  now,
-			}); err != nil {
-				return err
-			}
-		}
-
-		wuKind := store.WorkUnitKindSingleShot
-		if manifest.ExecutionMode == store.ExecutionModeStagedDAG {
-			wuKind = store.WorkUnitKindPlan
-		}
-		if err := s.workUnits.CreateTx(ctx, tx, store.WorkUnit{
-			ID:              wuID,
-			EvaluationID:    ev.ID,
-			StageID:         "single_shot",
-			UnitID:          "single_shot",
-			Kind:            wuKind,
-			ExecutionClass:  store.ExecutionClassLightweight,
-			Priority:        store.WorkUnitPriorityNormalSubmission,
-			Status:          store.WorkUnitStatusQueued,
-			AttemptNo:       0,
-			MaxAttempts:     3,
-			UnitPayloadJSON: []byte(`{}`),
-			CreatedAt:       now,
-			UpdatedAt:       now,
+		if err := s.blobs.InsertReferenceTx(ctx, tx, store.BlobReference{
+			ID: uuidv7.NewAt(sub.CreatedAt), BlobSHA256: digest, OwnerType: store.BlobOwnerSubmissionAttachment,
+			OwnerID: sub.ID.String(), Visibility: store.BlobVisibilityPublic, CreatedAt: sub.CreatedAt,
 		}); err != nil {
 			return err
 		}
-
-		sub.ActiveEvaluationID = &ev.ID
-		sub.NextEvalSeq = seq
-		createdSub = sub
-		createdEval = ev
-		return nil
-	})
-	if err != nil {
-		return CreateSubmissionResult{}, err
 	}
-
-	if s.enqueuer != nil {
-		s.enqueuer.Enqueue(wuID)
-	}
-
-	return CreateSubmissionResult{
-		Submission: toSubmissionView(createdSub),
-		Evaluation: toEvaluationView(createdEval, nil, nil),
-	}, nil
+	return nil
 }
 
 // GetSubmission returns a single Submission if actor is authorized (owner, Admin, free-practice Problem Maintainer,
@@ -394,7 +390,19 @@ func (s *SubmissionService) GetSubmission(ctx context.Context, actor *auth.Princ
 	if role == SubmissionRoleNone {
 		return SubmissionView{}, ErrForbidden
 	}
-	return toSubmissionView(sub), nil
+	view := toSubmissionView(sub)
+	visibility, err := s.visibilityFor(ctx, role, sub)
+	if err != nil {
+		return SubmissionView{}, err
+	}
+	if visibility.level == visibilityNone {
+		view.EffectiveVerdict = nil
+		view.EffectiveNormalizedScore = nil
+		view.EffectivePoints = nil
+		view.HasReviewRecord = false
+		view.LateWaived = false
+	}
+	return view, nil
 }
 
 // ListSubmissionEvaluations lists all Evaluations for submissionID ordered by eval_seq DESC.
@@ -421,11 +429,38 @@ func (s *SubmissionService) ListSubmissionEvaluations(ctx context.Context, actor
 	if err != nil {
 		return nil, err
 	}
+	visibility, err := s.visibilityFor(ctx, role, sub)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]EvaluationView, 0, len(evals))
 	for _, ev := range evals {
-		out = append(out, toEvaluationView(ev, nil, nil))
+		out = append(out, visibleEvaluation(toEvaluationView(ev, nil, nil), visibility))
 	}
 	return out, nil
+}
+
+func (s *SubmissionService) visibilityFor(ctx context.Context, role SubmissionAccessRole, sub store.Submission) (submissionVisibility, error) {
+	if role != SubmissionRoleOwnerStudent || sub.AssessmentID == nil {
+		return submissionVisibility{level: visibilityFull}, nil
+	}
+	if s.assessmentVisibility == nil {
+		return submissionVisibility{level: visibilityNone}, nil
+	}
+	return s.assessmentVisibility.submissionVisibility(ctx, sub)
+}
+
+func visibleEvaluation(ev EvaluationView, v submissionVisibility) EvaluationView {
+	if v.level != visibilityFull {
+		ev.Summary = ""
+	}
+	if v.level == visibilityNone {
+		ev.Verdict = nil
+		ev.AutoNormalizedScore = nil
+		ev.EffectiveNormalizedScore = nil
+		ev.DiagnosticSummary = nil
+	}
+	return ev
 }
 
 // GetEvaluation returns an Evaluation along with its role- and visibility-redacted Grade Report
@@ -455,6 +490,10 @@ func (s *SubmissionService) GetEvaluation(ctx context.Context, actor *auth.Princ
 	if role == SubmissionRoleNone {
 		return EvaluationView{}, ErrForbidden
 	}
+	visibility, err := s.visibilityFor(ctx, role, sub)
+	if err != nil {
+		return EvaluationView{}, err
+	}
 
 	var report *gradereport.GradeReport
 	if repRec, rErr := s.evaluations.GetReport(ctx, ev.ID); rErr == nil {
@@ -464,23 +503,21 @@ func (s *SubmissionService) GetEvaluation(ctx context.Context, actor *auth.Princ
 		}
 	}
 
-	// Apply default free-practice visibility redaction & strip internal_full_report_ref.
-	if report != nil {
+	// Apply overlays before visibility so derived review feedback receives the same filtering.
+	if report != nil && visibility.level != visibilityNone {
 		report.InternalFullReportRef = nil
-		if role == SubmissionRoleOwnerStudent && sub.AssessmentID == nil {
-			report = gradereport.RedactForFreePracticeStudent(report)
-		}
-		// Run registered Ticket 08 / Ticket 09 transformers (e.g., FP-3 review overlay & 2-phase visibility).
 		s.mu.RLock()
 		transformers := append([]ReportViewTransformer(nil), s.reportTransformers...)
 		s.mu.RUnlock()
 		for _, tr := range transformers {
-			var tErr error
-			report, tErr = tr.TransformReport(ctx, actor, role, sub, ev, report)
-			if tErr != nil {
-				return EvaluationView{}, tErr
+			report, err = tr.TransformReport(ctx, actor, role, sub, ev, report)
+			if err != nil {
+				return EvaluationView{}, err
 			}
 		}
+	}
+	if role == SubmissionRoleOwnerStudent {
+		report = visibility.redactReport(report)
 	}
 
 	// Load and 3-tier redact DiagnosticSummary when Evaluation failed.
@@ -489,36 +526,16 @@ func (s *SubmissionService) GetEvaluation(ctx context.Context, actor *auth.Princ
 		diagView = s.loadRedactedDiagnosticSummary(ctx, role, ev.ID)
 	}
 
-	return toEvaluationView(ev, report, diagView), nil
+	return visibleEvaluation(toEvaluationView(ev, report, diagView), visibility), nil
 }
 
-// CanDownloadSubmissionArtifact implements dataplane.SubmissionArtifactAuthorizer with two-step
-// authorization: (1) Submission access check + (2) free-practice visibility intersection
-// (public-only for Student, all non-overflow artifacts for Admin / Problem Maintainer).
+// CanDownloadSubmissionArtifact verifies submission access and the same visibility policy as report reads.
 func (s *SubmissionService) CanDownloadSubmissionArtifact(ctx context.Context, principal *auth.Principal, submissionID, sha256 string) (bool, error) {
 	if principal == nil || !hasSubmissionReadScope(principal) {
 		return false, nil
 	}
-	subUUID, err := uuid.Parse(strings.TrimSpace(submissionID))
+	subUUID, err := uuid.Parse(submissionID)
 	if err != nil {
-		// Preserve compatibility with pre-submission uploaded attachment tests using non-UUID placeholder IDs.
-		refs, rErr := s.blobs.ListReferencesByBlob(ctx, sha256)
-		if rErr != nil {
-			return false, rErr
-		}
-		if principal.User.GlobalRole == rbac.RoleAdmin {
-			for _, r := range refs {
-				if r.PrunedAt == nil && (r.OwnerType == store.BlobOwnerSubmissionAttachment || r.OwnerType == store.BlobOwnerReportAttachment) {
-					return true, nil
-				}
-			}
-			return false, nil
-		}
-		for _, r := range refs {
-			if r.PrunedAt == nil && r.OwnerType == store.BlobOwnerSubmissionAttachment && r.OwnerID == principal.User.ID.String() && r.Visibility == store.BlobVisibilityPublic {
-				return true, nil
-			}
-		}
 		return false, nil
 	}
 
@@ -537,44 +554,15 @@ func (s *SubmissionService) CanDownloadSubmissionArtifact(ctx context.Context, p
 	if role == SubmissionRoleNone {
 		return false, nil
 	}
-
-	evals, err := s.evaluations.ListBySubmission(ctx, sub.ID)
-	if err != nil {
-		return false, err
-	}
-	evalIDSet := make(map[string]struct{}, len(evals))
-	for _, ev := range evals {
-		evalIDSet[ev.ID.String()] = struct{}{}
-	}
-
-	refs, err := s.blobs.ListReferencesByBlob(ctx, sha256)
+	visibility, err := s.visibilityFor(ctx, role, sub)
 	if err != nil {
 		return false, err
 	}
 
-	for _, r := range refs {
-		if r.PrunedAt != nil {
-			continue
-		}
-		matchesSubmission := (r.OwnerType == store.BlobOwnerSubmissionAttachment && r.OwnerID == sub.ID.String())
-		_, matchesEval := evalIDSet[r.OwnerID]
-		matchesReport := (r.OwnerType == store.BlobOwnerReportAttachment && matchesEval)
-		if !matchesSubmission && !matchesReport {
-			continue
-		}
-
-		// Privileged staff/maintainers can download public, after_close, and hidden non-overflow artifacts.
-		if role == SubmissionRoleAdmin || role == SubmissionRoleMaintainer || role == SubmissionRoleAssessmentStaff {
-			return true, nil
-		}
-		// Student in free practice: STRICTLY public only (NEVER hidden, NEVER after_close)!
-		if role == SubmissionRoleOwnerStudent && sub.AssessmentID == nil {
-			if r.Visibility == store.BlobVisibilityPublic {
-				return true, nil
-			}
-		}
+	if role == SubmissionRoleOwnerStudent && visibility.level != visibilityFull {
+		return false, nil
 	}
-	return false, nil
+	return s.blobs.HasVisibleSubmissionArtifact(ctx, sub.ID, sha256, s.clk.Now(), role != SubmissionRoleOwnerStudent, visibility.afterClose)
 }
 
 // ValidateAndCanonicalizeAnswerPayload validates the Answer Payload envelope
@@ -639,10 +627,7 @@ func (s *SubmissionService) authorizeSubmissionRead(ctx context.Context, actor *
 		authz := s.assessmentAuthz
 		s.mu.RUnlock()
 		if authz != nil {
-			role, err := authz.AuthorizeSubmission(ctx, actor, sub)
-			if err != nil || role != SubmissionRoleNone {
-				return role, err
-			}
+			return authz.AuthorizeSubmission(ctx, actor, sub)
 		}
 	} else {
 		// Free practice: Problem Maintainer has full read access.
@@ -661,7 +646,7 @@ func (s *SubmissionService) authorizeSubmissionRead(ctx context.Context, actor *
 }
 
 func (s *SubmissionService) loadRedactedDiagnosticSummary(ctx context.Context, role SubmissionAccessRole, evaluationID uuid.UUID) any {
-	if role == SubmissionRoleOwnerStudent {
+	if role == SubmissionRoleOwnerStudent || role == SubmissionRoleAssessmentGrader {
 		return map[string]any{
 			"evaluation_id": evaluationID.String(),
 			"verdict":       gradereport.VerdictSystemError,

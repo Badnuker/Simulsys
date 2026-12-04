@@ -203,25 +203,26 @@ type Panel struct {
 	revisionRefCheckers  []service.RevisionReferenceChecker
 	gradebookProjectors  []scheduler.GradebookProjector
 
-	mu           sync.Mutex
-	started      bool
-	bgCancel     context.CancelFunc
-	advisoryLock *store.AdvisoryLock
-	pool         *pgxpool.Pool
-	auditSvc     *auth.AuditService
-	authSvc      *auth.Service
-	patSvc       *auth.PATService
-	userAdminSvc *auth.UserAdminService
-	nodeControl  *controlplane.Service
-	scheduler    *scheduler.Scheduler
-	pluginSvc    *service.PluginService
-	problemSvc   *service.ProblemService
+	mu            sync.Mutex
+	started       bool
+	bgCancel      context.CancelFunc
+	advisoryLock  *store.AdvisoryLock
+	pool          *pgxpool.Pool
+	auditSvc      *auth.AuditService
+	authSvc       *auth.Service
+	patSvc        *auth.PATService
+	userAdminSvc  *auth.UserAdminService
+	nodeControl   *controlplane.Service
+	scheduler     *scheduler.Scheduler
+	pluginSvc     *service.PluginService
+	problemSvc    *service.ProblemService
 	submissionSvc *service.SubmissionService
-	blobSvc      *blobstore.Service
-	blobGC       *blobstore.GC
-	dataTokens   *dataplane.TokenEngine
-	dataHandler  *dataplane.Handler
-	authMW       *httpapi.AuthMiddleware
+	assessmentSvc *service.AssessmentService
+	blobSvc       *blobstore.Service
+	blobGC        *blobstore.GC
+	dataTokens    *dataplane.TokenEngine
+	dataHandler   *dataplane.Handler
+	authMW        *httpapi.AuthMiddleware
 
 	httpListener    net.Listener
 	controlListener net.Listener
@@ -426,6 +427,9 @@ func (p *Panel) Start(ctx context.Context) error {
 	p.pluginSvc = service.NewPluginService(pool, p.auditSvc, p.clk)
 	p.problemSvc = service.NewProblemService(pool, p.pluginSvc, p.blobSvc, p.nodeControl, p.auditSvc, p.clk)
 	p.submissionSvc = service.NewSubmissionService(pool, p.pluginSvc, p.scheduler, p.clk)
+	p.assessmentSvc = service.NewAssessmentService(pool, p.problemSvc, p.auditSvc, p.clk)
+	p.submissionSvc.SetAssessmentPolicy(p.assessmentSvc, p.blobSvc.Quotas().MaxSubmissionAttachment)
+	p.scheduler.AddGradebookProjector(p.assessmentSvc)
 	p.problemSvc.AddRevisionReferenceChecker(p.submissionSvc.SubmissionStore())
 	for _, rc := range p.revisionRefCheckers {
 		p.problemSvc.AddRevisionReferenceChecker(rc)
@@ -438,7 +442,9 @@ func (p *Panel) Start(ctx context.Context) error {
 	pluginHandler := httpapi.NewPluginHandler(p.pluginSvc, p.authMW, p.trustedProxies)
 	problemHandler := httpapi.NewProblemHandler(p.problemSvc, p.authMW, p.trustedProxies)
 	submissionHandler := httpapi.NewSubmissionHandler(p.submissionSvc, p.authMW)
+	assessmentHandler := httpapi.NewAssessmentHandler(p.assessmentSvc, submissionHandler, p.trustedProxies)
 	p.dataHandler = dataplane.NewHandler(p.blobSvc, p.blobGC, p.dataTokens, p.authMW, p.auditSvc, p.trustedProxies)
+	p.dataHandler.SetAssessmentUploadAuthorizer(p.assessmentSvc, p.clk)
 	if p.datasetAuthz != nil {
 		p.dataHandler.SetDatasetAuthorizer(p.datasetAuthz)
 	} else {
@@ -474,8 +480,8 @@ func (p *Panel) Start(ctx context.Context) error {
 	p.opsListener = opsLn
 
 	// 6. Wire routers and servers.
-	registrars := make([]httpapi.RouteRegistrar, 0, 8+len(p.extraRouteRegistrars))
-	registrars = append(registrars, authHandler.RegisterRoutes, tokenHandler.RegisterRoutes, adminHandler.RegisterRoutes, nodeHandler.RegisterRoutes, pluginHandler.RegisterRoutes, problemHandler.RegisterRoutes, submissionHandler.RegisterRoutes, p.dataHandler.RegisterRoutes)
+	registrars := make([]httpapi.RouteRegistrar, 0, 9+len(p.extraRouteRegistrars))
+	registrars = append(registrars, authHandler.RegisterRoutes, tokenHandler.RegisterRoutes, adminHandler.RegisterRoutes, nodeHandler.RegisterRoutes, pluginHandler.RegisterRoutes, problemHandler.RegisterRoutes, submissionHandler.RegisterRoutes, assessmentHandler.RegisterRoutes, p.dataHandler.RegisterRoutes)
 	registrars = append(registrars, p.extraRouteRegistrars...)
 
 	p.router = httpapi.NewRouter(p.clk, registrars...)
@@ -743,4 +749,9 @@ func (p *Panel) Scheduler() *scheduler.Scheduler {
 // SubmissionService returns the Panel's Submission and Evaluation domain service (Ticket 06/08/09/10 seam).
 func (p *Panel) SubmissionService() *service.SubmissionService {
 	return p.submissionSvc
+}
+
+// AssessmentService returns the activity policy and gradebook service.
+func (p *Panel) AssessmentService() *service.AssessmentService {
+	return p.assessmentSvc
 }
