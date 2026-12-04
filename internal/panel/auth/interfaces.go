@@ -29,6 +29,8 @@ type Principal struct {
 	CSRFToken   string
 	TokenID     uuid.UUID // populated for PersonalAPIToken
 	TokenScopes []string  // populated for PersonalAPIToken
+	NodeID      uuid.UUID // populated for NodePrincipal
+	NodeName    string    // populated for NodePrincipal
 }
 
 type principalKey struct{}
@@ -45,6 +47,11 @@ func PrincipalFromContext(ctx context.Context) (*Principal, bool) {
 // TokenAuthenticator is an extension seam for PersonalAPIToken (PAT) authentication (Ticket 02).
 type TokenAuthenticator interface {
 	AuthenticatePAT(ctx context.Context, rawToken string) (*Principal, error)
+}
+
+// NodeAuthenticator is an extension seam for Judge Node machine credential authentication (Ticket 04).
+type NodeAuthenticator interface {
+	AuthenticateNode(ctx context.Context, rawCredential string) (*Principal, error)
 }
 
 // CachedSession holds an active session snapshot in SessionCache.
@@ -149,6 +156,11 @@ func (c *MemorySessionCache) DeleteByUser(userID uuid.UUID) {
 // RateLimiter isolates rate limiting behind a clean interface (ADR-0009; expanded in Ticket 02).
 type RateLimiter interface {
 	Allow(ctx context.Context, key string) (allowed bool, retryAfter time.Duration, err error)
+}
+
+// RateLimiterResetter is an optional extension allowing callers (e.g., successful login) to clear backoff state.
+type RateLimiterResetter interface {
+	Reset(key string)
 }
 
 // NoopRateLimiter always allows requests.
