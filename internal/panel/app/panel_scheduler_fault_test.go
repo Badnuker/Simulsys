@@ -32,6 +32,10 @@ func newScheduleFixture(t *testing.T, opts ...testkit.HarnessOption) *scheduleFi
 	h := testkit.NewPanelHarness(t, opts...)
 	admin := h.Login(t, h.AdminUsername, h.AdminPassword)
 	registerRealObjectiveManifest(t, admin)
+	return scheduleFixtureFor(h, admin)
+}
+
+func scheduleFixtureFor(h *testkit.PanelHarness, admin *testkit.CookieClient) *scheduleFixture {
 	return &scheduleFixture{h: h, admin: admin, dispatches: make(chan *simulsysv1.DispatchWorkUnit, 16), acks: make(chan *simulsysv1.WorkUnitAck, 16), cancels: make(chan *simulsysv1.CancelWorkUnit, 16)}
 }
 

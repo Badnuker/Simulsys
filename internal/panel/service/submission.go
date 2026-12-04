@@ -497,31 +497,34 @@ func (s *SubmissionService) GetEvaluation(ctx context.Context, actor *auth.Princ
 		return EvaluationView{}, err
 	}
 
-	report, err := s.loadGradeReport(ctx, ev.ID)
-	if err != nil {
-		return EvaluationView{}, err
-	}
+	var report *gradereport.GradeReport
+	if visibility.level != visibilityNone {
+		report, err = s.loadGradeReport(ctx, ev.ID)
+		if err != nil {
+			return EvaluationView{}, err
+		}
 
-	// Apply overlays before visibility so derived review feedback receives the same filtering.
-	if report != nil && visibility.level != visibilityNone {
-		report.InternalFullReportRef = nil
-		s.mu.RLock()
-		transformers := append([]ReportViewTransformer(nil), s.reportTransformers...)
-		s.mu.RUnlock()
-		for _, tr := range transformers {
-			report, err = tr.TransformReport(ctx, actor, role, sub, ev, report)
-			if err != nil {
-				return EvaluationView{}, err
+		// Apply overlays before visibility so derived review feedback receives the same filtering.
+		if report != nil {
+			report.InternalFullReportRef = nil
+			s.mu.RLock()
+			transformers := append([]ReportViewTransformer(nil), s.reportTransformers...)
+			s.mu.RUnlock()
+			for _, tr := range transformers {
+				report, err = tr.TransformReport(ctx, actor, role, sub, ev, report)
+				if err != nil {
+					return EvaluationView{}, err
+				}
 			}
 		}
-	}
-	if role == SubmissionRoleOwnerStudent {
-		report = visibility.redactReport(report)
+		if role == SubmissionRoleOwnerStudent {
+			report = visibility.redactReport(report)
+		}
 	}
 
 	// Load and 3-tier redact DiagnosticSummary when Evaluation failed.
 	var diagView any
-	if ev.Status == gradereport.StatusFailed {
+	if ev.Status == gradereport.StatusFailed && visibility.level != visibilityNone {
 		diagView = s.loadRedactedDiagnosticSummary(ctx, role, ev.ID)
 	}
 
@@ -645,12 +648,13 @@ func (s *SubmissionService) authorizeSubmissionRead(ctx context.Context, actor *
 }
 
 func (s *SubmissionService) loadRedactedDiagnosticSummary(ctx context.Context, role SubmissionAccessRole, evaluationID uuid.UUID) any {
-	if role == SubmissionRoleOwnerStudent || role == SubmissionRoleAssessmentGrader {
-		return map[string]any{
-			"evaluation_id": evaluationID.String(),
-			"verdict":       gradereport.VerdictSystemError,
-			"message":       "An internal evaluation error occurred.",
-		}
+	safe := map[string]any{
+		"evaluation_id": evaluationID.String(),
+		"verdict":       gradereport.VerdictSystemError,
+		"message":       failedEvaluationMessage,
+	}
+	if role != SubmissionRoleAdmin && role != SubmissionRoleMaintainer && role != SubmissionRoleAssessmentStaff {
+		return safe
 	}
 
 	wus, err := s.workUnits.ListByEvaluation(ctx, evaluationID)

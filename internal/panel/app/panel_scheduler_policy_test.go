@@ -231,6 +231,59 @@ func TestPanel_Scheduler_ReportOverflowUsesControlledView(t *testing.T) {
 	}
 }
 
+func TestPanel_Scheduler_AssessmentOverflowObeysReportAndDiagnosticRoles(t *testing.T) {
+	e := newAssessEnv(t, false)
+	f := scheduleFixtureFor(e.h, e.admin)
+	node := f.node(t, "assessment-overflow")
+	problem, _ := e.publishObjective(t, e.inst2, "public", validObjectiveDraftConfig("4"))
+	assessment := e.createAssessment(t, e.inst1, map[string]any{"during_assessment": "score_and_verdict_only"})
+	path := "/api/v1/assessments/" + assessment
+	scheduleJSON(t, e.inst1.DoJSON(t, http.MethodPost, path+"/members", map[string]any{
+		"user_id": e.ids["stuta"], "role": "grader",
+	}), http.StatusCreated)
+	item := e.mountItem(t, e.inst1, assessment, problem, 20, nil)
+	itemPath := path + "/items/" + item
+	startAssessment(t, e.stuA, path)
+
+	result := submitAssessment(t, e.stuA, itemPath, "4")
+	req := scheduleReceive(t, f.dispatches)
+	comp := scheduleCompleted(req)
+	hidden := strings.Repeat("x", 4<<20)
+	comp.GradeReportJson = []byte(`{"verdict":"Accepted","normalized_score":1,"stages":[{"stage_id":"checks","case_runs":[{"case_id":"hidden","verdict":"Accepted","visibility":"hidden","dispatch_attempt":1,"note":"` + hidden + `"}]}]}`)
+	digest := testSHA256(comp.GradeReportJson)
+	scheduleReport(t, node, comp)
+	f.expectAck(t, req.GetLeaseId(), simulsysv1.AckStatus_ACK_STATUS_ACCEPTED)
+	view := scheduleEvaluation(t, e.stuA, result.Evaluation.ID.String())["report"].(map[string]any)
+	if view["normalized_score"] != float64(1) || view["stages"] != nil || view["internal_full_report_ref"] != nil {
+		t.Fatal("assessment score-only view leaked overflowing case feedback")
+	}
+	view = scheduleEvaluation(t, e.stuTA, result.Evaluation.ID.String())["report"].(map[string]any)
+	cases := view["stages"].([]any)[0].(map[string]any)["case_runs"].([]any)
+	if cases[0].(map[string]any)["note"] != hidden || view["internal_full_report_ref"] != nil {
+		t.Fatal("grader lost privileged feedback or received an internal storage reference")
+	}
+	scheduleJSON(t, e.inst1.DoJSON(t, http.MethodGet, "/data/v1/submissions/"+result.Submission.ID.String()+"/artifacts/"+digest, nil), http.StatusForbidden)
+
+	failure := submitAssessment(t, e.stuA, itemPath, "4")
+	req = scheduleReceive(t, f.dispatches)
+	comp = scheduleCompleted(req)
+	comp.Succeeded = false
+	comp.Error = &simulsysv1.StructuredError{
+		Code: simulsysv1.PluginErrorCode_PLUGIN_ERROR_CODE_PROBLEM_CONFIG_INVALID,
+		Message: "assessment item configuration is invalid",
+	}
+	scheduleReport(t, node, comp)
+	f.expectAck(t, req.GetLeaseId(), simulsysv1.AckStatus_ACK_STATUS_ACCEPTED)
+	manager := scheduleEvaluation(t, e.inst1, failure.Evaluation.ID.String())["diagnostic_summary"].(map[string]any)
+	grader := scheduleEvaluation(t, e.stuTA, failure.Evaluation.ID.String())["diagnostic_summary"].(map[string]any)
+	if manager["error_category"] != "PROBLEM_CONFIG_INVALID" || manager["message"] != comp.Error.GetMessage() || manager["lease_id"] != nil {
+		t.Fatalf("manager diagnostic = %v", manager)
+	}
+	if grader["verdict"] != "SystemError" || len(grader) != 3 || grader["message"] == comp.Error.GetMessage() {
+		t.Fatalf("grader diagnostic disclosed configuration: %v", grader)
+	}
+}
+
 func TestPanel_Scheduler_WorkUnitRetentionPreservesNonterminalEvaluation(t *testing.T) {
 	f := newScheduleFixture(t)
 	node := f.node(t, "retention")
