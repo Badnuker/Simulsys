@@ -18,8 +18,10 @@ import (
 
 	simulsysv1 "simulsys/gen/proto/simulsys/v1"
 	"simulsys/internal/panel/auth"
+	"simulsys/internal/panel/blobstore"
 	"simulsys/internal/panel/config"
 	"simulsys/internal/panel/controlplane"
+	"simulsys/internal/panel/dataplane"
 	"simulsys/internal/panel/httpapi"
 	"simulsys/internal/panel/migrations"
 	"simulsys/internal/panel/store"
@@ -95,6 +97,40 @@ func WithEventBroker(eb auth.EventBroker) Option {
 	}
 }
 
+// WithBlobBackend injects a custom BlobStore backend (defaults to LocalFS at cfg.StorageDir).
+func WithBlobBackend(b blobstore.BlobStore) Option {
+	return func(p *Panel) {
+		if b != nil {
+			p.blobBackend = b
+		}
+	}
+}
+
+// WithBlobQuotas overrides default storage quotas (useful for tests or custom deployments).
+func WithBlobQuotas(q blobstore.Quotas) Option {
+	return func(p *Panel) {
+		p.blobQuotas = q
+	}
+}
+
+// WithDatasetAuthorizer injects a custom DatasetAccessAuthorizer (Ticket 05 seam).
+func WithDatasetAuthorizer(a dataplane.DatasetAccessAuthorizer) Option {
+	return func(p *Panel) {
+		if a != nil {
+			p.datasetAuthz = a
+		}
+	}
+}
+
+// WithSubmissionArtifactAuthorizer injects a custom SubmissionArtifactAuthorizer (Ticket 08 seam).
+func WithSubmissionArtifactAuthorizer(a dataplane.SubmissionArtifactAuthorizer) Option {
+	return func(p *Panel) {
+		if a != nil {
+			p.submissionAuthz = a
+		}
+	}
+}
+
 // WithReadyChecker adds a custom readiness check to /readyz on the Ops port.
 func WithReadyChecker(c httpapi.ReadyChecker) Option {
 	return func(p *Panel) {
@@ -136,12 +172,17 @@ type Panel struct {
 	nodeAuth             auth.NodeAuthenticator
 	rateLimiter          auth.RateLimiter
 	eventBroker          auth.EventBroker
+	blobBackend          blobstore.BlobStore
+	blobQuotas           blobstore.Quotas
+	datasetAuthz         dataplane.DatasetAccessAuthorizer
+	submissionAuthz      dataplane.SubmissionArtifactAuthorizer
 	extraReadyCheckers   []httpapi.ReadyChecker
 	extraRouteRegistrars []httpapi.RouteRegistrar
 	grpcRegistrars       []GRPCRegistrar
 
 	mu           sync.Mutex
 	started      bool
+	bgCancel     context.CancelFunc
 	advisoryLock *store.AdvisoryLock
 	pool         *pgxpool.Pool
 	auditSvc     *auth.AuditService
@@ -149,6 +190,10 @@ type Panel struct {
 	patSvc       *auth.PATService
 	userAdminSvc *auth.UserAdminService
 	nodeControl  *controlplane.Service
+	blobSvc      *blobstore.Service
+	blobGC       *blobstore.GC
+	dataTokens   *dataplane.TokenEngine
+	dataHandler  *dataplane.Handler
 	authMW       *httpapi.AuthMiddleware
 
 	httpListener    net.Listener
@@ -188,6 +233,15 @@ func NewPanel(cfg config.PanelConfig, opts ...Option) (*Panel, error) {
 	if cfg.SessionDebounce <= 0 {
 		cfg.SessionDebounce = config.DefaultSessionDebounce
 	}
+	if cfg.GCInterval <= 0 {
+		cfg.GCInterval = config.DefaultGCInterval
+	}
+	if cfg.GCGracePeriod <= 0 {
+		cfg.GCGracePeriod = config.DefaultGCGracePeriod
+	}
+	if cfg.StorageDir == "" {
+		cfg.StorageDir = "./storage"
+	}
 
 	trustedProxies, err := config.ParseTrustedProxies(cfg.TrustedProxies)
 	if err != nil {
@@ -205,6 +259,7 @@ func NewPanel(cfg config.PanelConfig, opts ...Option) (*Panel, error) {
 		trustedProxies: trustedProxies,
 		controlTLS:     controlTLS,
 		eventBroker:    auth.NewMemoryEventBroker(),
+		blobQuotas:     blobstore.DefaultQuotas(),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -275,7 +330,25 @@ func (p *Panel) Start(ctx context.Context) error {
 		}
 	}
 
-	// 4. Initialize audit, PAT, auth, and user-admin services + idempotent first-Admin bootstrap.
+	// 4. Initialize LocalFS BlobStore, audit, PAT, auth, and user-admin services + idempotent first-Admin bootstrap.
+	blobBackend := p.blobBackend
+	if blobBackend == nil {
+		lfs, err := blobstore.NewLocalFS(p.cfg.StorageDir)
+		if err != nil {
+			cleanupOnError()
+			return fmt.Errorf("init localfs blobstore: %w", err)
+		}
+		blobBackend = lfs
+	}
+	p.blobSvc = blobstore.NewService(pool, blobBackend, p.clk, p.blobQuotas)
+	p.blobGC = blobstore.NewGC(p.blobSvc, p.cfg.GCGracePeriod)
+	dataTokens, err := dataplane.NewTokenEngine(p.cfg.DataTokenSecret, p.clk)
+	if err != nil {
+		cleanupOnError()
+		return fmt.Errorf("init data token engine: %w", err)
+	}
+	p.dataTokens = dataTokens
+
 	p.auditSvc = auth.NewAuditService(pool, p.clk)
 	p.patSvc = auth.NewPATService(pool, p.clk)
 	p.authSvc = auth.NewService(pool, p.sessionCache, p.clk, p.cfg.SessionTTL, p.cfg.SessionDebounce)
@@ -306,6 +379,13 @@ func (p *Panel) Start(ctx context.Context) error {
 	tokenHandler := httpapi.NewTokenHandler(p.patSvc, p.authMW, p.clk)
 	adminHandler := httpapi.NewAdminHandler(p.authSvc, p.userAdminSvc, p.auditSvc, p.authMW, p.trustedProxies)
 	nodeHandler := httpapi.NewNodeHandler(p.nodeControl, p.authMW, p.trustedProxies)
+	p.dataHandler = dataplane.NewHandler(p.blobSvc, p.blobGC, p.dataTokens, p.authMW, p.auditSvc, p.trustedProxies)
+	if p.datasetAuthz != nil {
+		p.dataHandler.SetDatasetAuthorizer(p.datasetAuthz)
+	}
+	if p.submissionAuthz != nil {
+		p.dataHandler.SetSubmissionArtifactAuthorizer(p.submissionAuthz)
+	}
 
 	// 5. Bind the three physically separated listeners.
 	httpLn, err := net.Listen("tcp", p.cfg.HTTPAddr)
@@ -331,8 +411,8 @@ func (p *Panel) Start(ctx context.Context) error {
 	p.opsListener = opsLn
 
 	// 6. Wire routers and servers.
-	registrars := make([]httpapi.RouteRegistrar, 0, 4+len(p.extraRouteRegistrars))
-	registrars = append(registrars, authHandler.RegisterRoutes, tokenHandler.RegisterRoutes, adminHandler.RegisterRoutes, nodeHandler.RegisterRoutes)
+	registrars := make([]httpapi.RouteRegistrar, 0, 5+len(p.extraRouteRegistrars))
+	registrars = append(registrars, authHandler.RegisterRoutes, tokenHandler.RegisterRoutes, adminHandler.RegisterRoutes, nodeHandler.RegisterRoutes, p.dataHandler.RegisterRoutes)
 	registrars = append(registrars, p.extraRouteRegistrars...)
 
 	p.router = httpapi.NewRouter(p.clk, registrars...)
@@ -378,6 +458,12 @@ func (p *Panel) Start(ctx context.Context) error {
 				return p.advisoryLock.Ping(ctx)
 			},
 		},
+		httpapi.ReadyCheckFunc{
+			CheckName: "blobstore",
+			Fn: func(ctx context.Context) error {
+				return p.blobSvc.CheckReady(ctx)
+			},
+		},
 	}
 	checkers = append(checkers, p.extraReadyCheckers...)
 	p.opsHandler = httpapi.NewOpsHandler(checkers...)
@@ -386,8 +472,11 @@ func (p *Panel) Start(ctx context.Context) error {
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
+	bgCtx, bgCancel := context.WithCancel(context.Background())
+
 	p.mu.Lock()
 	p.started = true
+	p.bgCancel = bgCancel
 	p.mu.Unlock()
 
 	p.wg.Add(3)
@@ -410,6 +499,14 @@ func (p *Panel) Start(ctx context.Context) error {
 		}
 	}()
 
+	if !p.cfg.DisableBackgroundGC && !p.cfg.SkipAutoMigrate && p.cfg.GCInterval > 0 {
+		p.wg.Add(1)
+		go func() {
+			defer p.wg.Done()
+			p.blobGC.RunBackground(bgCtx, p.cfg.GCInterval, p.logger)
+		}()
+	}
+
 	return nil
 }
 
@@ -421,7 +518,13 @@ func (p *Panel) Shutdown(ctx context.Context) error {
 		return nil
 	}
 	p.started = false
+	bgCancel := p.bgCancel
+	p.bgCancel = nil
 	p.mu.Unlock()
+
+	if bgCancel != nil {
+		bgCancel()
+	}
 
 	var errs []error
 	if p.httpServer != nil {
@@ -528,4 +631,24 @@ func (p *Panel) EventBroker() auth.EventBroker {
 // NodeControl returns the Panel's NodeControlService control-plane hub for downstream modules (Tickets 05-07).
 func (p *Panel) NodeControl() *controlplane.Service {
 	return p.nodeControl
+}
+
+// BlobService returns the Panel's content-addressed BlobStore service.
+func (p *Panel) BlobService() *blobstore.Service {
+	return p.blobSvc
+}
+
+// BlobGC returns the Panel's two-phase Mark-and-Sweep BlobStore GC runner.
+func (p *Panel) BlobGC() *blobstore.GC {
+	return p.blobGC
+}
+
+// DataTokenEngine returns the Panel's scoped node data-plane token engine.
+func (p *Panel) DataTokenEngine() *dataplane.TokenEngine {
+	return p.dataTokens
+}
+
+// DataPlaneHandler returns the Panel's /data/v1/ handler so downstream tickets can register authorizers.
+func (p *Panel) DataPlaneHandler() *dataplane.Handler {
+	return p.dataHandler
 }

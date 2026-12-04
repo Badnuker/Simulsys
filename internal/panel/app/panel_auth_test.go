@@ -73,7 +73,7 @@ func TestPanel_BootstrapAdmin_IdempotentRestart_Login_CSRF_Logout_AndTrustedProx
 	ctx := context.Background()
 
 	// First startup bootstraps the initial Admin.
-	cfg1 := testPanelConfig(tdb.DSN)
+	cfg1 := testPanelConfig(t, tdb.DSN)
 	cfg1.BootstrapAdmin = bootstrapAdminConfig()
 	p1, err := app.NewPanel(cfg1, app.WithClock(fc))
 	if err != nil {
@@ -87,7 +87,7 @@ func TestPanel_BootstrapAdmin_IdempotentRestart_Login_CSRF_Logout_AndTrustedProx
 	}
 
 	// Second startup with identical bootstrap config MUST be idempotent (no error, no duplicate).
-	cfg2 := testPanelConfig(tdb.DSN)
+	cfg2 := testPanelConfig(t, tdb.DSN)
 	cfg2.BootstrapAdmin = bootstrapAdminConfig()
 	p2, err := app.NewPanel(cfg2, app.WithClock(fc))
 	if err != nil {
@@ -207,7 +207,7 @@ func TestPanel_BootstrapAdmin_IdempotentRestart_Login_CSRF_Logout_AndTrustedProx
 	if err := p2.Shutdown(ctx); err != nil {
 		t.Fatalf("Shutdown p2: %v", err)
 	}
-	cfg3 := testPanelConfig(tdb.DSN)
+	cfg3 := testPanelConfig(t, tdb.DSN)
 	cfg3.TrustedProxies = []string{"127.0.0.1/32"}
 	p3, err := app.NewPanel(cfg3, app.WithClock(fc))
 	if err != nil {

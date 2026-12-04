@@ -16,6 +16,8 @@ const (
 	DefaultSessionTTL      = 7 * 24 * time.Hour
 	DefaultSessionCacheTTL = 60 * time.Second
 	DefaultSessionDebounce = 15 * time.Minute
+	DefaultGCInterval      = 10 * time.Minute
+	DefaultGCGracePeriod   = time.Hour
 )
 
 // BootstrapAdminConfig specifies credentials for idempotent first-start Admin creation.
@@ -51,6 +53,10 @@ type PanelConfig struct {
 	SessionTTL             time.Duration
 	SessionCacheTTL        time.Duration
 	SessionDebounce          time.Duration
+	DataTokenSecret          string
+	GCInterval               time.Duration
+	GCGracePeriod            time.Duration
+	DisableBackgroundGC      bool
 	BootstrapAdmin           BootstrapAdminConfig
 	BootstrapEnrollmentToken string
 }
@@ -65,6 +71,8 @@ func DefaultPanelConfig() PanelConfig {
 		SessionTTL:      DefaultSessionTTL,
 		SessionCacheTTL: DefaultSessionCacheTTL,
 		SessionDebounce: DefaultSessionDebounce,
+		GCInterval:      DefaultGCInterval,
+		GCGracePeriod:   DefaultGCGracePeriod,
 	}
 }
 
@@ -88,6 +96,9 @@ func LoadPanelConfigFromEnv() PanelConfig {
 	}
 	if v := strings.TrimSpace(os.Getenv("SIMULSYS_STORAGE_DIR")); v != "" {
 		cfg.StorageDir = v
+	}
+	if v := strings.TrimSpace(os.Getenv("SIMULSYS_DATA_TOKEN_SECRET")); v != "" {
+		cfg.DataTokenSecret = v
 	}
 	if v := strings.TrimSpace(os.Getenv("PUBLIC_BASE_URL")); v != "" {
 		cfg.PublicBaseURL = v
