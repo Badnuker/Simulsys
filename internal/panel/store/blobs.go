@@ -155,6 +155,36 @@ func (s *BlobStore) InsertReferenceTx(ctx context.Context, tx pgx.Tx, ref BlobRe
 	return nil
 }
 
+// HasLiveUpload checks that the user personally uploaded the digest and its reference is still live.
+func (s *BlobStore) HasLiveUpload(ctx context.Context, tx pgx.Tx, userID, digest string, now time.Time) (bool, error) {
+	const query = `SELECT EXISTS (SELECT 1 FROM blob_references WHERE owner_type='submission_attachment'
+		AND owner_id=$1 AND blob_sha256=$2 AND visibility='public' AND pruned_at IS NULL
+		AND (expires_at IS NULL OR expires_at>$3))`
+	var row pgx.Row
+	if tx == nil {
+		row = s.pool.QueryRow(ctx, query, userID, digest, now)
+	} else {
+		row = tx.QueryRow(ctx, query, userID, digest, now)
+	}
+	var found bool
+	err := row.Scan(&found)
+	return found, err
+}
+
+// HasVisibleSubmissionArtifact restricts a digest lookup to this submission and its evaluations.
+func (s *BlobStore) HasVisibleSubmissionArtifact(ctx context.Context, sub uuid.UUID, digest string, now time.Time, privileged, afterClose bool) (bool, error) {
+	var allowed bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM blob_references r WHERE r.blob_sha256=$2 AND r.pruned_at IS NULL
+			AND (r.expires_at IS NULL OR r.expires_at>$3)
+			AND ($4 OR r.visibility='public' OR ($5 AND r.visibility='after_close'))
+			AND ((r.owner_type='submission_attachment' AND r.owner_id=$1::uuid::text)
+				OR (r.owner_type='report_attachment' AND EXISTS (
+					SELECT 1 FROM evaluations e WHERE e.submission_id=$1 AND e.id::text=r.owner_id))))`,
+		sub, digest, now, privileged, afterClose).Scan(&allowed)
+	return allowed, err
+}
+
 // ListReferencesByOwner returns all blob_references rows for a given (owner_type, owner_id).
 func (s *BlobStore) ListReferencesByOwner(ctx context.Context, ownerType, ownerID string) ([]BlobReference, error) {
 	rows, err := s.pool.Query(ctx, `
