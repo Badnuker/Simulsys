@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -34,10 +35,11 @@ type Handlers struct {
 	OnDispatchWork    func(ctx context.Context, dispatch *simulsysv1.DispatchWorkUnit)
 	OnCancelWork      func(cancel *simulsysv1.CancelWorkUnit)
 	OnWorkUnitAck     func(ack *simulsysv1.WorkUnitAck)
-	OnValidateProblem func(ctx context.Context, req *simulsysv1.DispatchValidateProblem)
-	OnPrefetchDataset func(ctx context.Context, req *simulsysv1.PrefetchDataset)
-	PluginsProvider   func() []*simulsysv1.PluginInfo
-	SidecarHealthy    func() bool
+	OnValidateProblem    func(ctx context.Context, req *simulsysv1.DispatchValidateProblem)
+	OnPrefetchDataset    func(ctx context.Context, req *simulsysv1.PrefetchDataset)
+	PluginsProvider      func() []*simulsysv1.PluginInfo
+	CapabilitiesProvider func() []string
+	SidecarHealthy       func() bool
 }
 
 type persistedCredential struct {
@@ -390,12 +392,13 @@ func (a *Agent) runSingleStream() error {
 	if handlers.PluginsProvider != nil {
 		plugins = handlers.PluginsProvider()
 	}
+	caps := mergeCapabilities(a.cfg.Capabilities, handlers.CapabilitiesProvider)
 	hello := &simulsysv1.NodeToPanelMessage{
 		Payload: &simulsysv1.NodeToPanelMessage_Hello{
 			Hello: &simulsysv1.NodeHello{
 				NodeId:           nodeID.String(),
 				NodeName:         a.cfg.NodeName,
-				Capabilities:     append([]string(nil), a.cfg.Capabilities...),
+				Capabilities:     caps,
 				Plugins:          plugins,
 				TotalCapacity:    a.pool.TotalCapacity(),
 				AvailableCredits: a.pool.AvailableCredits(),
@@ -587,4 +590,27 @@ func (a *Agent) dispatchInbound(msg *simulsysv1.PanelToNodeMessage) {
 			go handlers.OnPrefetchDataset(a.workCtx, payload.Prefetch)
 		}
 	}
+}
+
+func mergeCapabilities(staticCaps []string, provider func() []string) []string {
+	seen := make(map[string]struct{}, len(staticCaps))
+	var out []string
+	add := func(list []string) {
+		for _, c := range list {
+			c = strings.TrimSpace(c)
+			if c == "" {
+				continue
+			}
+			if _, ok := seen[c]; !ok {
+				seen[c] = struct{}{}
+				out = append(out, c)
+			}
+		}
+	}
+	add(staticCaps)
+	if provider != nil {
+		add(provider())
+	}
+	sort.Strings(out)
+	return out
 }

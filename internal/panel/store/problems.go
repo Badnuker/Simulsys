@@ -1,0 +1,410 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+const (
+	ProblemVisibilityPrivate = "private"
+	ProblemVisibilityPublic  = "public"
+)
+
+// IsForeignKeyViolation reports whether err wraps a PostgreSQL foreign_key_violation (23503).
+func IsForeignKeyViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23503"
+}
+
+// Problem represents a mutable authoring Problem entity with optimistic draft_version locking.
+type Problem struct {
+	ID                 uuid.UUID
+	Slug               *string
+	Title              string
+	StatementMD        string
+	Visibility         string
+	PluginID           string
+	PluginVersion      string
+	DraftConfigJSON    []byte
+	DraftDatasetDigest *string
+	DraftVersion       int64
+	LatestRevisionID   *uuid.UUID
+	CreatedBy          uuid.UUID
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
+}
+
+// ProblemRevision represents an immutable published snapshot of a Problem.
+type ProblemRevision struct {
+	ID                 uuid.UUID
+	ProblemID          uuid.UUID
+	RevisionNo         int
+	Title              string
+	StatementMD        string
+	PluginID           string
+	PluginVersion      string
+	ProblemConfigJSON  []byte
+	DatasetDigest      *string
+	DefaultScoringJSON []byte
+	ArchivedAt         *time.Time
+	PublishedBy        uuid.UUID
+	CreatedAt          time.Time
+}
+
+// ProblemMaintainer represents a resource-level Problem Maintainer grant on a Problem.
+type ProblemMaintainer struct {
+	ProblemID uuid.UUID
+	UserID    uuid.UUID
+	GrantedBy *uuid.UUID
+	CreatedAt time.Time
+}
+
+// ProblemStore provides typed PostgreSQL access to problems, problem_revisions, and problem_maintainers.
+type ProblemStore struct {
+	pool *pgxpool.Pool
+}
+
+func NewProblemStore(pool *pgxpool.Pool) *ProblemStore {
+	return &ProblemStore{pool: pool}
+}
+
+func (s *ProblemStore) CreateProblemTx(ctx context.Context, tx pgx.Tx, p Problem) error {
+	_, err := tx.Exec(ctx, `
+		INSERT INTO problems (
+			id, slug, title, statement_md, visibility, plugin_id, plugin_version,
+			draft_config_json, draft_dataset_digest, draft_version, latest_revision_id,
+			created_by, created_at, updated_at
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+		p.ID, p.Slug, p.Title, p.StatementMD, p.Visibility, p.PluginID, p.PluginVersion,
+		p.DraftConfigJSON, p.DraftDatasetDigest, p.DraftVersion, p.LatestRevisionID,
+		p.CreatedBy, p.CreatedAt, p.UpdatedAt,
+	)
+	if IsUniqueViolation(err) {
+		return ErrConflict
+	}
+	return err
+}
+
+func (s *ProblemStore) GetProblem(ctx context.Context, id uuid.UUID) (Problem, error) {
+	return scanProblem(s.pool.QueryRow(ctx, `
+		SELECT id, slug, title, statement_md, visibility, plugin_id, plugin_version,
+		       draft_config_json, draft_dataset_digest, draft_version, latest_revision_id,
+		       created_by, created_at, updated_at
+		FROM problems
+		WHERE id = $1`, id))
+}
+
+func (s *ProblemStore) GetProblemForUpdateTx(ctx context.Context, tx pgx.Tx, id uuid.UUID) (Problem, error) {
+	return scanProblem(tx.QueryRow(ctx, `
+		SELECT id, slug, title, statement_md, visibility, plugin_id, plugin_version,
+		       draft_config_json, draft_dataset_digest, draft_version, latest_revision_id,
+		       created_by, created_at, updated_at
+		FROM problems
+		WHERE id = $1
+		FOR UPDATE`, id))
+}
+
+func (s *ProblemStore) UpdateProblemDraftTx(ctx context.Context, tx pgx.Tx, p Problem) (Problem, error) {
+	return scanProblem(tx.QueryRow(ctx, `
+		UPDATE problems
+		SET slug = $2,
+		    title = $3,
+		    statement_md = $4,
+		    visibility = $5,
+		    plugin_id = $6,
+		    plugin_version = $7,
+		    draft_config_json = $8,
+		    draft_dataset_digest = $9,
+		    draft_version = draft_version + 1,
+		    updated_at = $10
+		WHERE id = $1
+		RETURNING id, slug, title, statement_md, visibility, plugin_id, plugin_version,
+		          draft_config_json, draft_dataset_digest, draft_version, latest_revision_id,
+		          created_by, created_at, updated_at`,
+		p.ID, p.Slug, p.Title, p.StatementMD, p.Visibility, p.PluginID, p.PluginVersion,
+		p.DraftConfigJSON, p.DraftDatasetDigest, p.UpdatedAt,
+	))
+}
+
+func (s *ProblemStore) SetDraftDatasetTx(ctx context.Context, tx pgx.Tx, problemID uuid.UUID, datasetDigest string, now time.Time) (Problem, error) {
+	return scanProblem(tx.QueryRow(ctx, `
+		UPDATE problems
+		SET draft_dataset_digest = $2,
+		    draft_version = draft_version + 1,
+		    updated_at = $3
+		WHERE id = $1
+		RETURNING id, slug, title, statement_md, visibility, plugin_id, plugin_version,
+		          draft_config_json, draft_dataset_digest, draft_version, latest_revision_id,
+		          created_by, created_at, updated_at`,
+		problemID, datasetDigest, now))
+}
+
+func (s *ProblemStore) SetLatestRevisionTx(ctx context.Context, tx pgx.Tx, problemID uuid.UUID, revisionID *uuid.UUID, now time.Time) error {
+	_, err := tx.Exec(ctx, `
+		UPDATE problems
+		SET latest_revision_id = $2, updated_at = $3
+		WHERE id = $1`, problemID, revisionID, now)
+	return err
+}
+
+// ListVisibleProblems returns all problems for Admin, or public + maintained private problems for other users.
+func (s *ProblemStore) ListVisibleProblems(ctx context.Context, userID uuid.UUID, isAdmin bool) ([]Problem, error) {
+	var (
+		rows pgx.Rows
+		err  error
+	)
+	if isAdmin {
+		rows, err = s.pool.Query(ctx, `
+			SELECT id, slug, title, statement_md, visibility, plugin_id, plugin_version,
+			       draft_config_json, draft_dataset_digest, draft_version, latest_revision_id,
+			       created_by, created_at, updated_at
+			FROM problems
+			ORDER BY created_at DESC, id DESC`)
+	} else {
+		rows, err = s.pool.Query(ctx, `
+			SELECT p.id, p.slug, p.title, p.statement_md, p.visibility, p.plugin_id, p.plugin_version,
+			       p.draft_config_json, p.draft_dataset_digest, p.draft_version, p.latest_revision_id,
+			       p.created_by, p.created_at, p.updated_at
+			FROM problems p
+			WHERE p.visibility = 'public'
+			   OR EXISTS (
+			       SELECT 1 FROM problem_maintainers pm
+			       WHERE pm.problem_id = p.id AND pm.user_id = $1
+			   )
+			ORDER BY p.created_at DESC, p.id DESC`, userID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []Problem
+	for rows.Next() {
+		p, err := scanProblem(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func (s *ProblemStore) AddMaintainerTx(ctx context.Context, tx pgx.Tx, m ProblemMaintainer) error {
+	_, err := tx.Exec(ctx, `
+		INSERT INTO problem_maintainers (problem_id, user_id, granted_by, created_at)
+		VALUES ($1, $2, $3, $4)
+		ON CONFLICT (problem_id, user_id) DO NOTHING`,
+		m.ProblemID, m.UserID, m.GrantedBy, m.CreatedAt)
+	return err
+}
+
+func (s *ProblemStore) RemoveMaintainerTx(ctx context.Context, tx pgx.Tx, problemID, userID uuid.UUID) (bool, error) {
+	tag, err := tx.Exec(ctx, `
+		DELETE FROM problem_maintainers
+		WHERE problem_id = $1 AND user_id = $2`, problemID, userID)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+func (s *ProblemStore) IsMaintainer(ctx context.Context, problemID, userID uuid.UUID) (bool, error) {
+	var ok bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM problem_maintainers
+			WHERE problem_id = $1 AND user_id = $2
+		)`, problemID, userID).Scan(&ok)
+	return ok, err
+}
+
+func (s *ProblemStore) ListMaintainers(ctx context.Context, problemID uuid.UUID) ([]ProblemMaintainer, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT problem_id, user_id, granted_by, created_at
+		FROM problem_maintainers
+		WHERE problem_id = $1
+		ORDER BY created_at ASC`, problemID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ProblemMaintainer
+	for rows.Next() {
+		var m ProblemMaintainer
+		if err := rows.Scan(&m.ProblemID, &m.UserID, &m.GrantedBy, &m.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// UserMaintainsDataset reports whether userID is a Problem Maintainer of ANY Problem whose
+// current draft_dataset_digest OR any ProblemRevision.dataset_digest equals datasetDigest.
+func (s *ProblemStore) UserMaintainsDataset(ctx context.Context, userID uuid.UUID, datasetDigest string) (bool, error) {
+	var ok bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			FROM problems p
+			JOIN problem_maintainers pm ON pm.problem_id = p.id
+			WHERE pm.user_id = $1
+			  AND p.draft_dataset_digest = $2
+			UNION ALL
+			SELECT 1
+			FROM problem_revisions r
+			JOIN problem_maintainers pm ON pm.problem_id = r.problem_id
+			WHERE pm.user_id = $1
+			  AND r.dataset_digest = $2
+		)`, userID, datasetDigest).Scan(&ok)
+	return ok, err
+}
+
+func (s *ProblemStore) NextRevisionNoTx(ctx context.Context, tx pgx.Tx, problemID uuid.UUID) (int, error) {
+	var next int
+	err := tx.QueryRow(ctx, `
+		SELECT COALESCE(MAX(revision_no), 0) + 1
+		FROM problem_revisions
+		WHERE problem_id = $1`, problemID).Scan(&next)
+	return next, err
+}
+
+func (s *ProblemStore) CreateRevisionTx(ctx context.Context, tx pgx.Tx, rev ProblemRevision) error {
+	_, err := tx.Exec(ctx, `
+		INSERT INTO problem_revisions (
+			id, problem_id, revision_no, title, statement_md, plugin_id, plugin_version,
+			problem_config_json, dataset_digest, default_scoring_json, archived_at,
+			published_by, created_at
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+		rev.ID, rev.ProblemID, rev.RevisionNo, rev.Title, rev.StatementMD,
+		rev.PluginID, rev.PluginVersion, rev.ProblemConfigJSON, rev.DatasetDigest,
+		rev.DefaultScoringJSON, rev.ArchivedAt, rev.PublishedBy, rev.CreatedAt,
+	)
+	if IsUniqueViolation(err) {
+		return ErrConflict
+	}
+	return err
+}
+
+func (s *ProblemStore) GetRevision(ctx context.Context, revisionID uuid.UUID) (ProblemRevision, error) {
+	return scanRevision(s.pool.QueryRow(ctx, `
+		SELECT id, problem_id, revision_no, title, statement_md, plugin_id, plugin_version,
+		       problem_config_json, dataset_digest, default_scoring_json, archived_at,
+		       published_by, created_at
+		FROM problem_revisions
+		WHERE id = $1`, revisionID))
+}
+
+func (s *ProblemStore) GetRevisionForUpdateTx(ctx context.Context, tx pgx.Tx, problemID, revisionID uuid.UUID) (ProblemRevision, error) {
+	return scanRevision(tx.QueryRow(ctx, `
+		SELECT id, problem_id, revision_no, title, statement_md, plugin_id, plugin_version,
+		       problem_config_json, dataset_digest, default_scoring_json, archived_at,
+		       published_by, created_at
+		FROM problem_revisions
+		WHERE problem_id = $1 AND id = $2
+		FOR UPDATE`, problemID, revisionID))
+}
+
+func (s *ProblemStore) ListRevisions(ctx context.Context, problemID uuid.UUID, includeArchived bool) ([]ProblemRevision, error) {
+	query := `
+		SELECT id, problem_id, revision_no, title, statement_md, plugin_id, plugin_version,
+		       problem_config_json, dataset_digest, default_scoring_json, archived_at,
+		       published_by, created_at
+		FROM problem_revisions
+		WHERE problem_id = $1`
+	if !includeArchived {
+		query += ` AND archived_at IS NULL`
+	}
+	query += ` ORDER BY revision_no DESC`
+
+	rows, err := s.pool.Query(ctx, query, problemID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ProblemRevision
+	for rows.Next() {
+		r, err := scanRevision(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (s *ProblemStore) ArchiveRevisionTx(ctx context.Context, tx pgx.Tx, problemID, revisionID uuid.UUID, now time.Time) (ProblemRevision, error) {
+	return scanRevision(tx.QueryRow(ctx, `
+		UPDATE problem_revisions
+		SET archived_at = COALESCE(archived_at, $3)
+		WHERE problem_id = $1 AND id = $2
+		RETURNING id, problem_id, revision_no, title, statement_md, plugin_id, plugin_version,
+		          problem_config_json, dataset_digest, default_scoring_json, archived_at,
+		          published_by, created_at`,
+		problemID, revisionID, now))
+}
+
+func (s *ProblemStore) DeleteRevisionTx(ctx context.Context, tx pgx.Tx, problemID, revisionID uuid.UUID) error {
+	tag, err := tx.Exec(ctx, `
+		DELETE FROM problem_revisions
+		WHERE problem_id = $1 AND id = $2`, problemID, revisionID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *ProblemStore) LatestRemainingRevisionIDTx(ctx context.Context, tx pgx.Tx, problemID, excludeRevisionID uuid.UUID) (*uuid.UUID, error) {
+	var id uuid.UUID
+	err := tx.QueryRow(ctx, `
+		SELECT id
+		FROM problem_revisions
+		WHERE problem_id = $1 AND id <> $2
+		ORDER BY revision_no DESC
+		LIMIT 1`, problemID, excludeRevisionID).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &id, nil
+}
+
+func scanProblem(row rowScanner) (Problem, error) {
+	var p Problem
+	err := row.Scan(
+		&p.ID, &p.Slug, &p.Title, &p.StatementMD, &p.Visibility, &p.PluginID, &p.PluginVersion,
+		&p.DraftConfigJSON, &p.DraftDatasetDigest, &p.DraftVersion, &p.LatestRevisionID,
+		&p.CreatedBy, &p.CreatedAt, &p.UpdatedAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Problem{}, ErrNotFound
+	}
+	if IsUniqueViolation(err) {
+		return Problem{}, ErrConflict
+	}
+	return p, err
+}
+
+func scanRevision(row rowScanner) (ProblemRevision, error) {
+	var r ProblemRevision
+	err := row.Scan(
+		&r.ID, &r.ProblemID, &r.RevisionNo, &r.Title, &r.StatementMD, &r.PluginID, &r.PluginVersion,
+		&r.ProblemConfigJSON, &r.DatasetDigest, &r.DefaultScoringJSON, &r.ArchivedAt,
+		&r.PublishedBy, &r.CreatedAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ProblemRevision{}, ErrNotFound
+	}
+	return r, err
+}

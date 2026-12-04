@@ -206,15 +206,19 @@ func (s *nodeSession) snapshotLocked() LiveNodeSnapshot {
 }
 
 type nodeHub struct {
-	mu               sync.RWMutex
-	sessions         map[uuid.UUID]*nodeSession
-	hooks            StreamHooks
-	unmatchableCount func() int
+	mu                 sync.RWMutex
+	sessions           map[uuid.UUID]*nodeSession
+	hooks              StreamHooks
+	unmatchableCount   func() int
+	pendingValidations map[string]*pendingValidation
+	dataTokenIssuer    DatasetTokenIssuer
+	dataBaseURLFn      func() string
 }
 
 func newNodeHub() *nodeHub {
 	return &nodeHub{
-		sessions: make(map[uuid.UUID]*nodeSession),
+		sessions:           make(map[uuid.UUID]*nodeSession),
+		pendingValidations: make(map[string]*pendingValidation),
 	}
 }
 
@@ -391,6 +395,7 @@ func (s *Service) Connect(stream simulsysv1.NodeControlService_ConnectServer) er
 		}
 		onDisc := s.hub.hooks.OnNodeDisconnected
 		s.hub.mu.Unlock()
+		s.failPendingValidationsForNode(p.NodeID)
 		if onDisc != nil {
 			onDisc(p.NodeID)
 		}
@@ -535,6 +540,9 @@ func (s *Service) handleInboundMessage(sess *nodeSession, msg *simulsysv1.NodeTo
 		}
 
 	case *simulsysv1.NodeToPanelMessage_ValidateResp:
+		if payload.ValidateResp != nil {
+			s.deliverValidateResponse(sess.nodeID, payload.ValidateResp)
+		}
 		s.hub.mu.RLock()
 		onVal := s.hub.hooks.OnValidateProblemResponse
 		s.hub.mu.RUnlock()
