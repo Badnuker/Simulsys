@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -24,6 +25,15 @@ var ErrAdvisoryLockHeld = errors.New("postgresql advisory lock is already held b
 
 // ErrNotFound is returned when a requested entity does not exist.
 var ErrNotFound = errors.New("record not found")
+
+// ErrConflict is returned when a unique constraint or state conflict occurs.
+var ErrConflict = errors.New("record conflict")
+
+// IsUniqueViolation reports whether err wraps a PostgreSQL unique_violation (23505).
+func IsUniqueViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+}
 
 // OpenPool opens a pgxpool.Pool and verifies connectivity.
 func OpenPool(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
