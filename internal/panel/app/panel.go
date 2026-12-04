@@ -1,0 +1,445 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/netip"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"google.golang.org/grpc"
+
+	"simulsys/internal/panel/auth"
+	"simulsys/internal/panel/config"
+	"simulsys/internal/panel/httpapi"
+	"simulsys/internal/panel/migrations"
+	"simulsys/internal/panel/store"
+	"simulsys/internal/shared/clock"
+)
+
+// GRPCRegistrar registers gRPC services onto the Panel node control plane server (:2078).
+type GRPCRegistrar func(s *grpc.Server)
+
+// Option configures Panel construction.
+type Option func(*Panel)
+
+// WithClock injects a deterministic Clock (defaults to RealClock).
+func WithClock(clk clock.Clock) Option {
+	return func(p *Panel) {
+		if clk != nil {
+			p.clk = clk
+		}
+	}
+}
+
+// WithLogger injects a custom slog.Logger.
+func WithLogger(l *slog.Logger) Option {
+	return func(p *Panel) {
+		if l != nil {
+			p.logger = l
+		}
+	}
+}
+
+// WithSessionCache injects a custom SessionCache implementation.
+func WithSessionCache(cache auth.SessionCache) Option {
+	return func(p *Panel) {
+		if cache != nil {
+			p.sessionCache = cache
+		}
+	}
+}
+
+// WithTokenAuthenticator injects a PersonalAPIToken authenticator (Ticket 02 seam).
+func WithTokenAuthenticator(ta auth.TokenAuthenticator) Option {
+	return func(p *Panel) {
+		if ta != nil {
+			p.tokenAuth = ta
+		}
+	}
+}
+
+// WithRateLimiter injects a RateLimiter implementation (Ticket 02 seam).
+func WithRateLimiter(rl auth.RateLimiter) Option {
+	return func(p *Panel) {
+		if rl != nil {
+			p.rateLimiter = rl
+		}
+	}
+}
+
+// WithEventBroker injects an EventBroker implementation.
+func WithEventBroker(eb auth.EventBroker) Option {
+	return func(p *Panel) {
+		if eb != nil {
+			p.eventBroker = eb
+		}
+	}
+}
+
+// WithReadyChecker adds a custom readiness check to /readyz on the Ops port.
+func WithReadyChecker(c httpapi.ReadyChecker) Option {
+	return func(p *Panel) {
+		if c != nil {
+			p.extraReadyCheckers = append(p.extraReadyCheckers, c)
+		}
+	}
+}
+
+// WithRouteRegistrar adds a modular RouteRegistrar to the business & data plane router (:2077).
+func WithRouteRegistrar(reg httpapi.RouteRegistrar) Option {
+	return func(p *Panel) {
+		if reg != nil {
+			p.extraRouteRegistrars = append(p.extraRouteRegistrars, reg)
+		}
+	}
+}
+
+// WithGRPCRegistrar registers gRPC services on the node control plane server (:2078).
+func WithGRPCRegistrar(reg GRPCRegistrar) Option {
+	return func(p *Panel) {
+		if reg != nil {
+			p.grpcRegistrars = append(p.grpcRegistrars, reg)
+		}
+	}
+}
+
+// Panel coordinates the single-active PostgreSQL advisory lock, embedded forward migrations,
+// idempotent first-Admin bootstrap, auth/session services, and the three physically isolated listeners.
+type Panel struct {
+	cfg            config.PanelConfig
+	clk            clock.Clock
+	logger         *slog.Logger
+	trustedProxies []netip.Prefix
+
+	sessionCache         auth.SessionCache
+	tokenAuth            auth.TokenAuthenticator
+	rateLimiter          auth.RateLimiter
+	eventBroker          auth.EventBroker
+	extraReadyCheckers   []httpapi.ReadyChecker
+	extraRouteRegistrars []httpapi.RouteRegistrar
+	grpcRegistrars       []GRPCRegistrar
+
+	mu           sync.Mutex
+	started      bool
+	advisoryLock *store.AdvisoryLock
+	pool         *pgxpool.Pool
+	authSvc      *auth.Service
+	authMW       *httpapi.AuthMiddleware
+
+	httpListener    net.Listener
+	controlListener net.Listener
+	opsListener     net.Listener
+
+	httpServer *http.Server
+	grpcServer *grpc.Server
+	opsServer  *http.Server
+	opsHandler *httpapi.OpsHandler
+	router     *httpapi.Router
+
+	wg sync.WaitGroup
+}
+
+// NewPanel validates configuration and builds a Panel instance (does not connect or bind until Start).
+func NewPanel(cfg config.PanelConfig, opts ...Option) (*Panel, error) {
+	if cfg.DatabaseURL == "" {
+		return nil, errors.New("panel config: DatabaseURL is required")
+	}
+	if cfg.HTTPAddr == "" {
+		cfg.HTTPAddr = config.DefaultHTTPAddr
+	}
+	if cfg.ControlAddr == "" {
+		cfg.ControlAddr = config.DefaultControlAddr
+	}
+	if cfg.OpsAddr == "" {
+		cfg.OpsAddr = config.DefaultOpsAddr
+	}
+	if cfg.SessionTTL <= 0 {
+		cfg.SessionTTL = config.DefaultSessionTTL
+	}
+	if cfg.SessionCacheTTL <= 0 {
+		cfg.SessionCacheTTL = config.DefaultSessionCacheTTL
+	}
+	if cfg.SessionDebounce <= 0 {
+		cfg.SessionDebounce = config.DefaultSessionDebounce
+	}
+
+	trustedProxies, err := config.ParseTrustedProxies(cfg.TrustedProxies)
+	if err != nil {
+		return nil, err
+	}
+
+	p := &Panel{
+		cfg:            cfg,
+		clk:            clock.NewReal(),
+		logger:         slog.Default(),
+		trustedProxies: trustedProxies,
+		rateLimiter:    auth.NoopRateLimiter{},
+		eventBroker:    auth.NewMemoryEventBroker(),
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(p)
+		}
+	}
+	if p.sessionCache == nil {
+		p.sessionCache = auth.NewMemorySessionCache(p.clk, cfg.SessionCacheTTL)
+	}
+	return p, nil
+}
+
+// Start acquires the single-active PG Advisory Lock, runs migrations (unless skipped),
+// bootstraps the first Admin idempotently if configured, and starts the 3 isolated listeners.
+func (p *Panel) Start(ctx context.Context) error {
+	p.mu.Lock()
+	if p.started {
+		p.mu.Unlock()
+		return errors.New("panel already started")
+	}
+	p.mu.Unlock()
+
+	// 1. Acquire single-active session-level PG Advisory Lock on a dedicated connection.
+	lock, err := store.AcquireAdvisoryLock(ctx, p.cfg.DatabaseURL, store.PanelSingleActiveLockKey)
+	if err != nil {
+		return err
+	}
+
+	cleanupOnError := func() {
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if p.opsListener != nil {
+			_ = p.opsListener.Close()
+		}
+		if p.controlListener != nil {
+			_ = p.controlListener.Close()
+		}
+		if p.httpListener != nil {
+			_ = p.httpListener.Close()
+		}
+		if p.pool != nil {
+			p.pool.Close()
+			p.pool = nil
+		}
+		_ = lock.Release(shutCtx)
+	}
+
+	// 2. Open PostgreSQL connection pool.
+	pool, err := store.OpenPool(ctx, p.cfg.DatabaseURL)
+	if err != nil {
+		cleanupOnError()
+		return err
+	}
+	p.pool = pool
+	p.advisoryLock = lock
+
+	// 3. Auto-run embedded forward-only SQL migrations unless explicitly skipped.
+	if !p.cfg.SkipAutoMigrate {
+		if _, err := migrations.Run(ctx, pool, p.clk); err != nil {
+			cleanupOnError()
+			return fmt.Errorf("auto-migrate failed: %w", err)
+		}
+	}
+
+	// 4. Initialize auth service & idempotent first-Admin bootstrap.
+	p.authSvc = auth.NewService(pool, p.sessionCache, p.clk, p.cfg.SessionTTL, p.cfg.SessionDebounce)
+	if p.cfg.BootstrapAdmin.Enabled() {
+		if _, err := p.authSvc.BootstrapFirstAdmin(ctx, p.cfg.BootstrapAdmin); err != nil {
+			cleanupOnError()
+			return fmt.Errorf("bootstrap first admin failed: %w", err)
+		}
+	}
+
+	p.authMW = httpapi.NewAuthMiddleware(p.authSvc, p.tokenAuth, p.trustedProxies)
+	authHandler := httpapi.NewAuthHandler(p.authSvc, p.authMW, p.trustedProxies)
+
+	// 5. Bind the three physically separated listeners.
+	httpLn, err := net.Listen("tcp", p.cfg.HTTPAddr)
+	if err != nil {
+		cleanupOnError()
+		return fmt.Errorf("listen http (%s): %w", p.cfg.HTTPAddr, err)
+	}
+	p.httpListener = httpLn
+
+	ctrlLn, err := net.Listen("tcp", p.cfg.ControlAddr)
+	if err != nil {
+		cleanupOnError()
+		return fmt.Errorf("listen control (%s): %w", p.cfg.ControlAddr, err)
+	}
+	p.controlListener = ctrlLn
+
+	opsLn, err := net.Listen("tcp", p.cfg.OpsAddr)
+	if err != nil {
+		cleanupOnError()
+		return fmt.Errorf("listen ops (%s): %w", p.cfg.OpsAddr, err)
+	}
+	p.opsListener = opsLn
+
+	// 6. Wire routers and servers.
+	registrars := make([]httpapi.RouteRegistrar, 0, 1+len(p.extraRouteRegistrars))
+	registrars = append(registrars, authHandler.RegisterRoutes)
+	registrars = append(registrars, p.extraRouteRegistrars...)
+
+	p.router = httpapi.NewRouter(p.clk, registrars...)
+	p.httpServer = &http.Server{
+		Handler:           p.router,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	p.grpcServer = grpc.NewServer()
+	for _, reg := range p.grpcRegistrars {
+		reg(p.grpcServer)
+	}
+
+	checkers := []httpapi.ReadyChecker{
+		httpapi.ReadyCheckFunc{
+			CheckName: "postgres",
+			Fn: func(ctx context.Context) error {
+				return p.pool.Ping(ctx)
+			},
+		},
+		httpapi.ReadyCheckFunc{
+			CheckName: "advisory_lock",
+			Fn: func(ctx context.Context) error {
+				return p.advisoryLock.Ping(ctx)
+			},
+		},
+	}
+	checkers = append(checkers, p.extraReadyCheckers...)
+	p.opsHandler = httpapi.NewOpsHandler(checkers...)
+	p.opsServer = &http.Server{
+		Handler:           p.opsHandler,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+
+	p.mu.Lock()
+	p.started = true
+	p.mu.Unlock()
+
+	p.wg.Add(3)
+	go func() {
+		defer p.wg.Done()
+		if err := p.httpServer.Serve(p.httpListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			p.logger.Error("panel http server error", "err", err)
+		}
+	}()
+	go func() {
+		defer p.wg.Done()
+		if err := p.grpcServer.Serve(p.controlListener); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
+			p.logger.Error("panel control grpc server error", "err", err)
+		}
+	}()
+	go func() {
+		defer p.wg.Done()
+		if err := p.opsServer.Serve(p.opsListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			p.logger.Error("panel ops server error", "err", err)
+		}
+	}()
+
+	return nil
+}
+
+// Shutdown gracefully stops all listeners, closes the DB pool, and releases the single-active Advisory Lock.
+func (p *Panel) Shutdown(ctx context.Context) error {
+	p.mu.Lock()
+	if !p.started {
+		p.mu.Unlock()
+		return nil
+	}
+	p.started = false
+	p.mu.Unlock()
+
+	var errs []error
+	if p.httpServer != nil {
+		if err := p.httpServer.Shutdown(ctx); err != nil {
+			errs = append(errs, fmt.Errorf("shutdown http server: %w", err))
+		}
+	}
+	if p.grpcServer != nil {
+		done := make(chan struct{})
+		go func() {
+			p.grpcServer.GracefulStop()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-ctx.Done():
+			p.grpcServer.Stop()
+		}
+	}
+	if p.opsServer != nil {
+		if err := p.opsServer.Shutdown(ctx); err != nil {
+			errs = append(errs, fmt.Errorf("shutdown ops server: %w", err))
+		}
+	}
+
+	p.wg.Wait()
+
+	if p.pool != nil {
+		p.pool.Close()
+	}
+	if p.advisoryLock != nil {
+		if err := p.advisoryLock.Release(ctx); err != nil {
+			errs = append(errs, fmt.Errorf("release advisory lock: %w", err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// HTTPAddr returns the bound address of the business & data plane HTTP listener.
+func (p *Panel) HTTPAddr() string {
+	if p.httpListener == nil {
+		return ""
+	}
+	return p.httpListener.Addr().String()
+}
+
+// ControlAddr returns the bound address of the node control plane gRPC listener.
+func (p *Panel) ControlAddr() string {
+	if p.controlListener == nil {
+		return ""
+	}
+	return p.controlListener.Addr().String()
+}
+
+// OpsAddr returns the bound address of the local ops HTTP listener.
+func (p *Panel) OpsAddr() string {
+	if p.opsListener == nil {
+		return ""
+	}
+	return p.opsListener.Addr().String()
+}
+
+// Pool returns the Panel's PostgreSQL pool.
+func (p *Panel) Pool() *pgxpool.Pool {
+	return p.pool
+}
+
+// Clock returns the Panel's Clock.
+func (p *Panel) Clock() clock.Clock {
+	return p.clk
+}
+
+// AuthService returns the Panel's auth service.
+func (p *Panel) AuthService() *auth.Service {
+	return p.authSvc
+}
+
+// AuthMiddleware returns the Panel's authentication middleware for downstream route registrars.
+func (p *Panel) AuthMiddleware() *httpapi.AuthMiddleware {
+	return p.authMW
+}
+
+// SessionCache returns the Panel's SessionCache.
+func (p *Panel) SessionCache() auth.SessionCache {
+	return p.sessionCache
+}
+
+// EventBroker returns the Panel's EventBroker.
+func (p *Panel) EventBroker() auth.EventBroker {
+	return p.eventBroker
+}
