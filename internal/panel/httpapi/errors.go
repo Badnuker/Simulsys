@@ -25,6 +25,7 @@ const (
 	CodeAccountDisabled          = "ACCOUNT_DISABLED"
 	CodeNotFound                 = "NOT_FOUND"
 	CodeConflict                 = "CONFLICT"
+	CodeInvalidStateTransition   = "INVALID_STATE_TRANSITION"
 	CodeBlobDeletingRetry        = "BLOB_DELETING_RETRY"
 	CodeQuotaExceeded            = "QUOTA_EXCEEDED"
 	CodeRateLimited              = "RATE_LIMITED"

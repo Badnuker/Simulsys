@@ -33,6 +33,7 @@ func TestCLI_Migrate_BootstrapAdmin_SkipAutoMigrate_AndGracefulStop(t *testing.T
 			"--http-addr", "127.0.0.1:0",
 			"--control-addr", "127.0.0.1:0",
 			"--ops-addr", "127.0.0.1:0",
+			"--local-insecure-transport",
 			"--storage-dir", storageDir,
 		}, func(opsAddr string) {
 			startedCh <- opsAddr
@@ -72,6 +73,7 @@ func TestCLI_Migrate_BootstrapAdmin_SkipAutoMigrate_AndGracefulStop(t *testing.T
 		"--http-addr", "127.0.0.1:0",
 		"--control-addr", "127.0.0.1:0",
 		"--ops-addr", "127.0.0.1:0",
+		"--local-insecure-transport",
 		"--storage-dir", storageDir,
 	})
 	if !errors.Is(err2, store.ErrAdvisoryLockHeld) {

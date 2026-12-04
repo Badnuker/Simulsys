@@ -18,11 +18,15 @@ import (
 
 // Audit actions shared by control-plane services.
 const (
-	AuditActionUserDeactivated       = "user.deactivated"
-	AuditActionUserReactivated       = "user.reactivated"
-	AuditActionUserGlobalRoleChanged = "user.global_role_changed"
-	AuditActionUserBatchImported     = "user.batch_imported"
-	AuditActionSettingsUpdated       = "settings.updated"
+	AuditActionUserDeactivated            = "user.deactivated"
+	AuditActionUserReactivated            = "user.reactivated"
+	AuditActionUserGlobalRoleChanged      = "user.global_role_changed"
+	AuditActionUserBatchImported          = "user.batch_imported"
+	AuditActionSettingsUpdated            = "settings.updated"
+	AuditActionNodeEnrollmentTokenCreated = "node.enrollment_token_created"
+	AuditActionNodeEnrolled               = "node.enrolled"
+	AuditActionNodeDrainingSet            = "node.draining_set"
+	AuditActionNodeCredentialRevoked      = "node.credential_revoked"
 )
 
 // AuditEntry describes a high-privilege control-plane or sensitive data-access event.

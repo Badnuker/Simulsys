@@ -23,6 +23,7 @@ func testPanelConfig(t *testing.T, dsn string) config.PanelConfig {
 	cfg.HTTPAddr = "127.0.0.1:0"
 	cfg.ControlAddr = "127.0.0.1:0"
 	cfg.OpsAddr = "127.0.0.1:0"
+	cfg.LocalInsecureTransport = true
 	cfg.StorageDir = t.TempDir()
 	return cfg
 }
