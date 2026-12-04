@@ -1,0 +1,210 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+
+	"simulsys/internal/node/agent"
+	nodeconfig "simulsys/internal/node/config"
+	"simulsys/internal/node/ops"
+	"simulsys/internal/node/pool"
+	"simulsys/internal/shared/clock"
+)
+
+// Option configures JudgeNode construction.
+type Option func(*JudgeNode)
+
+// WithClock injects a deterministic Clock.
+func WithClock(clk clock.Clock) Option {
+	return func(n *JudgeNode) {
+		if clk != nil {
+			n.clk = clk
+		}
+	}
+}
+
+// WithLogger injects a custom slog.Logger.
+func WithLogger(l *slog.Logger) Option {
+	return func(n *JudgeNode) {
+		if l != nil {
+			n.logger = l
+		}
+	}
+}
+
+// WithHandlers attaches downstream WorkUnit / ValidateProblem execution handlers.
+func WithHandlers(h agent.Handlers) Option {
+	return func(n *JudgeNode) {
+		n.handlers = h
+	}
+}
+
+// WithFreeDiskFunc overrides disk space probing for deterministic readiness/telemetry testing.
+func WithFreeDiskFunc(fn func(string) (uint64, error)) Option {
+	return func(n *JudgeNode) {
+		n.freeDiskFn = fn
+	}
+}
+
+// JudgeNode coordinates the non-privileged Judge Node runtime:
+// 3-class Execution Class capacity pool, gRPC NodeControlService agent, and 127.0.0.1:2080 ops probes.
+type JudgeNode struct {
+	cfg        nodeconfig.NodeConfig
+	clk        clock.Clock
+	logger     *slog.Logger
+	handlers   agent.Handlers
+	freeDiskFn func(string) (uint64, error)
+
+	pool  *pool.Pool
+	agent *agent.Agent
+
+	mu          sync.Mutex
+	started     bool
+	opsListener net.Listener
+	opsServer   *http.Server
+	wg          sync.WaitGroup
+}
+
+func NewJudgeNode(cfg nodeconfig.NodeConfig, opts ...Option) (*JudgeNode, error) {
+	if cfg.OpsAddr == "" {
+		cfg.OpsAddr = nodeconfig.DefaultOpsAddr
+	}
+	if cfg.DrainTimeout <= 0 {
+		cfg.DrainTimeout = nodeconfig.DefaultDrainTimeout
+	}
+	// Validate transport security eagerly before Start.
+	if _, err := nodeconfig.BuildDialCredentials(cfg); err != nil {
+		return nil, err
+	}
+
+	n := &JudgeNode{
+		cfg:    cfg,
+		clk:    clock.NewReal(),
+		logger: slog.Default(),
+		pool:   pool.New(cfg.PoolCapacity),
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(n)
+		}
+	}
+
+	ag, err := agent.New(cfg, n.pool, n.clk, n.logger, n.handlers)
+	if err != nil {
+		return nil, err
+	}
+	if n.freeDiskFn != nil {
+		ag.SetFreeDiskFunc(n.freeDiskFn)
+	}
+	n.agent = ag
+	return n, nil
+}
+
+// Start enrolls/connects to Panel and starts the local ops HTTP listener (/healthz, /readyz).
+func (n *JudgeNode) Start(ctx context.Context) error {
+	n.mu.Lock()
+	if n.started {
+		n.mu.Unlock()
+		return errors.New("judge node already started")
+	}
+	n.mu.Unlock()
+
+	if err := n.agent.Start(ctx); err != nil {
+		return err
+	}
+
+	opsLn, err := net.Listen("tcp", n.cfg.OpsAddr)
+	if err != nil {
+		_ = n.agent.Drain(context.Background())
+		return fmt.Errorf("listen node ops (%s): %w", n.cfg.OpsAddr, err)
+	}
+	n.opsListener = opsLn
+
+	var extraDirs []string
+	if n.cfg.DataDir != "" {
+		extraDirs = append(extraDirs, n.cfg.DataDir)
+	}
+	if n.cfg.StagingDir != "" {
+		extraDirs = append(extraDirs, n.cfg.StagingDir)
+	}
+	opsHandler := ops.NewHandler(ops.ReadinessDeps{
+		IsStreamConnected: n.agent.IsConnected,
+		IsDraining:        n.pool.IsDraining,
+		WorkDir:           n.cfg.WorkDir,
+		ExtraReadDirs:     extraDirs,
+		MinFreeDiskBytes:  n.cfg.MinFreeDiskBytes,
+		FreeDiskFn:        n.freeDiskFn,
+	})
+	n.opsServer = &http.Server{
+		Handler:           opsHandler,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+
+	n.mu.Lock()
+	n.started = true
+	n.mu.Unlock()
+
+	n.wg.Add(1)
+	go func() {
+		defer n.wg.Done()
+		if err := n.opsServer.Serve(n.opsListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			n.logger.Error("judge node ops server error", "err", err)
+		}
+	}()
+	return nil
+}
+
+// Shutdown performs SIGTERM graceful drain (Credit=0, waits for in-flight Work Units up to drain_timeout)
+// and stops the local ops server.
+func (n *JudgeNode) Shutdown(ctx context.Context) error {
+	n.mu.Lock()
+	if !n.started {
+		n.mu.Unlock()
+		return nil
+	}
+	n.started = false
+	n.mu.Unlock()
+
+	var errs []error
+	if err := n.agent.Drain(ctx); err != nil {
+		errs = append(errs, fmt.Errorf("drain node agent: %w", err))
+	}
+	if n.opsServer != nil {
+		if err := n.opsServer.Shutdown(ctx); err != nil {
+			errs = append(errs, fmt.Errorf("shutdown node ops server: %w", err))
+		}
+	}
+	n.wg.Wait()
+	return errors.Join(errs...)
+}
+
+func (n *JudgeNode) OpsAddr() string {
+	if n.opsListener == nil {
+		return ""
+	}
+	return n.opsListener.Addr().String()
+}
+
+func (n *JudgeNode) Pool() *pool.Pool {
+	return n.pool
+}
+
+func (n *JudgeNode) Agent() *agent.Agent {
+	return n.agent
+}
+
+func (n *JudgeNode) NodeID() uuid.UUID {
+	return n.agent.NodeID()
+}
+
+func (n *JudgeNode) NodeCredential() string {
+	return n.agent.NodeCredential()
+}

@@ -23,6 +23,7 @@ const (
 	CodeAccountDisabled          = "ACCOUNT_DISABLED"
 	CodeNotFound                 = "NOT_FOUND"
 	CodeConflict                 = "CONFLICT"
+	CodeInvalidStateTransition   = "INVALID_STATE_TRANSITION"
 	CodeRateLimited              = "RATE_LIMITED"
 	CodeServiceUnavailable       = "SERVICE_UNAVAILABLE"
 	CodeNotReady                 = "NOT_READY"

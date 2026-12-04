@@ -26,6 +26,7 @@ func TestCLI_Migrate_BootstrapAdmin_SkipAutoMigrate_AndGracefulStop(t *testing.T
 			"--http-addr", "127.0.0.1:0",
 			"--control-addr", "127.0.0.1:0",
 			"--ops-addr", "127.0.0.1:0",
+			"--local-insecure-transport",
 		}, func(opsAddr string) {
 			startedCh <- opsAddr
 		})
@@ -64,6 +65,7 @@ func TestCLI_Migrate_BootstrapAdmin_SkipAutoMigrate_AndGracefulStop(t *testing.T
 		"--http-addr", "127.0.0.1:0",
 		"--control-addr", "127.0.0.1:0",
 		"--ops-addr", "127.0.0.1:0",
+		"--local-insecure-transport",
 	})
 	if !errors.Is(err2, store.ErrAdvisoryLockHeld) {
 		t.Fatalf("expected ErrAdvisoryLockHeld on second CLI instance, got: %v", err2)

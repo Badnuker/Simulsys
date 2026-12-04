@@ -1,0 +1,102 @@
+syntax = "proto3";
+
+package simulsys.v1;
+
+import "simulsys/v1/common.proto";
+
+option go_package = "simulsys/gen/proto/simulsys/v1;simulsysv1";
+
+// ProblemPluginService defines the 6 stateless, idempotent Unary RPCs implemented by every Problem Plugin
+// (both statically built-in and out-of-process plugins, alongside standard grpc.health.v1.Health) per ADR-0005.
+service ProblemPluginService {
+  rpc GetManifest(GetManifestRequest) returns (GetManifestResponse);
+  rpc ValidateProblem(ValidateProblemRequest) returns (PluginValidateProblemResponse);
+  rpc EvaluateSingleShot(EvaluateSingleShotRequest) returns (EvaluateSingleShotResponse);
+  rpc Plan(PlanRequest) returns (PlanResponse);
+  rpc ExecuteUnit(ExecuteUnitRequest) returns (ExecuteUnitResponse);
+  rpc Aggregate(AggregateRequest) returns (AggregateResponse);
+}
+
+message GetManifestRequest {}
+
+message GetManifestResponse {
+  bytes manifest_json = 1;
+}
+
+message ValidateProblemRequest {
+  bytes problem_config_json = 1;
+  string dataset_dir = 2;
+  string dataset_digest = 3;
+  string task_token = 4;
+}
+
+message PluginValidateProblemResponse {
+  bool valid = 1;
+  repeated ValidationDiagnostic diagnostics = 2;
+  bytes derived_summary_json = 3;
+  StructuredError error = 4;
+}
+
+message EvaluateSingleShotRequest {
+  bytes problem_config_json = 1;
+  string dataset_dir = 2;
+  string dataset_digest = 3;
+  bytes answer_payload_json = 4;
+  string task_token = 5;
+  int32 attempt_no = 6;
+}
+
+message EvaluateSingleShotResponse {
+  CompletionMode completion_mode = 1;
+  bytes grade_report_json = 2;
+  repeated ArtifactRef exported_artifacts = 3;
+  StructuredError error = 4;
+}
+
+message PlanRequest {
+  bytes problem_config_json = 1;
+  string dataset_dir = 2;
+  string dataset_digest = 3;
+  bytes answer_payload_json = 4;
+  string task_token = 5;
+}
+
+message PlanResponse {
+  bytes execution_plan_json = 1;
+  StructuredError error = 2;
+}
+
+message ExecuteUnitRequest {
+  string stage_id = 1;
+  string unit_id = 2;
+  bytes problem_config_json = 3;
+  bytes unit_payload_json = 4;
+  map<string, ArtifactRef> resolved_inputs = 5;
+  string dataset_dir = 6;
+  string dataset_digest = 7;
+  bytes answer_payload_json = 8;
+  string task_token = 9;
+  int32 attempt_no = 10;
+}
+
+message ExecuteUnitResponse {
+  UnitOutcome unit_outcome = 1;
+  bytes unit_result_json = 2;
+  map<string, ArtifactRef> named_outputs = 3;
+  bytes unit_metadata_json = 4;
+  StructuredError error = 5;
+}
+
+message AggregateRequest {
+  bytes problem_config_json = 1;
+  bytes stage_results_json = 2;
+  repeated ArtifactRef artifact_refs = 3;
+  string task_token = 4;
+}
+
+message AggregateResponse {
+  CompletionMode completion_mode = 1;
+  bytes grade_report_json = 2;
+  repeated ArtifactRef exported_artifacts = 3;
+  StructuredError error = 4;
+}

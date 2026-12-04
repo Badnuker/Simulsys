@@ -58,6 +58,11 @@ func runServe(ctx context.Context, args []string, onStarted func(opsAddr string)
 	fs.StringVar(&cfg.OpsAddr, "ops-addr", cfg.OpsAddr, "Local ops probes listen address")
 	fs.StringVar(&cfg.StorageDir, "storage-dir", cfg.StorageDir, "LocalFS BlobStore root directory")
 	fs.BoolVar(&cfg.SkipAutoMigrate, "skip-auto-migrate", cfg.SkipAutoMigrate, "Skip automatic embedded migrations at startup")
+	fs.BoolVar(&cfg.LocalInsecureTransport, "local-insecure-transport", cfg.LocalInsecureTransport, "Allow plaintext control-plane gRPC ONLY on loopback/UDS/private network")
+	fs.StringVar(&cfg.ControlTLSCertFile, "control-tls-cert", cfg.ControlTLSCertFile, "Control-plane gRPC TLS certificate PEM file")
+	fs.StringVar(&cfg.ControlTLSKeyFile, "control-tls-key", cfg.ControlTLSKeyFile, "Control-plane gRPC TLS private key PEM file")
+	fs.StringVar(&cfg.ControlTLSClientCAFile, "control-tls-client-ca", cfg.ControlTLSClientCAFile, "Optional client CA PEM file to require mTLS for Judge Nodes")
+	fs.StringVar(&cfg.BootstrapEnrollmentToken, "bootstrap-enrollment-token", cfg.BootstrapEnrollmentToken, "Optional one-time first-start bootstrap Enrollment Token")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}

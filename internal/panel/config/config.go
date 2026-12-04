@@ -1,6 +1,7 @@
 package config
 
 import (
+	"crypto/tls"
 	"fmt"
 	"net/netip"
 	"os"
@@ -37,15 +38,21 @@ type PanelConfig struct {
 	ControlAddr            string
 	OpsAddr                string
 	StorageDir             string
-	PublicBaseURL          string
-	InternalDataBaseURL    string
-	LocalInsecureTransport bool
-	SkipAutoMigrate        bool
+	PublicBaseURL               string
+	InternalDataBaseURL         string
+	LocalInsecureTransport      bool
+	ControlTLSCertFile          string
+	ControlTLSKeyFile           string
+	ControlTLSClientCAFile      string
+	ControlTLSConfig            *tls.Config
+	ControlInsecurePrivateCIDRs []string
+	SkipAutoMigrate             bool
 	TrustedProxies         []string
 	SessionTTL             time.Duration
 	SessionCacheTTL        time.Duration
-	SessionDebounce        time.Duration
-	BootstrapAdmin         BootstrapAdminConfig
+	SessionDebounce          time.Duration
+	BootstrapAdmin           BootstrapAdminConfig
+	BootstrapEnrollmentToken string
 }
 
 // DefaultPanelConfig returns PanelConfig populated with ADR-0010 defaults.
@@ -101,12 +108,31 @@ func LoadPanelConfigFromEnv() PanelConfig {
 	if strings.EqualFold(strings.TrimSpace(os.Getenv("SIMULSYS_LOCAL_INSECURE_TRANSPORT")), "true") {
 		cfg.LocalInsecureTransport = true
 	}
+	if v := strings.TrimSpace(os.Getenv("SIMULSYS_CONTROL_TLS_CERT_FILE")); v != "" {
+		cfg.ControlTLSCertFile = v
+	}
+	if v := strings.TrimSpace(os.Getenv("SIMULSYS_CONTROL_TLS_KEY_FILE")); v != "" {
+		cfg.ControlTLSKeyFile = v
+	}
+	if v := strings.TrimSpace(os.Getenv("SIMULSYS_CONTROL_TLS_CLIENT_CA_FILE")); v != "" {
+		cfg.ControlTLSClientCAFile = v
+	}
+	if v := strings.TrimSpace(os.Getenv("SIMULSYS_CONTROL_INSECURE_PRIVATE_CIDRS")); v != "" {
+		for _, part := range strings.Split(v, ",") {
+			if p := strings.TrimSpace(part); p != "" {
+				cfg.ControlInsecurePrivateCIDRs = append(cfg.ControlInsecurePrivateCIDRs, p)
+			}
+		}
+	}
 
 	cfg.BootstrapAdmin = BootstrapAdminConfig{
 		Username:    strings.TrimSpace(os.Getenv("SIMULSYS_BOOTSTRAP_ADMIN_USERNAME")),
 		Email:       strings.TrimSpace(os.Getenv("SIMULSYS_BOOTSTRAP_ADMIN_EMAIL")),
 		DisplayName: strings.TrimSpace(os.Getenv("SIMULSYS_BOOTSTRAP_ADMIN_DISPLAY_NAME")),
 		Password:    os.Getenv("SIMULSYS_BOOTSTRAP_ADMIN_PASSWORD"),
+	}
+	if v := strings.TrimSpace(os.Getenv("SIMULSYS_BOOTSTRAP_ENROLLMENT_TOKEN")); v != "" {
+		cfg.BootstrapEnrollmentToken = v
 	}
 	return cfg
 }

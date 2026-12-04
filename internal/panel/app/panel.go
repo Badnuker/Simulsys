@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -13,9 +14,12 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 
+	simulsysv1 "simulsys/gen/proto/simulsys/v1"
 	"simulsys/internal/panel/auth"
 	"simulsys/internal/panel/config"
+	"simulsys/internal/panel/controlplane"
 	"simulsys/internal/panel/httpapi"
 	"simulsys/internal/panel/migrations"
 	"simulsys/internal/panel/store"
@@ -125,6 +129,7 @@ type Panel struct {
 	clk            clock.Clock
 	logger         *slog.Logger
 	trustedProxies []netip.Prefix
+	controlTLS     *tls.Config
 
 	sessionCache         auth.SessionCache
 	tokenAuth            auth.TokenAuthenticator
@@ -143,10 +148,12 @@ type Panel struct {
 	authSvc      *auth.Service
 	patSvc       *auth.PATService
 	userAdminSvc *auth.UserAdminService
+	nodeControl  *controlplane.Service
 	authMW       *httpapi.AuthMiddleware
 
 	httpListener    net.Listener
 	controlListener net.Listener
+	controlCleanup  func()
 	opsListener     net.Listener
 
 	httpServer *http.Server
@@ -186,12 +193,17 @@ func NewPanel(cfg config.PanelConfig, opts ...Option) (*Panel, error) {
 	if err != nil {
 		return nil, err
 	}
+	controlTLS, err := config.BuildControlTransport(cfg)
+	if err != nil {
+		return nil, err
+	}
 
 	p := &Panel{
 		cfg:            cfg,
 		clk:            clock.NewReal(),
 		logger:         slog.Default(),
 		trustedProxies: trustedProxies,
+		controlTLS:     controlTLS,
 		eventBroker:    auth.NewMemoryEventBroker(),
 	}
 	for _, opt := range opts {
@@ -233,6 +245,9 @@ func (p *Panel) Start(ctx context.Context) error {
 		if p.controlListener != nil {
 			_ = p.controlListener.Close()
 		}
+		if p.controlCleanup != nil {
+			p.controlCleanup()
+		}
 		if p.httpListener != nil {
 			_ = p.httpListener.Close()
 		}
@@ -272,6 +287,14 @@ func (p *Panel) Start(ctx context.Context) error {
 		}
 	}
 
+	p.nodeControl = controlplane.NewService(pool, p.auditSvc, p.clk)
+	if p.cfg.BootstrapEnrollmentToken != "" {
+		if _, err := p.nodeControl.EnsureBootstrapEnrollmentToken(ctx, p.cfg.BootstrapEnrollmentToken); err != nil {
+			cleanupOnError()
+			return fmt.Errorf("bootstrap enrollment token failed: %w", err)
+		}
+	}
+
 	tokenAuth := p.tokenAuth
 	if tokenAuth == nil {
 		tokenAuth = p.patSvc
@@ -282,6 +305,7 @@ func (p *Panel) Start(ctx context.Context) error {
 	authHandler.SetRateLimiter(p.rateLimiter)
 	tokenHandler := httpapi.NewTokenHandler(p.patSvc, p.authMW, p.clk)
 	adminHandler := httpapi.NewAdminHandler(p.authSvc, p.userAdminSvc, p.auditSvc, p.authMW, p.trustedProxies)
+	nodeHandler := httpapi.NewNodeHandler(p.nodeControl, p.authMW, p.trustedProxies)
 
 	// 5. Bind the three physically separated listeners.
 	httpLn, err := net.Listen("tcp", p.cfg.HTTPAddr)
@@ -291,12 +315,13 @@ func (p *Panel) Start(ctx context.Context) error {
 	}
 	p.httpListener = httpLn
 
-	ctrlLn, err := net.Listen("tcp", p.cfg.ControlAddr)
+	ctrlLn, ctrlCleanup, err := config.ListenControl(p.cfg.ControlAddr)
 	if err != nil {
 		cleanupOnError()
 		return fmt.Errorf("listen control (%s): %w", p.cfg.ControlAddr, err)
 	}
 	p.controlListener = ctrlLn
+	p.controlCleanup = ctrlCleanup
 
 	opsLn, err := net.Listen("tcp", p.cfg.OpsAddr)
 	if err != nil {
@@ -306,8 +331,8 @@ func (p *Panel) Start(ctx context.Context) error {
 	p.opsListener = opsLn
 
 	// 6. Wire routers and servers.
-	registrars := make([]httpapi.RouteRegistrar, 0, 3+len(p.extraRouteRegistrars))
-	registrars = append(registrars, authHandler.RegisterRoutes, tokenHandler.RegisterRoutes, adminHandler.RegisterRoutes)
+	registrars := make([]httpapi.RouteRegistrar, 0, 4+len(p.extraRouteRegistrars))
+	registrars = append(registrars, authHandler.RegisterRoutes, tokenHandler.RegisterRoutes, adminHandler.RegisterRoutes, nodeHandler.RegisterRoutes)
 	registrars = append(registrars, p.extraRouteRegistrars...)
 
 	p.router = httpapi.NewRouter(p.clk, registrars...)
@@ -321,11 +346,21 @@ func (p *Panel) Start(ctx context.Context) error {
 		"/grpc.health.v1.Health/Check",
 		"/grpc.health.v1.Health/Watch",
 	}
-	getNodeAuth := func() auth.NodeAuthenticator { return p.nodeAuth }
-	p.grpcServer = grpc.NewServer(
+	getNodeAuth := func() auth.NodeAuthenticator {
+		if p.nodeAuth != nil {
+			return p.nodeAuth
+		}
+		return p.nodeControl
+	}
+	grpcOpts := []grpc.ServerOption{
 		grpc.ChainUnaryInterceptor(auth.NodeGRPCUnaryInterceptor(getNodeAuth, unauthenticatedNodeMethods...)),
 		grpc.ChainStreamInterceptor(auth.NodeGRPCStreamInterceptor(getNodeAuth, unauthenticatedNodeMethods...)),
-	)
+	}
+	if p.controlTLS != nil {
+		grpcOpts = append(grpcOpts, grpc.Creds(credentials.NewTLS(p.controlTLS)))
+	}
+	p.grpcServer = grpc.NewServer(grpcOpts...)
+	simulsysv1.RegisterNodeControlServiceServer(p.grpcServer, p.nodeControl)
 	for _, reg := range p.grpcRegistrars {
 		reg(p.grpcServer)
 	}
@@ -394,6 +429,9 @@ func (p *Panel) Shutdown(ctx context.Context) error {
 			errs = append(errs, fmt.Errorf("shutdown http server: %w", err))
 		}
 	}
+	if p.nodeControl != nil {
+		p.nodeControl.CloseAllStreams()
+	}
 	if p.grpcServer != nil {
 		done := make(chan struct{})
 		go func() {
@@ -414,6 +452,9 @@ func (p *Panel) Shutdown(ctx context.Context) error {
 
 	p.wg.Wait()
 
+	if p.controlCleanup != nil {
+		p.controlCleanup()
+	}
 	if p.pool != nil {
 		p.pool.Close()
 	}
@@ -482,4 +523,9 @@ func (p *Panel) SessionCache() auth.SessionCache {
 // EventBroker returns the Panel's EventBroker.
 func (p *Panel) EventBroker() auth.EventBroker {
 	return p.eventBroker
+}
+
+// NodeControl returns the Panel's NodeControlService control-plane hub for downstream modules (Tickets 05-07).
+func (p *Panel) NodeControl() *controlplane.Service {
+	return p.nodeControl
 }

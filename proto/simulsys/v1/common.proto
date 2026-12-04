@@ -1,0 +1,168 @@
+syntax = "proto3";
+
+package simulsys.v1;
+
+option go_package = "simulsys/gen/proto/simulsys/v1;simulsysv1";
+
+// ExecutionClass partitions Judge Node execution pools by resource isolation tier (ADR-0003).
+enum ExecutionClass {
+  EXECUTION_CLASS_UNSPECIFIED = 0;
+  EXECUTION_CLASS_LIGHTWEIGHT = 1;
+  EXECUTION_CLASS_ISOLATED_SINGLE = 2;
+  EXECUTION_CLASS_HEAVY_PARALLEL = 3;
+}
+
+// WorkUnitKind identifies the execution phase carried by a Work Unit.
+enum WorkUnitKind {
+  WORK_UNIT_KIND_UNSPECIFIED = 0;
+  WORK_UNIT_KIND_SINGLE_SHOT = 1;
+  WORK_UNIT_KIND_PLAN = 2;
+  WORK_UNIT_KIND_EXECUTE_UNIT = 3;
+  WORK_UNIT_KIND_AGGREGATE = 4;
+}
+
+// CompletionMode indicates whether an evaluation reached an automatic terminal verdict
+// or passed precheck and awaits human Review Record entry.
+enum CompletionMode {
+  COMPLETION_MODE_UNSPECIFIED = 0;
+  COMPLETION_MODE_COMPLETED = 1;
+  COMPLETION_MODE_AWAITING_REVIEW = 2;
+}
+
+// UnitOutcome is the plugin-reported binary outcome driving Stage gate_policy and fail_fast_group.
+enum UnitOutcome {
+  UNIT_OUTCOME_UNSPECIFIED = 0;
+  UNIT_OUTCOME_PASSED = 1;
+  UNIT_OUTCOME_FAILED = 2;
+}
+
+// Verdict is the normalized qualitative outcome orthogonal to Evaluation lifecycle status.
+enum Verdict {
+  VERDICT_UNSPECIFIED = 0;
+  VERDICT_ACCEPTED = 1;
+  VERDICT_PARTIAL = 2;
+  VERDICT_WRONG_ANSWER = 3;
+  VERDICT_COMPILE_ERROR = 4;
+  VERDICT_TIME_LIMIT_EXCEEDED = 5;
+  VERDICT_MEMORY_LIMIT_EXCEEDED = 6;
+  VERDICT_OUTPUT_LIMIT_EXCEEDED = 7;
+  VERDICT_RUNTIME_ERROR = 8;
+  VERDICT_SYSTEM_ERROR = 9;
+  VERDICT_SKIPPED = 10;
+  VERDICT_GRADED = 11;
+}
+
+// Visibility controls role- and phase-based redaction of Case Runs and ArtifactRefs.
+enum Visibility {
+  VISIBILITY_UNSPECIFIED = 0;
+  VISIBILITY_PUBLIC = 1;
+  VISIBILITY_HIDDEN = 2;
+  VISIBILITY_AFTER_CLOSE = 3;
+}
+
+// PluginErrorCode classifies structured plugin errors per ADR-0005 four-layer failure semantics.
+enum PluginErrorCode {
+  PLUGIN_ERROR_CODE_UNSPECIFIED = 0;
+  PLUGIN_ERROR_CODE_PROBLEM_CONFIG_INVALID = 1;
+  PLUGIN_ERROR_CODE_TRANSIENT_INFRA_ERROR = 2;
+  PLUGIN_ERROR_CODE_INVALID_REQUEST = 3;
+}
+
+// ArtifactKind distinguishes single blobs from canonical directory archives.
+enum ArtifactKind {
+  ARTIFACT_KIND_UNSPECIFIED = 0;
+  ARTIFACT_KIND_BLOB = 1;
+  ARTIFACT_KIND_DIR_ARCHIVE = 2;
+}
+
+// ArtifactPurpose separates cross-stage intermediates from report attachments.
+enum ArtifactPurpose {
+  ARTIFACT_PURPOSE_UNSPECIFIED = 0;
+  ARTIFACT_PURPOSE_INTERMEDIATE = 1;
+  ARTIFACT_PURPOSE_REPORT_ATTACHMENT = 2;
+}
+
+// AckStatus communicates idempotent commit or fencing rejection back to a Judge Node.
+enum AckStatus {
+  ACK_STATUS_UNSPECIFIED = 0;
+  ACK_STATUS_ACCEPTED = 1;
+  ACK_STATUS_STALE_LEASE = 2;
+}
+
+// ArtifactRef is an immutable content-addressed reference used in control plane messages and Grade Reports.
+message ArtifactRef {
+  string artifact_id = 1;
+  string name = 2;
+  string sha256 = 3;
+  int64 size_bytes = 4;
+  ArtifactKind kind = 5;
+  ArtifactPurpose purpose = 6;
+  Visibility visibility = 7;
+  string media_type = 8;
+  string label = 9;
+}
+
+// ResourceBudget specifies the capacity consumed by a single Work Unit in its Execution Class pool.
+message ResourceBudget {
+  int32 lightweight_slots = 1;
+  int32 cpu_cores = 2;
+  int64 memory_mb = 3;
+  int64 timeout_ms = 4;
+}
+
+// PoolCapacity declares the static total capacity of a Judge Node across all three Execution Classes.
+message PoolCapacity {
+  int32 lightweight_slots = 1;
+  int32 isolated_single_slots = 2;
+  int64 isolated_single_memory_mb = 3;
+  int32 heavy_parallel_cpu_cores = 4;
+  int64 heavy_parallel_memory_mb = 5;
+}
+
+// PoolCredits reports currently available free capacity across all three Execution Classes.
+// All fields MUST be 0 when the Judge Node is draining or in disk redline.
+message PoolCredits {
+  int32 lightweight_slots = 1;
+  int32 isolated_single_slots = 2;
+  int64 isolated_single_memory_mb = 3;
+  int32 heavy_parallel_cpu_cores = 4;
+  int64 heavy_parallel_memory_mb = 5;
+}
+
+// PluginInfo describes an enabled Problem Plugin and its runtime circuit-breaker state on a Judge Node.
+message PluginInfo {
+  string plugin_id = 1;
+  string version = 2;
+  string plugin_api_version = 3;
+  string execution_mode = 4;
+  string circuit_state = 5; // "closed", "open", "half_open"
+  string last_error_code = 6;
+}
+
+// NodeTelemetry carries lightweight health telemetry piggybacked on 5s in-memory heartbeats (zero PG writes).
+message NodeTelemetry {
+  double cpu_utilization = 1;
+  double memory_utilization = 2;
+  int64 free_disk_bytes = 3;
+  string disk_watermark = 4; // "ok", "soft_evict", "hard_stop"
+  bool disk_redline = 5;
+  bool sidecar_healthy = 6;
+  repeated PluginInfo plugins = 7;
+}
+
+// StructuredError conveys sanitized error diagnostics across plugin and node boundaries.
+message StructuredError {
+  PluginErrorCode code = 1;
+  string message = 2;
+  string details_json = 3;
+  string category = 4;
+  string stderr_tail = 5;
+}
+
+// ValidationDiagnostic describes a single structured problem configuration or dataset issue.
+message ValidationDiagnostic {
+  string path = 1;
+  string code = 2;
+  string message = 3;
+  string severity = 4; // "error", "warning"
+}
