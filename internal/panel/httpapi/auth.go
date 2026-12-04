@@ -24,6 +24,7 @@ const (
 
 	NodeCredentialPrefix = "sim_node_"
 	PATPrefix            = "sim_pat_"
+	DataTokenPrefix      = "sim_data_"
 )
 
 // AuthMiddleware enforces principal isolation, HumanSession Cookie authentication + CSRF checks,
@@ -124,6 +125,12 @@ func (m *AuthMiddleware) RequireHumanSession(next http.Handler) http.Handler {
 	}))
 }
 
+// AuthenticateHuman authenticates a HumanSession Cookie (+ CSRF on mutating methods) or PersonalAPIToken,
+// writing the standard error envelope and returning false on failure.
+func (m *AuthMiddleware) AuthenticateHuman(w http.ResponseWriter, r *http.Request) (*auth.Principal, bool) {
+	return m.authenticateRequest(w, r)
+}
+
 func (m *AuthMiddleware) authenticateRequest(w http.ResponseWriter, r *http.Request) (*auth.Principal, bool) {
 	// 1. Check Authorization: Bearer header first (PAT or forbidden Node Credential).
 	if authHeader := strings.TrimSpace(r.Header.Get("Authorization")); authHeader != "" {
@@ -132,9 +139,13 @@ func (m *AuthMiddleware) authenticateRequest(w http.ResponseWriter, r *http.Requ
 			WriteError(w, r, http.StatusUnauthorized, CodeTokenInvalid, "invalid authorization header", nil)
 			return nil, false
 		}
-		// Hard Principal Isolation (ADR-0007): Node Credential MUST NEVER access /api/v1/*.
+		// Hard Principal Isolation (ADR-0007): Node Credentials and scoped data tokens MUST NEVER access human API endpoints.
 		if strings.HasPrefix(rawToken, NodeCredentialPrefix) {
 			WriteError(w, r, http.StatusUnauthorized, CodePrincipalIsolation, "node credentials are not permitted on human API endpoints", nil)
+			return nil, false
+		}
+		if strings.HasPrefix(rawToken, DataTokenPrefix) {
+			WriteError(w, r, http.StatusUnauthorized, CodePrincipalIsolation, "scoped data tokens are not permitted on human API endpoints", nil)
 			return nil, false
 		}
 		if m.tokenAuth != nil {
@@ -159,8 +170,8 @@ func (m *AuthMiddleware) authenticateRequest(w http.ResponseWriter, r *http.Requ
 		WriteError(w, r, http.StatusUnauthorized, CodeUnauthorized, "authentication required", nil)
 		return nil, false
 	}
-	// Hard Principal Isolation (ADR-0007): reject Node Credentials or PATs smuggled into session cookies.
-	if strings.HasPrefix(cookie.Value, NodeCredentialPrefix) || strings.HasPrefix(cookie.Value, PATPrefix) {
+	// Hard Principal Isolation (ADR-0007): reject Node Credentials, PATs, or data tokens smuggled into session cookies.
+	if strings.HasPrefix(cookie.Value, NodeCredentialPrefix) || strings.HasPrefix(cookie.Value, PATPrefix) || strings.HasPrefix(cookie.Value, DataTokenPrefix) {
 		WriteError(w, r, http.StatusUnauthorized, CodePrincipalIsolation, "non-session credentials are not permitted in HumanSession cookie", nil)
 		return nil, false
 	}
