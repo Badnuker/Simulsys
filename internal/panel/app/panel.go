@@ -24,6 +24,7 @@ import (
 	"simulsys/internal/panel/dataplane"
 	"simulsys/internal/panel/httpapi"
 	"simulsys/internal/panel/migrations"
+	"simulsys/internal/panel/service"
 	"simulsys/internal/panel/store"
 	"simulsys/internal/shared/clock"
 )
@@ -158,6 +159,16 @@ func WithGRPCRegistrar(reg GRPCRegistrar) Option {
 	}
 }
 
+// WithRevisionReferenceChecker plugs in a downstream reference check (Tickets 06 & 08)
+// preventing hard deletion of referenced Problem Revisions.
+func WithRevisionReferenceChecker(c service.RevisionReferenceChecker) Option {
+	return func(p *Panel) {
+		if c != nil {
+			p.revisionRefCheckers = append(p.revisionRefCheckers, c)
+		}
+	}
+}
+
 // Panel coordinates the single-active PostgreSQL advisory lock, embedded forward migrations,
 // idempotent first-Admin bootstrap, auth/session services, and the three physically isolated listeners.
 type Panel struct {
@@ -179,6 +190,7 @@ type Panel struct {
 	extraReadyCheckers   []httpapi.ReadyChecker
 	extraRouteRegistrars []httpapi.RouteRegistrar
 	grpcRegistrars       []GRPCRegistrar
+	revisionRefCheckers  []service.RevisionReferenceChecker
 
 	mu           sync.Mutex
 	started      bool
@@ -190,6 +202,8 @@ type Panel struct {
 	patSvc       *auth.PATService
 	userAdminSvc *auth.UserAdminService
 	nodeControl  *controlplane.Service
+	pluginSvc    *service.PluginService
+	problemSvc   *service.ProblemService
 	blobSvc      *blobstore.Service
 	blobGC       *blobstore.GC
 	dataTokens   *dataplane.TokenEngine
@@ -361,6 +375,22 @@ func (p *Panel) Start(ctx context.Context) error {
 	}
 
 	p.nodeControl = controlplane.NewService(pool, p.auditSvc, p.clk)
+	p.nodeControl.SetDataAccessConfig(
+		controlplane.DatasetTokenIssuerFunc(func(nodeID, datasetDigest string, ttl time.Duration) (string, error) {
+			return p.dataTokens.Issue(dataplane.TokenClaims{
+				NodeID:               nodeID,
+				AllowedDatasetDigest: datasetDigest,
+				AllowStagingCommit:   false,
+				AllowBlobUpload:      false,
+			}, ttl)
+		}),
+		func() string {
+			if addr := p.HTTPAddr(); addr != "" {
+				return "http://" + addr
+			}
+			return ""
+		},
+	)
 	if p.cfg.BootstrapEnrollmentToken != "" {
 		if _, err := p.nodeControl.EnsureBootstrapEnrollmentToken(ctx, p.cfg.BootstrapEnrollmentToken); err != nil {
 			cleanupOnError()
@@ -374,14 +404,23 @@ func (p *Panel) Start(ctx context.Context) error {
 	}
 	p.authMW = httpapi.NewAuthMiddleware(p.authSvc, tokenAuth, p.trustedProxies)
 	p.userAdminSvc = auth.NewUserAdminService(pool, p.sessionCache, p.auditSvc, p.patSvc, p.clk)
+	p.pluginSvc = service.NewPluginService(pool, p.auditSvc, p.clk)
+	p.problemSvc = service.NewProblemService(pool, p.pluginSvc, p.blobSvc, p.nodeControl, p.auditSvc, p.clk)
+	for _, rc := range p.revisionRefCheckers {
+		p.problemSvc.AddRevisionReferenceChecker(rc)
+	}
 	authHandler := httpapi.NewAuthHandler(p.authSvc, p.authMW, p.trustedProxies)
 	authHandler.SetRateLimiter(p.rateLimiter)
 	tokenHandler := httpapi.NewTokenHandler(p.patSvc, p.authMW, p.clk)
 	adminHandler := httpapi.NewAdminHandler(p.authSvc, p.userAdminSvc, p.auditSvc, p.authMW, p.trustedProxies)
 	nodeHandler := httpapi.NewNodeHandler(p.nodeControl, p.authMW, p.trustedProxies)
+	pluginHandler := httpapi.NewPluginHandler(p.pluginSvc, p.authMW, p.trustedProxies)
+	problemHandler := httpapi.NewProblemHandler(p.problemSvc, p.authMW, p.trustedProxies)
 	p.dataHandler = dataplane.NewHandler(p.blobSvc, p.blobGC, p.dataTokens, p.authMW, p.auditSvc, p.trustedProxies)
 	if p.datasetAuthz != nil {
 		p.dataHandler.SetDatasetAuthorizer(p.datasetAuthz)
+	} else {
+		p.dataHandler.SetDatasetAuthorizer(p.problemSvc)
 	}
 	if p.submissionAuthz != nil {
 		p.dataHandler.SetSubmissionArtifactAuthorizer(p.submissionAuthz)
@@ -411,8 +450,8 @@ func (p *Panel) Start(ctx context.Context) error {
 	p.opsListener = opsLn
 
 	// 6. Wire routers and servers.
-	registrars := make([]httpapi.RouteRegistrar, 0, 5+len(p.extraRouteRegistrars))
-	registrars = append(registrars, authHandler.RegisterRoutes, tokenHandler.RegisterRoutes, adminHandler.RegisterRoutes, nodeHandler.RegisterRoutes, p.dataHandler.RegisterRoutes)
+	registrars := make([]httpapi.RouteRegistrar, 0, 7+len(p.extraRouteRegistrars))
+	registrars = append(registrars, authHandler.RegisterRoutes, tokenHandler.RegisterRoutes, adminHandler.RegisterRoutes, nodeHandler.RegisterRoutes, pluginHandler.RegisterRoutes, problemHandler.RegisterRoutes, p.dataHandler.RegisterRoutes)
 	registrars = append(registrars, p.extraRouteRegistrars...)
 
 	p.router = httpapi.NewRouter(p.clk, registrars...)
@@ -651,4 +690,14 @@ func (p *Panel) DataTokenEngine() *dataplane.TokenEngine {
 // DataPlaneHandler returns the Panel's /data/v1/ handler so downstream tickets can register authorizers.
 func (p *Panel) DataPlaneHandler() *dataplane.Handler {
 	return p.dataHandler
+}
+
+// PluginService returns the Panel's Plugin Manifest domain service.
+func (p *Panel) PluginService() *service.PluginService {
+	return p.pluginSvc
+}
+
+// ProblemService returns the Panel's Problem, Revision, and ValidateProblem domain service.
+func (p *Panel) ProblemService() *service.ProblemService {
+	return p.problemSvc
 }

@@ -1,0 +1,1377 @@
+package service
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	simulsysv1 "simulsys/gen/proto/simulsys/v1"
+	"simulsys/internal/panel/auth"
+	"simulsys/internal/panel/blobstore"
+	"simulsys/internal/panel/controlplane"
+	"simulsys/internal/panel/rbac"
+	"simulsys/internal/panel/store"
+	"simulsys/internal/shared/clock"
+	"simulsys/internal/shared/jsonschema"
+	"simulsys/internal/shared/uuidv7"
+)
+
+var (
+	ErrDraftVersionConflict = errors.New("problem draft was modified during validation; please re-validate and publish again")
+	ErrRevisionInUse        = errors.New("problem revision is referenced and cannot be hard-deleted")
+	ErrTransientInfra       = errors.New("transient infrastructure error during ValidateProblem")
+	ErrProblemConfigInvalid = errors.New("problem configuration or dataset failed plugin ValidateProblem")
+	ErrPluginDisabled       = errors.New("selected plugin is disabled")
+)
+
+// ValidationDiagnosticView is the structured diagnostic returned to Problem Maintainers on publish failure.
+type ValidationDiagnosticView struct {
+	Path     string `json:"path,omitempty"`
+	Code     string `json:"code,omitempty"`
+	Message  string `json:"message"`
+	Severity string `json:"severity,omitempty"`
+}
+
+// ProblemConfigInvalidError carries structured plugin ValidateProblem diagnostics blocking publish.
+type ProblemConfigInvalidError struct {
+	Message     string                     `json:"message"`
+	Diagnostics []ValidationDiagnosticView `json:"diagnostics,omitempty"`
+	Details     any                        `json:"details,omitempty"`
+}
+
+func (e *ProblemConfigInvalidError) Error() string {
+	if e.Message != "" {
+		return e.Message
+	}
+	return ErrProblemConfigInvalid.Error()
+}
+
+func (e *ProblemConfigInvalidError) Unwrap() error {
+	return ErrProblemConfigInvalid
+}
+
+// RevisionReferenceChecker is the downstream extension seam for Tickets 06 (Submissions) and 08 (locked Assessment Items)
+// to prevent hard-deleting any referenced Problem Revision.
+type RevisionReferenceChecker interface {
+	IsRevisionReferenced(ctx context.Context, tx pgx.Tx, revisionID uuid.UUID) (bool, error)
+}
+
+// RevisionReferenceCheckerFunc adapts a plain function to RevisionReferenceChecker.
+type RevisionReferenceCheckerFunc func(ctx context.Context, tx pgx.Tx, revisionID uuid.UUID) (bool, error)
+
+func (f RevisionReferenceCheckerFunc) IsRevisionReferenced(ctx context.Context, tx pgx.Tx, revisionID uuid.UUID) (bool, error) {
+	return f(ctx, tx, revisionID)
+}
+
+// ProblemAuthoringView is returned to Admin and Problem Maintainers in authoring context.
+type ProblemAuthoringView struct {
+	ID                 uuid.UUID            `json:"id"`
+	Slug               *string              `json:"slug,omitempty"`
+	Title              string               `json:"title"`
+	StatementMD        string               `json:"statement_md"`
+	Visibility         string               `json:"visibility"`
+	PluginID           string               `json:"plugin_id"`
+	PluginVersion      string               `json:"plugin_version"`
+	DraftConfig        json.RawMessage      `json:"draft_config"`
+	DraftDatasetDigest *string              `json:"draft_dataset_digest,omitempty"`
+	DraftVersion       int64                `json:"draft_version"`
+	LatestRevisionID   *uuid.UUID           `json:"latest_revision_id,omitempty"`
+	LatestRevision     *RevisionAuthorView  `json:"latest_revision,omitempty"`
+	CreatedBy          uuid.UUID            `json:"created_by"`
+	CreatedAt          time.Time            `json:"created_at"`
+	UpdatedAt          time.Time            `json:"updated_at"`
+	IsMaintainer       bool                 `json:"is_maintainer"`
+}
+
+// ProblemPublicView is returned to students and non-maintainer instructors on public Problems.
+// It NEVER includes draft_config, draft_dataset_digest, or un-projected problem_config.
+type ProblemPublicView struct {
+	ID               uuid.UUID           `json:"id"`
+	Slug             *string             `json:"slug,omitempty"`
+	Title            string              `json:"title"`
+	StatementMD      string              `json:"statement_md"`
+	Visibility       string              `json:"visibility"`
+	PluginID         string              `json:"plugin_id"`
+	PluginVersion    string              `json:"plugin_version"`
+	LatestRevisionID *uuid.UUID          `json:"latest_revision_id,omitempty"`
+	LatestRevision   *RevisionPublicView `json:"latest_revision,omitempty"`
+	CreatedAt        time.Time           `json:"created_at"`
+	UpdatedAt        time.Time           `json:"updated_at"`
+}
+
+// RevisionAuthorView exposes the full immutable snapshot to Admin and Problem Maintainers.
+type RevisionAuthorView struct {
+	ID             uuid.UUID       `json:"id"`
+	ProblemID      uuid.UUID       `json:"problem_id"`
+	RevisionNo     int             `json:"revision_no"`
+	Title          string          `json:"title"`
+	StatementMD    string          `json:"statement_md"`
+	PluginID       string          `json:"plugin_id"`
+	PluginVersion  string          `json:"plugin_version"`
+	ProblemConfig  json.RawMessage `json:"problem_config"`
+	DatasetDigest  *string         `json:"dataset_digest,omitempty"`
+	DefaultScoring json.RawMessage `json:"default_scoring"`
+	ArchivedAt     *time.Time      `json:"archived_at,omitempty"`
+	PublishedBy    uuid.UUID       `json:"published_by"`
+	CreatedAt      time.Time       `json:"created_at"`
+}
+
+// RevisionPublicView exposes ONLY recursively x-student-visible projected public_problem_config to students/non-maintainers.
+type RevisionPublicView struct {
+	ID                  uuid.UUID       `json:"id"`
+	ProblemID           uuid.UUID       `json:"problem_id"`
+	RevisionNo          int             `json:"revision_no"`
+	Title               string          `json:"title"`
+	StatementMD         string          `json:"statement_md"`
+	PluginID            string          `json:"plugin_id"`
+	PluginVersion       string          `json:"plugin_version"`
+	PublicProblemConfig json.RawMessage `json:"public_problem_config"`
+	DefaultScoring      json.RawMessage `json:"default_scoring"`
+	CreatedAt           time.Time       `json:"created_at"`
+}
+
+// MaintainerView represents a Problem Maintainer entry.
+type MaintainerView struct {
+	ProblemID uuid.UUID  `json:"problem_id"`
+	UserID    uuid.UUID  `json:"user_id"`
+	GrantedBy *uuid.UUID `json:"granted_by,omitempty"`
+	CreatedAt time.Time  `json:"created_at"`
+}
+
+// CreateProblemInput holds draft creation parameters.
+type CreateProblemInput struct {
+	Slug          *string
+	Title         string
+	StatementMD   string
+	Visibility    string
+	PluginID      string
+	PluginVersion string
+	DraftConfig   json.RawMessage
+}
+
+// UpdateProblemDraftInput holds partial draft update parameters.
+type UpdateProblemDraftInput struct {
+	Slug                 *string
+	ClearSlug            bool
+	Title                *string
+	StatementMD          *string
+	Visibility           *string
+	PluginID             *string
+	PluginVersion        *string
+	DraftConfig          json.RawMessage
+	ExpectedDraftVersion *int64
+}
+
+// PublishRevisionInput configures a ValidateProblem + PublishRevision operation.
+type PublishRevisionInput struct {
+	DefaultScoring json.RawMessage
+	Deadline       time.Duration
+}
+
+// PublishRevisionResult returns the newly frozen immutable ProblemRevision plus optional plugin derived summary.
+type PublishRevisionResult struct {
+	Revision            RevisionAuthorView `json:"revision"`
+	ValidationRequestID string             `json:"validation_request_id"`
+	DerivedSummary      json.RawMessage    `json:"derived_summary,omitempty"`
+}
+
+// ProblemService coordinates Problem drafts, Problem Maintainer RBAC, CAS dataset binding/download,
+// ValidateProblem (FP-1) publishing, immutable Problem Revisions, archive/delete protection, and x-student-visible projection.
+type ProblemService struct {
+	pool        *pgxpool.Pool
+	problems    *store.ProblemStore
+	users       *store.UserStore
+	pluginSvc   *PluginService
+	blobSvc     *blobstore.Service
+	nodeControl *controlplane.Service
+	auditSvc    *auth.AuditService
+	clk         clock.Clock
+
+	mu          sync.RWMutex
+	refCheckers []RevisionReferenceChecker
+}
+
+func NewProblemService(
+	pool *pgxpool.Pool,
+	pluginSvc *PluginService,
+	blobSvc *blobstore.Service,
+	nodeControl *controlplane.Service,
+	auditSvc *auth.AuditService,
+	clk clock.Clock,
+) *ProblemService {
+	if clk == nil {
+		clk = clock.NewReal()
+	}
+	return &ProblemService{
+		pool:        pool,
+		problems:    store.NewProblemStore(pool),
+		users:       store.NewUserStore(pool),
+		pluginSvc:   pluginSvc,
+		blobSvc:     blobSvc,
+		nodeControl: nodeControl,
+		auditSvc:    auditSvc,
+		clk:         clk,
+	}
+}
+
+// AddRevisionReferenceChecker registers a downstream reference checker (Tickets 06 & 08)
+// invoked inside the DeleteRevision transaction before allowing hard delete.
+func (s *ProblemService) AddRevisionReferenceChecker(c RevisionReferenceChecker) {
+	if c == nil {
+		return
+	}
+	s.mu.Lock()
+	s.refCheckers = append(s.refCheckers, c)
+	s.mu.Unlock()
+}
+
+// CanDownloadDataset implements dataplane.DatasetAccessAuthorizer:
+// permits ONLY Admin or a Problem Maintainer of a Problem bound to datasetDigest (draft or revision),
+// respecting PAT scopes. Non-maintainer Instructors & Students are ALWAYS denied even on public Problems.
+func (s *ProblemService) CanDownloadDataset(ctx context.Context, principal *auth.Principal, datasetDigest string) (bool, error) {
+	if principal == nil {
+		return false, nil
+	}
+	if principal.Type == auth.PrincipalPersonalAPIToken &&
+		!rbac.HasScope(principal.TokenScopes, rbac.ScopeAdmin) &&
+		!rbac.HasScope(principal.TokenScopes, rbac.ScopeProblemsRead) {
+		return false, nil
+	}
+	if principal.User.GlobalRole == rbac.RoleAdmin {
+		return true, nil
+	}
+	norm, err := blobstore.NormalizeSHA256(datasetDigest)
+	if err != nil {
+		return false, nil
+	}
+	return s.problems.UserMaintainsDataset(ctx, principal.User.ID, norm)
+}
+
+// CreateProblem creates a new Problem draft (default visibility=private), validates draft_config against
+// the enabled plugin's Draft 2020-12 problem_config_schema, and atomically auto-grants Problem Maintainer to creator.
+func (s *ProblemService) CreateProblem(ctx context.Context, actor *auth.Principal, in CreateProblemInput) (ProblemAuthoringView, error) {
+	if actor == nil || !rbac.CanCreateProblemOrAssessment(actor.User.GlobalRole) {
+		return ProblemAuthoringView{}, ErrForbidden
+	}
+	if !hasProblemWriteScope(actor) {
+		return ProblemAuthoringView{}, ErrForbidden
+	}
+
+	title := strings.TrimSpace(in.Title)
+	if title == "" {
+		return ProblemAuthoringView{}, fmt.Errorf("%w: title is required", ErrInvalidInput)
+	}
+	vis := strings.TrimSpace(in.Visibility)
+	if vis == "" {
+		vis = store.ProblemVisibilityPrivate
+	}
+	if vis != store.ProblemVisibilityPrivate && vis != store.ProblemVisibilityPublic {
+		return ProblemAuthoringView{}, fmt.Errorf("%w: visibility must be 'private' or 'public'", ErrInvalidInput)
+	}
+
+	pluginRec, manifest, err := s.requireEnabledPlugin(ctx, in.PluginID, in.PluginVersion)
+	if err != nil {
+		return ProblemAuthoringView{}, err
+	}
+
+	draftCfg := normalizeJSONObject(in.DraftConfig)
+	if err := validateConfigAgainstManifest(manifest, draftCfg); err != nil {
+		return ProblemAuthoringView{}, err
+	}
+
+	var slugPtr *string
+	if in.Slug != nil {
+		trimmed := strings.TrimSpace(*in.Slug)
+		if trimmed != "" {
+			slugPtr = &trimmed
+		}
+	}
+
+	now := s.clk.Now().UTC()
+	prob := store.Problem{
+		ID:              uuidv7.NewAt(now),
+		Slug:            slugPtr,
+		Title:           title,
+		StatementMD:     in.StatementMD,
+		Visibility:      vis,
+		PluginID:        pluginRec.PluginID,
+		PluginVersion:   pluginRec.Version,
+		DraftConfigJSON: draftCfg,
+		DraftVersion:    1,
+		CreatedBy:       actor.User.ID,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+
+	err = store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := s.problems.CreateProblemTx(ctx, tx, prob); err != nil {
+			return err
+		}
+		grantedBy := actor.User.ID
+		return s.problems.AddMaintainerTx(ctx, tx, store.ProblemMaintainer{
+			ProblemID: prob.ID,
+			UserID:    actor.User.ID,
+			GrantedBy: &grantedBy,
+			CreatedAt: now,
+		})
+	})
+	if err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			return ProblemAuthoringView{}, ErrConflict
+		}
+		return ProblemAuthoringView{}, err
+	}
+
+	return toProblemAuthoringView(prob, nil, true), nil
+}
+
+// ListProblems returns public problems + private problems maintained by actor (Admin sees all).
+func (s *ProblemService) ListProblems(ctx context.Context, actor *auth.Principal) ([]any, error) {
+	if actor == nil {
+		return nil, ErrForbidden
+	}
+	if !hasProblemReadScope(actor) {
+		return nil, ErrForbidden
+	}
+
+	isAdmin := actor.User.GlobalRole == rbac.RoleAdmin
+	items, err := s.problems.ListVisibleProblems(ctx, actor.User.ID, isAdmin)
+	if err != nil {
+		return nil, err
+	}
+
+	out := make([]any, 0, len(items))
+	for _, prob := range items {
+		isMaint := isAdmin
+		if !isMaint {
+			isMaint, err = s.problems.IsMaintainer(ctx, prob.ID, actor.User.ID)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if isMaint {
+			out = append(out, toProblemAuthoringView(prob, nil, true))
+		} else {
+			out = append(out, toProblemPublicView(prob, nil))
+		}
+	}
+	return out, nil
+}
+
+// GetProblem returns the authoring view for Admin/Problem Maintainer, or the strictly projected
+// x-student-visible public view for non-maintainers on public Problems (403 on private Problems).
+func (s *ProblemService) GetProblem(ctx context.Context, actor *auth.Principal, problemID uuid.UUID) (any, error) {
+	if actor == nil || !hasProblemReadScope(actor) {
+		return nil, ErrForbidden
+	}
+	prob, err := s.problems.GetProblem(ctx, problemID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+
+	isAuthor, err := s.isAdminOrMaintainer(ctx, actor, problemID)
+	if err != nil {
+		return nil, err
+	}
+	if !isAuthor && prob.Visibility != store.ProblemVisibilityPublic {
+		return nil, ErrForbidden
+	}
+
+	var latestRev *store.ProblemRevision
+	if prob.LatestRevisionID != nil {
+		rev, rErr := s.problems.GetRevision(ctx, *prob.LatestRevisionID)
+		if rErr == nil {
+			latestRev = &rev
+		}
+	}
+
+	if isAuthor {
+		var revView *RevisionAuthorView
+		if latestRev != nil {
+			v := toRevisionAuthorView(*latestRev)
+			revView = &v
+		}
+		return toProblemAuthoringView(prob, revView, true), nil
+	}
+
+	// Non-maintainer / student view on public problem: strictly project x-student-visible fields!
+	var pubRev *RevisionPublicView
+	if latestRev != nil && latestRev.ArchivedAt == nil {
+		projected, err := s.projectRevisionForStudent(ctx, *latestRev)
+		if err != nil {
+			return nil, err
+		}
+		pubRev = &projected
+	}
+	return toProblemPublicView(prob, pubRev), nil
+}
+
+// UpdateProblemDraft mutates a Problem draft (Admin or Problem Maintainer only), enforces
+// Draft 2020-12 problem_config_schema validation, and atomically increments draft_version.
+func (s *ProblemService) UpdateProblemDraft(ctx context.Context, actor *auth.Principal, problemID uuid.UUID, in UpdateProblemDraftInput) (ProblemAuthoringView, error) {
+	if actor == nil || !hasProblemWriteScope(actor) {
+		return ProblemAuthoringView{}, ErrForbidden
+	}
+	if ok, err := s.isAdminOrMaintainer(ctx, actor, problemID); err != nil {
+		return ProblemAuthoringView{}, err
+	} else if !ok {
+		return ProblemAuthoringView{}, ErrForbidden
+	}
+
+	now := s.clk.Now().UTC()
+	var updated store.Problem
+	err := store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		cur, err := s.problems.GetProblemForUpdateTx(ctx, tx, problemID)
+		if err != nil {
+			return err
+		}
+		if in.ExpectedDraftVersion != nil && cur.DraftVersion != *in.ExpectedDraftVersion {
+			return ErrDraftVersionConflict
+		}
+
+		if in.ClearSlug {
+			cur.Slug = nil
+		} else if in.Slug != nil {
+			trimmed := strings.TrimSpace(*in.Slug)
+			if trimmed == "" {
+				cur.Slug = nil
+			} else {
+				cur.Slug = &trimmed
+			}
+		}
+		if in.Title != nil {
+			t := strings.TrimSpace(*in.Title)
+			if t == "" {
+				return fmt.Errorf("%w: title cannot be empty", ErrInvalidInput)
+			}
+			cur.Title = t
+		}
+		if in.StatementMD != nil {
+			cur.StatementMD = *in.StatementMD
+		}
+		if in.Visibility != nil {
+			v := strings.TrimSpace(*in.Visibility)
+			if v != store.ProblemVisibilityPrivate && v != store.ProblemVisibilityPublic {
+				return fmt.Errorf("%w: visibility must be 'private' or 'public'", ErrInvalidInput)
+			}
+			cur.Visibility = v
+		}
+
+		pluginChanged := false
+		if in.PluginID != nil && strings.TrimSpace(*in.PluginID) != cur.PluginID {
+			cur.PluginID = strings.TrimSpace(*in.PluginID)
+			pluginChanged = true
+		}
+		if in.PluginVersion != nil && strings.TrimSpace(*in.PluginVersion) != cur.PluginVersion {
+			cur.PluginVersion = strings.TrimSpace(*in.PluginVersion)
+			pluginChanged = true
+		}
+
+		var manifest PluginManifest
+		if pluginChanged {
+			_, manifest, err = s.requireEnabledPlugin(ctx, cur.PluginID, cur.PluginVersion)
+			if err != nil {
+				return err
+			}
+		} else {
+			_, manifest, err = s.pluginSvc.GetByIDVersion(ctx, cur.PluginID, cur.PluginVersion)
+			if err != nil {
+				return err
+			}
+		}
+
+		if len(in.DraftConfig) > 0 {
+			cur.DraftConfigJSON = normalizeJSONObject(in.DraftConfig)
+		}
+		if err := validateConfigAgainstManifest(manifest, cur.DraftConfigJSON); err != nil {
+			return err
+		}
+
+		cur.UpdatedAt = now
+		updated, err = s.problems.UpdateProblemDraftTx(ctx, tx, cur)
+		return err
+	})
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return ProblemAuthoringView{}, ErrNotFound
+		}
+		if errors.Is(err, store.ErrConflict) {
+			return ProblemAuthoringView{}, ErrConflict
+		}
+		return ProblemAuthoringView{}, err
+	}
+	return toProblemAuthoringView(updated, nil, true), nil
+}
+
+// GrantMaintainer adds a user as Problem Maintainer on problemID and appends an Audit Log entry.
+func (s *ProblemService) GrantMaintainer(ctx context.Context, actor *auth.Principal, problemID, targetUserID uuid.UUID, ip string) (MaintainerView, error) {
+	if actor == nil || !hasProblemWriteScope(actor) {
+		return MaintainerView{}, ErrForbidden
+	}
+	if _, err := s.problems.GetProblem(ctx, problemID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return MaintainerView{}, ErrNotFound
+		}
+		return MaintainerView{}, err
+	}
+	if ok, err := s.isAdminOrMaintainer(ctx, actor, problemID); err != nil {
+		return MaintainerView{}, err
+	} else if !ok {
+		return MaintainerView{}, ErrForbidden
+	}
+	if _, err := s.users.GetByID(ctx, targetUserID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return MaintainerView{}, ErrNotFound
+		}
+		return MaintainerView{}, err
+	}
+
+	now := s.clk.Now().UTC()
+	actorID, actorType := auth.ActorFromPrincipal(actor)
+	rec := store.ProblemMaintainer{
+		ProblemID: problemID,
+		UserID:    targetUserID,
+		GrantedBy: actorID,
+		CreatedAt: now,
+	}
+
+	err := store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := s.problems.AddMaintainerTx(ctx, tx, rec); err != nil {
+			return err
+		}
+		if s.auditSvc != nil {
+			return s.auditSvc.RecordTx(ctx, tx, auth.AuditEntry{
+				ActorUserID: actorID,
+				ActorType:   actorType,
+				Action:      auth.AuditActionProblemMaintainerGranted,
+				TargetType:  "problem",
+				TargetID:    problemID.String(),
+				Metadata: map[string]any{
+					"problem_id":     problemID.String(),
+					"target_user_id": targetUserID.String(),
+				},
+				IPAddress: ip,
+			})
+		}
+		return nil
+	})
+	if err != nil {
+		return MaintainerView{}, err
+	}
+	return MaintainerView{
+		ProblemID: rec.ProblemID,
+		UserID:    rec.UserID,
+		GrantedBy: rec.GrantedBy,
+		CreatedAt: rec.CreatedAt,
+	}, nil
+}
+
+// RevokeMaintainer removes targetUserID as Problem Maintainer on problemID and appends an Audit Log entry.
+func (s *ProblemService) RevokeMaintainer(ctx context.Context, actor *auth.Principal, problemID, targetUserID uuid.UUID, ip string) error {
+	if actor == nil || !hasProblemWriteScope(actor) {
+		return ErrForbidden
+	}
+	if _, err := s.problems.GetProblem(ctx, problemID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return ErrNotFound
+		}
+		return err
+	}
+	if ok, err := s.isAdminOrMaintainer(ctx, actor, problemID); err != nil {
+		return err
+	} else if !ok {
+		return ErrForbidden
+	}
+
+	actorID, actorType := auth.ActorFromPrincipal(actor)
+	return store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		removed, err := s.problems.RemoveMaintainerTx(ctx, tx, problemID, targetUserID)
+		if err != nil {
+			return err
+		}
+		if !removed {
+			return ErrNotFound
+		}
+		if s.auditSvc != nil {
+			return s.auditSvc.RecordTx(ctx, tx, auth.AuditEntry{
+				ActorUserID: actorID,
+				ActorType:   actorType,
+				Action:      auth.AuditActionProblemMaintainerRevoked,
+				TargetType:  "problem",
+				TargetID:    problemID.String(),
+				Metadata: map[string]any{
+					"problem_id":     problemID.String(),
+					"target_user_id": targetUserID.String(),
+				},
+				IPAddress: ip,
+			})
+		}
+		return nil
+	})
+}
+
+// ListMaintainers returns maintainers of problemID (Admin or Problem Maintainer only).
+func (s *ProblemService) ListMaintainers(ctx context.Context, actor *auth.Principal, problemID uuid.UUID) ([]MaintainerView, error) {
+	if actor == nil || !hasProblemReadScope(actor) {
+		return nil, ErrForbidden
+	}
+	if ok, err := s.isAdminOrMaintainer(ctx, actor, problemID); err != nil {
+		return nil, err
+	} else if !ok {
+		return nil, ErrForbidden
+	}
+	list, err := s.problems.ListMaintainers(ctx, problemID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]MaintainerView, 0, len(list))
+	for _, m := range list {
+		out = append(out, MaintainerView{
+			ProblemID: m.ProblemID,
+			UserID:    m.UserID,
+			GrantedBy: m.GrantedBy,
+			CreatedAt: m.CreatedAt,
+		})
+	}
+	return out, nil
+}
+
+// BindDraftDatasetFromTar ingests a tar archive into CAS BlobStore (pre-assembling storage/datasets/<digest>/)
+// and binds draft_dataset_digest on problemID while incrementing draft_version.
+func (s *ProblemService) BindDraftDatasetFromTar(ctx context.Context, actor *auth.Principal, problemID uuid.UUID, r io.Reader, gzipped bool) (blobstore.DatasetResult, int64, error) {
+	if err := s.authorizeProblemWrite(ctx, actor, problemID); err != nil {
+		return blobstore.DatasetResult{}, 0, err
+	}
+	opts := blobstore.DatasetOptions{
+		OwnerType: store.BlobOwnerDraftDataset,
+		OwnerID:   problemID.String(),
+	}
+	var (
+		dsRes blobstore.DatasetResult
+		err   error
+	)
+	if gzipped {
+		dsRes, err = s.blobSvc.CreateDatasetFromTarGz(ctx, r, opts)
+	} else {
+		dsRes, err = s.blobSvc.CreateDatasetFromTar(ctx, r, opts)
+	}
+	if err != nil {
+		return blobstore.DatasetResult{}, 0, err
+	}
+	draftVer, err := s.bindDraftDatasetDigest(ctx, problemID, dsRes.DatasetDigest)
+	if err != nil {
+		return blobstore.DatasetResult{}, 0, err
+	}
+	return dsRes, draftVer, nil
+}
+
+// BindDraftDatasetFromFiles ingests files into CAS BlobStore and binds draft_dataset_digest on problemID.
+func (s *ProblemService) BindDraftDatasetFromFiles(ctx context.Context, actor *auth.Principal, problemID uuid.UUID, files []blobstore.DatasetFileInput) (blobstore.DatasetResult, int64, error) {
+	if err := s.authorizeProblemWrite(ctx, actor, problemID); err != nil {
+		return blobstore.DatasetResult{}, 0, err
+	}
+	dsRes, err := s.blobSvc.CreateDatasetFromFiles(ctx, files, blobstore.DatasetOptions{
+		OwnerType: store.BlobOwnerDraftDataset,
+		OwnerID:   problemID.String(),
+	})
+	if err != nil {
+		return blobstore.DatasetResult{}, 0, err
+	}
+	draftVer, err := s.bindDraftDatasetDigest(ctx, problemID, dsRes.DatasetDigest)
+	if err != nil {
+		return blobstore.DatasetResult{}, 0, err
+	}
+	return dsRes, draftVer, nil
+}
+
+func (s *ProblemService) bindDraftDatasetDigest(ctx context.Context, problemID uuid.UUID, datasetDigest string) (int64, error) {
+	now := s.clk.Now().UTC()
+	var draftVer int64
+	err := store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		updated, err := s.problems.SetDraftDatasetTx(ctx, tx, problemID, datasetDigest, now)
+		if err != nil {
+			return err
+		}
+		draftVer = updated.DraftVersion
+		return nil
+	})
+	if errors.Is(err, store.ErrNotFound) {
+		return 0, ErrNotFound
+	}
+	return draftVer, err
+}
+
+// WriteProblemDatasetTar authorizes Admin/Problem Maintainer in authoring context, appends a mandatory
+// problem.dataset_downloaded Audit Log entry, and streams the bound dataset as a tar archive.
+func (s *ProblemService) WriteProblemDatasetTar(ctx context.Context, actor *auth.Principal, problemID uuid.UUID, revisionID *uuid.UUID, w io.Writer, ip string) (string, error) {
+	if actor == nil || !hasProblemReadScope(actor) {
+		return "", ErrForbidden
+	}
+	prob, err := s.problems.GetProblem(ctx, problemID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return "", ErrNotFound
+		}
+		return "", err
+	}
+	ok, err := s.isAdminOrMaintainer(ctx, actor, problemID)
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		return "", ErrForbidden
+	}
+
+	var digest string
+	if revisionID != nil {
+		rev, err := s.problems.GetRevision(ctx, *revisionID)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return "", ErrNotFound
+			}
+			return "", err
+		}
+		if rev.ProblemID != problemID {
+			return "", ErrNotFound
+		}
+		if rev.DatasetDigest != nil {
+			digest = *rev.DatasetDigest
+		}
+	} else if prob.DraftDatasetDigest != nil {
+		digest = *prob.DraftDatasetDigest
+	}
+	if digest == "" {
+		return "", ErrNotFound
+	}
+
+	manifest, _, err := s.blobSvc.GetDatasetManifest(ctx, digest)
+	if err != nil {
+		if errors.Is(err, blobstore.ErrNotFound) {
+			return "", ErrNotFound
+		}
+		return "", err
+	}
+
+	if s.auditSvc != nil {
+		actorID, actorType := auth.ActorFromPrincipal(actor)
+		meta := map[string]any{
+			"problem_id":     problemID.String(),
+			"dataset_digest": digest,
+			"source":         "problem_dataset_endpoint",
+		}
+		if revisionID != nil {
+			meta["revision_id"] = revisionID.String()
+		}
+		if err := s.auditSvc.Record(ctx, auth.AuditEntry{
+			ActorUserID: actorID,
+			ActorType:   actorType,
+			Action:      auth.AuditActionProblemDatasetDownloaded,
+			TargetType:  "dataset",
+			TargetID:    digest,
+			Metadata:    meta,
+			IPAddress:   ip,
+		}); err != nil {
+			return "", err
+		}
+	}
+
+	tw := tar.NewWriter(w)
+	for _, entry := range manifest.Entries {
+		rc, _, _, err := s.blobSvc.OpenBlob(ctx, entry.SHA256)
+		if err != nil {
+			_ = tw.Close()
+			return "", err
+		}
+		mode := int64(0o644)
+		if entry.Mode == "0755" {
+			mode = 0o755
+		}
+		hdr := &tar.Header{
+			Name: entry.Path,
+			Mode: mode,
+			Size: entry.Size,
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			rc.Close()
+			_ = tw.Close()
+			return "", err
+		}
+		if _, err := io.Copy(tw, rc); err != nil {
+			rc.Close()
+			_ = tw.Close()
+			return "", err
+		}
+		rc.Close()
+	}
+	if err := tw.Close(); err != nil {
+		return "", err
+	}
+	return digest, nil
+}
+
+// PublishRevision executes FP-1 ValidateProblem on an online Judge Node's lightweight Credit slot
+// against a locked draft snapshot (draft_version, problem_config, dataset_digest), verifies optimistic
+// lock draft_version inside the publish transaction ("never validate A, publish B"), freezes an immutable
+// Problem Revision with monotonic revision_no, permanently pins dataset blobs, and writes Audit Log.
+func (s *ProblemService) PublishRevision(ctx context.Context, actor *auth.Principal, problemID uuid.UUID, in PublishRevisionInput, ip string) (PublishRevisionResult, error) {
+	if err := s.authorizeProblemWrite(ctx, actor, problemID); err != nil {
+		return PublishRevisionResult{}, err
+	}
+
+	// Step 1: Lock immutable draft snapshot in memory BEFORE calling Judge Node (NO DB lock held over RPC!).
+	snapshot, err := s.problems.GetProblem(ctx, problemID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return PublishRevisionResult{}, ErrNotFound
+		}
+		return PublishRevisionResult{}, err
+	}
+	_, manifest, err := s.requireEnabledPlugin(ctx, snapshot.PluginID, snapshot.PluginVersion)
+	if err != nil {
+		return PublishRevisionResult{}, err
+	}
+	if err := validateConfigAgainstManifest(manifest, snapshot.DraftConfigJSON); err != nil {
+		return PublishRevisionResult{}, err
+	}
+
+	var datasetDigest string
+	if snapshot.DraftDatasetDigest != nil {
+		datasetDigest = *snapshot.DraftDatasetDigest
+	}
+
+	// Step 2: Independent FP-1 ValidateProblem over real NodeControlService gRPC (NEVER writes evaluations/work_units!).
+	valRes, err := s.nodeControl.ValidateProblem(ctx, controlplane.ValidateProblemInput{
+		PluginID:             snapshot.PluginID,
+		PluginVersion:        snapshot.PluginVersion,
+		RequiredCapabilities: manifest.EffectiveRequiredCapabilities(),
+		ProblemConfigJSON:    snapshot.DraftConfigJSON,
+		DatasetDigest:        datasetDigest,
+		Deadline:             in.Deadline,
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, controlplane.ErrNoEligibleValidationNode),
+			errors.Is(err, controlplane.ErrValidationTimeout),
+			errors.Is(err, controlplane.ErrValidationNodeOffline):
+			return PublishRevisionResult{}, fmt.Errorf("%w: %v", ErrTransientInfra, err)
+		default:
+			return PublishRevisionResult{}, fmt.Errorf("%w: %v", ErrTransientInfra, err)
+		}
+	}
+
+	resp := valRes.Response
+	if resp == nil {
+		return PublishRevisionResult{}, fmt.Errorf("%w: empty ValidateProblemResponse", ErrTransientInfra)
+	}
+	if resp.GetError() != nil {
+		switch resp.GetError().GetCode() {
+		case simulsysv1.PluginErrorCode_PLUGIN_ERROR_CODE_PROBLEM_CONFIG_INVALID:
+			return PublishRevisionResult{}, &ProblemConfigInvalidError{
+				Message:     nonEmpty(resp.GetError().GetMessage(), "problem configuration failed plugin validation"),
+				Diagnostics: protoDiagnosticsToViews(resp.GetDiagnostics()),
+				Details:     parseOptionalJSON(resp.GetError().GetDetailsJson()),
+			}
+		case simulsysv1.PluginErrorCode_PLUGIN_ERROR_CODE_TRANSIENT_INFRA_ERROR:
+			return PublishRevisionResult{}, fmt.Errorf("%w: %s", ErrTransientInfra, resp.GetError().GetMessage())
+		default:
+			if !resp.GetValid() {
+				return PublishRevisionResult{}, &ProblemConfigInvalidError{
+					Message:     nonEmpty(resp.GetError().GetMessage(), "problem configuration failed plugin validation"),
+					Diagnostics: protoDiagnosticsToViews(resp.GetDiagnostics()),
+					Details:     parseOptionalJSON(resp.GetError().GetDetailsJson()),
+				}
+			}
+		}
+	}
+	if !resp.GetValid() {
+		return PublishRevisionResult{}, &ProblemConfigInvalidError{
+			Message:     "problem configuration failed plugin validation",
+			Diagnostics: protoDiagnosticsToViews(resp.GetDiagnostics()),
+		}
+	}
+
+	// Step 3: Optimistic-lock Publish Transaction — rejects if draft_version changed during ValidateProblem!
+	defaultScoring := normalizeJSONObject(in.DefaultScoring)
+	if len(bytes.TrimSpace(in.DefaultScoring)) == 0 && len(bytes.TrimSpace(manifest.DefaultScoring)) > 0 {
+		defaultScoring = normalizeJSONObject(manifest.DefaultScoring)
+	}
+
+	now := s.clk.Now().UTC()
+	actorID, actorType := auth.ActorFromPrincipal(actor)
+
+	var createdRev store.ProblemRevision
+	err = store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		locked, err := s.problems.GetProblemForUpdateTx(ctx, tx, problemID)
+		if err != nil {
+			return err
+		}
+		// Hard invariant: never validate draft A and publish draft B!
+		if locked.DraftVersion != snapshot.DraftVersion {
+			return ErrDraftVersionConflict
+		}
+
+		nextRevNo, err := s.problems.NextRevisionNoTx(ctx, tx, problemID)
+		if err != nil {
+			return err
+		}
+
+		rev := store.ProblemRevision{
+			ID:                 uuidv7.NewAt(now),
+			ProblemID:          problemID,
+			RevisionNo:         nextRevNo,
+			Title:              snapshot.Title,
+			StatementMD:        snapshot.StatementMD,
+			PluginID:           snapshot.PluginID,
+			PluginVersion:      snapshot.PluginVersion,
+			ProblemConfigJSON:  append([]byte(nil), snapshot.DraftConfigJSON...),
+			DatasetDigest:      snapshot.DraftDatasetDigest,
+			DefaultScoringJSON: defaultScoring,
+			PublishedBy:        actor.User.ID,
+			CreatedAt:          now,
+		}
+		if err := s.problems.CreateRevisionTx(ctx, tx, rev); err != nil {
+			return err
+		}
+		if err := s.problems.SetLatestRevisionTx(ctx, tx, problemID, &rev.ID, now); err != nil {
+			return err
+		}
+		if snapshot.DraftDatasetDigest != nil && *snapshot.DraftDatasetDigest != "" {
+			if err := s.blobSvc.PinDatasetForRevisionTx(ctx, tx, *snapshot.DraftDatasetDigest, rev.ID.String()); err != nil {
+				return err
+			}
+		}
+		if s.auditSvc != nil {
+			meta := map[string]any{
+				"problem_id":            problemID.String(),
+				"revision_id":           rev.ID.String(),
+				"revision_no":           rev.RevisionNo,
+				"draft_version":         snapshot.DraftVersion,
+				"plugin_id":             rev.PluginID,
+				"plugin_version":        rev.PluginVersion,
+				"validation_request_id": valRes.ValidationRequestID,
+				"validated_by_node_id":  valRes.NodeID.String(),
+			}
+			if rev.DatasetDigest != nil {
+				meta["dataset_digest"] = *rev.DatasetDigest
+			}
+			if err := s.auditSvc.RecordTx(ctx, tx, auth.AuditEntry{
+				ActorUserID: actorID,
+				ActorType:   actorType,
+				Action:      auth.AuditActionProblemRevisionPublished,
+				TargetType:  "problem_revision",
+				TargetID:    rev.ID.String(),
+				Metadata:    meta,
+				IPAddress:   ip,
+			}); err != nil {
+				return err
+			}
+		}
+		createdRev = rev
+		return nil
+	})
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return PublishRevisionResult{}, ErrNotFound
+		}
+		return PublishRevisionResult{}, err
+	}
+
+	var derived json.RawMessage
+	if len(resp.GetDerivedSummaryJson()) > 0 {
+		derived = json.RawMessage(resp.GetDerivedSummaryJson())
+	}
+	return PublishRevisionResult{
+		Revision:            toRevisionAuthorView(createdRev),
+		ValidationRequestID: valRes.ValidationRequestID,
+		DerivedSummary:      derived,
+	}, nil
+}
+
+// ListRevisions returns full immutable revisions to Admin/Problem Maintainer, or non-archived
+// x-student-visible projected revisions to students/non-maintainers on public Problems.
+func (s *ProblemService) ListRevisions(ctx context.Context, actor *auth.Principal, problemID uuid.UUID) ([]any, error) {
+	if actor == nil || !hasProblemReadScope(actor) {
+		return nil, ErrForbidden
+	}
+	prob, err := s.problems.GetProblem(ctx, problemID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	isAuthor, err := s.isAdminOrMaintainer(ctx, actor, problemID)
+	if err != nil {
+		return nil, err
+	}
+	if !isAuthor && prob.Visibility != store.ProblemVisibilityPublic {
+		return nil, ErrForbidden
+	}
+
+	revs, err := s.problems.ListRevisions(ctx, problemID, isAuthor)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]any, 0, len(revs))
+	for _, r := range revs {
+		if isAuthor {
+			out = append(out, toRevisionAuthorView(r))
+		} else {
+			pub, err := s.projectRevisionForStudent(ctx, r)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, pub)
+		}
+	}
+	return out, nil
+}
+
+// GetRevision returns a single Problem Revision with authoring vs x-student-visible projection.
+func (s *ProblemService) GetRevision(ctx context.Context, actor *auth.Principal, problemID, revisionID uuid.UUID) (any, error) {
+	if actor == nil || !hasProblemReadScope(actor) {
+		return nil, ErrForbidden
+	}
+	prob, err := s.problems.GetProblem(ctx, problemID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	isAuthor, err := s.isAdminOrMaintainer(ctx, actor, problemID)
+	if err != nil {
+		return nil, err
+	}
+	if !isAuthor && prob.Visibility != store.ProblemVisibilityPublic {
+		return nil, ErrForbidden
+	}
+
+	rev, err := s.problems.GetRevision(ctx, revisionID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	if rev.ProblemID != problemID {
+		return nil, ErrNotFound
+	}
+	if isAuthor {
+		return toRevisionAuthorView(rev), nil
+	}
+	if rev.ArchivedAt != nil {
+		return nil, ErrNotFound
+	}
+	return s.projectRevisionForStudent(ctx, rev)
+}
+
+// ArchiveRevision soft-archives an immutable Problem Revision (Admin or Problem Maintainer only) with Audit Log.
+func (s *ProblemService) ArchiveRevision(ctx context.Context, actor *auth.Principal, problemID, revisionID uuid.UUID, ip string) (RevisionAuthorView, error) {
+	if err := s.authorizeProblemWrite(ctx, actor, problemID); err != nil {
+		return RevisionAuthorView{}, err
+	}
+	now := s.clk.Now().UTC()
+	actorID, actorType := auth.ActorFromPrincipal(actor)
+
+	var archived store.ProblemRevision
+	err := store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		archived, err = s.problems.ArchiveRevisionTx(ctx, tx, problemID, revisionID, now)
+		if err != nil {
+			return err
+		}
+		if s.auditSvc != nil {
+			return s.auditSvc.RecordTx(ctx, tx, auth.AuditEntry{
+				ActorUserID: actorID,
+				ActorType:   actorType,
+				Action:      auth.AuditActionProblemRevisionArchived,
+				TargetType:  "problem_revision",
+				TargetID:    revisionID.String(),
+				Metadata: map[string]any{
+					"problem_id":  problemID.String(),
+					"revision_id": revisionID.String(),
+					"revision_no": archived.RevisionNo,
+				},
+				IPAddress: ip,
+			})
+		}
+		return nil
+	})
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return RevisionAuthorView{}, ErrNotFound
+		}
+		return RevisionAuthorView{}, err
+	}
+	return toRevisionAuthorView(archived), nil
+}
+
+// DeleteRevision blocks hard deletion with ErrRevisionInUse (409 REVISION_IN_USE) if ANY registered
+// RevisionReferenceChecker (Tickets 06/08) or DB foreign key reports the revision is referenced.
+func (s *ProblemService) DeleteRevision(ctx context.Context, actor *auth.Principal, problemID, revisionID uuid.UUID) error {
+	if err := s.authorizeProblemWrite(ctx, actor, problemID); err != nil {
+		return err
+	}
+
+	s.mu.RLock()
+	checkers := append([]RevisionReferenceChecker(nil), s.refCheckers...)
+	s.mu.RUnlock()
+
+	now := s.clk.Now().UTC()
+	err := store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		prob, err := s.problems.GetProblemForUpdateTx(ctx, tx, problemID)
+		if err != nil {
+			return err
+		}
+		if _, err := s.problems.GetRevisionForUpdateTx(ctx, tx, problemID, revisionID); err != nil {
+			return err
+		}
+		for _, checker := range checkers {
+			referenced, err := checker.IsRevisionReferenced(ctx, tx, revisionID)
+			if err != nil {
+				return err
+			}
+			if referenced {
+				return ErrRevisionInUse
+			}
+		}
+
+		// If deleting the problem's latest_revision_id, repoint to previous revision (or NULL) first.
+		if prob.LatestRevisionID != nil && *prob.LatestRevisionID == revisionID {
+			prevID, err := s.problems.LatestRemainingRevisionIDTx(ctx, tx, problemID, revisionID)
+			if err != nil {
+				return err
+			}
+			if err := s.problems.SetLatestRevisionTx(ctx, tx, problemID, prevID, now); err != nil {
+				return err
+			}
+		}
+		if err := s.problems.DeleteRevisionTx(ctx, tx, problemID, revisionID); err != nil {
+			if store.IsForeignKeyViolation(err) {
+				return ErrRevisionInUse
+			}
+			return err
+		}
+		return nil
+	})
+	if errors.Is(err, store.ErrNotFound) {
+		return ErrNotFound
+	}
+	return err
+}
+
+func (s *ProblemService) projectRevisionForStudent(ctx context.Context, rev store.ProblemRevision) (RevisionPublicView, error) {
+	_, manifest, err := s.pluginSvc.GetByIDVersion(ctx, rev.PluginID, rev.PluginVersion)
+	if err != nil {
+		return RevisionPublicView{}, fmt.Errorf("load plugin manifest for x-student-visible projection: %w", err)
+	}
+	projected, err := jsonschema.ProjectStudentVisible(manifest.ProblemConfigSchema, rev.ProblemConfigJSON)
+	if err != nil {
+		return RevisionPublicView{}, fmt.Errorf("project x-student-visible config: %w", err)
+	}
+	return RevisionPublicView{
+		ID:                  rev.ID,
+		ProblemID:           rev.ProblemID,
+		RevisionNo:          rev.RevisionNo,
+		Title:               rev.Title,
+		StatementMD:         rev.StatementMD,
+		PluginID:            rev.PluginID,
+		PluginVersion:       rev.PluginVersion,
+		PublicProblemConfig: json.RawMessage(projected),
+		DefaultScoring:      json.RawMessage(rev.DefaultScoringJSON),
+		CreatedAt:           rev.CreatedAt,
+	}, nil
+}
+
+func (s *ProblemService) requireEnabledPlugin(ctx context.Context, pluginID, pluginVersion string) (store.Plugin, PluginManifest, error) {
+	pluginID = strings.TrimSpace(pluginID)
+	pluginVersion = strings.TrimSpace(pluginVersion)
+	if pluginID == "" || pluginVersion == "" {
+		return store.Plugin{}, PluginManifest{}, fmt.Errorf("%w: plugin_id and plugin_version are required", ErrInvalidInput)
+	}
+	rec, manifest, err := s.pluginSvc.GetByIDVersion(ctx, pluginID, pluginVersion)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return store.Plugin{}, PluginManifest{}, fmt.Errorf("%w: plugin %s@%s is not registered on Panel", ErrInvalidInput, pluginID, pluginVersion)
+		}
+		return store.Plugin{}, PluginManifest{}, err
+	}
+	if !rec.Enabled {
+		return store.Plugin{}, PluginManifest{}, fmt.Errorf("%w: plugin %s@%s is disabled on Panel", ErrPluginDisabled, pluginID, pluginVersion)
+	}
+	return rec, manifest, nil
+}
+
+func (s *ProblemService) authorizeProblemWrite(ctx context.Context, actor *auth.Principal, problemID uuid.UUID) error {
+	if actor == nil || !hasProblemWriteScope(actor) {
+		return ErrForbidden
+	}
+	if _, err := s.problems.GetProblem(ctx, problemID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return ErrNotFound
+		}
+		return err
+	}
+	ok, err := s.isAdminOrMaintainer(ctx, actor, problemID)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrForbidden
+	}
+	return nil
+}
+
+func (s *ProblemService) isAdminOrMaintainer(ctx context.Context, actor *auth.Principal, problemID uuid.UUID) (bool, error) {
+	if actor == nil {
+		return false, nil
+	}
+	if actor.User.GlobalRole == rbac.RoleAdmin {
+		return true, nil
+	}
+	return s.problems.IsMaintainer(ctx, problemID, actor.User.ID)
+}
+
+func hasProblemReadScope(actor *auth.Principal) bool {
+	if actor.Type != auth.PrincipalPersonalAPIToken {
+		return true
+	}
+	return rbac.HasScope(actor.TokenScopes, rbac.ScopeAdmin) ||
+		rbac.HasScope(actor.TokenScopes, rbac.ScopeProblemsRead) ||
+		rbac.HasScope(actor.TokenScopes, rbac.ScopeProblemsWrite)
+}
+
+func hasProblemWriteScope(actor *auth.Principal) bool {
+	if actor.Type != auth.PrincipalPersonalAPIToken {
+		return true
+	}
+	return rbac.HasScope(actor.TokenScopes, rbac.ScopeAdmin) ||
+		rbac.HasScope(actor.TokenScopes, rbac.ScopeProblemsWrite)
+}
+
+func validateConfigAgainstManifest(manifest PluginManifest, configJSON []byte) error {
+	schema, err := jsonschema.CompileDraft202012(manifest.ProblemConfigSchema)
+	if err != nil {
+		return fmt.Errorf("%w: compile problem_config_schema: %v", ErrInvalidInput, err)
+	}
+	if err := schema.ValidateJSON(configJSON); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidInput, err)
+	}
+	return nil
+}
+
+func normalizeJSONObject(raw json.RawMessage) []byte {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return []byte("{}")
+	}
+	return append([]byte(nil), trimmed...)
+}
+
+func toProblemAuthoringView(p store.Problem, latest *RevisionAuthorView, isMaintainer bool) ProblemAuthoringView {
+	return ProblemAuthoringView{
+		ID:                 p.ID,
+		Slug:               p.Slug,
+		Title:              p.Title,
+		StatementMD:        p.StatementMD,
+		Visibility:         p.Visibility,
+		PluginID:           p.PluginID,
+		PluginVersion:      p.PluginVersion,
+		DraftConfig:        json.RawMessage(p.DraftConfigJSON),
+		DraftDatasetDigest: p.DraftDatasetDigest,
+		DraftVersion:       p.DraftVersion,
+		LatestRevisionID:   p.LatestRevisionID,
+		LatestRevision:     latest,
+		CreatedBy:          p.CreatedBy,
+		CreatedAt:          p.CreatedAt,
+		UpdatedAt:          p.UpdatedAt,
+		IsMaintainer:       isMaintainer,
+	}
+}
+
+func toProblemPublicView(p store.Problem, latest *RevisionPublicView) ProblemPublicView {
+	return ProblemPublicView{
+		ID:               p.ID,
+		Slug:             p.Slug,
+		Title:            p.Title,
+		StatementMD:      p.StatementMD,
+		Visibility:       p.Visibility,
+		PluginID:         p.PluginID,
+		PluginVersion:    p.PluginVersion,
+		LatestRevisionID: p.LatestRevisionID,
+		LatestRevision:   latest,
+		CreatedAt:        p.CreatedAt,
+		UpdatedAt:        p.UpdatedAt,
+	}
+}
+
+func toRevisionAuthorView(r store.ProblemRevision) RevisionAuthorView {
+	return RevisionAuthorView{
+		ID:             r.ID,
+		ProblemID:      r.ProblemID,
+		RevisionNo:     r.RevisionNo,
+		Title:          r.Title,
+		StatementMD:    r.StatementMD,
+		PluginID:       r.PluginID,
+		PluginVersion:  r.PluginVersion,
+		ProblemConfig:  json.RawMessage(r.ProblemConfigJSON),
+		DatasetDigest:  r.DatasetDigest,
+		DefaultScoring: json.RawMessage(r.DefaultScoringJSON),
+		ArchivedAt:     r.ArchivedAt,
+		PublishedBy:    r.PublishedBy,
+		CreatedAt:      r.CreatedAt,
+	}
+}
+
+func protoDiagnosticsToViews(diags []*simulsysv1.ValidationDiagnostic) []ValidationDiagnosticView {
+	if len(diags) == 0 {
+		return nil
+	}
+	out := make([]ValidationDiagnosticView, 0, len(diags))
+	for _, d := range diags {
+		if d == nil {
+			continue
+		}
+		out = append(out, ValidationDiagnosticView{
+			Path:     d.GetPath(),
+			Code:     d.GetCode(),
+			Message:  d.GetMessage(),
+			Severity: d.GetSeverity(),
+		})
+	}
+	return out
+}
+
+func parseOptionalJSON(raw string) any {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil
+	}
+	var v any
+	if err := json.Unmarshal([]byte(s), &v); err != nil {
+		return s
+	}
+	return v
+}
+
+func nonEmpty(a, fallback string) string {
+	if strings.TrimSpace(a) != "" {
+		return a
+	}
+	return fallback
+}

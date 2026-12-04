@@ -7,14 +7,17 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"path/filepath"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
 
+	simulsysv1 "simulsys/gen/proto/simulsys/v1"
 	"simulsys/internal/node/agent"
 	nodeconfig "simulsys/internal/node/config"
 	"simulsys/internal/node/ops"
+	"simulsys/internal/node/pluginhost"
 	"simulsys/internal/node/pool"
 	"simulsys/internal/shared/clock"
 )
@@ -54,6 +57,15 @@ func WithFreeDiskFunc(fn func(string) (uint64, error)) Option {
 	}
 }
 
+// WithPluginRegistry attaches a compiled-in plugin Registry whose active plugins are gated by cfg.EnabledPlugins.
+func WithPluginRegistry(reg *pluginhost.Registry) Option {
+	return func(n *JudgeNode) {
+		if reg != nil {
+			n.pluginReg = reg
+		}
+	}
+}
+
 // JudgeNode coordinates the non-privileged Judge Node runtime:
 // 3-class Execution Class capacity pool, gRPC NodeControlService agent, and 127.0.0.1:2080 ops probes.
 type JudgeNode struct {
@@ -62,6 +74,7 @@ type JudgeNode struct {
 	logger     *slog.Logger
 	handlers   agent.Handlers
 	freeDiskFn func(string) (uint64, error)
+	pluginReg  *pluginhost.Registry
 
 	pool  *pool.Pool
 	agent *agent.Agent
@@ -96,6 +109,11 @@ func NewJudgeNode(cfg nodeconfig.NodeConfig, opts ...Option) (*JudgeNode, error)
 			opt(n)
 		}
 	}
+	if n.pluginReg == nil {
+		n.pluginReg = pluginhost.NewRegistry(cfg.EnabledPlugins)
+	} else {
+		n.pluginReg.SetEnabledSelectors(cfg.EnabledPlugins)
+	}
 
 	ag, err := agent.New(cfg, n.pool, n.clk, n.logger, n.handlers)
 	if err != nil {
@@ -104,6 +122,28 @@ func NewJudgeNode(cfg nodeconfig.NodeConfig, opts ...Option) (*JudgeNode, error)
 	if n.freeDiskFn != nil {
 		ag.SetFreeDiskFunc(n.freeDiskFn)
 	}
+
+	// Wire default pluginhost providers & ValidateProblem handler when caller did not override them.
+	h := n.handlers
+	if h.PluginsProvider == nil {
+		h.PluginsProvider = n.pluginReg.EnabledPluginInfos
+	}
+	if h.CapabilitiesProvider == nil {
+		h.CapabilitiesProvider = n.pluginReg.EnabledCapabilities
+	}
+	if h.OnValidateProblem == nil {
+		dataDir := cfg.DataDir
+		h.OnValidateProblem = func(ctx context.Context, req *simulsysv1.DispatchValidateProblem) {
+			datasetDirFn := func(digest string) string {
+				if dataDir == "" || digest == "" {
+					return ""
+				}
+				return filepath.Join(dataDir, digest)
+			}
+			n.pluginReg.HandleValidateProblem(ctx, req, n.pool, ag.Send, ag.SendUrgentHeartbeat, datasetDirFn, n.clk)
+		}
+	}
+	ag.SetHandlers(h)
 	n.agent = ag
 	return n, nil
 }
@@ -207,4 +247,8 @@ func (n *JudgeNode) NodeID() uuid.UUID {
 
 func (n *JudgeNode) NodeCredential() string {
 	return n.agent.NodeCredential()
+}
+
+func (n *JudgeNode) PluginRegistry() *pluginhost.Registry {
+	return n.pluginReg
 }
