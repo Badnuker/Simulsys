@@ -1,0 +1,153 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"simulsys/internal/panel/app"
+	"simulsys/internal/panel/auth"
+	"simulsys/internal/panel/config"
+	"simulsys/internal/panel/migrations"
+	"simulsys/internal/panel/store"
+	"simulsys/internal/shared/clock"
+)
+
+func main() {
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	slog.SetDefault(logger)
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if err := run(ctx, os.Args[1:]); err != nil {
+		logger.Error("simulsys-panel exited with error", "err", err)
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context, args []string) error {
+	return runWithHooks(ctx, args, nil)
+}
+
+func runWithHooks(ctx context.Context, args []string, onStarted func(opsAddr string)) error {
+	if len(args) > 0 {
+		switch args[0] {
+		case "migrate":
+			return runMigrate(ctx, args[1:])
+		case "bootstrap-admin":
+			return runBootstrapAdmin(ctx, args[1:])
+		}
+	}
+	return runServe(ctx, args, onStarted)
+}
+
+func runServe(ctx context.Context, args []string, onStarted func(opsAddr string)) error {
+	cfg := config.LoadPanelConfigFromEnv()
+
+	fs := flag.NewFlagSet("simulsys-panel", flag.ContinueOnError)
+	fs.StringVar(&cfg.DatabaseURL, "database-url", cfg.DatabaseURL, "PostgreSQL 16+ connection string")
+	fs.StringVar(&cfg.HTTPAddr, "http-addr", cfg.HTTPAddr, "Business & data plane listen address")
+	fs.StringVar(&cfg.ControlAddr, "control-addr", cfg.ControlAddr, "Node control plane gRPC listen address")
+	fs.StringVar(&cfg.OpsAddr, "ops-addr", cfg.OpsAddr, "Local ops probes listen address")
+	fs.StringVar(&cfg.StorageDir, "storage-dir", cfg.StorageDir, "LocalFS BlobStore root directory")
+	fs.BoolVar(&cfg.SkipAutoMigrate, "skip-auto-migrate", cfg.SkipAutoMigrate, "Skip automatic embedded migrations at startup")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	panel, err := app.NewPanel(cfg)
+	if err != nil {
+		return err
+	}
+	if err := panel.Start(ctx); err != nil {
+		return err
+	}
+
+	slog.Info("simulsys-panel started",
+		"http_addr", panel.HTTPAddr(),
+		"control_addr", panel.ControlAddr(),
+		"ops_addr", panel.OpsAddr(),
+	)
+	if onStarted != nil {
+		onStarted(panel.OpsAddr())
+	}
+
+	<-ctx.Done()
+	slog.Info("simulsys-panel shutting down gracefully")
+
+	shutCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	return panel.Shutdown(shutCtx)
+}
+
+func runMigrate(ctx context.Context, args []string) error {
+	cfg := config.LoadPanelConfigFromEnv()
+
+	fs := flag.NewFlagSet("migrate", flag.ContinueOnError)
+	fs.StringVar(&cfg.DatabaseURL, "database-url", cfg.DatabaseURL, "PostgreSQL 16+ connection string")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if cfg.DatabaseURL == "" {
+		return errors.New("migrate: --database-url or DATABASE_URL is required")
+	}
+
+	applied, err := migrations.RunWithLock(ctx, cfg.DatabaseURL, clock.NewReal())
+	if err != nil {
+		return err
+	}
+	slog.Info("migrations completed", "applied", applied)
+	return nil
+}
+
+func runBootstrapAdmin(ctx context.Context, args []string) error {
+	cfg := config.LoadPanelConfigFromEnv()
+
+	fs := flag.NewFlagSet("bootstrap-admin", flag.ContinueOnError)
+	fs.StringVar(&cfg.DatabaseURL, "database-url", cfg.DatabaseURL, "PostgreSQL 16+ connection string")
+	fs.StringVar(&cfg.BootstrapAdmin.Username, "username", cfg.BootstrapAdmin.Username, "Admin username")
+	fs.StringVar(&cfg.BootstrapAdmin.Email, "email", cfg.BootstrapAdmin.Email, "Admin email")
+	fs.StringVar(&cfg.BootstrapAdmin.DisplayName, "display-name", cfg.BootstrapAdmin.DisplayName, "Admin display name")
+	fs.StringVar(&cfg.BootstrapAdmin.Password, "password", cfg.BootstrapAdmin.Password, "Admin password")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if cfg.DatabaseURL == "" {
+		return errors.New("bootstrap-admin: --database-url or DATABASE_URL is required")
+	}
+	if !cfg.BootstrapAdmin.Enabled() {
+		return errors.New("bootstrap-admin: --username and --password are required")
+	}
+
+	lock, err := store.AcquireAdvisoryLock(ctx, cfg.DatabaseURL, store.MigrationLockKey)
+	if err != nil {
+		return err
+	}
+	defer lock.Release(ctx)
+
+	pool, err := store.OpenPool(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+
+	clk := clock.NewReal()
+	if _, err := migrations.Run(ctx, pool, clk); err != nil {
+		return fmt.Errorf("bootstrap-admin migrations: %w", err)
+	}
+
+	authSvc := auth.NewService(pool, nil, clk, cfg.SessionTTL, cfg.SessionDebounce)
+	created, err := authSvc.BootstrapFirstAdmin(ctx, cfg.BootstrapAdmin)
+	if err != nil {
+		return err
+	}
+	slog.Info("bootstrap-admin completed", "created", created)
+	return nil
+}
