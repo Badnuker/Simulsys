@@ -1,6 +1,7 @@
 package dataplane
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,14 +13,22 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+
 	"simulsys/internal/panel/auth"
 	"simulsys/internal/panel/blobstore"
 	"simulsys/internal/panel/httpapi"
 	"simulsys/internal/panel/rbac"
+	"simulsys/internal/panel/service"
 	"simulsys/internal/panel/store"
+	"simulsys/internal/shared/clock"
 )
 
 const AuditActionDatasetDownloaded = "problem.dataset_downloaded"
+
+type AssessmentUploadAuthorizer interface {
+	CanUploadAssessmentAttachment(context.Context, *auth.Principal, uuid.UUID, uuid.UUID) error
+}
 
 // Handler serves all authenticated /data/v1/* data plane endpoints and /api/v1/admin/blobs/* ops helpers.
 type Handler struct {
@@ -30,9 +39,11 @@ type Handler struct {
 	auditSvc       *auth.AuditService
 	trustedProxies []netip.Prefix
 
-	mu               sync.RWMutex
-	datasetAuthz     DatasetAccessAuthorizer
-	submissionAuthz  SubmissionArtifactAuthorizer
+	mu                sync.RWMutex
+	datasetAuthz      DatasetAccessAuthorizer
+	submissionAuthz   SubmissionArtifactAuthorizer
+	assessmentUploads AssessmentUploadAuthorizer
+	uploadClock       clock.Clock
 }
 
 // NewHandler constructs a dataplane Handler.
@@ -45,14 +56,13 @@ func NewHandler(
 	trustedProxies []netip.Prefix,
 ) *Handler {
 	return &Handler{
-		blobSvc:         blobSvc,
-		gc:              gc,
-		tokenEngine:     tokenEngine,
-		authMW:          authMW,
-		auditSvc:        auditSvc,
-		trustedProxies:  trustedProxies,
-		datasetAuthz:    DefaultDatasetAuthorizer{},
-		submissionAuthz: NewDefaultSubmissionArtifactAuthorizer(blobSvc.Store()),
+		blobSvc:        blobSvc,
+		gc:             gc,
+		tokenEngine:    tokenEngine,
+		authMW:         authMW,
+		auditSvc:       auditSvc,
+		trustedProxies: trustedProxies,
+		datasetAuthz:   DefaultDatasetAuthorizer{},
 	}
 }
 
@@ -76,10 +86,17 @@ func (h *Handler) SetSubmissionArtifactAuthorizer(a SubmissionArtifactAuthorizer
 	h.mu.Unlock()
 }
 
+// SetAssessmentUploadAuthorizer wires activity-scoped attachment authorization at startup.
+func (h *Handler) SetAssessmentUploadAuthorizer(a AssessmentUploadAuthorizer, clk clock.Clock) {
+	h.assessmentUploads, h.uploadClock = a, clk
+}
+
 // RegisterRoutes mounts /data/v1/* and /api/v1/admin/blobs/* onto the Panel HTTP ServeMux.
 func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	// Human data plane endpoints
 	mux.HandleFunc("POST /data/v1/uploads/attachments", h.handleUploadAttachment)
+	mux.HandleFunc("POST /data/v1/assessments/{assessment_id}/items/{item_id}/uploads/attachments", h.handleUploadAttachment)
+	mux.HandleFunc("GET /data/v1/uploads/attachments/{sha256}", h.handleDownloadUpload)
 	mux.HandleFunc("GET /data/v1/submissions/{submission_id}/artifacts/{sha256}", h.handleDownloadSubmissionArtifact)
 
 	// Dual-auth (scoped node token OR authorized human + Audit Log) dataset endpoints
@@ -106,6 +123,34 @@ func (h *Handler) handleUploadAttachment(w http.ResponseWriter, r *http.Request)
 			"required_scope": rbac.ScopeSubmissionsWrite,
 		})
 		return
+	}
+	if assessment := r.PathValue("assessment_id"); assessment != "" {
+		assessmentID, aErr := uuid.Parse(assessment)
+		itemID, iErr := uuid.Parse(r.PathValue("item_id"))
+		if aErr != nil || iErr != nil {
+			httpapi.WriteError(w, r, http.StatusBadRequest, httpapi.CodeBadRequest, "invalid assessment or item ID", nil)
+			return
+		}
+		if h.assessmentUploads == nil {
+			httpapi.WriteError(w, r, http.StatusForbidden, httpapi.CodeForbidden, "attachment upload is not permitted", nil)
+			return
+		}
+		err := h.assessmentUploads.CanUploadAssessmentAttachment(r.Context(), principal, assessmentID, itemID)
+		switch {
+		case err == nil:
+		case errors.Is(err, service.ErrForbidden):
+			httpapi.WriteError(w, r, http.StatusForbidden, httpapi.CodeForbidden, "attachment upload is not permitted", nil)
+			return
+		case errors.Is(err, service.ErrNotFound):
+			httpapi.WriteError(w, r, http.StatusNotFound, httpapi.CodeNotFound, "assessment or item not found", nil)
+			return
+		case errors.Is(err, service.ErrConflict):
+			httpapi.WriteError(w, r, http.StatusConflict, httpapi.CodeConflict, err.Error(), nil)
+			return
+		default:
+			httpapi.WriteError(w, r, http.StatusInternalServerError, httpapi.CodeInternalError, "attachment authorization failed", nil)
+			return
+		}
 	}
 
 	var reader io.Reader = r.Body
@@ -166,6 +211,36 @@ func (h *Handler) handleUploadAttachment(w http.ResponseWriter, r *http.Request)
 	})
 }
 
+func (h *Handler) handleDownloadUpload(w http.ResponseWriter, r *http.Request) {
+	principal, ok := h.authMW.AuthenticateHuman(w, r)
+	if !ok {
+		return
+	}
+	if principal.Type == auth.PrincipalPersonalAPIToken && !rbac.HasScope(principal.TokenScopes, rbac.ScopeSubmissionsRead) && !rbac.HasScope(principal.TokenScopes, rbac.ScopeAdmin) {
+		httpapi.WriteError(w, r, http.StatusForbidden, httpapi.CodeForbidden, "API token scope does not permit reading attachments", nil)
+		return
+	}
+	digest, err := blobstore.NormalizeSHA256(r.PathValue("sha256"))
+	if err != nil {
+		httpapi.WriteError(w, r, http.StatusBadRequest, httpapi.CodeBadRequest, "invalid attachment digest", nil)
+		return
+	}
+	now := time.Now().UTC()
+	if h.uploadClock != nil {
+		now = h.uploadClock.Now().UTC()
+	}
+	owned, err := h.blobSvc.Store().HasLiveUpload(r.Context(), nil, principal.User.ID.String(), digest, now)
+	if err != nil {
+		httpapi.WriteError(w, r, http.StatusInternalServerError, httpapi.CodeInternalError, "attachment authorization failed", nil)
+		return
+	}
+	if !owned {
+		httpapi.WriteError(w, r, http.StatusForbidden, httpapi.CodeForbidden, "attachment was not uploaded by this user", nil)
+		return
+	}
+	h.serveHumanArtifact(w, r, digest)
+}
+
 func (h *Handler) handleDownloadSubmissionArtifact(w http.ResponseWriter, r *http.Request) {
 	principal, ok := h.authMW.AuthenticateHuman(w, r)
 	if !ok {
@@ -178,20 +253,13 @@ func (h *Handler) handleDownloadSubmissionArtifact(w http.ResponseWriter, r *htt
 		return
 	}
 
-	// Hard architectural invariant: internal_full_report_ref (report_overflow) MUST NEVER be downloaded directly via /data/v1/.
-	isOverflow, err := h.blobSvc.Store().HasActiveReportOverflowRef(r.Context(), digest)
-	if err != nil {
-		httpapi.WriteError(w, r, http.StatusInternalServerError, httpapi.CodeInternalError, "failed to verify artifact visibility", nil)
-		return
-	}
-	if isOverflow {
-		httpapi.WriteError(w, r, http.StatusForbidden, httpapi.CodeAccessDenied, "internal report overflow artifacts cannot be downloaded directly", nil)
-		return
-	}
-
 	h.mu.RLock()
 	authz := h.submissionAuthz
 	h.mu.RUnlock()
+	if authz == nil {
+		httpapi.WriteError(w, r, http.StatusForbidden, httpapi.CodeForbidden, "not authorized to download this submission artifact", nil)
+		return
+	}
 
 	allowed, err := authz.CanDownloadSubmissionArtifact(r.Context(), principal, submissionID, digest)
 	if err != nil {
@@ -203,6 +271,20 @@ func (h *Handler) handleDownloadSubmissionArtifact(w http.ResponseWriter, r *htt
 		return
 	}
 
+	h.serveHumanArtifact(w, r, digest)
+}
+
+func (h *Handler) serveHumanArtifact(w http.ResponseWriter, r *http.Request, digest string) {
+	// Overflow reports are reserved for server-side report reconstruction.
+	isOverflow, err := h.blobSvc.Store().HasActiveReportOverflowRef(r.Context(), digest)
+	if err != nil {
+		httpapi.WriteError(w, r, http.StatusInternalServerError, httpapi.CodeInternalError, "failed to verify artifact visibility", nil)
+		return
+	}
+	if isOverflow {
+		httpapi.WriteError(w, r, http.StatusForbidden, httpapi.CodeAccessDenied, "internal report overflow artifacts cannot be downloaded directly", nil)
+		return
+	}
 	h.serveBlobWithRange(w, r, digest)
 }
 
