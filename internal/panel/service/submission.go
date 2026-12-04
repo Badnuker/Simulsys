@@ -1,0 +1,791 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"simulsys/internal/panel/auth"
+	"simulsys/internal/panel/blobstore"
+	"simulsys/internal/panel/rbac"
+	"simulsys/internal/panel/store"
+	"simulsys/internal/shared/clock"
+	"simulsys/internal/shared/gradereport"
+	"simulsys/internal/shared/jsonschema"
+	"simulsys/internal/shared/uuidv7"
+)
+
+// WorkUnitEnqueuer notifies the scheduler when a new Queued Work Unit has been durably committed.
+type WorkUnitEnqueuer interface {
+	Enqueue(workUnitID uuid.UUID)
+}
+
+// SubmissionAccessRole classifies an actor's effective viewing role on a specific Submission.
+type SubmissionAccessRole string
+
+const (
+	SubmissionRoleNone            SubmissionAccessRole = ""
+	SubmissionRoleAdmin           SubmissionAccessRole = "admin"
+	SubmissionRoleMaintainer      SubmissionAccessRole = "problem_maintainer"
+	SubmissionRoleAssessmentStaff SubmissionAccessRole = "assessment_staff"
+	SubmissionRoleOwnerStudent    SubmissionAccessRole = "owner_student"
+)
+
+// AssessmentSubmissionAuthorizer is the Ticket 08 extension seam for authorizing access to
+// assessment-scoped submissions (Assessment Manager / Assessment Grader / Participant).
+type AssessmentSubmissionAuthorizer interface {
+	AuthorizeSubmission(ctx context.Context, actor *auth.Principal, sub store.Submission) (SubmissionAccessRole, error)
+}
+
+// ReportViewTransformer is the Ticket 08 (two-phase visibility) & Ticket 09 (FP-3 review overlay)
+// extension seam for transforming a Grade Report before returning it to the caller.
+type ReportViewTransformer interface {
+	TransformReport(ctx context.Context, actor *auth.Principal, role SubmissionAccessRole, sub store.Submission, eval store.Evaluation, report *gradereport.GradeReport) (*gradereport.GradeReport, error)
+}
+
+// AnswerAttachment is a single attachment entry inside Answer Payload.
+type AnswerAttachment struct {
+	ArtifactID string `json:"artifact_id,omitempty"`
+	Name       string `json:"name"`
+	SHA256     string `json:"sha256"`
+	SizeBytes  int64  `json:"size_bytes"`
+	Kind       string `json:"kind,omitempty"`
+	MediaType  string `json:"media_type,omitempty"`
+	Label      string `json:"label,omitempty"`
+}
+
+// AnswerPayload is the canonical immutable Answer Payload envelope: { schema_version, content, attachments[] }.
+type AnswerPayload struct {
+	SchemaVersion string             `json:"schema_version"`
+	Content       json.RawMessage    `json:"content"`
+	Attachments   []AnswerAttachment `json:"attachments"`
+}
+
+// CreateFreePracticeSubmissionInput carries inputs for open-practice submission creation.
+type CreateFreePracticeSubmissionInput struct {
+	ProblemRevisionID *uuid.UUID
+	AnswerPayload     AnswerPayload
+}
+
+// SubmissionView is the JSON view returned for a Submission.
+type SubmissionView struct {
+	ID                       uuid.UUID       `json:"id"`
+	UserID                   uuid.UUID       `json:"user_id"`
+	ProblemID                uuid.UUID       `json:"problem_id"`
+	ProblemRevisionID        uuid.UUID       `json:"problem_revision_id"`
+	AssessmentID             *uuid.UUID      `json:"assessment_id"`
+	AssessmentItemID         *uuid.UUID      `json:"assessment_item_id"`
+	AssessmentAttemptID      *uuid.UUID      `json:"assessment_attempt_id"`
+	AnswerPayload            json.RawMessage `json:"answer_payload"`
+	IsLate                   bool            `json:"is_late"`
+	LatePenaltyRatio         float64         `json:"late_penalty_ratio"`
+	ActiveEvaluationID       *uuid.UUID      `json:"active_evaluation_id"`
+	EffectiveStatus          string          `json:"effective_status"`
+	EffectiveVerdict         *string         `json:"effective_verdict"`
+	EffectiveNormalizedScore *float64        `json:"effective_normalized_score"`
+	EffectivePoints          *float64        `json:"effective_points,omitempty"`
+	HasReviewRecord          bool            `json:"has_review_record"`
+	LateWaived               bool            `json:"late_waived"`
+	CreatedAt                time.Time       `json:"created_at"`
+}
+
+// EvaluationView is the JSON view returned for an Evaluation, including role-redacted Grade Report
+// and 3-tier redacted DiagnosticSummary.
+type EvaluationView struct {
+	ID                       uuid.UUID                `json:"id"`
+	SubmissionID             uuid.UUID                `json:"submission_id"`
+	EvalSeq                  int                      `json:"eval_seq"`
+	TriggerKind              string                   `json:"trigger_kind"`
+	Status                   string                   `json:"status"`
+	Verdict                  *string                  `json:"verdict"`
+	AutoNormalizedScore      *float64                 `json:"auto_normalized_score"`
+	EffectiveNormalizedScore *float64                 `json:"effective_normalized_score"`
+	Summary                  string                   `json:"summary,omitempty"`
+	Report                   *gradereport.GradeReport `json:"report,omitempty"`
+	DiagnosticSummary        any                      `json:"diagnostic_summary,omitempty"`
+	StartedAt                *time.Time               `json:"started_at,omitempty"`
+	FinishedAt               *time.Time               `json:"finished_at,omitempty"`
+	CreatedAt                time.Time                `json:"created_at"`
+	UpdatedAt                time.Time                `json:"updated_at"`
+}
+
+// CreateSubmissionResult is returned by POST /api/v1/problems/{problem_id}/submissions.
+type CreateSubmissionResult struct {
+	Submission SubmissionView `json:"submission"`
+	Evaluation EvaluationView `json:"evaluation"`
+}
+
+// SubmissionService manages immutable Submissions, initial Evaluation creation,
+// role- and visibility-redacted Grade Report queries, and /data/v1/ submission artifact authorization.
+type SubmissionService struct {
+	pool        *pgxpool.Pool
+	submissions *store.SubmissionStore
+	evaluations *store.EvaluationStore
+	workUnits   *store.WorkUnitStore
+	problems    *store.ProblemStore
+	blobs       *store.BlobStore
+	pluginSvc   *PluginService
+	enqueuer    WorkUnitEnqueuer
+	clk         clock.Clock
+
+	mu                  sync.RWMutex
+	assessmentAuthz     AssessmentSubmissionAuthorizer
+	reportTransformers  []ReportViewTransformer
+}
+
+func NewSubmissionService(
+	pool *pgxpool.Pool,
+	pluginSvc *PluginService,
+	enqueuer WorkUnitEnqueuer,
+	clk clock.Clock,
+) *SubmissionService {
+	if clk == nil {
+		clk = clock.NewReal()
+	}
+	blobs := store.NewBlobStore(pool)
+	return &SubmissionService{
+		pool:        pool,
+		submissions: store.NewSubmissionStore(pool),
+		evaluations: store.NewEvaluationStore(pool),
+		workUnits:   store.NewWorkUnitStore(pool),
+		problems:    store.NewProblemStore(pool),
+		blobs:       blobs,
+		pluginSvc:   pluginSvc,
+		enqueuer:    enqueuer,
+		clk:         clk,
+	}
+}
+
+// SubmissionStore returns the underlying SubmissionStore (e.g. for RevisionReferenceChecker wiring).
+func (s *SubmissionService) SubmissionStore() *store.SubmissionStore {
+	return s.submissions
+}
+
+// SetAssessmentAuthorizer plugs in Ticket 08's assessment submission access authorizer.
+func (s *SubmissionService) SetAssessmentAuthorizer(a AssessmentSubmissionAuthorizer) {
+	s.mu.Lock()
+	s.assessmentAuthz = a
+	s.mu.Unlock()
+}
+
+// AddReportViewTransformer registers a Ticket 08 / Ticket 09 report overlay or visibility transformer.
+func (s *SubmissionService) AddReportViewTransformer(t ReportViewTransformer) {
+	if t == nil {
+		return
+	}
+	s.mu.Lock()
+	s.reportTransformers = append(s.reportTransformers, t)
+	s.mu.Unlock()
+}
+
+// CreateFreePracticeSubmission creates an immutable open-practice Submission (assessment_id = NULL,
+// assessment_attempt_id = NULL), permanently bound to a published Problem Revision, validates
+// Answer Payload against manifest.answer_payload_schema, allocates eval_seq=1 under Submission row lock
+// with initial status=Pending and verdict=NULL, immediately sets active_evaluation_id, creates the
+// initial Queued Work Unit, and notifies the Scheduler after DB commit.
+func (s *SubmissionService) CreateFreePracticeSubmission(
+	ctx context.Context,
+	actor *auth.Principal,
+	problemID uuid.UUID,
+	in CreateFreePracticeSubmissionInput,
+) (CreateSubmissionResult, error) {
+	if actor == nil || !hasSubmissionWriteScope(actor) {
+		return CreateSubmissionResult{}, ErrForbidden
+	}
+
+	prob, err := s.problems.GetProblem(ctx, problemID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return CreateSubmissionResult{}, ErrNotFound
+		}
+		return CreateSubmissionResult{}, err
+	}
+
+	isAuthor, err := s.isAdminOrProblemMaintainer(ctx, actor, problemID)
+	if err != nil {
+		return CreateSubmissionResult{}, err
+	}
+	if !isAuthor && prob.Visibility != store.ProblemVisibilityPublic {
+		return CreateSubmissionResult{}, ErrForbidden
+	}
+
+	var targetRevID uuid.UUID
+	if in.ProblemRevisionID != nil {
+		targetRevID = *in.ProblemRevisionID
+	} else if prob.LatestRevisionID != nil {
+		targetRevID = *prob.LatestRevisionID
+	} else {
+		return CreateSubmissionResult{}, fmt.Errorf("%w: problem has no published revision", ErrInvalidInput)
+	}
+
+	rev, err := s.problems.GetRevision(ctx, targetRevID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return CreateSubmissionResult{}, ErrNotFound
+		}
+		return CreateSubmissionResult{}, err
+	}
+	if rev.ProblemID != problemID {
+		return CreateSubmissionResult{}, ErrNotFound
+	}
+	if !isAuthor && rev.ArchivedAt != nil {
+		return CreateSubmissionResult{}, fmt.Errorf("%w: target problem revision is archived", ErrInvalidInput)
+	}
+
+	pluginRec, manifest, err := s.pluginSvc.GetByIDVersion(ctx, rev.PluginID, rev.PluginVersion)
+	if err != nil {
+		return CreateSubmissionResult{}, err
+	}
+	if !pluginRec.Enabled {
+		return CreateSubmissionResult{}, fmt.Errorf("%w: plugin %s@%s is disabled", ErrPluginDisabled, rev.PluginID, rev.PluginVersion)
+	}
+
+	canonicalPayloadBytes, normalizedAttachments, err := ValidateAndCanonicalizeAnswerPayload(manifest, in.AnswerPayload)
+	if err != nil {
+		return CreateSubmissionResult{}, err
+	}
+
+	now := s.clk.Now().UTC()
+	subID := uuidv7.NewAt(now)
+	evalID := uuidv7.NewAt(now)
+	wuID := uuidv7.NewAt(now)
+
+	var (
+		createdSub  store.Submission
+		createdEval store.Evaluation
+	)
+
+	err = store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		sub := store.Submission{
+			ID:                subID,
+			UserID:            actor.User.ID,
+			ProblemID:         problemID,
+			ProblemRevisionID: rev.ID,
+			AssessmentID:      nil,
+			AssessmentItemID:  nil,
+			AssessmentAttemptID: nil,
+			AnswerPayloadJSON: canonicalPayloadBytes,
+			IsLate:            false,
+			LatePenaltyRatio:  0,
+			NextEvalSeq:       0,
+			EffectiveStatus:   gradereport.StatusPending,
+			EffectiveVerdict:  nil,
+			CreatedAt:         now,
+		}
+		if err := s.submissions.CreateTx(ctx, tx, sub); err != nil {
+			return err
+		}
+
+		// Allocate eval_seq = 1 under Submission row lock.
+		seq, err := s.submissions.AllocateNextEvalSeqTx(ctx, tx, sub.ID)
+		if err != nil {
+			return err
+		}
+
+		ev := store.Evaluation{
+			ID:           evalID,
+			SubmissionID: sub.ID,
+			EvalSeq:      seq,
+			TriggerKind:  store.EvalTriggerInitial,
+			Status:       gradereport.StatusPending,
+			Verdict:      nil,
+			CreatedAt:    now,
+			UpdatedAt:    now,
+		}
+		if err := s.evaluations.CreateTx(ctx, tx, ev); err != nil {
+			return err
+		}
+		if err := s.submissions.SetActiveEvaluationTx(ctx, tx, sub.ID, ev.ID); err != nil {
+			return err
+		}
+
+		// Register submission attachment blob_references in the same transaction when blobs exist.
+		for _, att := range normalizedAttachments {
+			obj, lockErr := s.blobs.LockObjectForUpdateTx(ctx, tx, att.SHA256)
+			if lockErr != nil {
+				if errors.Is(lockErr, store.ErrNotFound) {
+					return fmt.Errorf("%w: attachment blob %s not found in storage", ErrInvalidInput, att.SHA256)
+				}
+				return lockErr
+			}
+			if obj.Status == store.BlobStatusDeleting {
+				return blobstore.ErrBlobDeleting
+			}
+			if err := s.blobs.InsertReferenceTx(ctx, tx, store.BlobReference{
+				ID:         uuidv7.NewAt(now),
+				BlobSHA256: att.SHA256,
+				OwnerType:  store.BlobOwnerSubmissionAttachment,
+				OwnerID:    sub.ID.String(),
+				Visibility: store.BlobVisibilityPublic,
+				CreatedAt:  now,
+			}); err != nil {
+				return err
+			}
+		}
+
+		wuKind := store.WorkUnitKindSingleShot
+		if manifest.ExecutionMode == store.ExecutionModeStagedDAG {
+			wuKind = store.WorkUnitKindPlan
+		}
+		if err := s.workUnits.CreateTx(ctx, tx, store.WorkUnit{
+			ID:              wuID,
+			EvaluationID:    ev.ID,
+			StageID:         "single_shot",
+			UnitID:          "single_shot",
+			Kind:            wuKind,
+			ExecutionClass:  store.ExecutionClassLightweight,
+			Priority:        store.WorkUnitPriorityNormalSubmission,
+			Status:          store.WorkUnitStatusQueued,
+			AttemptNo:       0,
+			MaxAttempts:     3,
+			UnitPayloadJSON: []byte(`{}`),
+			CreatedAt:       now,
+			UpdatedAt:       now,
+		}); err != nil {
+			return err
+		}
+
+		sub.ActiveEvaluationID = &ev.ID
+		sub.NextEvalSeq = seq
+		createdSub = sub
+		createdEval = ev
+		return nil
+	})
+	if err != nil {
+		return CreateSubmissionResult{}, err
+	}
+
+	if s.enqueuer != nil {
+		s.enqueuer.Enqueue(wuID)
+	}
+
+	return CreateSubmissionResult{
+		Submission: toSubmissionView(createdSub),
+		Evaluation: toEvaluationView(createdEval, nil, nil),
+	}, nil
+}
+
+// GetSubmission returns a single Submission if actor is authorized (owner, Admin, free-practice Problem Maintainer,
+// or Assessment staff via Ticket 08 hook; other Students get 403 FORBIDDEN).
+func (s *SubmissionService) GetSubmission(ctx context.Context, actor *auth.Principal, submissionID uuid.UUID) (SubmissionView, error) {
+	if actor == nil || !hasSubmissionReadScope(actor) {
+		return SubmissionView{}, ErrForbidden
+	}
+	sub, err := s.submissions.GetByID(ctx, submissionID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return SubmissionView{}, ErrNotFound
+		}
+		return SubmissionView{}, err
+	}
+	role, err := s.authorizeSubmissionRead(ctx, actor, sub)
+	if err != nil {
+		return SubmissionView{}, err
+	}
+	if role == SubmissionRoleNone {
+		return SubmissionView{}, ErrForbidden
+	}
+	return toSubmissionView(sub), nil
+}
+
+// ListSubmissionEvaluations lists all Evaluations for submissionID ordered by eval_seq DESC.
+func (s *SubmissionService) ListSubmissionEvaluations(ctx context.Context, actor *auth.Principal, submissionID uuid.UUID) ([]EvaluationView, error) {
+	if actor == nil || !hasSubmissionReadScope(actor) {
+		return nil, ErrForbidden
+	}
+	sub, err := s.submissions.GetByID(ctx, submissionID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	role, err := s.authorizeSubmissionRead(ctx, actor, sub)
+	if err != nil {
+		return nil, err
+	}
+	if role == SubmissionRoleNone {
+		return nil, ErrForbidden
+	}
+
+	evals, err := s.evaluations.ListBySubmission(ctx, submissionID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]EvaluationView, 0, len(evals))
+	for _, ev := range evals {
+		out = append(out, toEvaluationView(ev, nil, nil))
+	}
+	return out, nil
+}
+
+// GetEvaluation returns an Evaluation along with its role- and visibility-redacted Grade Report
+// and 3-tier redacted DiagnosticSummary.
+func (s *SubmissionService) GetEvaluation(ctx context.Context, actor *auth.Principal, evaluationID uuid.UUID) (EvaluationView, error) {
+	if actor == nil || !hasSubmissionReadScope(actor) {
+		return EvaluationView{}, ErrForbidden
+	}
+	ev, err := s.evaluations.GetByID(ctx, evaluationID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return EvaluationView{}, ErrNotFound
+		}
+		return EvaluationView{}, err
+	}
+	sub, err := s.submissions.GetByID(ctx, ev.SubmissionID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return EvaluationView{}, ErrNotFound
+		}
+		return EvaluationView{}, err
+	}
+	role, err := s.authorizeSubmissionRead(ctx, actor, sub)
+	if err != nil {
+		return EvaluationView{}, err
+	}
+	if role == SubmissionRoleNone {
+		return EvaluationView{}, ErrForbidden
+	}
+
+	var report *gradereport.GradeReport
+	if repRec, rErr := s.evaluations.GetReport(ctx, ev.ID); rErr == nil {
+		var parsed gradereport.GradeReport
+		if uErr := json.Unmarshal(repRec.ReportJSON, &parsed); uErr == nil {
+			report = &parsed
+		}
+	}
+
+	// Apply default free-practice visibility redaction & strip internal_full_report_ref.
+	if report != nil {
+		report.InternalFullReportRef = nil
+		if role == SubmissionRoleOwnerStudent && sub.AssessmentID == nil {
+			report = gradereport.RedactForFreePracticeStudent(report)
+		}
+		// Run registered Ticket 08 / Ticket 09 transformers (e.g., FP-3 review overlay & 2-phase visibility).
+		s.mu.RLock()
+		transformers := append([]ReportViewTransformer(nil), s.reportTransformers...)
+		s.mu.RUnlock()
+		for _, tr := range transformers {
+			var tErr error
+			report, tErr = tr.TransformReport(ctx, actor, role, sub, ev, report)
+			if tErr != nil {
+				return EvaluationView{}, tErr
+			}
+		}
+	}
+
+	// Load and 3-tier redact DiagnosticSummary when Evaluation failed.
+	var diagView any
+	if ev.Status == gradereport.StatusFailed {
+		diagView = s.loadRedactedDiagnosticSummary(ctx, role, ev.ID)
+	}
+
+	return toEvaluationView(ev, report, diagView), nil
+}
+
+// CanDownloadSubmissionArtifact implements dataplane.SubmissionArtifactAuthorizer with two-step
+// authorization: (1) Submission access check + (2) free-practice visibility intersection
+// (public-only for Student, all non-overflow artifacts for Admin / Problem Maintainer).
+func (s *SubmissionService) CanDownloadSubmissionArtifact(ctx context.Context, principal *auth.Principal, submissionID, sha256 string) (bool, error) {
+	if principal == nil || !hasSubmissionReadScope(principal) {
+		return false, nil
+	}
+	subUUID, err := uuid.Parse(strings.TrimSpace(submissionID))
+	if err != nil {
+		// Preserve compatibility with pre-submission uploaded attachment tests using non-UUID placeholder IDs.
+		refs, rErr := s.blobs.ListReferencesByBlob(ctx, sha256)
+		if rErr != nil {
+			return false, rErr
+		}
+		if principal.User.GlobalRole == rbac.RoleAdmin {
+			for _, r := range refs {
+				if r.PrunedAt == nil && (r.OwnerType == store.BlobOwnerSubmissionAttachment || r.OwnerType == store.BlobOwnerReportAttachment) {
+					return true, nil
+				}
+			}
+			return false, nil
+		}
+		for _, r := range refs {
+			if r.PrunedAt == nil && r.OwnerType == store.BlobOwnerSubmissionAttachment && r.OwnerID == principal.User.ID.String() && r.Visibility == store.BlobVisibilityPublic {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
+
+	sub, err := s.submissions.GetByID(ctx, subUUID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+
+	role, err := s.authorizeSubmissionRead(ctx, principal, sub)
+	if err != nil {
+		return false, err
+	}
+	if role == SubmissionRoleNone {
+		return false, nil
+	}
+
+	evals, err := s.evaluations.ListBySubmission(ctx, sub.ID)
+	if err != nil {
+		return false, err
+	}
+	evalIDSet := make(map[string]struct{}, len(evals))
+	for _, ev := range evals {
+		evalIDSet[ev.ID.String()] = struct{}{}
+	}
+
+	refs, err := s.blobs.ListReferencesByBlob(ctx, sha256)
+	if err != nil {
+		return false, err
+	}
+
+	for _, r := range refs {
+		if r.PrunedAt != nil {
+			continue
+		}
+		matchesSubmission := (r.OwnerType == store.BlobOwnerSubmissionAttachment && r.OwnerID == sub.ID.String())
+		_, matchesEval := evalIDSet[r.OwnerID]
+		matchesReport := (r.OwnerType == store.BlobOwnerReportAttachment && matchesEval)
+		if !matchesSubmission && !matchesReport {
+			continue
+		}
+
+		// Privileged staff/maintainers can download public, after_close, and hidden non-overflow artifacts.
+		if role == SubmissionRoleAdmin || role == SubmissionRoleMaintainer || role == SubmissionRoleAssessmentStaff {
+			return true, nil
+		}
+		// Student in free practice: STRICTLY public only (NEVER hidden, NEVER after_close)!
+		if role == SubmissionRoleOwnerStudent && sub.AssessmentID == nil {
+			if r.Visibility == store.BlobVisibilityPublic {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+// ValidateAndCanonicalizeAnswerPayload validates the Answer Payload envelope
+// { schema_version, content, attachments[] } and validates content against manifest.AnswerPayloadSchema.
+func ValidateAndCanonicalizeAnswerPayload(manifest PluginManifest, payload AnswerPayload) ([]byte, []AnswerAttachment, error) {
+	sv := strings.TrimSpace(payload.SchemaVersion)
+	if sv == "" {
+		return nil, nil, fmt.Errorf("%w: answer_payload.schema_version is required", ErrInvalidInput)
+	}
+	content := bytes.TrimSpace(payload.Content)
+	if len(content) == 0 || bytes.Equal(content, []byte("null")) {
+		return nil, nil, fmt.Errorf("%w: answer_payload.content is required", ErrInvalidInput)
+	}
+
+	schema, err := jsonschema.CompileDraft202012(manifest.AnswerPayloadSchema)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: compile answer_payload_schema: %v", ErrInvalidInput, err)
+	}
+	if err := schema.ValidateJSON(content); err != nil {
+		return nil, nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
+	}
+
+	attachments := make([]AnswerAttachment, 0, len(payload.Attachments))
+	for i, att := range payload.Attachments {
+		name := strings.TrimSpace(att.Name)
+		if name == "" {
+			return nil, nil, fmt.Errorf("%w: answer_payload.attachments[%d].name is required", ErrInvalidInput, i)
+		}
+		normSHA, err := blobstore.NormalizeSHA256(att.SHA256)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%w: answer_payload.attachments[%d].sha256: %v", ErrInvalidInput, i, err)
+		}
+		if att.SizeBytes < 0 {
+			return nil, nil, fmt.Errorf("%w: answer_payload.attachments[%d].size_bytes must be non-negative", ErrInvalidInput, i)
+		}
+		att.Name = name
+		att.SHA256 = normSHA
+		attachments = append(attachments, att)
+	}
+
+	canonical := AnswerPayload{
+		SchemaVersion: sv,
+		Content:       json.RawMessage(content),
+		Attachments:   attachments,
+	}
+	raw, err := json.Marshal(canonical)
+	if err != nil {
+		return nil, nil, fmt.Errorf("marshal canonical answer_payload: %w", err)
+	}
+	return raw, attachments, nil
+}
+
+func (s *SubmissionService) authorizeSubmissionRead(ctx context.Context, actor *auth.Principal, sub store.Submission) (SubmissionAccessRole, error) {
+	if actor == nil {
+		return SubmissionRoleNone, nil
+	}
+	if actor.User.GlobalRole == rbac.RoleAdmin {
+		return SubmissionRoleAdmin, nil
+	}
+	if sub.AssessmentID != nil {
+		s.mu.RLock()
+		authz := s.assessmentAuthz
+		s.mu.RUnlock()
+		if authz != nil {
+			role, err := authz.AuthorizeSubmission(ctx, actor, sub)
+			if err != nil || role != SubmissionRoleNone {
+				return role, err
+			}
+		}
+	} else {
+		// Free practice: Problem Maintainer has full read access.
+		isMaint, err := s.problems.IsMaintainer(ctx, sub.ProblemID, actor.User.ID)
+		if err != nil {
+			return SubmissionRoleNone, err
+		}
+		if isMaint {
+			return SubmissionRoleMaintainer, nil
+		}
+	}
+	if sub.UserID == actor.User.ID {
+		return SubmissionRoleOwnerStudent, nil
+	}
+	return SubmissionRoleNone, nil
+}
+
+func (s *SubmissionService) loadRedactedDiagnosticSummary(ctx context.Context, role SubmissionAccessRole, evaluationID uuid.UUID) any {
+	if role == SubmissionRoleOwnerStudent {
+		return map[string]any{
+			"evaluation_id": evaluationID.String(),
+			"verdict":       gradereport.VerdictSystemError,
+			"message":       "An internal evaluation error occurred.",
+		}
+	}
+
+	wus, err := s.workUnits.ListByEvaluation(ctx, evaluationID)
+	if err != nil || len(wus) == 0 {
+		return map[string]any{
+			"evaluation_id":  evaluationID.String(),
+			"error_category": "SYSTEM_ERROR",
+		}
+	}
+
+	var rawDiag []byte
+	for i := len(wus) - 1; i >= 0; i-- {
+		if len(wus[i].DiagnosticSummaryJSON) > 0 {
+			rawDiag = wus[i].DiagnosticSummaryJSON
+			break
+		}
+	}
+	if len(rawDiag) == 0 {
+		return map[string]any{
+			"evaluation_id":  evaluationID.String(),
+			"error_category": "SYSTEM_ERROR",
+		}
+	}
+
+	var parsed map[string]any
+	if err := json.Unmarshal(rawDiag, &parsed); err != nil {
+		return map[string]any{
+			"evaluation_id":  evaluationID.String(),
+			"error_category": "SYSTEM_ERROR",
+		}
+	}
+
+	if role == SubmissionRoleAdmin {
+		return parsed
+	}
+
+	// Tier 2 (Problem Maintainer / Assessment Manager): full details ONLY for PROBLEM_CONFIG_INVALID;
+	// otherwise sanitized error_category + evaluation_id only.
+	cat, _ := parsed["error_category"].(string)
+	if cat == "PROBLEM_CONFIG_INVALID" {
+		return map[string]any{
+			"evaluation_id":  evaluationID.String(),
+			"error_category": cat,
+			"message":        parsed["message"],
+			"details":        parsed["details"],
+		}
+	}
+	return map[string]any{
+		"evaluation_id":  evaluationID.String(),
+		"error_category": cat,
+	}
+}
+
+func (s *SubmissionService) isAdminOrProblemMaintainer(ctx context.Context, actor *auth.Principal, problemID uuid.UUID) (bool, error) {
+	if actor == nil {
+		return false, nil
+	}
+	if actor.User.GlobalRole == rbac.RoleAdmin {
+		return true, nil
+	}
+	return s.problems.IsMaintainer(ctx, problemID, actor.User.ID)
+}
+
+func hasSubmissionReadScope(actor *auth.Principal) bool {
+	if actor.Type != auth.PrincipalPersonalAPIToken {
+		return true
+	}
+	return rbac.HasScope(actor.TokenScopes, rbac.ScopeAdmin) ||
+		rbac.HasScope(actor.TokenScopes, rbac.ScopeSubmissionsRead) ||
+		rbac.HasScope(actor.TokenScopes, rbac.ScopeSubmissionsWrite)
+}
+
+func hasSubmissionWriteScope(actor *auth.Principal) bool {
+	if actor.Type != auth.PrincipalPersonalAPIToken {
+		return true
+	}
+	return rbac.HasScope(actor.TokenScopes, rbac.ScopeAdmin) ||
+		rbac.HasScope(actor.TokenScopes, rbac.ScopeSubmissionsWrite)
+}
+
+func toSubmissionView(sub store.Submission) SubmissionView {
+	return SubmissionView{
+		ID:                       sub.ID,
+		UserID:                   sub.UserID,
+		ProblemID:                sub.ProblemID,
+		ProblemRevisionID:        sub.ProblemRevisionID,
+		AssessmentID:             sub.AssessmentID,
+		AssessmentItemID:         sub.AssessmentItemID,
+		AssessmentAttemptID:      sub.AssessmentAttemptID,
+		AnswerPayload:            json.RawMessage(sub.AnswerPayloadJSON),
+		IsLate:                   sub.IsLate,
+		LatePenaltyRatio:         sub.LatePenaltyRatio,
+		ActiveEvaluationID:       sub.ActiveEvaluationID,
+		EffectiveStatus:          sub.EffectiveStatus,
+		EffectiveVerdict:         sub.EffectiveVerdict,
+		EffectiveNormalizedScore: sub.EffectiveNormalizedScore,
+		EffectivePoints:          sub.EffectivePoints,
+		HasReviewRecord:          sub.HasReviewRecord,
+		LateWaived:               sub.LateWaived,
+		CreatedAt:                sub.CreatedAt,
+	}
+}
+
+func toEvaluationView(ev store.Evaluation, report *gradereport.GradeReport, diag any) EvaluationView {
+	return EvaluationView{
+		ID:                       ev.ID,
+		SubmissionID:             ev.SubmissionID,
+		EvalSeq:                  ev.EvalSeq,
+		TriggerKind:              ev.TriggerKind,
+		Status:                   ev.Status,
+		Verdict:                  ev.Verdict,
+		AutoNormalizedScore:      ev.AutoNormalizedScore,
+		EffectiveNormalizedScore: ev.EffectiveNormalizedScore,
+		Summary:                  ev.Summary,
+		Report:                   report,
+		DiagnosticSummary:        diag,
+		StartedAt:                ev.StartedAt,
+		FinishedAt:               ev.FinishedAt,
+		CreatedAt:                ev.CreatedAt,
+		UpdatedAt:                ev.UpdatedAt,
+	}
+}

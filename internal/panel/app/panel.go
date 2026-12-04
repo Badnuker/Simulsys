@@ -24,6 +24,7 @@ import (
 	"simulsys/internal/panel/dataplane"
 	"simulsys/internal/panel/httpapi"
 	"simulsys/internal/panel/migrations"
+	"simulsys/internal/panel/scheduler"
 	"simulsys/internal/panel/service"
 	"simulsys/internal/panel/store"
 	"simulsys/internal/shared/clock"
@@ -169,6 +170,15 @@ func WithRevisionReferenceChecker(c service.RevisionReferenceChecker) Option {
 	}
 }
 
+// WithGradebookProjector plugs in a same-transaction gradebook projection hook (Ticket 08 seam).
+func WithGradebookProjector(gp scheduler.GradebookProjector) Option {
+	return func(p *Panel) {
+		if gp != nil {
+			p.gradebookProjectors = append(p.gradebookProjectors, gp)
+		}
+	}
+}
+
 // Panel coordinates the single-active PostgreSQL advisory lock, embedded forward migrations,
 // idempotent first-Admin bootstrap, auth/session services, and the three physically isolated listeners.
 type Panel struct {
@@ -191,6 +201,7 @@ type Panel struct {
 	extraRouteRegistrars []httpapi.RouteRegistrar
 	grpcRegistrars       []GRPCRegistrar
 	revisionRefCheckers  []service.RevisionReferenceChecker
+	gradebookProjectors  []scheduler.GradebookProjector
 
 	mu           sync.Mutex
 	started      bool
@@ -202,8 +213,10 @@ type Panel struct {
 	patSvc       *auth.PATService
 	userAdminSvc *auth.UserAdminService
 	nodeControl  *controlplane.Service
+	scheduler    *scheduler.Scheduler
 	pluginSvc    *service.PluginService
 	problemSvc   *service.ProblemService
+	submissionSvc *service.SubmissionService
 	blobSvc      *blobstore.Service
 	blobGC       *blobstore.GC
 	dataTokens   *dataplane.TokenEngine
@@ -374,6 +387,12 @@ func (p *Panel) Start(ctx context.Context) error {
 		}
 	}
 
+	dataBaseURLFn := func() string {
+		if addr := p.HTTPAddr(); addr != "" {
+			return "http://" + addr
+		}
+		return ""
+	}
 	p.nodeControl = controlplane.NewService(pool, p.auditSvc, p.clk)
 	p.nodeControl.SetDataAccessConfig(
 		controlplane.DatasetTokenIssuerFunc(func(nodeID, datasetDigest string, ttl time.Duration) (string, error) {
@@ -384,13 +403,13 @@ func (p *Panel) Start(ctx context.Context) error {
 				AllowBlobUpload:      false,
 			}, ttl)
 		}),
-		func() string {
-			if addr := p.HTTPAddr(); addr != "" {
-				return "http://" + addr
-			}
-			return ""
-		},
+		dataBaseURLFn,
 	)
+	p.scheduler = scheduler.New(pool, p.nodeControl, p.dataTokens, dataBaseURLFn, p.clk, p.logger)
+	for _, gp := range p.gradebookProjectors {
+		p.scheduler.AddGradebookProjector(gp)
+	}
+	p.nodeControl.SetStreamHooks(p.scheduler.StreamHooks())
 	if p.cfg.BootstrapEnrollmentToken != "" {
 		if _, err := p.nodeControl.EnsureBootstrapEnrollmentToken(ctx, p.cfg.BootstrapEnrollmentToken); err != nil {
 			cleanupOnError()
@@ -406,6 +425,8 @@ func (p *Panel) Start(ctx context.Context) error {
 	p.userAdminSvc = auth.NewUserAdminService(pool, p.sessionCache, p.auditSvc, p.patSvc, p.clk)
 	p.pluginSvc = service.NewPluginService(pool, p.auditSvc, p.clk)
 	p.problemSvc = service.NewProblemService(pool, p.pluginSvc, p.blobSvc, p.nodeControl, p.auditSvc, p.clk)
+	p.submissionSvc = service.NewSubmissionService(pool, p.pluginSvc, p.scheduler, p.clk)
+	p.problemSvc.AddRevisionReferenceChecker(p.submissionSvc.SubmissionStore())
 	for _, rc := range p.revisionRefCheckers {
 		p.problemSvc.AddRevisionReferenceChecker(rc)
 	}
@@ -416,6 +437,7 @@ func (p *Panel) Start(ctx context.Context) error {
 	nodeHandler := httpapi.NewNodeHandler(p.nodeControl, p.authMW, p.trustedProxies)
 	pluginHandler := httpapi.NewPluginHandler(p.pluginSvc, p.authMW, p.trustedProxies)
 	problemHandler := httpapi.NewProblemHandler(p.problemSvc, p.authMW, p.trustedProxies)
+	submissionHandler := httpapi.NewSubmissionHandler(p.submissionSvc, p.authMW)
 	p.dataHandler = dataplane.NewHandler(p.blobSvc, p.blobGC, p.dataTokens, p.authMW, p.auditSvc, p.trustedProxies)
 	if p.datasetAuthz != nil {
 		p.dataHandler.SetDatasetAuthorizer(p.datasetAuthz)
@@ -424,6 +446,8 @@ func (p *Panel) Start(ctx context.Context) error {
 	}
 	if p.submissionAuthz != nil {
 		p.dataHandler.SetSubmissionArtifactAuthorizer(p.submissionAuthz)
+	} else {
+		p.dataHandler.SetSubmissionArtifactAuthorizer(p.submissionSvc)
 	}
 
 	// 5. Bind the three physically separated listeners.
@@ -450,8 +474,8 @@ func (p *Panel) Start(ctx context.Context) error {
 	p.opsListener = opsLn
 
 	// 6. Wire routers and servers.
-	registrars := make([]httpapi.RouteRegistrar, 0, 7+len(p.extraRouteRegistrars))
-	registrars = append(registrars, authHandler.RegisterRoutes, tokenHandler.RegisterRoutes, adminHandler.RegisterRoutes, nodeHandler.RegisterRoutes, pluginHandler.RegisterRoutes, problemHandler.RegisterRoutes, p.dataHandler.RegisterRoutes)
+	registrars := make([]httpapi.RouteRegistrar, 0, 8+len(p.extraRouteRegistrars))
+	registrars = append(registrars, authHandler.RegisterRoutes, tokenHandler.RegisterRoutes, adminHandler.RegisterRoutes, nodeHandler.RegisterRoutes, pluginHandler.RegisterRoutes, problemHandler.RegisterRoutes, submissionHandler.RegisterRoutes, p.dataHandler.RegisterRoutes)
 	registrars = append(registrars, p.extraRouteRegistrars...)
 
 	p.router = httpapi.NewRouter(p.clk, registrars...)
@@ -543,6 +567,15 @@ func (p *Panel) Start(ctx context.Context) error {
 		go func() {
 			defer p.wg.Done()
 			p.blobGC.RunBackground(bgCtx, p.cfg.GCInterval, p.logger)
+		}()
+	}
+
+	var workUnitsReady bool
+	if err := p.pool.QueryRow(ctx, "SELECT to_regclass('public.work_units') IS NOT NULL").Scan(&workUnitsReady); err == nil && workUnitsReady {
+		p.wg.Add(1)
+		go func() {
+			defer p.wg.Done()
+			p.scheduler.Run(bgCtx)
 		}()
 	}
 
@@ -700,4 +733,14 @@ func (p *Panel) PluginService() *service.PluginService {
 // ProblemService returns the Panel's Problem, Revision, and ValidateProblem domain service.
 func (p *Panel) ProblemService() *service.ProblemService {
 	return p.problemSvc
+}
+
+// Scheduler returns the Panel's Work Unit scheduler (Ticket 06/07 seam).
+func (p *Panel) Scheduler() *scheduler.Scheduler {
+	return p.scheduler
+}
+
+// SubmissionService returns the Panel's Submission and Evaluation domain service (Ticket 06/08/09/10 seam).
+func (p *Panel) SubmissionService() *service.SubmissionService {
+	return p.submissionSvc
 }
