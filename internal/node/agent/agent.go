@@ -396,7 +396,6 @@ func (a *Agent) runSingleStream() error {
 		plugins = handlers.PluginsProvider()
 	}
 	caps := mergeCapabilities(a.cfg.Capabilities, handlers.CapabilitiesProvider)
-	a.sampleFreeDisk()
 	credits, leases, draining, _ := a.pool.CreditSnapshot()
 	leases = slices.DeleteFunc(leases, func(id string) bool { return strings.HasPrefix(id, "validate:") })
 	hello := &simulsysv1.NodeToPanelMessage{
@@ -526,7 +525,12 @@ func (a *Agent) buildHeartbeatMessage() *simulsysv1.NodeToPanelMessage {
 	handlers := a.handlers
 	a.mu.RUnlock()
 
-	freeDisk := a.sampleFreeDisk()
+	var freeDisk int64
+	if a.freeDisk != nil && a.cfg.WorkDir != "" {
+		if b, err := a.freeDisk(a.cfg.WorkDir); err == nil {
+			freeDisk = int64(b)
+		}
+	}
 	credits, leases, _, diskRedline := a.pool.CreditSnapshot()
 	watermark := "ok"
 	if diskRedline {
@@ -557,17 +561,6 @@ func (a *Agent) buildHeartbeatMessage() *simulsysv1.NodeToPanelMessage {
 			},
 		},
 	}
-}
-
-// Sample before advertising Credit, both at handshake and on each heartbeat.
-func (a *Agent) sampleFreeDisk() int64 {
-	if a.freeDisk != nil && a.cfg.WorkDir != "" {
-		if bytes, err := a.freeDisk(a.cfg.WorkDir); err == nil {
-			a.pool.SetMeasuredDiskRedline(bytes < a.cfg.MinFreeDiskBytes)
-			return int64(bytes)
-		}
-	}
-	return 0
 }
 
 func (a *Agent) dispatchInbound(streamCtx context.Context, msg *simulsysv1.PanelToNodeMessage) {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -235,5 +236,39 @@ func TestPanel_ThreePortIsolation_AndReadinessProbes(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("expected ops port /api/v1/auth/me to return 404, got %d", resp.StatusCode)
+	}
+
+	// Simulate PostgreSQL query pool unavailability while the dedicated advisory lock stays intact:
+	// /healthz MUST remain 200 (process alive), while /readyz actively probes PostgreSQL and returns 503.
+	p.Pool().Close()
+
+	resp, err = http.Get("http://" + opsAddr + "/healthz")
+	if err != nil {
+		t.Fatalf("GET /healthz with unavailable DB pool: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected /healthz 200 when DB pool fails, got %d", resp.StatusCode)
+	}
+
+	resp, err = http.Get("http://" + opsAddr + "/readyz")
+	if err != nil {
+		t.Fatalf("GET /readyz with unavailable DB pool: %v", err)
+	}
+	var degraded struct {
+		Status string            `json:"status"`
+		Code   string            `json:"code"`
+		Checks map[string]string `json:"checks"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&degraded); err != nil {
+		resp.Body.Close()
+		t.Fatalf("decode degraded /readyz: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("expected /readyz 503 when PostgreSQL pool check fails, got %d body=%+v", resp.StatusCode, degraded)
+	}
+	if degraded.Status != "not_ready" || !strings.HasPrefix(degraded.Checks["postgres"], "fail:") || degraded.Checks["advisory_lock"] != "ok" {
+		t.Fatalf("expected postgres check unhealthy and advisory_lock ok, got %+v", degraded)
 	}
 }

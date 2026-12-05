@@ -341,3 +341,43 @@ func TestPanel_Scheduler_WorkUnitRetentionPreservesNonterminalEvaluation(t *test
 		t.Fatalf("cleanup removed Grade Report: %v", view)
 	}
 }
+
+func TestPanel_Scheduler_DisabledFrozenPluginQueuedWorkUnitBecomesUnmatchableAndFails(t *testing.T) {
+	const unmatchableWait = 2 * time.Minute
+	f := newScheduleFixture(t, testkit.WithConfigMutator(func(cfg *config.PanelConfig) {
+		cfg.UnmatchableWaitTimeout = unmatchableWait
+	}))
+	node := f.node(t, "disabled-plugin-node")
+	problem := f.publish(t, f.admin)
+
+	// Hold node credit at 0 so the submitted Work Unit stays Queued while the plugin is disabled.
+	f.heartbeat(t, node, 0, false)
+	evalID, _ := scheduleSubmit(t, f.admin, problem)
+
+	// Disable the frozen plugin while the Work Unit is queued, then restore node credit.
+	scheduleJSON(t, f.admin.DoJSON(t, http.MethodPatch, "/api/v1/admin/plugins/builtin.objective/1.0.0", map[string]bool{"enabled": false}), http.StatusOK)
+	f.heartbeat(t, node, 1, false)
+
+	// Trigger initial unmatchable timestamp recording, then advance past 60s alert threshold.
+	waitEventually(t, 2*time.Second, func() bool {
+		f.h.Clock.Advance(5 * time.Second)
+		return scheduleUnmatchable(t, f.admin) == 1
+	})
+
+	// Confirm nothing was dispatched to the online compatible node while the plugin is disabled.
+	select {
+	case req := <-f.dispatches:
+		t.Fatalf("expected no dispatch while frozen plugin is disabled, got %v", req)
+	default:
+	}
+
+	// Advance past UnmatchableWaitTimeout -> Evaluation transitions to Failed (SystemError).
+	f.h.Clock.Advance(unmatchableWait + time.Second)
+	waitEventually(t, 2*time.Second, func() bool {
+		view := scheduleEvaluation(t, f.admin, evalID)
+		return view["status"] == "Failed" && view["verdict"] == "SystemError"
+	})
+	if count := scheduleUnmatchable(t, f.admin); count != 0 {
+		t.Fatalf("expected unmatchable_work_units == 0 after failure, got %v", count)
+	}
+}

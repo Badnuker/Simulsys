@@ -1,8 +1,10 @@
 package app_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"sync/atomic"
@@ -12,7 +14,9 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	simulsysv1 "simulsys/gen/proto/simulsys/v1"
+	"simulsys/internal/panel/blobstore"
 	"simulsys/internal/panel/config"
+	"simulsys/internal/panel/store"
 	"simulsys/internal/testkit"
 )
 
@@ -375,4 +379,69 @@ func TestPanel_Scheduler_RestartReconcilesLeasesAndLostACK(t *testing.T) {
 	}
 	scheduleReport(t, node, scheduleCompleted(retry))
 	f.expectAck(t, retry.GetLeaseId(), simulsysv1.AckStatus_ACK_STATUS_ACCEPTED)
+}
+
+func TestPanel_Scheduler_RejectsExportedArtifactNotUploadedByCompletingLease(t *testing.T) {
+	f := newScheduleFixture(t)
+	node := f.node(t, "foreign-artifact-node")
+	problem := f.publish(t, f.admin)
+	student := f.user(t, "artifact_stu", "student")
+
+	// Seed an existing active blob NOT uploaded or staged by the completing lease.
+	secretBytes := []byte("confidential-blob-owned-by-another-entity")
+	foreignBlob, err := f.h.Panel.BlobService().PutBlobWithReference(context.Background(), bytes.NewReader(secretBytes), blobstore.PutOptions{
+		MediaType: "text/plain",
+	}, blobstore.ReferenceSpec{
+		OwnerType:  store.BlobOwnerDatasetManifest,
+		OwnerID:    "foreign-dataset-owner",
+		Visibility: store.BlobVisibilityHidden,
+	})
+	if err != nil {
+		t.Fatalf("seed foreign active blob: %v", err)
+	}
+
+	evalID, subID := scheduleSubmit(t, student, problem)
+	dispatch := scheduleReceive(t, f.dispatches)
+
+	comp := scheduleCompleted(dispatch)
+	comp.ExportedArtifacts = []*simulsysv1.ArtifactRef{
+		{
+			Name:       "stolen.txt",
+			Sha256:     foreignBlob.SHA256,
+			SizeBytes:  foreignBlob.SizeBytes,
+			Kind:       simulsysv1.ArtifactKind_ARTIFACT_KIND_BLOB,
+			Purpose:    simulsysv1.ArtifactPurpose_ARTIFACT_PURPOSE_REPORT_ATTACHMENT,
+			Visibility: simulsysv1.Visibility_VISIBILITY_PUBLIC,
+			MediaType:  "text/plain",
+		},
+	}
+	comp.GradeReportJson = []byte(fmt.Sprintf(
+		`{"verdict":"Accepted","normalized_score":1,"artifacts":[{"name":"stolen.txt","sha256":%q,"size_bytes":%d,"kind":"blob","purpose":"report_attachment","visibility":"public","media_type":"text/plain"}]}`,
+		foreignBlob.SHA256, foreignBlob.SizeBytes,
+	))
+
+	scheduleReport(t, node, comp)
+	f.expectAck(t, dispatch.GetLeaseId(), simulsysv1.AckStatus_ACK_STATUS_ACCEPTED)
+
+	view := scheduleEvaluation(t, f.admin, evalID)
+	diag, _ := view["diagnostic_summary"].(map[string]any)
+	if view["status"] != "Failed" || view["verdict"] != "SystemError" || diag["error_category"] != "INVALID_ARTIFACT_REF" {
+		t.Fatalf("expected Failed (SystemError) INVALID_ARTIFACT_REF for foreign blob ref, got %v", view)
+	}
+
+	// Ensure no report_attachment reference was ever registered for this Evaluation.
+	refs, err := f.h.Panel.BlobService().Store().ListReferencesByOwner(context.Background(), store.BlobOwnerReportAttachment, evalID)
+	if err != nil {
+		t.Fatalf("ListReferencesByOwner: %v", err)
+	}
+	if len(refs) != 0 {
+		t.Fatalf("expected 0 report_attachment references registered, got %+v", refs)
+	}
+
+	// Ensure the student cannot download the foreign blob through the submission artifacts endpoint.
+	r := doRawDataReq(t, http.MethodGet, f.h.BaseURL()+"/data/v1/submissions/"+subID+"/artifacts/"+foreignBlob.SHA256, nil, nil, []*http.Cookie{student.SessionCookie})
+	r.Body.Close()
+	if r.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 when requesting rejected foreign artifact, got %d", r.StatusCode)
+	}
 }

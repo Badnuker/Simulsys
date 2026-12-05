@@ -24,6 +24,7 @@ type batchResponse struct {
 		Cursor             *uuid.UUID `json:"cursor"`
 		EvaluationsCreated int        `json:"evaluations_created"`
 		ReviewedSkipped    int        `json:"reviewed_skipped"`
+		SkippedCount       int        `json:"skipped_count"`
 	} `json:"batch"`
 }
 
@@ -112,8 +113,8 @@ func TestPanel_RejudgeSkipsDisabledFrozenPlugin(t *testing.T) {
 		batch = getRejudgeBatch(t, f.admin, batch.Batch.ID)
 		return batch.Batch.Status == "Completed"
 	})
-	if batch.Batch.Cursor == nil || batch.Batch.Cursor.String() != submission || batch.Batch.EvaluationsCreated != 0 || batch.Batch.ReviewedSkipped != 0 {
-		t.Fatalf("batch did not checkpoint the disabled candidate without enqueueing it: %+v", batch)
+	if batch.Batch.Cursor == nil || batch.Batch.Cursor.String() != submission || batch.Batch.EvaluationsCreated != 0 || batch.Batch.ReviewedSkipped != 0 || batch.Batch.SkippedCount != 1 {
+		t.Fatalf("batch did not checkpoint and count the disabled candidate as skipped: %+v", batch)
 	}
 }
 
@@ -235,7 +236,7 @@ func TestPanel_RejudgeShortAnswerForceAndCancelAwaiting(t *testing.T) {
 	skipped := startRejudgeBatch(t, e.inst1, map[string]any{"assessment_id": assessment})
 	waitEventually(t, 2*time.Second, func() bool {
 		batch := getRejudgeBatch(t, e.inst1, skipped.Batch.ID).Batch
-		return batch.Status == "Completed" && batch.ReviewedSkipped == 1 && batch.EvaluationsCreated == 0
+		return batch.Status == "Completed" && batch.ReviewedSkipped == 1 && batch.SkippedCount == 1 && batch.EvaluationsCreated == 0
 	})
 	var history struct {
 		Reviews []store.ReviewRecord `json:"reviews"`
