@@ -13,8 +13,10 @@ import (
 const (
 	DefaultMaxDatasetFiles              = 5000
 	DefaultMaxDatasetTotalBytes   int64 = 2 * 1024 * 1024 * 1024 // 2 GiB
-	DefaultMaxSubmissionAttach    int64 = 50 * 1024 * 1024       // 50 MiB
-	DefaultMaxReportAttach        int64 = 64 * 1024 * 1024       // 64 MiB
+	DefaultMaxSubmissionAttach            int64 = 50 * 1024 * 1024        // 50 MiB
+	DefaultMaxReportAttach                int64 = 64 * 1024 * 1024        // 64 MiB
+	DefaultMaxIntermediateArtifact        int64 = 512 * 1024 * 1024       // 512 MiB
+	DefaultMaxEvaluationIntermediateTotal int64 = 1024 * 1024 * 1024      // 1 GiB
 	DefaultGCGracePeriod                = time.Hour
 	DefaultDraftDatasetTTL              = 7 * 24 * time.Hour
 	DefaultDiagnosticOverflowTTL        = 14 * 24 * time.Hour

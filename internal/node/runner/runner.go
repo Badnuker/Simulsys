@@ -14,6 +14,7 @@ import (
 	"time"
 
 	simulsysv1 "simulsys/gen/proto/simulsys/v1"
+	"simulsys/internal/node/artifact"
 	"simulsys/internal/node/pluginhost"
 	"simulsys/internal/node/pool"
 	"simulsys/internal/shared/clock"
@@ -32,6 +33,8 @@ type Runner struct {
 	sendFn       func(*simulsysv1.NodeToPanelMessage) error
 	urgentHB     func()
 	datasetDirFn func(digest string) string
+	artifactMgr  *artifact.Manager
+	nodeIDFn     func() string
 	workDir      string
 	clk          clock.Clock
 
@@ -70,6 +73,15 @@ func New(
 func (r *Runner) SetWorkDir(dir string) {
 	r.mu.Lock()
 	r.workDir = strings.TrimSpace(dir)
+	r.mu.Unlock()
+}
+
+// SetArtifactManager attaches the Judge Node artifact Manager used to register per-task
+// ExportArtifact sessions and materialize downstream ExecuteUnit input_artifacts.
+func (r *Runner) SetArtifactManager(mgr *artifact.Manager, nodeIDFn func() string) {
+	r.mu.Lock()
+	r.artifactMgr = mgr
+	r.nodeIDFn = nodeIDFn
 	r.mu.Unlock()
 }
 
@@ -245,7 +257,7 @@ func (r *Runner) execute(runCtx context.Context, dispatch *simulsysv1.DispatchWo
 		return r.buildFailedCompleted(dispatch, transient, "TASK_WORKDIR_ERROR", err.Error())
 	}
 	defer func() {
-		_ = os.RemoveAll(taskWorkDir)
+		_ = artifact.RemoveTree(taskWorkDir)
 	}()
 
 	pluginCtx, cancel := context.WithCancel(runCtx)
@@ -268,6 +280,48 @@ func (r *Runner) execute(runCtx context.Context, dispatch *simulsysv1.DispatchWo
 		datasetDir = r.datasetDirFn(dispatch.GetDatasetDigest())
 	}
 	taskToken := uuidv7.NewAt(r.clk.Now().UTC()).String()
+
+	r.mu.Lock()
+	artMgr := r.artifactMgr
+	nodeIDFn := r.nodeIDFn
+	r.mu.Unlock()
+
+	var nodeID string
+	if nodeIDFn != nil {
+		nodeID = nodeIDFn()
+	}
+	taskSession := artifact.TaskSession{
+		TaskToken:       taskToken,
+		NodeID:          nodeID,
+		EvaluationID:    dispatch.GetEvaluationId(),
+		TaskWorkDir:     taskWorkDir,
+		DataBaseURL:     dispatch.GetDataBaseUrl(),
+		DataAccessToken: dispatch.GetDataAccessToken(),
+	}
+	if artMgr != nil {
+		artMgr.RegisterTask(taskSession)
+		defer artMgr.UnregisterTask(taskToken)
+	}
+
+	var resolvedInputPaths map[string]string
+	if kind == simulsysv1.WorkUnitKind_WORK_UNIT_KIND_EXECUTE_UNIT && len(dispatch.GetResolvedInputs()) > 0 {
+		if artMgr == nil {
+			return r.buildFailedCompleted(dispatch, transient, "ARTIFACT_MATERIALIZE_ERROR", "node artifact manager is not configured")
+		}
+		matRes, matErr := artMgr.MaterializeInputs(pluginCtx, taskSession, dispatch.GetResolvedInputs())
+		if matErr != nil {
+			if runCtx.Err() != nil {
+				return nil
+			}
+			if isInvalidInputArtifactErr(matErr) {
+				return r.buildFailedCompleted(dispatch, invalid, "INVALID_INPUT_ARTIFACT", matErr.Error())
+			}
+			return r.buildFailedCompleted(dispatch, transient, "ARTIFACT_MATERIALIZE_ERROR", matErr.Error())
+		}
+		resolvedInputPaths = matRes.Paths
+	} else {
+		resolvedInputPaths = map[string]string{}
+	}
 
 	type callResult struct {
 		singleResp *simulsysv1.EvaluateSingleShotResponse
@@ -321,7 +375,7 @@ func (r *Runner) execute(runCtx context.Context, dispatch *simulsysv1.DispatchWo
 				TaskToken:          taskToken,
 				AttemptNo:          dispatch.GetAttemptNo(),
 				TaskWorkDir:        taskWorkDir,
-				ResolvedInputPaths: map[string]string{},
+				ResolvedInputPaths: resolvedInputPaths,
 			})
 			done <- callResult{execResp: resp, err: err}
 
@@ -543,6 +597,15 @@ func (r *Runner) buildFailedCompleted(dispatch *simulsysv1.DispatchWorkUnit, cod
 			Message:  msg,
 		},
 	}
+}
+
+func isInvalidInputArtifactErr(err error) bool {
+	return errors.Is(err, artifact.ErrInvalidArchive) ||
+		errors.Is(err, artifact.ErrInvalidPath) ||
+		errors.Is(err, artifact.ErrUnsupportedFileType) ||
+		errors.Is(err, artifact.ErrQuotaExceeded) ||
+		errors.Is(err, artifact.ErrDigestMismatch) ||
+		errors.Is(err, artifact.ErrSizeMismatch)
 }
 
 func (r *Runner) cancelLease(leaseID string) {

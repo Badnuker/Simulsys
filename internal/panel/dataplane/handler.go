@@ -680,11 +680,15 @@ func (h *Handler) writeBlobError(w http.ResponseWriter, r *http.Request, err err
 }
 
 func (h *Handler) effectiveNodeUploadCap(claims TokenClaims) int64 {
-	capBytes := h.blobSvc.Quotas().MaxReportAttachment
-	if claims.MaxUploadBytes > 0 && claims.MaxUploadBytes < capBytes {
-		capBytes = claims.MaxUploadBytes
+	quotas := h.blobSvc.Quotas()
+	maxAllowed := max(quotas.MaxIntermediateArtifact, quotas.MaxReportAttachment)
+	if claims.MaxUploadBytes <= 0 {
+		return quotas.MaxReportAttachment
 	}
-	return capBytes
+	if claims.MaxUploadBytes > maxAllowed {
+		return maxAllowed
+	}
+	return claims.MaxUploadBytes
 }
 
 func (h *Handler) recordDatasetDownloadAudit(w http.ResponseWriter, r *http.Request, principal *auth.Principal, datasetDigest, blobSHA string) bool {

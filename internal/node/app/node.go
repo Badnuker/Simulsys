@@ -15,6 +15,7 @@ import (
 
 	simulsysv1 "simulsys/gen/proto/simulsys/v1"
 	"simulsys/internal/node/agent"
+	"simulsys/internal/node/artifact"
 	nodeconfig "simulsys/internal/node/config"
 	"simulsys/internal/node/ops"
 	"simulsys/internal/node/pluginhost"
@@ -69,6 +70,15 @@ func WithPluginRegistry(reg *pluginhost.Registry) Option {
 	}
 }
 
+// WithArtifactManager attaches a custom artifact Manager (e.g. with custom quotas or HTTP client).
+func WithArtifactManager(mgr *artifact.Manager) Option {
+	return func(n *JudgeNode) {
+		if mgr != nil {
+			n.artifactMgr = mgr
+		}
+	}
+}
+
 // JudgeNode coordinates the non-privileged Judge Node runtime:
 // 3-class Execution Class capacity pool, gRPC NodeControlService agent, and 127.0.0.1:2080 ops probes.
 type JudgeNode struct {
@@ -79,9 +89,10 @@ type JudgeNode struct {
 	freeDiskFn func(string) (uint64, error)
 	pluginReg  *pluginhost.Registry
 
-	pool   *pool.Pool
-	agent  *agent.Agent
-	runner *runner.Runner
+	pool        *pool.Pool
+	agent       *agent.Agent
+	runner      *runner.Runner
+	artifactMgr *artifact.Manager
 
 	mu          sync.Mutex
 	started     bool
@@ -138,8 +149,16 @@ func NewJudgeNode(cfg nodeconfig.NodeConfig, opts ...Option) (*JudgeNode, error)
 		}
 		return filepath.Join(dataDir, digest)
 	}
+	if n.artifactMgr == nil {
+		n.artifactMgr = artifact.NewManager(artifact.Config{
+			StagingDir: cfg.StagingDir,
+			BlobsDir:   cfg.BlobsDir,
+			Clock:      n.clk,
+		})
+	}
 	n.runner = runner.New(n.pool, n.pluginReg, ag.Send, ag.SendUrgentHeartbeat, datasetDirFn, n.clk)
 	n.runner.SetWorkDir(cfg.WorkDir)
+	n.runner.SetArtifactManager(n.artifactMgr, func() string { return ag.NodeID().String() })
 
 	// Wire default pluginhost providers, ValidateProblem, and WorkUnit Runner handlers when caller did not override them.
 	h := n.handlers
@@ -197,6 +216,9 @@ func (n *JudgeNode) Start(ctx context.Context) error {
 	var extraDirs []string
 	if n.cfg.DataDir != "" {
 		extraDirs = append(extraDirs, n.cfg.DataDir)
+	}
+	if n.cfg.BlobsDir != "" {
+		extraDirs = append(extraDirs, n.cfg.BlobsDir)
 	}
 	if n.cfg.StagingDir != "" {
 		extraDirs = append(extraDirs, n.cfg.StagingDir)
@@ -281,4 +303,8 @@ func (n *JudgeNode) PluginRegistry() *pluginhost.Registry {
 
 func (n *JudgeNode) Runner() *runner.Runner {
 	return n.runner
+}
+
+func (n *JudgeNode) ArtifactManager() *artifact.Manager {
+	return n.artifactMgr
 }
