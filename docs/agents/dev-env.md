@@ -1,33 +1,33 @@
-# Local Dev Environment & Checks
+# 本地开发测试环境与校验命令
 
-## Canonical Verification Commands
-- **Fast checks** (`go vet`, `internal/archguard`, and `buf lint` when `buf` is on `PATH`):
+## 标准校验命令
+- **快速检查**（`go vet`、`internal/archguard`，以及 `PATH` 存在 `buf` 时执行 `buf lint`）：
   ```powershell
   .\scripts\check.ps1 -Fast
   ```
-- **Full verification** (fast checks + build + full `-race` PostgreSQL 16+ integration suite):
+- **完整验证**（快速检查 + 全量构建 + 连接 PostgreSQL 16+ 的全量 `-race` 集成测试）：
   ```powershell
   .\scripts\check.ps1
   ```
-- **Protobuf drift check** (requires `buf`, regenerates `gen/`, and fails if `git status --porcelain -- gen/` reports changes):
+- **Protobuf 漂移检查**（要求 `PATH` 存在 `buf`，重新生成 `gen/` 并在 `git status --porcelain -- gen/` 存在变更时失败）：
   ```powershell
   .\scripts\check.ps1 -Fast -ProtoCheck
   ```
-- **Install local pre-commit hook** (writes/overwrites `pre-commit` in `git rev-parse --git-path hooks`, running `go vet`, `internal/archguard`, and `buf lint` when `buf` is on `PATH`):
+- **安装本地 pre-commit 钩子**（写入/覆盖 `git rev-parse --git-path hooks` 下的 `pre-commit`，执行 `go vet`、`internal/archguard`，以及 `PATH` 存在 `buf` 时执行 `buf lint`）：
   ```powershell
   .\scripts\install-hooks.ps1
   ```
 
-## PostgreSQL 16+ Test Database
-Integration tests run against a real PostgreSQL 16+ instance; `internal/testkit/pg.go` creates isolated per-test databases, so the configured role must have `CREATEDB` permission.
-- Default DSN (override via `TEST_DATABASE_URL`): `postgres://simulsys:simulsys@127.0.0.1:55432/simulsys_test?sslmode=disable`
-- Local Docker container (`simulsys-pg16`, `postgres:16-alpine`):
-  - Start existing container: `docker start simulsys-pg16`
-  - Create if absent: `docker run -d --name simulsys-pg16 -e POSTGRES_USER=simulsys -e POSTGRES_PASSWORD=simulsys -e POSTGRES_DB=simulsys_test -p 127.0.0.1:55432:5432 postgres:16-alpine`
-  - Readiness check: `docker exec simulsys-pg16 pg_isready -U simulsys -d simulsys_test`
+## PostgreSQL 16+ 测试数据库
+集成测试运行在真实 PostgreSQL 16+ 实例上；`internal/testkit/pg.go` 会为每条测试创建独立隔离库，因此连接角色须具备 `CREATEDB` 权限。
+- 默认 DSN（可通过环境变量 `TEST_DATABASE_URL` 覆盖）：`postgres://simulsys:simulsys@127.0.0.1:55432/simulsys_test?sslmode=disable`
+- 本地 Docker 容器（`simulsys-pg16`，镜像 `postgres:16-alpine`）：
+  - 启动已有容器：`docker start simulsys-pg16`
+  - 首次创建容器：`docker run -d --name simulsys-pg16 -e POSTGRES_USER=simulsys -e POSTGRES_PASSWORD=simulsys -e POSTGRES_DB=simulsys_test -p 127.0.0.1:55432:5432 postgres:16-alpine`
+  - 就绪检查：`docker exec simulsys-pg16 pg_isready -U simulsys -d simulsys_test`
 
-## Toolchain Notes
-- **Protobuf**: Generate Go stubs with `buf generate`; `buf`, `protoc-gen-go`, and `protoc-gen-go-grpc` must be available on `PATH` (standalone `protoc` is not required by `buf.gen.yaml`).
-- **Persistence**: Uniform hand-written typed `pgx/v5` repositories (`sqlc` is optional per `ADR-0009`).
-- **Windows PowerShell 5.1**: Chain commands with `;` and check `$LASTEXITCODE` instead of `&&`/`||`.
-- **Cross-harness handoffs**: When switching between harnesses (e.g., Antigravity <-> `omp`), use the `/handoff` skill to capture the pinned SHA, completed tickets, and active exceptions before switching.
+## 工具链说明
+- **Protobuf**：使用 `buf generate` 生成 Go 桩代码；`PATH` 中需具备 `buf`、`protoc-gen-go` 与 `protoc-gen-go-grpc`（`buf.gen.yaml` 不要求本机另装 `protoc`）。
+- **持久化**：统一采用手写 SQL-first 强类型 `pgx/v5` 仓储（按 `ADR-0009`，`sqlc` 为可选）。
+- **Windows PowerShell 5.1**：串联命令使用 `;` 并检查 `$LASTEXITCODE`，不要使用 `&&` 或 `||`。
+- **跨 Harness 交接**：在 Antigravity 与 `omp` 等不同代理环境间切换前，使用 `/handoff` 技能记录当前基线 SHA、已完成工单与有效豁免项。

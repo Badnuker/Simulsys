@@ -1,21 +1,21 @@
-# Coding Standards (Review Guide)
+# 编码与审查准则（Review Guide）
 
-This document captures **judgement calls** enforced during `/code-review`. Mechanical rules live in `internal/archguard/guard_test.go`, `scripts/check.ps1`, and `.github/workflows/ci.yml`.
+本文档仅记录 `/code-review` 阶段需要人工/模型把关的**判断准则**。可确定性校验的机械规则已固化在 `internal/archguard/guard_test.go`、`scripts/check.ps1` 与 `.github/workflows/ci.yml` 中。
 
-## 1. Review-Fix Discipline
-- **Fix the root invariant, preserve default spec behavior**: Resolve security or concurrency findings without disabling spec-mandated defaults (such as single-node zero-copy staging rename) or deleting regression assertions.
-- **Pin post-fix re-reviews to the pre-fix commit**: When re-reviewing fixes from a previous review, pass the single pre-fix commit (`<pre-fix>`) as `/code-review`'s fixed point so reviews verify the fix and catch new regressions instead of re-auditing the entire history.
+## 1. 审查修复纪律
+- **修复根因不变量，保持规格默认行为完整**：解决安全或并发问题时，不得关闭规格要求的默认行为（例如单机同卷零拷贝暂存原子 `rename`），也不得通过删除既有回归断言来消警。
+- **二次复审锚定到修复前提交**：对上一轮审查的修复做复核时，将 `/code-review` 的固定点锚定在修复前单个提交（`<pre-fix>`），确保聚焦验证修复效果与新回归，避免反复全库重审。
 
-## 2. Slice Scope Discipline
-- **Keep future slices at the contract layer**: Honor each spec's `Out of Scope` boundary. Preserve frozen wire formats, tables, and interfaces for later slices (Slice 3–5), and activate runtime execution only for capabilities in the active slice.
+## 2. 切片范围纪律
+- **未来切片能力仅保留在契约层**：严格遵守各切片规格的 `Out of Scope` 边界。为 Slice 3–5 预留的线格式、表结构与接口契约保持冻结，运行时仅激活当前切片范围内的执行路径。
 
-## 3. Control-Plane Security Boundaries
-- **Fail-closed mandatory auditing**: High-risk control-plane mutations and raw dataset exports must require a non-nil `AuditService` and abort/rollback if audit insertion fails.
-- **Server-derived ownership and visibility**: Node uploads, staging commits, and completion artifacts derive ownership and visibility from the live authenticated lease or evaluation context; human submission attachment uploads derive ownership from the authenticated user principal with server-assigned visibility. Never trust caller-supplied owner fields.
-- **Domain constants**: Use shared constants (`store.AssessmentRole*`, `service.SubmissionRole*` of type `service.SubmissionAccessRole`, `auth.AuditAction*`) when branching on permissions or emitting audit records.
+## 3. 控制面安全边界
+- **强制审计 Fail-Closed**：高危控制面写操作与原始数据包导出必须要求 `AuditService` 非空，且审计落库失败时立即中止或回滚事务。
+- **服务端推导归属与可见性**：节点侧上传、暂存提交与评测完成产物必须由当前存活的已认证租约或评测上下文推导归属与可见性；人类提交附件上传必须由已认证用户主体推导归属并由服务端固定可见性，绝不信任调用方传入的 owner 字段。
+- **领域常量统一**：分支判定权限或写入审计事件时，统一使用共享常量（`store.AssessmentRole*`、`service.SubmissionAccessRole` 类型的 `service.SubmissionRole*`、`auth.AuditAction*`）。
 
-## 4. Accepted Exceptions & Deferrals
-- **Persistence (`ADR-0009`)**: Slice 1–2 uses uniform hand-written SQL-first typed `pgx/v5` repositories across `internal/panel/store/`; `sqlc` codegen is optional rather than mandatory.
-- **Prometheus `/metrics` (Slice 4 deferral)**: Intentionally deferred to Slice 4 per `.scratch/slice-1-2-core-loop/spec.md` (target observability architecture is described in `ADR-0010`); `/healthz` and `/readyz` are active on `127.0.0.1:2079` (Panel) and `127.0.0.1:2080` (Judge Node).
-- **Manual GC trigger endpoint**: `POST /api/v1/admin/blobs/gc` is intentionally retained for admin operations and deterministic GC verification.
-- **`internal/node/runner` package name**: Kept as-is in Slice 1–2 to avoid cross-package import churn; new node subcomponents should follow `GLOSSARY.md` terms.
+## 4. 已接受例外与延期清单
+- **持久化层（`ADR-0009`）**：Slice 1–2 在 `internal/panel/store/` 统一采用手写 SQL-first 强类型 `pgx/v5` 仓储，`sqlc` 代码生成为可选项而非强制要求。
+- **Prometheus `/metrics`（Slice 4 延期）**：按 `.scratch/slice-1-2-core-loop/spec.md` 明确延后至 Slice 4（目标可观测性架构见 `ADR-0010`）；当前在 `127.0.0.1:2079`（`Panel`）与 `127.0.0.1:2080`（`Judge Node`）提供 `/healthz` 与 `/readyz`。
+- **手动触发 GC 端点**：`POST /api/v1/admin/blobs/gc` 为管理运维与确定性 GC 验收有意保留。
+- **`internal/node/runner` 包名**：Slice 1–2 保持现有包名不变以避免无谓的跨包导入扰动；后续新增节点子组件须遵循 `GLOSSARY.md` 术语。
