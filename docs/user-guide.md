@@ -1,0 +1,147 @@
+# 功能与使用指南
+
+本指南面向**教师、助教与系统管理员**，介绍 Simulsys 的核心概念与日常使用方式。
+
+> 若尚未启动服务，请先查阅[快速上手指南](getting-started.md)。
+
+---
+
+## 1. 账号、角色与协作权限
+
+Simulsys 采用**两层权限模型**：先按全局身份划分基础权限，再按单个题目（`Problem`）或单次测评活动（`Assessment`）细粒度授权。这种设计专门贴合高校多门课程共用同一实例的场景。
+
+### 1.1 全局角色
+
+| 全局角色 | API 字段值 | 典型身份 | 主要权限 |
+| :--- | :--- | :--- | :--- |
+| **管理员** | `admin` | 系统运维、实验室负责人 | 管理用户与全局配置、注册/启停插件、接入或吊销测评节点、导出审计日志，并拥有所有资源的最高管理权 |
+| **教师** | `instructor` | 任课教师 | 创建新题目与新测评活动（自动成为对应资源的维护者/管理者），只读查看插件清单（可用 `?enabled=true` 过滤已启用项）与节点能力摘要 |
+| **学生** | `student` | 选课学生 | 浏览公开题目进行自由练习、参加有权限的测评活动、提交作答与查看允许公开的成绩报告 |
+
+> **账号管理说明**：系统默认关闭用户自注册（`self_registration_enabled = false`）。管理员可通过 `POST /api/v1/admin/users/import` 以 JSON 或 CSV 批量导入课程名单，也可通过 `PATCH /api/v1/admin/settings` 按需开启自注册（自注册用户固定为 `student` 角色）。
+
+### 1.2 资源级协作角色
+
+当需要多人共同出题、管理课程作业或安排助教批改时，可在具体资源上授予协作角色：
+
+| 协作角色 | 挂载对象 | 典型用途与权限边界 |
+| :--- | :--- | :--- |
+| **题目维护者**（`Problem Maintainer`） | 单个 `Problem` | 编辑题目草稿、上传/下载原始测试数据包、发布与归档题目版本；也可对自由练习提交进行评阅和重测 |
+| **测评管理者**（`Assessment Manager`） | 单个 `Assessment` | 创建时配置活动规则、编排题项、管理参与者与协作者名单、查看与重建成绩册、评阅与豁免迟交扣分、发起单条/批量重测 |
+| **测评评阅人**（`Assessment Grader`） | 单个 `Assessment` | 查看该活动下的全部提交、隐藏评测反馈与参考答案，并撰写人工评阅记录；该角色本身不授予题目原始数据包下载权（除非另被授予 `Problem Maintainer`），且**无权**修改成员/关闭活动、豁免迟交扣分或发起重测，并**禁止对自己提交的作答自评** |
+
+**典型场景：高年级学生担任助教**
+某位同学的全局角色仍是 `student`，但教师可以将其设为课程作业的 `Assessment Grader`。该同学在自己选修的课里只能以学生身份作答，而在担任助教的课里可以正常批改其他同学的提交。
+
+### 1.3 登录会话与个人 API Token（PAT）
+
+- **浏览器/会话登录**：调用 `POST /api/v1/auth/login` 后服务端下发 `HttpOnly` 会话 Cookie（`simulsys_session`）与防跨站 Cookie（`simulsys_csrf`），写操作请求须在请求头附带 `X-CSRF-Token`。修改密码或账号被停用后，该用户所有既有会话会立即失效。
+- **个人 API Token（PAT）**：适合编写导题脚本、批量导出成绩等自动化场景。通过会话登录后调用 `POST /api/v1/tokens` 创建，须显式指定过期时间与作用域（可选值：`problems:read`、`problems:write`、`assessments:read`、`assessments:write`、`submissions:read`、`submissions:write`、`reviews:write`、`admin`；其中当前写入评阅记录接口校验 `submissions:write` 或 `admin`，且始终受账号本身的全局与资源角色约束）。使用时在请求头携带 `Authorization: Bearer sim_pat_...` 即可，权限不会超出所属账号本身。
+
+---
+
+## 2. 题库管理与不可变版本
+
+Simulsys 将题目拆分为**可编辑草稿（`Problem`）**与**不可变版本（`Problem Revision`）**：
+
+1. **草稿编辑**：创建题目时默认为私有（`private`），仅该题的 `Problem Maintainer` 与 `Admin` 可见；公开（`public`）题目可被其他教师引用到活动中，也允许学生自由练习。保存草稿配置时，面板会依据所选插件的 JSON Schema 立即校验字段结构。
+2. **测试数据包**：通过 `POST /api/v1/problems/{problem_id}/dataset` 上传测试数据，系统按文件内容哈希去重存储。出于安全考虑，上传归档严禁包含符号链接、绝对路径或路径穿越（`..`）。
+3. **发布校验与固化版本**：调用 `POST /api/v1/problems/{problem_id}/publish` 时，面板会把当前草稿快照发往在线测评节点执行语义校验（`ValidateProblem`，例如检查单选题的 `answer_key` 是否落在 `options` 内）。校验通过后，系统生成版本号递增的不可变 `Problem Revision`。
+4. **为什么不能直接删除已使用的版本**：一旦某个 `Problem Revision` 已被学生提交或被测评活动引用，系统禁止硬删除（仅允许归档），从而保证历史成绩与日后重测始终可复现。
+5. **答案防泄露**：普通参与者（无对应题目维护或活动评阅角色时）拉取题目信息时，服务端仅下发插件 Schema 中显式标记了 `x-student-visible: true` 的公开字段，客观题标准答案（`answer_key`）与主观题参考答案（`reference_solution`）不会下发；具备对应资源协作角色的账号（如该活动的 `Assessment Grader` 或该题的 `Problem Maintainer`，即便其全局角色是 `student`）可在对应上下文读取所需配置。
+
+---
+
+## 3. 内置题型说明
+
+当前版本内置两类题型插件。注意：**插件需同时在面板侧注册并启用清单（`POST /api/v1/admin/plugins`，默认启用，也可传 `"enabled": false`）并在测评节点侧通过 `--enabled-plugins` 或环境变量 `SIMULSYS_ENABLED_PLUGINS` 显式启用**后才能使用。
+
+### 3.1 客观题（`builtin.objective`）
+
+支持在单道题目中组合多道小题，自动判分并秒级出分。
+
+支持的小题类型（`kind`）：
+- **`single_choice`（单选题）**：提供 `options` 选项列表与字符串 `answer_key`，选中正确答案得满分。
+- **`multi_choice`（多选题）**：提供 `options` 与字符串数组 `answer_key`。
+  - 选出全部正确答案得满分；
+  - 只要包含任意错误选项，无论是否开启部分得分均得 0 分；
+  - 若漏选且开启 `partial_credit: true`，按选对个数占正确选项总数的比例给分（判定结论为 `Partial`）。
+- **`fill_blank`（填空题）**：支持单个标准答案字符串或等价答案数组，自动去除首尾空白；可通过 `case_insensitive: true` 忽略英文大小写。
+
+每道小题可单独设置反馈可见性 `visibility`（`public`、`hidden`、`after_close`，控制该小题评分项与用例结果的可见范围，不隐藏题干也不从总分排除）与分值 `points`，系统自动计算每道小题的得分明细（`Score Item`）与整题归一化总分（`0` ～ `1`）。
+
+### 3.2 主观简答题（`builtin.short_answer`）
+
+采用**自动预检 + 人工评阅**两步闭环，等待人工打分期间不占用测评节点计算资源：
+
+- **可配置项**：
+  - `min_words` / `max_words`：最小/最大字数限制（中文按汉字计数，英文按单词计数）；
+  - `allow_attachments` / `max_attachments`：是否允许学生上传附件及数量上限（附件先经 `/data/v1/uploads/attachments` 或活动专属上传接口上传，再在作答中引用）；
+  - `rubric`：评分细则列表（每项含 `id`、`label`、`max_points`）；
+  - `reference_solution` 与 `grading_notes`：参考答案与给分说明（不会下发给普通参与者，活动评阅时对 `Admin`、`Assessment Manager` 与 `Assessment Grader` 可见）。
+- **提交校验与自动预检行为**：
+  - 提交前，面板会先校验作答 Schema 与附件归属/合法性，不符合时直接拒绝请求（不创建提交）；
+  - 提交入库后由测评节点执行字数、文本格式与附件规则预检：若预检未通过，评测**直接结束**（状态为 `Completed`，判定为 `WrongAnswer`、0 分），尽早提醒学生修正；
+  - 若预检全部通过，评测状态进入 **`AwaitingReview`（待人工评阅）**，并按 `rubric` 生成待打分明细草案，等待教师或助教评阅。
+
+---
+
+## 4. 组织作业与考试（`Assessment`）
+
+Simulsys 不区分“作业系统”和“考试系统”，而是用统一的 **`Assessment`（测评活动）** 配合策略参数覆盖两类场景：
+
+### 4.1 准入方式（`access_mode`）
+
+- `public`：任意已登录用户均可查看活动详情，具有 `student` 角色的用户可直接加入并开启作答场次；
+- `invite_code`：具有 `student` 角色的用户凭邀请码调用 `POST /api/v1/assessments/{assessment_id}/join` 加入；
+- `roster_only`：仅活动成员名单内的参与者可进入。
+
+> 无论活动是否设置了个人限时，在活动中提交作答前均需先调用 `POST /api/v1/assessments/{assessment_id}/attempts` 开启作答场次（`Assessment Attempt`）。
+
+### 4.2 时间窗口与迟交策略
+
+- **活动时间窗**：`starts_at` ～ `ends_at`。
+- **个人限时（`duration_seconds`）**：可选。开启后，学生开启作答场次时的常规截止时间为 `min(started_at + duration, ends_at)`——既适合限时考试，也保证常规时间不会越过统一截止时间。
+- **迟交策略（`late_policy`）**：
+  - `reject`：超过常规截止时间（或活动被手动关闭 `POST .../close`）后拒收提交；
+  - `accept_no_penalty`：超过常规截止时间后，在 `late_deadline` 前且活动未手动关闭时仍允许迟交，不扣分；
+  - `accept_with_penalty`：在 `late_deadline` 前且活动未手动关闭时允许迟交，按固定比例（`kind: "fixed"`）或阶梯步长（`kind: "step"` + `step_seconds`）计算扣分比例 `ratio`，最终得分为 `max(0, 归一化得分 - ratio) × max_points`。
+
+### 4.3 提交配额、取分规则与反馈可见性
+
+- **提交限制**：可设单题最大提交次数 `max_submissions` 与两次提交的冷却间隔 `cooldown_seconds`。**因平台系统故障（`SystemError`）导致的失败不消耗学生提交配额**。
+- **多提交取分（`scoring_aggregation`）**：支持 `best_score`（取最高分）或 `latest_submission`（按提交顺序取最新一次非 `SystemError` 提交；若该最新提交仍处于待评阅状态，则暂记无有效分）。
+- **分阶段可见性（`during_assessment` / `after_assessment`）**：分别控制活动进行中与活动结束后学生能看到的反馈深度，共四档：
+  1. `none`：隐藏成绩与一切反馈；
+  2. `score_and_verdict_only`：仅展示总分与判定结论；
+  3. `case_summary`：额外展示各小题/用例的摘要；
+  4. `full_feedback`：展示完整允许公开的明细与产物。
+  > 活动可见性设置会与题目内各测试点/小题自身的 `public` / `hidden` / `after_close` 标签**取更严格的交集**生效。
+- **题项级覆盖**：向活动添加题目（`Assessment Item`）时，可设定本题在本次活动中的满分权重 `max_points`（将题目的 `0` ～ `1` 归一化得分按权重折算），也可通过 `policy_overrides` 为单道题单独覆写策略。
+- **成绩册**：`Admin` 与 `Assessment Manager` 可通过 `GET /api/v1/assessments/{assessment_id}/gradebook` 查询活动成绩册，也可调用 `POST /api/v1/assessments/{assessment_id}/gradebook/rebuild` 基于不可变历史记录全量重建成绩册投影。
+
+---
+
+## 5. 人工评阅与事后改分（`Review Record`）
+
+无论主观题首次批改还是客观题事后调分，均通过 `POST /api/v1/evaluations/{evaluation_id}/reviews` 追加不可变的 **`Review Record`** 实现（须显式提供 `normalized_score`；仅对当前生效的 `Evaluation` 评阅才会同步刷新成绩册）：
+
+- **首次人工评阅（`kind: "initial_review"`）**：适用于处于 `AwaitingReview` 状态的主观简答题。提交后评测自动变为 `Completed`（判定结论为 `Graded`），同步更新学生得分与活动成绩册。若提交 `score_item_scores`，条目集合与各单项满分须与题目冻结的 `rubric` 完全匹配，系统会自动校验 `Σscore / Σmax_score` 与 `normalized_score` 一致。
+- **事后人工改分（`kind: "score_override"`）**：适用于任意已 `Completed` 的题型。原始自动评测报告不会被原地篡改，读取端会自动叠加最新评阅记录生成生效视图，并保留完整历史。
+- **评语与内部备注**：`score_item_scores` 中各评分项的 `comment` 会在通过可见性过滤后随报告展示给学生；顶层 `comment` 与 `internal_note` 不会直接进入学生报告视图，其中 `internal_note` 仅供评阅人员内部留档，永不下发给学生。
+- **迟交扣分豁免**：`Assessment Manager` 或 `Admin` 可在评阅记录中传入 `waive_late_penalty: true` 豁免该次提交的迟交扣分（`Assessment Grader` 无此权限）。
+
+---
+
+## 6. 重测（`Rejudge`）与安全审计
+
+### 6.1 单条与批量重测
+
+当需要重新验证既有提交（例如故障恢复或排查异常）时，可发起单条重测（`POST /api/v1/submissions/{submission_id}/rejudge`）或批量重测（`POST /api/v1/rejudge-batches`）。**注意**：重测始终基于提交原本绑定的 `Problem Revision` 执行，不会将后续新发布的题目版本套用到历史提交上。
+
+- **未切换前保留旧成绩**：重测会新建一条独立的评测运行（`Evaluation`）。新评测执行期间，学生看到的仍是原有生效结果；仅当新评测进入 `Completed` 或 `AwaitingReview`、序号更新且满足评阅保护条件时才会原子切换（若新评测失败或被取消，原有生效结果不受影响；若新评测切入 `AwaitingReview`，切换后暂记无有效分且会清除旧评阅的迟交豁免标记）。
+- **保护人工评阅成果**：为避免误操作冲掉助教辛苦批改的分数，单条重测对已评阅提交默认返回冲突，批量重测默认跳过已有 `Review Record` 的提交。确需强制重测时，须显式传入 `"force_override_reviewed": true` 及非空的 `"reason"` 说明原因，且历史评阅记录仍会永久保留以供审计。
+
+### 6.2 审计日志
+
+系统会自动记录账号停用、角色变更、插件注册与启停、测评节点接入与吊销、题目版本发布与归档、人工评阅、重测以及原始测试数据包下载等高危操作。管理员（使用 PAT 时须包含 `admin` 作用域）可通过 `GET /api/v1/admin/audit-logs` 按 RFC3339 时间范围（`from` / `to`）查询或以 CSV/NDJSON 导出（单次受 `limit` 限制，默认 200 条、上限 10,000 条）。

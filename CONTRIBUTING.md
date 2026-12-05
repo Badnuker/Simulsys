@@ -1,0 +1,97 @@
+# 贡献指南
+
+感谢你对 Simulsys 的兴趣！本文档面向参与开发、调试与代码贡献的开发者，说明本地环境搭建、自动化校验与代码规范。
+
+> 若想先了解系统整体设计与目录分工，请阅读[系统架构概览](docs/architecture.md)。
+
+---
+
+## 1. 开发环境要求
+
+- **Go**：版本以 [`go.mod`](go.mod) 为准（当前为 `go 1.27.3`）。
+- **PostgreSQL 16+**：运行集成测试时，测试脚手架（`internal/testkit/pg.go`）会为每条测试自动创建独立隔离库，因此连接使用的数据库角色须具备 **`CREATEDB`** 权限。
+- **Buf（可选，修改 `.proto` 时必需）**：
+  - `PATH` 中具备 `buf` 即可运行 `buf lint`；
+  - 修改 `proto/` 后重新生成 Go 桩代码还需安装 `protoc-gen-go` 与 `protoc-gen-go-grpc`（通过 `buf generate` 执行，无需单独安装 `protoc`）。
+
+### 启动本地测试数据库（Docker 示例）
+
+```bash
+# 首次创建容器
+docker run -d \
+  --name simulsys-pg16 \
+  -e POSTGRES_USER=simulsys \
+  -e POSTGRES_PASSWORD=simulsys \
+  -e POSTGRES_DB=simulsys_test \
+  -p 127.0.0.1:55432:5432 \
+  postgres:16-alpine
+
+# 确认数据库就绪
+docker exec simulsys-pg16 pg_isready -U simulsys -d simulsys_test
+```
+
+集成测试默认连接串为：
+
+```text
+postgres://simulsys:simulsys@127.0.0.1:55432/simulsys_test?sslmode=disable
+```
+
+如需指向其他数据库实例，设置环境变量 `TEST_DATABASE_URL` 即可覆盖。
+
+---
+
+## 2. 运行测试与自动化校验
+
+### Windows（PowerShell）
+
+仓库提供了开箱即用的校验脚本与本地 pre-commit 钩子：
+
+```powershell
+# 快速检查：go vet、架构边界守卫（internal/archguard），以及 PATH 存在 buf 时执行 buf lint
+.\scripts\check.ps1 -Fast
+
+# 完整验证：快速检查 + 全量编译 + 连接 PostgreSQL 16+ 的全量 go test -race 套件
+.\scripts\check.ps1
+
+# Protobuf 漂移检查：重新生成 gen/ 并确认无未提交差异
+.\scripts\check.ps1 -Fast -ProtoCheck
+
+# 安装本地 Git pre-commit 钩子
+.\scripts\install-hooks.ps1
+```
+
+### Linux / macOS
+
+参考 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) 直接运行等价命令：
+
+```bash
+buf lint                                     # 若已安装 buf
+go vet ./...
+go test -count=1 ./internal/archguard
+go build ./...
+TEST_DATABASE_URL="postgres://simulsys:simulsys@127.0.0.1:55432/simulsys_test?sslmode=disable" \
+  go test -race -count=1 -timeout 300s ./...
+```
+
+---
+
+## 3. 修改 Protobuf 契约
+
+`proto/simulsys/v1/` 下的 `v1` 协议契约已冻结，遵循向后兼容演进原则。若确需扩展字段或消息：
+
+1. 编辑 `proto/simulsys/v1/*.proto`；
+2. 运行 `buf lint` 检查规范；
+3. 运行 `buf generate` 同步更新 `gen/` 下的生成代码，并与 `.proto` 修改一同提交。
+
+---
+
+## 4. 代码规范与提交前检查清单
+
+提交 Pull Request 前，请确认以下事项：
+
+- **遵循统一术语**：代码命名、注释、测试与文档请严格遵循 [`GLOSSARY.md`](GLOSSARY.md) 中定义的标准术语，避免混用已标注 `_Avoid_` 的同义词。
+- **遵守架构守护与审查准则**：阅读 [`CODING_STANDARDS.md`](CODING_STANDARDS.md)，特别是控制面安全边界（Fail-Closed 审计、服务端推导资源归属与可见性）以及 `Panel` 不得导入 `internal/plugins` 的约束。
+- **通过完整 CI 校验**：确保 `go vet`、`internal/archguard`、`buf lint`、全量构建及 `-race` 集成测试全部通过。
+- **更新对应文档**：若新增/变更命令行参数、环境变量或面向用户的行为，请同步更新 `docs/` 下对应的唯一权威文档。
+
+更多本地开发细节（如 Windows PowerShell 5.1 语法注意项与自动化代理协作约定），可参考 [`docs/agents/dev-env.md`](docs/agents/dev-env.md)。

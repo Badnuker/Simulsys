@@ -1,89 +1,110 @@
 # Simulsys
 
-自托管优先的通用测评平台：将中心控制面（`Panel`）与分布式执行面（`Judge Node`）通过结构化 gRPC Protobuf 契约和可扩展的 `Problem Plugin` 接口解耦。
+**专为高校课程作业、实验课、社团训练与校内比赛打造的开源自托管通用测评平台。**
 
-## 架构与当前范围（Slice 1 + Slice 2）
+Simulsys 致力于用一套轻量化平台统一承载多种题型的布置、作答、自动评测与人工评阅——目前已内置**客观题**（单选、多选、填空）与**主观简答题**（自动预检 + 评分细则人工评阅），并在底层架构上原生预留了向**编程题、交互题及硬件仿真题**（如 Verilog / Chisel）平滑扩展的能力。
 
-Simulsys 交付两个 Go 二进制程序，底层统一收敛至单一 **PostgreSQL 16+** 数据库（首期零 Redis）与可插拔 `BlobStore`（`LocalFS`）：
+> **项目当前阶段说明**：Simulsys 现已完成核心服务端（`simulsys-panel` 与 `simulsys-node`）、完整 HTTP API、作业/考试策略与内置双题型评测闭环；浏览器 Web 界面、编程题沙箱与 Docker Compose 一键包正在按路线图推进中（详见[路线图](#当前状态与路线图)）。
 
-- **`simulsys-panel`（`Panel`）**：
-  - 启动时通过独立长连接获取 PostgreSQL 会话级 Advisory Lock 强保证单活（锁丢失立即停机 Fail-Closed），支持内嵌前向 SQL 迁移（原生 `UUIDv7` 主键）以及物理三面端口隔离（`:2077` 业务与数据面、`:2078` 节点控制面 gRPC、`127.0.0.1:2079` 本机运维探针 `/healthz` 与 `/readyz`）。
-  - 三类主体凭证硬隔离（`HumanSession` Cookie + CSRF + 15 分钟滑动续期防抖、作用域受限 `PersonalAPIToken`、仅存哈希的 `Node Credential`），两层最小 RBAC（全局 `Admin` / `Instructor` / `Student` + 资源级 `Problem Maintainer` / `Assessment Manager` / `Assessment Grader`），以及 Fail-Closed 追加式 `Audit Log`。
-  - 文件级 CAS `Dataset Manifest`、单机同卷零拷贝硬链接数据集预装配（`storage/datasets/<digest>/`）与原子暂存提交（`storage/staging/<node_id>/`）、强制鉴权的 `/data/v1/` 数据面网关，以及两阶段 `deleting` Mark-and-Sweep GC。
-  - 四级公平优先级调度器（含同级 Per-User 轮转与老化）、Write-Ahead Fencing 租约、5 秒纯内存心跳续约、30 秒重启对账宽限窗、不受 Credit 约束的 `CancelWorkUnit`、独立发布校验 `ValidateProblem`（FP-1）、不可变 `Grade Report` 与 `Review Record` 读取叠加（FP-3）、统一 `Assessment` 策略与成绩册投影，以及带已评阅双阶段保护的单条/批量 `Rejudge`。
-- **`simulsys-node`（`Judge Node`）**：
-  - 非特权执行二进制，在 `127.0.0.1:2080` 暴露 `/healthz` 与 `/readyz`，收到 `SIGTERM` 时将可用 Credit 置 `0` 并在 `drain_timeout` 内优雅排空。
-  - 通过 `NodeControlService`（`Enroll` + `Connect`）接入 `Panel`，维护三类 `Execution Class` 容量池（`lightweight`、`isolated_single`、`heavy_parallel`），并以标准 `ProblemPluginService` 契约挂载需显式配置启用的静态内置插件：
-    - `builtin.objective`（客观题：单选、多选、填空）
-    - `builtin.short_answer`（主观简答题：自动预检 + `AwaitingReview` + Rubric 人工评阅/改分）
+---
 
-## 前置依赖
+## 核心特性
 
-- **Go**（`go.mod` 指定 `go 1.27.3`）
-- **PostgreSQL 16+**（运行集成测试时，数据库角色需具备 `CREATEDB` 权限以创建隔离测试库）
-- **Buf**（`PATH` 中具备 `buf` 可运行 `buf lint`；生成 Protobuf 桩代码还需 `protoc-gen-go` 与 `protoc-gen-go-grpc`）
+- **一库搞定，部署极简**：仅依赖 **PostgreSQL 16+** 与本地文件系统，无需 Redis 或额外消息队列，两个 Go 可执行文件即可运行。
+- **单机起步，按需扩容**：管理面板（`Panel`）与测评节点（`Judge Node`）解耦。起步阶段可在单台服务器上运行；业务增长或引入重型题型时，随时接入更多测评节点分担算力。
+- **作业与考试一套模型**：通过时间窗口、个人限时、迟交扣分与豁免、提交次数限制、冷却时间、多提交取分规则（取最高分或最新提交）以及分阶段反馈可见性，灵活应对平时作业、随堂测验与正式考试。
+- **贴合高校教学的协作权限**：除全局的管理员、教师、学生角色外，还支持按单个题目或单次测评活动（`Assessment`）细分协作权限——例如让某门课的学生担任另一门课的助教评阅人（`Assessment Grader`），互不越权。
+- **题目版本固化，评阅全程可溯**：题目每次发布都会生成不可变版本（`Problem Revision`），历史提交始终对应提交当下的题面与规则；人工打分、事后改分与高危管理操作均留有完整记录。
+- **安全可靠的批量重测**：可对单条或整批提交基于其原绑定的题目版本发起重测（`Rejudge`）；默认保护已有人工评阅记录（单条重测默认拦截冲突、批量重测默认自动跳过），避免误覆盖助教的批改结果。
+- **开箱即用的安全边界**：考试期间服务端自动裁剪参考答案与隐藏测试点反馈，只向学生下发允许展示的题目与结果信息。
 
-## 快速开始
+---
 
-### 构建二进制
-```powershell
+## 当前状态与路线图
+
+| 阶段 | 核心内容 | 状态 |
+| :--- | :--- | :---: |
+| **核心平台与内置题型** | 面板与测评节点、用户/权限/审计、题库与不可变版本、作业与考试策略、成绩册、客观题与主观简答题评测、人工评阅与重测 | ✅ 已可用 |
+| **编程题与沙箱执行** | 轻量高精度沙箱、外置插件进程管理、多阶段并行评测、Go/Python 插件 SDK、编程题与交互题插件 | 🚧 规划中 |
+| **Web 界面与运维体验** | 浏览器前端、通用题型作答与评阅界面、插件可视化扩展、Docker Compose 一键部署、Prometheus 监控指标 | 🚧 规划中 |
+| **重型工具链与多机集群** | 容器化工具链隔离、S3 对象存储、远端节点缓存、Verilog / Chisel 仿真题支持 | 🚧 规划中 |
+
+---
+
+## 快速体验
+
+只需准备好 **Go** 与 **PostgreSQL 16+**，几分钟内即可在本机把面板与测评节点跑起来。
+
+### 1. 编译程序
+
+```bash
 go build ./cmd/simulsys-panel
 go build ./cmd/simulsys-node
 ```
 
-### 启动 Panel（单机本机示例）
-```powershell
-# 可选：显式执行数据库迁移（默认启动时也会自动迁移，除非传入 --skip-auto-migrate）
-.\simulsys-panel.exe migrate --database-url "postgres://simulsys:simulsys@127.0.0.1:55432/simulsys_test?sslmode=disable"
+### 2. 初始化管理员并启动面板
 
-# 启动 Panel（回环明文 gRPC 须显式传入 --local-insecure-transport；跨主机必须启用 TLS）
-# 首启引导 Enrollment Token 必须以 sim_enroll_ 开头，且仅在数据库尚无引导令牌与 Judge Node 时写入
-.\simulsys-panel.exe `
-  --database-url "postgres://simulsys:simulsys@127.0.0.1:55432/simulsys_test?sslmode=disable" `
-  --http-addr "127.0.0.1:2077" `
-  --control-addr "127.0.0.1:2078" `
-  --ops-addr "127.0.0.1:2079" `
-  --storage-dir ".\storage" `
-  --local-insecure-transport `
-  --bootstrap-enrollment-token "sim_enroll_local_bootstrap_example"
+以 Linux / macOS 为例（Windows PowerShell 完整步骤见[快速上手指南](docs/getting-started.md)）：
+
+```bash
+# 创建首个管理员账号（数据库表会自动初始化）
+./simulsys-panel bootstrap-admin \
+  --database-url "postgres://simulsys:simulsys@127.0.0.1:5432/simulsys?sslmode=disable" \
+  --username "admin" \
+  --email "admin@example.com" \
+  --password "ChangeMe123!"
+
+# 启动管理面板（仅本机回环调试时允许使用 --local-insecure-transport）
+./simulsys-panel \
+  --database-url "postgres://simulsys:simulsys@127.0.0.1:5432/simulsys?sslmode=disable" \
+  --http-addr "127.0.0.1:2077" \
+  --control-addr "127.0.0.1:2078" \
+  --ops-addr "127.0.0.1:2079" \
+  --storage-dir "./storage" \
+  --local-insecure-transport \
+  --bootstrap-enrollment-token "sim_enroll_replace_with_random_secret"
 ```
 
-`simulsys-panel` 支持的子命令：`migrate`、`bootstrap-admin`、`rebuild-datasets`。
+### 3. 启动本地测评节点
 
-### 启动 Judge Node（单机本机示例）
-```powershell
-# --data-dir 与 --staging-dir 会纳入 /readyz 可访问性检查；原子暂存提交接口由 Panel 的 /data/v1/ 提供
-.\simulsys-node.exe `
-  --panel-addr "127.0.0.1:2078" `
-  --ops-addr "127.0.0.1:2080" `
-  --work-dir ".\node-work" `
-  --data-dir ".\storage\datasets" `
-  --staging-dir ".\storage\staging" `
-  --node-name "local-node-1" `
-  --enrollment-token "sim_enroll_local_bootstrap_example" `
-  --enabled-plugins "builtin.objective,builtin.short_answer" `
+另开一个终端，启动测评节点并启用内置的客观题与主观简答题插件：
+
+```bash
+./simulsys-node \
+  --panel-addr "127.0.0.1:2078" \
+  --ops-addr "127.0.0.1:2080" \
+  --work-dir "./node-work" \
+  --data-dir "./storage/datasets" \
+  --staging-dir "./storage/staging" \
+  --node-name "local-node-1" \
+  --enrollment-token "sim_enroll_replace_with_random_secret" \
+  --enabled-plugins "builtin.objective,builtin.short_answer" \
   --local-insecure-transport
 ```
 
-## 验证与自动化检查
+### 4. 检查服务状态
 
-```powershell
-# 快速检查（go vet、架构边界守卫，以及 PATH 存在 buf 时执行 buf lint）
-.\scripts\check.ps1 -Fast
-
-# 完整验证（快速检查 + 全量构建 + 连接 PostgreSQL 16+ 的全量 go test -race 套件）
-.\scripts\check.ps1
-
-# 安装本地 Git pre-commit 钩子
-.\scripts\install-hooks.ps1
+```bash
+curl http://127.0.0.1:2079/readyz   # 面板就绪状态
+curl http://127.0.0.1:2080/readyz   # 测评节点就绪状态
 ```
 
-PostgreSQL Docker 容器启动、`TEST_DATABASE_URL` 配置与 Protobuf 代码生成详见 [docs/agents/dev-env.md](docs/agents/dev-env.md)。
+两个接口均返回 `"status":"ok"` 即表示部署成功。接下来可参考[快速上手指南](docs/getting-started.md)完成登录、出题、提交与查看成绩的完整流程。
 
-## 核心文档导航
+---
 
-- [GLOSSARY.md](GLOSSARY.md) — 项目权威领域词汇表
-- [docs/adr/](docs/adr/) — 架构决策记录（`ADR-0001` ～ `ADR-0010`）
-- [CODING_STANDARDS.md](CODING_STANDARDS.md) — 代码审查判断准则与 Slice 1–2 已接受豁免清单
-- [docs/agents/dev-env.md](docs/agents/dev-env.md) — 本地开发测试环境与校验命令
-- [proto/simulsys/v1/](proto/simulsys/v1/) — 已冻结的 `v1` Protobuf 契约（`NodeControlService`、`ProblemPluginService`、`HostService`）
+## 文档导航
+
+### 用户与运维
+
+- [文档中心](docs/README.md) — 按角色快速查找所需文档
+- [快速上手指南](docs/getting-started.md) — 从零搭建环境，并亲手跑通第一道题的完整流程
+- [功能与使用指南](docs/user-guide.md) — 角色权限、题库管理、内置题型、作业与考试、人工评阅与重测说明
+- [部署与运维指南](docs/deployment.md) — 端口规划、TLS 加密、命令行与环境变量配置、监控探针与备份恢复
+
+### 开发者与贡献者
+
+- [贡献指南](CONTRIBUTING.md) — 本地开发环境配置、测试与校验命令、提交规范
+- [系统架构概览](docs/architecture.md) — 整体架构、组件职责、评测生命周期与代码结构
+- [领域词汇表](GLOSSARY.md) — 项目统一术语定义
+- [架构决策记录（ADR）](docs/adr/) — 核心架构选型与权衡说明（`ADR-0001` ～ `ADR-0010`）
