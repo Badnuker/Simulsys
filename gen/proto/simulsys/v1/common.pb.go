@@ -984,16 +984,19 @@ func (x *PluginInfo) GetLastErrorCode() string {
 
 // NodeTelemetry carries lightweight health telemetry piggybacked on 5s in-memory heartbeats (zero PG writes).
 type NodeTelemetry struct {
-	state             protoimpl.MessageState `protogen:"open.v1"`
-	CpuUtilization    float64                `protobuf:"fixed64,1,opt,name=cpu_utilization,json=cpuUtilization,proto3" json:"cpu_utilization,omitempty"`
-	MemoryUtilization float64                `protobuf:"fixed64,2,opt,name=memory_utilization,json=memoryUtilization,proto3" json:"memory_utilization,omitempty"`
-	FreeDiskBytes     int64                  `protobuf:"varint,3,opt,name=free_disk_bytes,json=freeDiskBytes,proto3" json:"free_disk_bytes,omitempty"`
-	DiskWatermark     string                 `protobuf:"bytes,4,opt,name=disk_watermark,json=diskWatermark,proto3" json:"disk_watermark,omitempty"` // "ok", "soft_evict", "hard_stop"
-	DiskRedline       bool                   `protobuf:"varint,5,opt,name=disk_redline,json=diskRedline,proto3" json:"disk_redline,omitempty"`
-	SidecarHealthy    bool                   `protobuf:"varint,6,opt,name=sidecar_healthy,json=sidecarHealthy,proto3" json:"sidecar_healthy,omitempty"`
-	Plugins           []*PluginInfo          `protobuf:"bytes,7,rep,name=plugins,proto3" json:"plugins,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	state                 protoimpl.MessageState `protogen:"open.v1"`
+	CpuUtilization        float64                `protobuf:"fixed64,1,opt,name=cpu_utilization,json=cpuUtilization,proto3" json:"cpu_utilization,omitempty"`
+	MemoryUtilization     float64                `protobuf:"fixed64,2,opt,name=memory_utilization,json=memoryUtilization,proto3" json:"memory_utilization,omitempty"`
+	FreeDiskBytes         int64                  `protobuf:"varint,3,opt,name=free_disk_bytes,json=freeDiskBytes,proto3" json:"free_disk_bytes,omitempty"`
+	DiskWatermark         string                 `protobuf:"bytes,4,opt,name=disk_watermark,json=diskWatermark,proto3" json:"disk_watermark,omitempty"` // "ok", "soft_evict", "hard_stop"
+	DiskRedline           bool                   `protobuf:"varint,5,opt,name=disk_redline,json=diskRedline,proto3" json:"disk_redline,omitempty"`
+	SidecarHealthy        bool                   `protobuf:"varint,6,opt,name=sidecar_healthy,json=sidecarHealthy,proto3" json:"sidecar_healthy,omitempty"`
+	Plugins               []*PluginInfo          `protobuf:"bytes,7,rep,name=plugins,proto3" json:"plugins,omitempty"`
+	Capabilities          []string               `protobuf:"bytes,8,rep,name=capabilities,proto3" json:"capabilities,omitempty"`
+	HasCapabilitiesUpdate bool                   `protobuf:"varint,9,opt,name=has_capabilities_update,json=hasCapabilitiesUpdate,proto3" json:"has_capabilities_update,omitempty"`
+	HasPluginsUpdate      bool                   `protobuf:"varint,10,opt,name=has_plugins_update,json=hasPluginsUpdate,proto3" json:"has_plugins_update,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
 }
 
 func (x *NodeTelemetry) Reset() {
@@ -1073,6 +1076,27 @@ func (x *NodeTelemetry) GetPlugins() []*PluginInfo {
 		return x.Plugins
 	}
 	return nil
+}
+
+func (x *NodeTelemetry) GetCapabilities() []string {
+	if x != nil {
+		return x.Capabilities
+	}
+	return nil
+}
+
+func (x *NodeTelemetry) GetHasCapabilitiesUpdate() bool {
+	if x != nil {
+		return x.HasCapabilitiesUpdate
+	}
+	return false
+}
+
+func (x *NodeTelemetry) GetHasPluginsUpdate() bool {
+	if x != nil {
+		return x.HasPluginsUpdate
+	}
+	return false
 }
 
 // StructuredError conveys sanitized error diagnostics across plugin and node boundaries.
@@ -1266,7 +1290,7 @@ const file_simulsys_v1_common_proto_rawDesc = "" +
 	"\x12plugin_api_version\x18\x03 \x01(\tR\x10pluginApiVersion\x12%\n" +
 	"\x0eexecution_mode\x18\x04 \x01(\tR\rexecutionMode\x12#\n" +
 	"\rcircuit_state\x18\x05 \x01(\tR\fcircuitState\x12&\n" +
-	"\x0flast_error_code\x18\x06 \x01(\tR\rlastErrorCode\"\xb5\x02\n" +
+	"\x0flast_error_code\x18\x06 \x01(\tR\rlastErrorCode\"\xbf\x03\n" +
 	"\rNodeTelemetry\x12'\n" +
 	"\x0fcpu_utilization\x18\x01 \x01(\x01R\x0ecpuUtilization\x12-\n" +
 	"\x12memory_utilization\x18\x02 \x01(\x01R\x11memoryUtilization\x12&\n" +
@@ -1274,7 +1298,11 @@ const file_simulsys_v1_common_proto_rawDesc = "" +
 	"\x0edisk_watermark\x18\x04 \x01(\tR\rdiskWatermark\x12!\n" +
 	"\fdisk_redline\x18\x05 \x01(\bR\vdiskRedline\x12'\n" +
 	"\x0fsidecar_healthy\x18\x06 \x01(\bR\x0esidecarHealthy\x121\n" +
-	"\aplugins\x18\a \x03(\v2\x17.simulsys.v1.PluginInfoR\aplugins\"\xbd\x01\n" +
+	"\aplugins\x18\a \x03(\v2\x17.simulsys.v1.PluginInfoR\aplugins\x12\"\n" +
+	"\fcapabilities\x18\b \x03(\tR\fcapabilities\x126\n" +
+	"\x17has_capabilities_update\x18\t \x01(\bR\x15hasCapabilitiesUpdate\x12,\n" +
+	"\x12has_plugins_update\x18\n" +
+	" \x01(\bR\x10hasPluginsUpdate\"\xbd\x01\n" +
 	"\x0fStructuredError\x120\n" +
 	"\x04code\x18\x01 \x01(\x0e2\x1c.simulsys.v1.PluginErrorCodeR\x04code\x12\x18\n" +
 	"\amessage\x18\x02 \x01(\tR\amessage\x12!\n" +

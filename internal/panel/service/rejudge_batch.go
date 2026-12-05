@@ -172,14 +172,14 @@ func (s *SubmissionService) buildRejudgeWave(ctx context.Context) (found, more b
 				skippedCount++
 				continue
 			}
-			if !candidate.PluginEnabled || candidate.ExecutionMode != store.ExecutionModeSingleShot {
+			if !candidate.PluginEnabled || requireActivatedExecutionMode(candidate.ExecutionMode) != nil {
 				skippedCount++
 				continue
 			}
 			_, workID, err := s.createEvaluationTx(ctx, tx, store.Evaluation{
 				SubmissionID: candidate.ID, TriggerKind: store.EvalTriggerBatchRejudge,
 				ForceOverrideReviewed: b.ForceOverrideReviewed, RejudgeBatchID: &b.ID, RejudgeReason: b.Reason, CreatedAt: now,
-			}, store.WorkUnitPriorityBatchRejudge)
+			}, candidate.ExecutionMode, store.WorkUnitPriorityBatchRejudge)
 			if err != nil {
 				return fmt.Errorf("create Evaluation in rejudge batch %s: %w", b.ID, err)
 			}

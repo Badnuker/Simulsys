@@ -71,7 +71,7 @@ func (s *PluginStore) LockDispatchableTx(ctx context.Context, tx pgx.Tx, pluginI
 	var id uuid.UUID
 	err := tx.QueryRow(ctx, `
 		SELECT id FROM plugins
-		WHERE plugin_id = $1 AND version = $2 AND enabled AND execution_mode = 'single_shot'
+		WHERE plugin_id = $1 AND version = $2 AND enabled AND execution_mode IN ('single_shot', 'staged_dag')
 		FOR SHARE`, pluginID, version).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil

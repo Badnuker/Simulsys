@@ -139,6 +139,7 @@ func NewJudgeNode(cfg nodeconfig.NodeConfig, opts ...Option) (*JudgeNode, error)
 		return filepath.Join(dataDir, digest)
 	}
 	n.runner = runner.New(n.pool, n.pluginReg, ag.Send, ag.SendUrgentHeartbeat, datasetDirFn, n.clk)
+	n.runner.SetWorkDir(cfg.WorkDir)
 
 	// Wire default pluginhost providers, ValidateProblem, and WorkUnit Runner handlers when caller did not override them.
 	h := n.handlers

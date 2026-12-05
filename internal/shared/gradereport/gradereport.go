@@ -52,25 +52,26 @@ const MaxAutoReportBytes = 64 * 1024 * 1024
 
 // GradeReport is the canonical immutable Grade Report JSON structure produced by an Evaluation.
 type GradeReport struct {
-	Verdict               *string            `json:"verdict"`
-	NormalizedScore       *float64           `json:"normalized_score"`
-	RawScore              *float64           `json:"raw_score,omitempty"`
-	RawMaxScore           *float64           `json:"raw_max_score,omitempty"`
-	Summary               string             `json:"summary,omitempty"`
-	Stages                []StageReport      `json:"stages,omitempty"`
-	ScoreItems            []ScoreItemReport  `json:"score_items,omitempty"`
-	Metrics               map[string]any     `json:"metrics,omitempty"`
+	Verdict               *string             `json:"verdict"`
+	NormalizedScore       *float64            `json:"normalized_score"`
+	RawScore              *float64            `json:"raw_score,omitempty"`
+	RawMaxScore           *float64            `json:"raw_max_score,omitempty"`
+	Summary               string              `json:"summary,omitempty"`
+	Stages                []StageReport       `json:"stages,omitempty"`
+	ScoreItems            []ScoreItemReport   `json:"score_items,omitempty"`
+	Metrics               map[string]any      `json:"metrics,omitempty"`
 	Artifacts             []ArtifactRefReport `json:"artifacts,omitempty"`
-	InternalFullReportRef *ArtifactRefReport `json:"internal_full_report_ref,omitempty"`
-	ScoreOverriddenBy     *string            `json:"score_overridden_by,omitempty"`
+	InternalFullReportRef *ArtifactRefReport  `json:"internal_full_report_ref,omitempty"`
+	ScoreOverriddenBy     *string             `json:"score_overridden_by,omitempty"`
 }
 
 // StageReport represents a logical Stage inside a Grade Report.
 type StageReport struct {
-	StageID  string          `json:"stage_id"`
-	Kind     string          `json:"kind,omitempty"`
-	Verdict  string          `json:"verdict,omitempty"`
-	CaseRuns []CaseRunReport `json:"case_runs,omitempty"`
+	StageID      string          `json:"stage_id"`
+	Kind         string          `json:"kind,omitempty"`
+	Verdict      string          `json:"verdict,omitempty"`
+	MaxAttemptNo int32           `json:"max_attempt_no,omitempty"`
+	CaseRuns     []CaseRunReport `json:"case_runs,omitempty"`
 }
 
 // CaseRunReport represents a single atomic Case Run inside a Stage.
@@ -169,9 +170,9 @@ func ValidateAutoOutput(mode simulsysv1.CompletionMode, reportJSON []byte) (*Gra
 }
 
 // ValidateReportInvariants enforces dual-side invariants on a parsed GradeReport for an automatic plugin response:
-// - COMPLETED: verdict MUST be non-null and one of the 9 automatic verdicts (NEVER Skipped or Graded);
-//   normalized_score MUST be non-null, finite, and in [0, 1].
-// - AWAITING_REVIEW: verdict MUST be null AND normalized_score MUST be null.
+//   - COMPLETED: verdict MUST be non-null and one of the 9 automatic verdicts (NEVER Skipped or Graded);
+//     normalized_score MUST be non-null, finite, and in [0, 1].
+//   - AWAITING_REVIEW: verdict MUST be null AND normalized_score MUST be null.
 func ValidateReportInvariants(mode simulsysv1.CompletionMode, rep *GradeReport) error {
 	if rep == nil {
 		return fmt.Errorf("%w: nil grade report", ErrInvalidOutput)
@@ -297,10 +298,11 @@ func RedactForFreePracticeStudent(rep *GradeReport) *GradeReport {
 				}
 			}
 			stages = append(stages, StageReport{
-				StageID:  st.StageID,
-				Kind:     st.Kind,
-				Verdict:  st.Verdict,
-				CaseRuns: filteredCases,
+				StageID:      st.StageID,
+				Kind:         st.Kind,
+				Verdict:      st.Verdict,
+				MaxAttemptNo: st.MaxAttemptNo,
+				CaseRuns:     filteredCases,
 			})
 		}
 		out.Stages = stages

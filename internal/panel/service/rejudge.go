@@ -82,7 +82,7 @@ func (s *SubmissionService) Rejudge(ctx context.Context, actor *auth.Principal, 
 		ev, workID, err = s.createEvaluationTx(ctx, tx, store.Evaluation{
 			SubmissionID: target.ID, TriggerKind: store.EvalTriggerSingleRejudge,
 			ForceOverrideReviewed: in.ForceOverrideReviewed, RejudgeReason: reason, CreatedAt: s.clk.Now().UTC(),
-		}, store.WorkUnitPrioritySingleRejudge)
+		}, target.ExecutionMode, store.WorkUnitPrioritySingleRejudge)
 		if err != nil {
 			return err
 		}

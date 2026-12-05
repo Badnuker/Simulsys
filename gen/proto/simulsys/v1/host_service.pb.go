@@ -21,30 +21,206 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+// ProcessStatus is the normalized sandbox execution status returned by HostService.
+type ProcessStatus int32
+
+const (
+	ProcessStatus_PROCESS_STATUS_UNSPECIFIED           ProcessStatus = 0
+	ProcessStatus_PROCESS_STATUS_OK                    ProcessStatus = 1
+	ProcessStatus_PROCESS_STATUS_TIME_LIMIT_EXCEEDED   ProcessStatus = 2
+	ProcessStatus_PROCESS_STATUS_MEMORY_LIMIT_EXCEEDED ProcessStatus = 3
+	ProcessStatus_PROCESS_STATUS_OUTPUT_LIMIT_EXCEEDED ProcessStatus = 4
+	ProcessStatus_PROCESS_STATUS_RUNTIME_ERROR         ProcessStatus = 5
+	ProcessStatus_PROCESS_STATUS_NONZERO_EXIT          ProcessStatus = 6
+	ProcessStatus_PROCESS_STATUS_SIGNALED              ProcessStatus = 7
+	ProcessStatus_PROCESS_STATUS_DANGEROUS_SYSCALL     ProcessStatus = 8
+	ProcessStatus_PROCESS_STATUS_INTERNAL_ERROR        ProcessStatus = 9
+)
+
+// Enum value maps for ProcessStatus.
+var (
+	ProcessStatus_name = map[int32]string{
+		0: "PROCESS_STATUS_UNSPECIFIED",
+		1: "PROCESS_STATUS_OK",
+		2: "PROCESS_STATUS_TIME_LIMIT_EXCEEDED",
+		3: "PROCESS_STATUS_MEMORY_LIMIT_EXCEEDED",
+		4: "PROCESS_STATUS_OUTPUT_LIMIT_EXCEEDED",
+		5: "PROCESS_STATUS_RUNTIME_ERROR",
+		6: "PROCESS_STATUS_NONZERO_EXIT",
+		7: "PROCESS_STATUS_SIGNALED",
+		8: "PROCESS_STATUS_DANGEROUS_SYSCALL",
+		9: "PROCESS_STATUS_INTERNAL_ERROR",
+	}
+	ProcessStatus_value = map[string]int32{
+		"PROCESS_STATUS_UNSPECIFIED":           0,
+		"PROCESS_STATUS_OK":                    1,
+		"PROCESS_STATUS_TIME_LIMIT_EXCEEDED":   2,
+		"PROCESS_STATUS_MEMORY_LIMIT_EXCEEDED": 3,
+		"PROCESS_STATUS_OUTPUT_LIMIT_EXCEEDED": 4,
+		"PROCESS_STATUS_RUNTIME_ERROR":         5,
+		"PROCESS_STATUS_NONZERO_EXIT":          6,
+		"PROCESS_STATUS_SIGNALED":              7,
+		"PROCESS_STATUS_DANGEROUS_SYSCALL":     8,
+		"PROCESS_STATUS_INTERNAL_ERROR":        9,
+	}
+)
+
+func (x ProcessStatus) Enum() *ProcessStatus {
+	p := new(ProcessStatus)
+	*p = x
+	return p
+}
+
+func (x ProcessStatus) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (ProcessStatus) Descriptor() protoreflect.EnumDescriptor {
+	return file_simulsys_v1_host_service_proto_enumTypes[0].Descriptor()
+}
+
+func (ProcessStatus) Type() protoreflect.EnumType {
+	return &file_simulsys_v1_host_service_proto_enumTypes[0]
+}
+
+func (x ProcessStatus) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use ProcessStatus.Descriptor instead.
+func (ProcessStatus) EnumDescriptor() ([]byte, []int) {
+	return file_simulsys_v1_host_service_proto_rawDescGZIP(), []int{0}
+}
+
+// CopyInSource locates a file to place inside the sandbox working directory.
+type CopyInSource struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Types that are valid to be assigned to Source:
+	//
+	//	*CopyInSource_HostPath
+	//	*CopyInSource_FileHandle
+	//	*CopyInSource_Content
+	Source        isCopyInSource_Source `protobuf_oneof:"source"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CopyInSource) Reset() {
+	*x = CopyInSource{}
+	mi := &file_simulsys_v1_host_service_proto_msgTypes[0]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CopyInSource) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CopyInSource) ProtoMessage() {}
+
+func (x *CopyInSource) ProtoReflect() protoreflect.Message {
+	mi := &file_simulsys_v1_host_service_proto_msgTypes[0]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CopyInSource.ProtoReflect.Descriptor instead.
+func (*CopyInSource) Descriptor() ([]byte, []int) {
+	return file_simulsys_v1_host_service_proto_rawDescGZIP(), []int{0}
+}
+
+func (x *CopyInSource) GetSource() isCopyInSource_Source {
+	if x != nil {
+		return x.Source
+	}
+	return nil
+}
+
+func (x *CopyInSource) GetHostPath() string {
+	if x != nil {
+		if x, ok := x.Source.(*CopyInSource_HostPath); ok {
+			return x.HostPath
+		}
+	}
+	return ""
+}
+
+func (x *CopyInSource) GetFileHandle() string {
+	if x != nil {
+		if x, ok := x.Source.(*CopyInSource_FileHandle); ok {
+			return x.FileHandle
+		}
+	}
+	return ""
+}
+
+func (x *CopyInSource) GetContent() []byte {
+	if x != nil {
+		if x, ok := x.Source.(*CopyInSource_Content); ok {
+			return x.Content
+		}
+	}
+	return nil
+}
+
+type isCopyInSource_Source interface {
+	isCopyInSource_Source()
+}
+
+type CopyInSource_HostPath struct {
+	HostPath string `protobuf:"bytes,1,opt,name=host_path,json=hostPath,proto3,oneof"`
+}
+
+type CopyInSource_FileHandle struct {
+	FileHandle string `protobuf:"bytes,2,opt,name=file_handle,json=fileHandle,proto3,oneof"`
+}
+
+type CopyInSource_Content struct {
+	Content []byte `protobuf:"bytes,3,opt,name=content,proto3,oneof"`
+}
+
+func (*CopyInSource_HostPath) isCopyInSource_Source() {}
+
+func (*CopyInSource_FileHandle) isCopyInSource_Source() {}
+
+func (*CopyInSource_Content) isCopyInSource_Source() {}
+
 type ProcessSpec struct {
-	state                   protoimpl.MessageState `protogen:"open.v1"`
-	Name                    string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
-	SandboxProfile          string                 `protobuf:"bytes,2,opt,name=sandbox_profile,json=sandboxProfile,proto3" json:"sandbox_profile,omitempty"`
-	ToolchainImage          string                 `protobuf:"bytes,3,opt,name=toolchain_image,json=toolchainImage,proto3" json:"toolchain_image,omitempty"`
-	Argv                    []string               `protobuf:"bytes,4,rep,name=argv,proto3" json:"argv,omitempty"`
-	Env                     map[string]string      `protobuf:"bytes,5,rep,name=env,proto3" json:"env,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	Workdir                 string                 `protobuf:"bytes,6,opt,name=workdir,proto3" json:"workdir,omitempty"`
-	StdinPath               string                 `protobuf:"bytes,7,opt,name=stdin_path,json=stdinPath,proto3" json:"stdin_path,omitempty"`
-	StdoutPath              string                 `protobuf:"bytes,8,opt,name=stdout_path,json=stdoutPath,proto3" json:"stdout_path,omitempty"`
-	StderrPath              string                 `protobuf:"bytes,9,opt,name=stderr_path,json=stderrPath,proto3" json:"stderr_path,omitempty"`
-	CpuLimitMs              int64                  `protobuf:"varint,10,opt,name=cpu_limit_ms,json=cpuLimitMs,proto3" json:"cpu_limit_ms,omitempty"`
-	ClockLimitMs            int64                  `protobuf:"varint,11,opt,name=clock_limit_ms,json=clockLimitMs,proto3" json:"clock_limit_ms,omitempty"`
-	MemoryLimitMb           int64                  `protobuf:"varint,12,opt,name=memory_limit_mb,json=memoryLimitMb,proto3" json:"memory_limit_mb,omitempty"`
-	StrictAddressSpaceLimit bool                   `protobuf:"varint,13,opt,name=strict_address_space_limit,json=strictAddressSpaceLimit,proto3" json:"strict_address_space_limit,omitempty"`
-	StreamOutput            bool                   `protobuf:"varint,14,opt,name=stream_output,json=streamOutput,proto3" json:"stream_output,omitempty"`
-	FileHandles             map[string]string      `protobuf:"bytes,15,rep,name=file_handles,json=fileHandles,proto3" json:"file_handles,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	state                   protoimpl.MessageState   `protogen:"open.v1"`
+	Name                    string                   `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	SandboxProfile          string                   `protobuf:"bytes,2,opt,name=sandbox_profile,json=sandboxProfile,proto3" json:"sandbox_profile,omitempty"`
+	ToolchainImage          string                   `protobuf:"bytes,3,opt,name=toolchain_image,json=toolchainImage,proto3" json:"toolchain_image,omitempty"`
+	Argv                    []string                 `protobuf:"bytes,4,rep,name=argv,proto3" json:"argv,omitempty"`
+	Env                     map[string]string        `protobuf:"bytes,5,rep,name=env,proto3" json:"env,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	Workdir                 string                   `protobuf:"bytes,6,opt,name=workdir,proto3" json:"workdir,omitempty"`
+	StdinPath               string                   `protobuf:"bytes,7,opt,name=stdin_path,json=stdinPath,proto3" json:"stdin_path,omitempty"`
+	StdoutPath              string                   `protobuf:"bytes,8,opt,name=stdout_path,json=stdoutPath,proto3" json:"stdout_path,omitempty"`
+	StderrPath              string                   `protobuf:"bytes,9,opt,name=stderr_path,json=stderrPath,proto3" json:"stderr_path,omitempty"`
+	CpuLimitMs              int64                    `protobuf:"varint,10,opt,name=cpu_limit_ms,json=cpuLimitMs,proto3" json:"cpu_limit_ms,omitempty"`
+	ClockLimitMs            int64                    `protobuf:"varint,11,opt,name=clock_limit_ms,json=clockLimitMs,proto3" json:"clock_limit_ms,omitempty"`
+	MemoryLimitMb           int64                    `protobuf:"varint,12,opt,name=memory_limit_mb,json=memoryLimitMb,proto3" json:"memory_limit_mb,omitempty"`
+	StrictAddressSpaceLimit bool                     `protobuf:"varint,13,opt,name=strict_address_space_limit,json=strictAddressSpaceLimit,proto3" json:"strict_address_space_limit,omitempty"`
+	StreamOutput            bool                     `protobuf:"varint,14,opt,name=stream_output,json=streamOutput,proto3" json:"stream_output,omitempty"`
+	FileHandles             map[string]string        `protobuf:"bytes,15,rep,name=file_handles,json=fileHandles,proto3" json:"file_handles,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	MaxOutputBytes          int64                    `protobuf:"varint,16,opt,name=max_output_bytes,json=maxOutputBytes,proto3" json:"max_output_bytes,omitempty"`
+	PidsLimit               int32                    `protobuf:"varint,17,opt,name=pids_limit,json=pidsLimit,proto3" json:"pids_limit,omitempty"`
+	CopyIn                  map[string]*CopyInSource `protobuf:"bytes,18,rep,name=copy_in,json=copyIn,proto3" json:"copy_in,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	CopyOut                 map[string]string        `protobuf:"bytes,19,rep,name=copy_out,json=copyOut,proto3" json:"copy_out,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	CopyOutMaxBytes         int64                    `protobuf:"varint,20,opt,name=copy_out_max_bytes,json=copyOutMaxBytes,proto3" json:"copy_out_max_bytes,omitempty"`
+	CopyOutCached           []string                 `protobuf:"bytes,21,rep,name=copy_out_cached,json=copyOutCached,proto3" json:"copy_out_cached,omitempty"`
 	unknownFields           protoimpl.UnknownFields
 	sizeCache               protoimpl.SizeCache
 }
 
 func (x *ProcessSpec) Reset() {
 	*x = ProcessSpec{}
-	mi := &file_simulsys_v1_host_service_proto_msgTypes[0]
+	mi := &file_simulsys_v1_host_service_proto_msgTypes[1]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -56,7 +232,7 @@ func (x *ProcessSpec) String() string {
 func (*ProcessSpec) ProtoMessage() {}
 
 func (x *ProcessSpec) ProtoReflect() protoreflect.Message {
-	mi := &file_simulsys_v1_host_service_proto_msgTypes[0]
+	mi := &file_simulsys_v1_host_service_proto_msgTypes[1]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -69,7 +245,7 @@ func (x *ProcessSpec) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProcessSpec.ProtoReflect.Descriptor instead.
 func (*ProcessSpec) Descriptor() ([]byte, []int) {
-	return file_simulsys_v1_host_service_proto_rawDescGZIP(), []int{0}
+	return file_simulsys_v1_host_service_proto_rawDescGZIP(), []int{1}
 }
 
 func (x *ProcessSpec) GetName() string {
@@ -177,6 +353,48 @@ func (x *ProcessSpec) GetFileHandles() map[string]string {
 	return nil
 }
 
+func (x *ProcessSpec) GetMaxOutputBytes() int64 {
+	if x != nil {
+		return x.MaxOutputBytes
+	}
+	return 0
+}
+
+func (x *ProcessSpec) GetPidsLimit() int32 {
+	if x != nil {
+		return x.PidsLimit
+	}
+	return 0
+}
+
+func (x *ProcessSpec) GetCopyIn() map[string]*CopyInSource {
+	if x != nil {
+		return x.CopyIn
+	}
+	return nil
+}
+
+func (x *ProcessSpec) GetCopyOut() map[string]string {
+	if x != nil {
+		return x.CopyOut
+	}
+	return nil
+}
+
+func (x *ProcessSpec) GetCopyOutMaxBytes() int64 {
+	if x != nil {
+		return x.CopyOutMaxBytes
+	}
+	return 0
+}
+
+func (x *ProcessSpec) GetCopyOutCached() []string {
+	if x != nil {
+		return x.CopyOutCached
+	}
+	return nil
+}
+
 type PipeMapping struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	FromProcess   string                 `protobuf:"bytes,1,opt,name=from_process,json=fromProcess,proto3" json:"from_process,omitempty"`
@@ -189,7 +407,7 @@ type PipeMapping struct {
 
 func (x *PipeMapping) Reset() {
 	*x = PipeMapping{}
-	mi := &file_simulsys_v1_host_service_proto_msgTypes[1]
+	mi := &file_simulsys_v1_host_service_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -201,7 +419,7 @@ func (x *PipeMapping) String() string {
 func (*PipeMapping) ProtoMessage() {}
 
 func (x *PipeMapping) ProtoReflect() protoreflect.Message {
-	mi := &file_simulsys_v1_host_service_proto_msgTypes[1]
+	mi := &file_simulsys_v1_host_service_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -214,7 +432,7 @@ func (x *PipeMapping) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PipeMapping.ProtoReflect.Descriptor instead.
 func (*PipeMapping) Descriptor() ([]byte, []int) {
-	return file_simulsys_v1_host_service_proto_rawDescGZIP(), []int{1}
+	return file_simulsys_v1_host_service_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *PipeMapping) GetFromProcess() string {
@@ -246,23 +464,26 @@ func (x *PipeMapping) GetToFd() int32 {
 }
 
 type ProcessResult struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
-	ExitCode      int32                  `protobuf:"varint,2,opt,name=exit_code,json=exitCode,proto3" json:"exit_code,omitempty"`
-	Signal        int32                  `protobuf:"varint,3,opt,name=signal,proto3" json:"signal,omitempty"`
-	OomKilled     bool                   `protobuf:"varint,4,opt,name=oom_killed,json=oomKilled,proto3" json:"oom_killed,omitempty"`
-	Ole           bool                   `protobuf:"varint,5,opt,name=ole,proto3" json:"ole,omitempty"`
-	CpuTimeMs     int64                  `protobuf:"varint,6,opt,name=cpu_time_ms,json=cpuTimeMs,proto3" json:"cpu_time_ms,omitempty"`
-	ClockTimeMs   int64                  `protobuf:"varint,7,opt,name=clock_time_ms,json=clockTimeMs,proto3" json:"clock_time_ms,omitempty"`
-	MemoryPeakKb  int64                  `protobuf:"varint,8,opt,name=memory_peak_kb,json=memoryPeakKb,proto3" json:"memory_peak_kb,omitempty"`
-	ExitOrder     int32                  `protobuf:"varint,9,opt,name=exit_order,json=exitOrder,proto3" json:"exit_order,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	Name              string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Status            ProcessStatus          `protobuf:"varint,2,opt,name=status,proto3,enum=simulsys.v1.ProcessStatus" json:"status,omitempty"`
+	ExitCode          int32                  `protobuf:"varint,3,opt,name=exit_code,json=exitCode,proto3" json:"exit_code,omitempty"`
+	Signal            int32                  `protobuf:"varint,4,opt,name=signal,proto3" json:"signal,omitempty"`
+	OomKilled         bool                   `protobuf:"varint,5,opt,name=oom_killed,json=oomKilled,proto3" json:"oom_killed,omitempty"`
+	Ole               bool                   `protobuf:"varint,6,opt,name=ole,proto3" json:"ole,omitempty"`
+	CpuTimeMs         int64                  `protobuf:"varint,7,opt,name=cpu_time_ms,json=cpuTimeMs,proto3" json:"cpu_time_ms,omitempty"`
+	ClockTimeMs       int64                  `protobuf:"varint,8,opt,name=clock_time_ms,json=clockTimeMs,proto3" json:"clock_time_ms,omitempty"`
+	MemoryPeakKb      int64                  `protobuf:"varint,9,opt,name=memory_peak_kb,json=memoryPeakKb,proto3" json:"memory_peak_kb,omitempty"`
+	ExitOrder         int32                  `protobuf:"varint,10,opt,name=exit_order,json=exitOrder,proto3" json:"exit_order,omitempty"`
+	CachedFileHandles map[string]string      `protobuf:"bytes,11,rep,name=cached_file_handles,json=cachedFileHandles,proto3" json:"cached_file_handles,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	ErrorMessage      string                 `protobuf:"bytes,12,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *ProcessResult) Reset() {
 	*x = ProcessResult{}
-	mi := &file_simulsys_v1_host_service_proto_msgTypes[2]
+	mi := &file_simulsys_v1_host_service_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -274,7 +495,7 @@ func (x *ProcessResult) String() string {
 func (*ProcessResult) ProtoMessage() {}
 
 func (x *ProcessResult) ProtoReflect() protoreflect.Message {
-	mi := &file_simulsys_v1_host_service_proto_msgTypes[2]
+	mi := &file_simulsys_v1_host_service_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -287,7 +508,7 @@ func (x *ProcessResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProcessResult.ProtoReflect.Descriptor instead.
 func (*ProcessResult) Descriptor() ([]byte, []int) {
-	return file_simulsys_v1_host_service_proto_rawDescGZIP(), []int{2}
+	return file_simulsys_v1_host_service_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *ProcessResult) GetName() string {
@@ -295,6 +516,13 @@ func (x *ProcessResult) GetName() string {
 		return x.Name
 	}
 	return ""
+}
+
+func (x *ProcessResult) GetStatus() ProcessStatus {
+	if x != nil {
+		return x.Status
+	}
+	return ProcessStatus_PROCESS_STATUS_UNSPECIFIED
 }
 
 func (x *ProcessResult) GetExitCode() int32 {
@@ -353,30 +581,31 @@ func (x *ProcessResult) GetExitOrder() int32 {
 	return 0
 }
 
+func (x *ProcessResult) GetCachedFileHandles() map[string]string {
+	if x != nil {
+		return x.CachedFileHandles
+	}
+	return nil
+}
+
+func (x *ProcessResult) GetErrorMessage() string {
+	if x != nil {
+		return x.ErrorMessage
+	}
+	return ""
+}
+
 type RunProcessRequest struct {
-	state                   protoimpl.MessageState `protogen:"open.v1"`
-	TaskToken               string                 `protobuf:"bytes,1,opt,name=task_token,json=taskToken,proto3" json:"task_token,omitempty"`
-	SandboxProfile          string                 `protobuf:"bytes,2,opt,name=sandbox_profile,json=sandboxProfile,proto3" json:"sandbox_profile,omitempty"`
-	ToolchainImage          string                 `protobuf:"bytes,3,opt,name=toolchain_image,json=toolchainImage,proto3" json:"toolchain_image,omitempty"`
-	Argv                    []string               `protobuf:"bytes,4,rep,name=argv,proto3" json:"argv,omitempty"`
-	Env                     map[string]string      `protobuf:"bytes,5,rep,name=env,proto3" json:"env,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	Workdir                 string                 `protobuf:"bytes,6,opt,name=workdir,proto3" json:"workdir,omitempty"`
-	StdinPath               string                 `protobuf:"bytes,7,opt,name=stdin_path,json=stdinPath,proto3" json:"stdin_path,omitempty"`
-	StdoutPath              string                 `protobuf:"bytes,8,opt,name=stdout_path,json=stdoutPath,proto3" json:"stdout_path,omitempty"`
-	StderrPath              string                 `protobuf:"bytes,9,opt,name=stderr_path,json=stderrPath,proto3" json:"stderr_path,omitempty"`
-	CpuLimitMs              int64                  `protobuf:"varint,10,opt,name=cpu_limit_ms,json=cpuLimitMs,proto3" json:"cpu_limit_ms,omitempty"`
-	ClockLimitMs            int64                  `protobuf:"varint,11,opt,name=clock_limit_ms,json=clockLimitMs,proto3" json:"clock_limit_ms,omitempty"`
-	MemoryLimitMb           int64                  `protobuf:"varint,12,opt,name=memory_limit_mb,json=memoryLimitMb,proto3" json:"memory_limit_mb,omitempty"`
-	StrictAddressSpaceLimit bool                   `protobuf:"varint,13,opt,name=strict_address_space_limit,json=strictAddressSpaceLimit,proto3" json:"strict_address_space_limit,omitempty"`
-	StreamOutput            bool                   `protobuf:"varint,14,opt,name=stream_output,json=streamOutput,proto3" json:"stream_output,omitempty"`
-	FileHandles             map[string]string      `protobuf:"bytes,15,rep,name=file_handles,json=fileHandles,proto3" json:"file_handles,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	unknownFields           protoimpl.UnknownFields
-	sizeCache               protoimpl.SizeCache
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TaskToken     string                 `protobuf:"bytes,1,opt,name=task_token,json=taskToken,proto3" json:"task_token,omitempty"`
+	Process       *ProcessSpec           `protobuf:"bytes,2,opt,name=process,proto3" json:"process,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *RunProcessRequest) Reset() {
 	*x = RunProcessRequest{}
-	mi := &file_simulsys_v1_host_service_proto_msgTypes[3]
+	mi := &file_simulsys_v1_host_service_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -388,7 +617,7 @@ func (x *RunProcessRequest) String() string {
 func (*RunProcessRequest) ProtoMessage() {}
 
 func (x *RunProcessRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_simulsys_v1_host_service_proto_msgTypes[3]
+	mi := &file_simulsys_v1_host_service_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -401,7 +630,7 @@ func (x *RunProcessRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunProcessRequest.ProtoReflect.Descriptor instead.
 func (*RunProcessRequest) Descriptor() ([]byte, []int) {
-	return file_simulsys_v1_host_service_proto_rawDescGZIP(), []int{3}
+	return file_simulsys_v1_host_service_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *RunProcessRequest) GetTaskToken() string {
@@ -411,120 +640,23 @@ func (x *RunProcessRequest) GetTaskToken() string {
 	return ""
 }
 
-func (x *RunProcessRequest) GetSandboxProfile() string {
+func (x *RunProcessRequest) GetProcess() *ProcessSpec {
 	if x != nil {
-		return x.SandboxProfile
-	}
-	return ""
-}
-
-func (x *RunProcessRequest) GetToolchainImage() string {
-	if x != nil {
-		return x.ToolchainImage
-	}
-	return ""
-}
-
-func (x *RunProcessRequest) GetArgv() []string {
-	if x != nil {
-		return x.Argv
-	}
-	return nil
-}
-
-func (x *RunProcessRequest) GetEnv() map[string]string {
-	if x != nil {
-		return x.Env
-	}
-	return nil
-}
-
-func (x *RunProcessRequest) GetWorkdir() string {
-	if x != nil {
-		return x.Workdir
-	}
-	return ""
-}
-
-func (x *RunProcessRequest) GetStdinPath() string {
-	if x != nil {
-		return x.StdinPath
-	}
-	return ""
-}
-
-func (x *RunProcessRequest) GetStdoutPath() string {
-	if x != nil {
-		return x.StdoutPath
-	}
-	return ""
-}
-
-func (x *RunProcessRequest) GetStderrPath() string {
-	if x != nil {
-		return x.StderrPath
-	}
-	return ""
-}
-
-func (x *RunProcessRequest) GetCpuLimitMs() int64 {
-	if x != nil {
-		return x.CpuLimitMs
-	}
-	return 0
-}
-
-func (x *RunProcessRequest) GetClockLimitMs() int64 {
-	if x != nil {
-		return x.ClockLimitMs
-	}
-	return 0
-}
-
-func (x *RunProcessRequest) GetMemoryLimitMb() int64 {
-	if x != nil {
-		return x.MemoryLimitMb
-	}
-	return 0
-}
-
-func (x *RunProcessRequest) GetStrictAddressSpaceLimit() bool {
-	if x != nil {
-		return x.StrictAddressSpaceLimit
-	}
-	return false
-}
-
-func (x *RunProcessRequest) GetStreamOutput() bool {
-	if x != nil {
-		return x.StreamOutput
-	}
-	return false
-}
-
-func (x *RunProcessRequest) GetFileHandles() map[string]string {
-	if x != nil {
-		return x.FileHandles
+		return x.Process
 	}
 	return nil
 }
 
 type RunProcessResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	ExitCode      int32                  `protobuf:"varint,1,opt,name=exit_code,json=exitCode,proto3" json:"exit_code,omitempty"`
-	Signal        int32                  `protobuf:"varint,2,opt,name=signal,proto3" json:"signal,omitempty"`
-	OomKilled     bool                   `protobuf:"varint,3,opt,name=oom_killed,json=oomKilled,proto3" json:"oom_killed,omitempty"`
-	Ole           bool                   `protobuf:"varint,4,opt,name=ole,proto3" json:"ole,omitempty"`
-	CpuTimeMs     int64                  `protobuf:"varint,5,opt,name=cpu_time_ms,json=cpuTimeMs,proto3" json:"cpu_time_ms,omitempty"`
-	ClockTimeMs   int64                  `protobuf:"varint,6,opt,name=clock_time_ms,json=clockTimeMs,proto3" json:"clock_time_ms,omitempty"`
-	MemoryPeakKb  int64                  `protobuf:"varint,7,opt,name=memory_peak_kb,json=memoryPeakKb,proto3" json:"memory_peak_kb,omitempty"`
+	Result        *ProcessResult         `protobuf:"bytes,1,opt,name=result,proto3" json:"result,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *RunProcessResponse) Reset() {
 	*x = RunProcessResponse{}
-	mi := &file_simulsys_v1_host_service_proto_msgTypes[4]
+	mi := &file_simulsys_v1_host_service_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -536,7 +668,7 @@ func (x *RunProcessResponse) String() string {
 func (*RunProcessResponse) ProtoMessage() {}
 
 func (x *RunProcessResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_simulsys_v1_host_service_proto_msgTypes[4]
+	mi := &file_simulsys_v1_host_service_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -549,56 +681,14 @@ func (x *RunProcessResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunProcessResponse.ProtoReflect.Descriptor instead.
 func (*RunProcessResponse) Descriptor() ([]byte, []int) {
-	return file_simulsys_v1_host_service_proto_rawDescGZIP(), []int{4}
+	return file_simulsys_v1_host_service_proto_rawDescGZIP(), []int{5}
 }
 
-func (x *RunProcessResponse) GetExitCode() int32 {
+func (x *RunProcessResponse) GetResult() *ProcessResult {
 	if x != nil {
-		return x.ExitCode
+		return x.Result
 	}
-	return 0
-}
-
-func (x *RunProcessResponse) GetSignal() int32 {
-	if x != nil {
-		return x.Signal
-	}
-	return 0
-}
-
-func (x *RunProcessResponse) GetOomKilled() bool {
-	if x != nil {
-		return x.OomKilled
-	}
-	return false
-}
-
-func (x *RunProcessResponse) GetOle() bool {
-	if x != nil {
-		return x.Ole
-	}
-	return false
-}
-
-func (x *RunProcessResponse) GetCpuTimeMs() int64 {
-	if x != nil {
-		return x.CpuTimeMs
-	}
-	return 0
-}
-
-func (x *RunProcessResponse) GetClockTimeMs() int64 {
-	if x != nil {
-		return x.ClockTimeMs
-	}
-	return 0
-}
-
-func (x *RunProcessResponse) GetMemoryPeakKb() int64 {
-	if x != nil {
-		return x.MemoryPeakKb
-	}
-	return 0
+	return nil
 }
 
 type RunProcessGroupRequest struct {
@@ -614,7 +704,7 @@ type RunProcessGroupRequest struct {
 
 func (x *RunProcessGroupRequest) Reset() {
 	*x = RunProcessGroupRequest{}
-	mi := &file_simulsys_v1_host_service_proto_msgTypes[5]
+	mi := &file_simulsys_v1_host_service_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -626,7 +716,7 @@ func (x *RunProcessGroupRequest) String() string {
 func (*RunProcessGroupRequest) ProtoMessage() {}
 
 func (x *RunProcessGroupRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_simulsys_v1_host_service_proto_msgTypes[5]
+	mi := &file_simulsys_v1_host_service_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -639,7 +729,7 @@ func (x *RunProcessGroupRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunProcessGroupRequest.ProtoReflect.Descriptor instead.
 func (*RunProcessGroupRequest) Descriptor() ([]byte, []int) {
-	return file_simulsys_v1_host_service_proto_rawDescGZIP(), []int{5}
+	return file_simulsys_v1_host_service_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *RunProcessGroupRequest) GetTaskToken() string {
@@ -686,7 +776,7 @@ type RunProcessGroupResponse struct {
 
 func (x *RunProcessGroupResponse) Reset() {
 	*x = RunProcessGroupResponse{}
-	mi := &file_simulsys_v1_host_service_proto_msgTypes[6]
+	mi := &file_simulsys_v1_host_service_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -698,7 +788,7 @@ func (x *RunProcessGroupResponse) String() string {
 func (*RunProcessGroupResponse) ProtoMessage() {}
 
 func (x *RunProcessGroupResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_simulsys_v1_host_service_proto_msgTypes[6]
+	mi := &file_simulsys_v1_host_service_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -711,7 +801,7 @@ func (x *RunProcessGroupResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunProcessGroupResponse.ProtoReflect.Descriptor instead.
 func (*RunProcessGroupResponse) Descriptor() ([]byte, []int) {
-	return file_simulsys_v1_host_service_proto_rawDescGZIP(), []int{6}
+	return file_simulsys_v1_host_service_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *RunProcessGroupResponse) GetResults() []*ProcessResult {
@@ -731,7 +821,7 @@ type StageFileRequest struct {
 
 func (x *StageFileRequest) Reset() {
 	*x = StageFileRequest{}
-	mi := &file_simulsys_v1_host_service_proto_msgTypes[7]
+	mi := &file_simulsys_v1_host_service_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -743,7 +833,7 @@ func (x *StageFileRequest) String() string {
 func (*StageFileRequest) ProtoMessage() {}
 
 func (x *StageFileRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_simulsys_v1_host_service_proto_msgTypes[7]
+	mi := &file_simulsys_v1_host_service_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -756,7 +846,7 @@ func (x *StageFileRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StageFileRequest.ProtoReflect.Descriptor instead.
 func (*StageFileRequest) Descriptor() ([]byte, []int) {
-	return file_simulsys_v1_host_service_proto_rawDescGZIP(), []int{7}
+	return file_simulsys_v1_host_service_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *StageFileRequest) GetTaskToken() string {
@@ -782,7 +872,7 @@ type StageFileResponse struct {
 
 func (x *StageFileResponse) Reset() {
 	*x = StageFileResponse{}
-	mi := &file_simulsys_v1_host_service_proto_msgTypes[8]
+	mi := &file_simulsys_v1_host_service_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -794,7 +884,7 @@ func (x *StageFileResponse) String() string {
 func (*StageFileResponse) ProtoMessage() {}
 
 func (x *StageFileResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_simulsys_v1_host_service_proto_msgTypes[8]
+	mi := &file_simulsys_v1_host_service_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -807,7 +897,7 @@ func (x *StageFileResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StageFileResponse.ProtoReflect.Descriptor instead.
 func (*StageFileResponse) Descriptor() ([]byte, []int) {
-	return file_simulsys_v1_host_service_proto_rawDescGZIP(), []int{8}
+	return file_simulsys_v1_host_service_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *StageFileResponse) GetFileHandle() string {
@@ -829,7 +919,7 @@ type ReportProgressRequest struct {
 
 func (x *ReportProgressRequest) Reset() {
 	*x = ReportProgressRequest{}
-	mi := &file_simulsys_v1_host_service_proto_msgTypes[9]
+	mi := &file_simulsys_v1_host_service_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -841,7 +931,7 @@ func (x *ReportProgressRequest) String() string {
 func (*ReportProgressRequest) ProtoMessage() {}
 
 func (x *ReportProgressRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_simulsys_v1_host_service_proto_msgTypes[9]
+	mi := &file_simulsys_v1_host_service_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -854,7 +944,7 @@ func (x *ReportProgressRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReportProgressRequest.ProtoReflect.Descriptor instead.
 func (*ReportProgressRequest) Descriptor() ([]byte, []int) {
-	return file_simulsys_v1_host_service_proto_rawDescGZIP(), []int{9}
+	return file_simulsys_v1_host_service_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *ReportProgressRequest) GetTaskToken() string {
@@ -893,7 +983,7 @@ type ReportProgressResponse struct {
 
 func (x *ReportProgressResponse) Reset() {
 	*x = ReportProgressResponse{}
-	mi := &file_simulsys_v1_host_service_proto_msgTypes[10]
+	mi := &file_simulsys_v1_host_service_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -905,7 +995,7 @@ func (x *ReportProgressResponse) String() string {
 func (*ReportProgressResponse) ProtoMessage() {}
 
 func (x *ReportProgressResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_simulsys_v1_host_service_proto_msgTypes[10]
+	mi := &file_simulsys_v1_host_service_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -918,7 +1008,7 @@ func (x *ReportProgressResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReportProgressResponse.ProtoReflect.Descriptor instead.
 func (*ReportProgressResponse) Descriptor() ([]byte, []int) {
-	return file_simulsys_v1_host_service_proto_rawDescGZIP(), []int{10}
+	return file_simulsys_v1_host_service_proto_rawDescGZIP(), []int{11}
 }
 
 type ExportArtifactRequest struct {
@@ -938,7 +1028,7 @@ type ExportArtifactRequest struct {
 
 func (x *ExportArtifactRequest) Reset() {
 	*x = ExportArtifactRequest{}
-	mi := &file_simulsys_v1_host_service_proto_msgTypes[11]
+	mi := &file_simulsys_v1_host_service_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -950,7 +1040,7 @@ func (x *ExportArtifactRequest) String() string {
 func (*ExportArtifactRequest) ProtoMessage() {}
 
 func (x *ExportArtifactRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_simulsys_v1_host_service_proto_msgTypes[11]
+	mi := &file_simulsys_v1_host_service_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -963,7 +1053,7 @@ func (x *ExportArtifactRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExportArtifactRequest.ProtoReflect.Descriptor instead.
 func (*ExportArtifactRequest) Descriptor() ([]byte, []int) {
-	return file_simulsys_v1_host_service_proto_rawDescGZIP(), []int{11}
+	return file_simulsys_v1_host_service_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *ExportArtifactRequest) GetTaskToken() string {
@@ -1038,7 +1128,7 @@ type ExportArtifactResponse struct {
 
 func (x *ExportArtifactResponse) Reset() {
 	*x = ExportArtifactResponse{}
-	mi := &file_simulsys_v1_host_service_proto_msgTypes[12]
+	mi := &file_simulsys_v1_host_service_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1050,7 +1140,7 @@ func (x *ExportArtifactResponse) String() string {
 func (*ExportArtifactResponse) ProtoMessage() {}
 
 func (x *ExportArtifactResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_simulsys_v1_host_service_proto_msgTypes[12]
+	mi := &file_simulsys_v1_host_service_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1063,7 +1153,7 @@ func (x *ExportArtifactResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExportArtifactResponse.ProtoReflect.Descriptor instead.
 func (*ExportArtifactResponse) Descriptor() ([]byte, []int) {
-	return file_simulsys_v1_host_service_proto_rawDescGZIP(), []int{12}
+	return file_simulsys_v1_host_service_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *ExportArtifactResponse) GetArtifact() *ArtifactRef {
@@ -1077,7 +1167,13 @@ var File_simulsys_v1_host_service_proto protoreflect.FileDescriptor
 
 const file_simulsys_v1_host_service_proto_rawDesc = "" +
 	"\n" +
-	"\x1esimulsys/v1/host_service.proto\x12\vsimulsys.v1\x1a\x18simulsys/v1/common.proto\"\xcf\x05\n" +
+	"\x1esimulsys/v1/host_service.proto\x12\vsimulsys.v1\x1a\x18simulsys/v1/common.proto\"v\n" +
+	"\fCopyInSource\x12\x1d\n" +
+	"\thost_path\x18\x01 \x01(\tH\x00R\bhostPath\x12!\n" +
+	"\vfile_handle\x18\x02 \x01(\tH\x00R\n" +
+	"fileHandle\x12\x1a\n" +
+	"\acontent\x18\x03 \x01(\fH\x00R\acontentB\b\n" +
+	"\x06source\"\x80\t\n" +
 	"\vProcessSpec\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12'\n" +
 	"\x0fsandbox_profile\x18\x02 \x01(\tR\x0esandboxProfile\x12'\n" +
@@ -1098,11 +1194,24 @@ const file_simulsys_v1_host_service_proto_rawDesc = "" +
 	"\x0fmemory_limit_mb\x18\f \x01(\x03R\rmemoryLimitMb\x12;\n" +
 	"\x1astrict_address_space_limit\x18\r \x01(\bR\x17strictAddressSpaceLimit\x12#\n" +
 	"\rstream_output\x18\x0e \x01(\bR\fstreamOutput\x12L\n" +
-	"\ffile_handles\x18\x0f \x03(\v2).simulsys.v1.ProcessSpec.FileHandlesEntryR\vfileHandles\x1a6\n" +
+	"\ffile_handles\x18\x0f \x03(\v2).simulsys.v1.ProcessSpec.FileHandlesEntryR\vfileHandles\x12(\n" +
+	"\x10max_output_bytes\x18\x10 \x01(\x03R\x0emaxOutputBytes\x12\x1d\n" +
+	"\n" +
+	"pids_limit\x18\x11 \x01(\x05R\tpidsLimit\x12=\n" +
+	"\acopy_in\x18\x12 \x03(\v2$.simulsys.v1.ProcessSpec.CopyInEntryR\x06copyIn\x12@\n" +
+	"\bcopy_out\x18\x13 \x03(\v2%.simulsys.v1.ProcessSpec.CopyOutEntryR\acopyOut\x12+\n" +
+	"\x12copy_out_max_bytes\x18\x14 \x01(\x03R\x0fcopyOutMaxBytes\x12&\n" +
+	"\x0fcopy_out_cached\x18\x15 \x03(\tR\rcopyOutCached\x1a6\n" +
 	"\bEnvEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a>\n" +
 	"\x10FileHandlesEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1aT\n" +
+	"\vCopyInEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12/\n" +
+	"\x05value\x18\x02 \x01(\v2\x19.simulsys.v1.CopyInSourceR\x05value:\x028\x01\x1a:\n" +
+	"\fCopyOutEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"}\n" +
 	"\vPipeMapping\x12!\n" +
@@ -1110,56 +1219,32 @@ const file_simulsys_v1_host_service_proto_rawDesc = "" +
 	"\afrom_fd\x18\x02 \x01(\x05R\x06fromFd\x12\x1d\n" +
 	"\n" +
 	"to_process\x18\x03 \x01(\tR\ttoProcess\x12\x13\n" +
-	"\x05to_fd\x18\x04 \x01(\x05R\x04toFd\"\x92\x02\n" +
+	"\x05to_fd\x18\x04 \x01(\x05R\x04toFd\"\x94\x04\n" +
 	"\rProcessResult\x12\x12\n" +
-	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1b\n" +
-	"\texit_code\x18\x02 \x01(\x05R\bexitCode\x12\x16\n" +
-	"\x06signal\x18\x03 \x01(\x05R\x06signal\x12\x1d\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x122\n" +
+	"\x06status\x18\x02 \x01(\x0e2\x1a.simulsys.v1.ProcessStatusR\x06status\x12\x1b\n" +
+	"\texit_code\x18\x03 \x01(\x05R\bexitCode\x12\x16\n" +
+	"\x06signal\x18\x04 \x01(\x05R\x06signal\x12\x1d\n" +
 	"\n" +
-	"oom_killed\x18\x04 \x01(\bR\toomKilled\x12\x10\n" +
-	"\x03ole\x18\x05 \x01(\bR\x03ole\x12\x1e\n" +
-	"\vcpu_time_ms\x18\x06 \x01(\x03R\tcpuTimeMs\x12\"\n" +
-	"\rclock_time_ms\x18\a \x01(\x03R\vclockTimeMs\x12$\n" +
-	"\x0ememory_peak_kb\x18\b \x01(\x03R\fmemoryPeakKb\x12\x1d\n" +
+	"oom_killed\x18\x05 \x01(\bR\toomKilled\x12\x10\n" +
+	"\x03ole\x18\x06 \x01(\bR\x03ole\x12\x1e\n" +
+	"\vcpu_time_ms\x18\a \x01(\x03R\tcpuTimeMs\x12\"\n" +
+	"\rclock_time_ms\x18\b \x01(\x03R\vclockTimeMs\x12$\n" +
+	"\x0ememory_peak_kb\x18\t \x01(\x03R\fmemoryPeakKb\x12\x1d\n" +
 	"\n" +
-	"exit_order\x18\t \x01(\x05R\texitOrder\"\xec\x05\n" +
+	"exit_order\x18\n" +
+	" \x01(\x05R\texitOrder\x12a\n" +
+	"\x13cached_file_handles\x18\v \x03(\v21.simulsys.v1.ProcessResult.CachedFileHandlesEntryR\x11cachedFileHandles\x12#\n" +
+	"\rerror_message\x18\f \x01(\tR\ferrorMessage\x1aD\n" +
+	"\x16CachedFileHandlesEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"f\n" +
 	"\x11RunProcessRequest\x12\x1d\n" +
 	"\n" +
-	"task_token\x18\x01 \x01(\tR\ttaskToken\x12'\n" +
-	"\x0fsandbox_profile\x18\x02 \x01(\tR\x0esandboxProfile\x12'\n" +
-	"\x0ftoolchain_image\x18\x03 \x01(\tR\x0etoolchainImage\x12\x12\n" +
-	"\x04argv\x18\x04 \x03(\tR\x04argv\x129\n" +
-	"\x03env\x18\x05 \x03(\v2'.simulsys.v1.RunProcessRequest.EnvEntryR\x03env\x12\x18\n" +
-	"\aworkdir\x18\x06 \x01(\tR\aworkdir\x12\x1d\n" +
-	"\n" +
-	"stdin_path\x18\a \x01(\tR\tstdinPath\x12\x1f\n" +
-	"\vstdout_path\x18\b \x01(\tR\n" +
-	"stdoutPath\x12\x1f\n" +
-	"\vstderr_path\x18\t \x01(\tR\n" +
-	"stderrPath\x12 \n" +
-	"\fcpu_limit_ms\x18\n" +
-	" \x01(\x03R\n" +
-	"cpuLimitMs\x12$\n" +
-	"\x0eclock_limit_ms\x18\v \x01(\x03R\fclockLimitMs\x12&\n" +
-	"\x0fmemory_limit_mb\x18\f \x01(\x03R\rmemoryLimitMb\x12;\n" +
-	"\x1astrict_address_space_limit\x18\r \x01(\bR\x17strictAddressSpaceLimit\x12#\n" +
-	"\rstream_output\x18\x0e \x01(\bR\fstreamOutput\x12R\n" +
-	"\ffile_handles\x18\x0f \x03(\v2/.simulsys.v1.RunProcessRequest.FileHandlesEntryR\vfileHandles\x1a6\n" +
-	"\bEnvEntry\x12\x10\n" +
-	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a>\n" +
-	"\x10FileHandlesEntry\x12\x10\n" +
-	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xe4\x01\n" +
-	"\x12RunProcessResponse\x12\x1b\n" +
-	"\texit_code\x18\x01 \x01(\x05R\bexitCode\x12\x16\n" +
-	"\x06signal\x18\x02 \x01(\x05R\x06signal\x12\x1d\n" +
-	"\n" +
-	"oom_killed\x18\x03 \x01(\bR\toomKilled\x12\x10\n" +
-	"\x03ole\x18\x04 \x01(\bR\x03ole\x12\x1e\n" +
-	"\vcpu_time_ms\x18\x05 \x01(\x03R\tcpuTimeMs\x12\"\n" +
-	"\rclock_time_ms\x18\x06 \x01(\x03R\vclockTimeMs\x12$\n" +
-	"\x0ememory_peak_kb\x18\a \x01(\x03R\fmemoryPeakKb\"\xfc\x01\n" +
+	"task_token\x18\x01 \x01(\tR\ttaskToken\x122\n" +
+	"\aprocess\x18\x02 \x01(\v2\x18.simulsys.v1.ProcessSpecR\aprocess\"H\n" +
+	"\x12RunProcessResponse\x122\n" +
+	"\x06result\x18\x01 \x01(\v2\x1a.simulsys.v1.ProcessResultR\x06result\"\xfc\x01\n" +
 	"\x16RunProcessGroupRequest\x12\x1d\n" +
 	"\n" +
 	"task_token\x18\x01 \x01(\tR\ttaskToken\x126\n" +
@@ -1202,7 +1287,18 @@ const file_simulsys_v1_host_service_proto_rawDesc = "" +
 	"media_type\x18\b \x01(\tR\tmediaType\x12\x14\n" +
 	"\x05label\x18\t \x01(\tR\x05label\"N\n" +
 	"\x16ExportArtifactResponse\x124\n" +
-	"\bartifact\x18\x01 \x01(\v2\x18.simulsys.v1.ArtifactRefR\bartifact2\xbc\x03\n" +
+	"\bartifact\x18\x01 \x01(\v2\x18.simulsys.v1.ArtifactRefR\bartifact*\xeb\x02\n" +
+	"\rProcessStatus\x12\x1e\n" +
+	"\x1aPROCESS_STATUS_UNSPECIFIED\x10\x00\x12\x15\n" +
+	"\x11PROCESS_STATUS_OK\x10\x01\x12&\n" +
+	"\"PROCESS_STATUS_TIME_LIMIT_EXCEEDED\x10\x02\x12(\n" +
+	"$PROCESS_STATUS_MEMORY_LIMIT_EXCEEDED\x10\x03\x12(\n" +
+	"$PROCESS_STATUS_OUTPUT_LIMIT_EXCEEDED\x10\x04\x12 \n" +
+	"\x1cPROCESS_STATUS_RUNTIME_ERROR\x10\x05\x12\x1f\n" +
+	"\x1bPROCESS_STATUS_NONZERO_EXIT\x10\x06\x12\x1b\n" +
+	"\x17PROCESS_STATUS_SIGNALED\x10\a\x12$\n" +
+	" PROCESS_STATUS_DANGEROUS_SYSCALL\x10\b\x12!\n" +
+	"\x1dPROCESS_STATUS_INTERNAL_ERROR\x10\t2\xbc\x03\n" +
 	"\vHostService\x12M\n" +
 	"\n" +
 	"RunProcess\x12\x1e.simulsys.v1.RunProcessRequest\x1a\x1f.simulsys.v1.RunProcessResponse\x12\\\n" +
@@ -1223,57 +1319,66 @@ func file_simulsys_v1_host_service_proto_rawDescGZIP() []byte {
 	return file_simulsys_v1_host_service_proto_rawDescData
 }
 
-var file_simulsys_v1_host_service_proto_msgTypes = make([]protoimpl.MessageInfo, 17)
+var file_simulsys_v1_host_service_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
+var file_simulsys_v1_host_service_proto_msgTypes = make([]protoimpl.MessageInfo, 19)
 var file_simulsys_v1_host_service_proto_goTypes = []any{
-	(*ProcessSpec)(nil),             // 0: simulsys.v1.ProcessSpec
-	(*PipeMapping)(nil),             // 1: simulsys.v1.PipeMapping
-	(*ProcessResult)(nil),           // 2: simulsys.v1.ProcessResult
-	(*RunProcessRequest)(nil),       // 3: simulsys.v1.RunProcessRequest
-	(*RunProcessResponse)(nil),      // 4: simulsys.v1.RunProcessResponse
-	(*RunProcessGroupRequest)(nil),  // 5: simulsys.v1.RunProcessGroupRequest
-	(*RunProcessGroupResponse)(nil), // 6: simulsys.v1.RunProcessGroupResponse
-	(*StageFileRequest)(nil),        // 7: simulsys.v1.StageFileRequest
-	(*StageFileResponse)(nil),       // 8: simulsys.v1.StageFileResponse
-	(*ReportProgressRequest)(nil),   // 9: simulsys.v1.ReportProgressRequest
-	(*ReportProgressResponse)(nil),  // 10: simulsys.v1.ReportProgressResponse
-	(*ExportArtifactRequest)(nil),   // 11: simulsys.v1.ExportArtifactRequest
-	(*ExportArtifactResponse)(nil),  // 12: simulsys.v1.ExportArtifactResponse
-	nil,                             // 13: simulsys.v1.ProcessSpec.EnvEntry
-	nil,                             // 14: simulsys.v1.ProcessSpec.FileHandlesEntry
-	nil,                             // 15: simulsys.v1.RunProcessRequest.EnvEntry
-	nil,                             // 16: simulsys.v1.RunProcessRequest.FileHandlesEntry
-	(ArtifactKind)(0),               // 17: simulsys.v1.ArtifactKind
-	(ArtifactPurpose)(0),            // 18: simulsys.v1.ArtifactPurpose
-	(Visibility)(0),                 // 19: simulsys.v1.Visibility
-	(*ArtifactRef)(nil),             // 20: simulsys.v1.ArtifactRef
+	(ProcessStatus)(0),              // 0: simulsys.v1.ProcessStatus
+	(*CopyInSource)(nil),            // 1: simulsys.v1.CopyInSource
+	(*ProcessSpec)(nil),             // 2: simulsys.v1.ProcessSpec
+	(*PipeMapping)(nil),             // 3: simulsys.v1.PipeMapping
+	(*ProcessResult)(nil),           // 4: simulsys.v1.ProcessResult
+	(*RunProcessRequest)(nil),       // 5: simulsys.v1.RunProcessRequest
+	(*RunProcessResponse)(nil),      // 6: simulsys.v1.RunProcessResponse
+	(*RunProcessGroupRequest)(nil),  // 7: simulsys.v1.RunProcessGroupRequest
+	(*RunProcessGroupResponse)(nil), // 8: simulsys.v1.RunProcessGroupResponse
+	(*StageFileRequest)(nil),        // 9: simulsys.v1.StageFileRequest
+	(*StageFileResponse)(nil),       // 10: simulsys.v1.StageFileResponse
+	(*ReportProgressRequest)(nil),   // 11: simulsys.v1.ReportProgressRequest
+	(*ReportProgressResponse)(nil),  // 12: simulsys.v1.ReportProgressResponse
+	(*ExportArtifactRequest)(nil),   // 13: simulsys.v1.ExportArtifactRequest
+	(*ExportArtifactResponse)(nil),  // 14: simulsys.v1.ExportArtifactResponse
+	nil,                             // 15: simulsys.v1.ProcessSpec.EnvEntry
+	nil,                             // 16: simulsys.v1.ProcessSpec.FileHandlesEntry
+	nil,                             // 17: simulsys.v1.ProcessSpec.CopyInEntry
+	nil,                             // 18: simulsys.v1.ProcessSpec.CopyOutEntry
+	nil,                             // 19: simulsys.v1.ProcessResult.CachedFileHandlesEntry
+	(ArtifactKind)(0),               // 20: simulsys.v1.ArtifactKind
+	(ArtifactPurpose)(0),            // 21: simulsys.v1.ArtifactPurpose
+	(Visibility)(0),                 // 22: simulsys.v1.Visibility
+	(*ArtifactRef)(nil),             // 23: simulsys.v1.ArtifactRef
 }
 var file_simulsys_v1_host_service_proto_depIdxs = []int32{
-	13, // 0: simulsys.v1.ProcessSpec.env:type_name -> simulsys.v1.ProcessSpec.EnvEntry
-	14, // 1: simulsys.v1.ProcessSpec.file_handles:type_name -> simulsys.v1.ProcessSpec.FileHandlesEntry
-	15, // 2: simulsys.v1.RunProcessRequest.env:type_name -> simulsys.v1.RunProcessRequest.EnvEntry
-	16, // 3: simulsys.v1.RunProcessRequest.file_handles:type_name -> simulsys.v1.RunProcessRequest.FileHandlesEntry
-	0,  // 4: simulsys.v1.RunProcessGroupRequest.processes:type_name -> simulsys.v1.ProcessSpec
-	1,  // 5: simulsys.v1.RunProcessGroupRequest.pipe_mappings:type_name -> simulsys.v1.PipeMapping
-	2,  // 6: simulsys.v1.RunProcessGroupResponse.results:type_name -> simulsys.v1.ProcessResult
-	17, // 7: simulsys.v1.ExportArtifactRequest.kind:type_name -> simulsys.v1.ArtifactKind
-	18, // 8: simulsys.v1.ExportArtifactRequest.purpose:type_name -> simulsys.v1.ArtifactPurpose
-	19, // 9: simulsys.v1.ExportArtifactRequest.visibility:type_name -> simulsys.v1.Visibility
-	20, // 10: simulsys.v1.ExportArtifactResponse.artifact:type_name -> simulsys.v1.ArtifactRef
-	3,  // 11: simulsys.v1.HostService.RunProcess:input_type -> simulsys.v1.RunProcessRequest
-	5,  // 12: simulsys.v1.HostService.RunProcessGroup:input_type -> simulsys.v1.RunProcessGroupRequest
-	7,  // 13: simulsys.v1.HostService.StageFile:input_type -> simulsys.v1.StageFileRequest
-	9,  // 14: simulsys.v1.HostService.ReportProgress:input_type -> simulsys.v1.ReportProgressRequest
-	11, // 15: simulsys.v1.HostService.ExportArtifact:input_type -> simulsys.v1.ExportArtifactRequest
-	4,  // 16: simulsys.v1.HostService.RunProcess:output_type -> simulsys.v1.RunProcessResponse
-	6,  // 17: simulsys.v1.HostService.RunProcessGroup:output_type -> simulsys.v1.RunProcessGroupResponse
-	8,  // 18: simulsys.v1.HostService.StageFile:output_type -> simulsys.v1.StageFileResponse
-	10, // 19: simulsys.v1.HostService.ReportProgress:output_type -> simulsys.v1.ReportProgressResponse
-	12, // 20: simulsys.v1.HostService.ExportArtifact:output_type -> simulsys.v1.ExportArtifactResponse
-	16, // [16:21] is the sub-list for method output_type
-	11, // [11:16] is the sub-list for method input_type
-	11, // [11:11] is the sub-list for extension type_name
-	11, // [11:11] is the sub-list for extension extendee
-	0,  // [0:11] is the sub-list for field type_name
+	15, // 0: simulsys.v1.ProcessSpec.env:type_name -> simulsys.v1.ProcessSpec.EnvEntry
+	16, // 1: simulsys.v1.ProcessSpec.file_handles:type_name -> simulsys.v1.ProcessSpec.FileHandlesEntry
+	17, // 2: simulsys.v1.ProcessSpec.copy_in:type_name -> simulsys.v1.ProcessSpec.CopyInEntry
+	18, // 3: simulsys.v1.ProcessSpec.copy_out:type_name -> simulsys.v1.ProcessSpec.CopyOutEntry
+	0,  // 4: simulsys.v1.ProcessResult.status:type_name -> simulsys.v1.ProcessStatus
+	19, // 5: simulsys.v1.ProcessResult.cached_file_handles:type_name -> simulsys.v1.ProcessResult.CachedFileHandlesEntry
+	2,  // 6: simulsys.v1.RunProcessRequest.process:type_name -> simulsys.v1.ProcessSpec
+	4,  // 7: simulsys.v1.RunProcessResponse.result:type_name -> simulsys.v1.ProcessResult
+	2,  // 8: simulsys.v1.RunProcessGroupRequest.processes:type_name -> simulsys.v1.ProcessSpec
+	3,  // 9: simulsys.v1.RunProcessGroupRequest.pipe_mappings:type_name -> simulsys.v1.PipeMapping
+	4,  // 10: simulsys.v1.RunProcessGroupResponse.results:type_name -> simulsys.v1.ProcessResult
+	20, // 11: simulsys.v1.ExportArtifactRequest.kind:type_name -> simulsys.v1.ArtifactKind
+	21, // 12: simulsys.v1.ExportArtifactRequest.purpose:type_name -> simulsys.v1.ArtifactPurpose
+	22, // 13: simulsys.v1.ExportArtifactRequest.visibility:type_name -> simulsys.v1.Visibility
+	23, // 14: simulsys.v1.ExportArtifactResponse.artifact:type_name -> simulsys.v1.ArtifactRef
+	1,  // 15: simulsys.v1.ProcessSpec.CopyInEntry.value:type_name -> simulsys.v1.CopyInSource
+	5,  // 16: simulsys.v1.HostService.RunProcess:input_type -> simulsys.v1.RunProcessRequest
+	7,  // 17: simulsys.v1.HostService.RunProcessGroup:input_type -> simulsys.v1.RunProcessGroupRequest
+	9,  // 18: simulsys.v1.HostService.StageFile:input_type -> simulsys.v1.StageFileRequest
+	11, // 19: simulsys.v1.HostService.ReportProgress:input_type -> simulsys.v1.ReportProgressRequest
+	13, // 20: simulsys.v1.HostService.ExportArtifact:input_type -> simulsys.v1.ExportArtifactRequest
+	6,  // 21: simulsys.v1.HostService.RunProcess:output_type -> simulsys.v1.RunProcessResponse
+	8,  // 22: simulsys.v1.HostService.RunProcessGroup:output_type -> simulsys.v1.RunProcessGroupResponse
+	10, // 23: simulsys.v1.HostService.StageFile:output_type -> simulsys.v1.StageFileResponse
+	12, // 24: simulsys.v1.HostService.ReportProgress:output_type -> simulsys.v1.ReportProgressResponse
+	14, // 25: simulsys.v1.HostService.ExportArtifact:output_type -> simulsys.v1.ExportArtifactResponse
+	21, // [21:26] is the sub-list for method output_type
+	16, // [16:21] is the sub-list for method input_type
+	16, // [16:16] is the sub-list for extension type_name
+	16, // [16:16] is the sub-list for extension extendee
+	0,  // [0:16] is the sub-list for field type_name
 }
 
 func init() { file_simulsys_v1_host_service_proto_init() }
@@ -1282,18 +1387,24 @@ func file_simulsys_v1_host_service_proto_init() {
 		return
 	}
 	file_simulsys_v1_common_proto_init()
+	file_simulsys_v1_host_service_proto_msgTypes[0].OneofWrappers = []any{
+		(*CopyInSource_HostPath)(nil),
+		(*CopyInSource_FileHandle)(nil),
+		(*CopyInSource_Content)(nil),
+	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_simulsys_v1_host_service_proto_rawDesc), len(file_simulsys_v1_host_service_proto_rawDesc)),
-			NumEnums:      0,
-			NumMessages:   17,
+			NumEnums:      1,
+			NumMessages:   19,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
 		GoTypes:           file_simulsys_v1_host_service_proto_goTypes,
 		DependencyIndexes: file_simulsys_v1_host_service_proto_depIdxs,
+		EnumInfos:         file_simulsys_v1_host_service_proto_enumTypes,
 		MessageInfos:      file_simulsys_v1_host_service_proto_msgTypes,
 	}.Build()
 	File_simulsys_v1_host_service_proto = out.File

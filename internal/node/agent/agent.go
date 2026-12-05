@@ -544,6 +544,7 @@ func (a *Agent) buildHeartbeatMessage() *simulsysv1.NodeToPanelMessage {
 	if handlers.PluginsProvider != nil {
 		plugins = handlers.PluginsProvider()
 	}
+	caps := mergeCapabilities(a.cfg.Capabilities, handlers.CapabilitiesProvider)
 
 	return &simulsysv1.NodeToPanelMessage{
 		Payload: &simulsysv1.NodeToPanelMessage_Heartbeat{
@@ -551,11 +552,14 @@ func (a *Agent) buildHeartbeatMessage() *simulsysv1.NodeToPanelMessage {
 				AvailableCredits: credits,
 				ActiveLeaseIds:   leases,
 				Telemetry: &simulsysv1.NodeTelemetry{
-					FreeDiskBytes:  freeDisk,
-					DiskWatermark:  watermark,
-					DiskRedline:    diskRedline,
-					SidecarHealthy: sidecarHealthy,
-					Plugins:        plugins,
+					FreeDiskBytes:         freeDisk,
+					DiskWatermark:         watermark,
+					DiskRedline:           diskRedline,
+					SidecarHealthy:        sidecarHealthy,
+					Plugins:               plugins,
+					Capabilities:          caps,
+					HasCapabilitiesUpdate: true,
+					HasPluginsUpdate:      handlers.PluginsProvider != nil,
 				},
 				TimestampUnixMs: a.clk.Now().UTC().UnixMilli(),
 			},

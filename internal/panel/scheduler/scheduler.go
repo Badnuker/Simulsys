@@ -21,6 +21,7 @@ import (
 	"simulsys/internal/panel/store"
 	"simulsys/internal/shared/clock"
 	"simulsys/internal/shared/gradereport"
+	"simulsys/internal/shared/stageddag"
 	"simulsys/internal/shared/uuidv7"
 )
 
@@ -278,7 +279,7 @@ func (s *Scheduler) loadEnqueued(ctx context.Context) bool {
 }
 
 func (s *Scheduler) tryDispatchWorkUnit(ctx context.Context, wu *queuedWork, routing *dispatchRouting, now time.Time) (bool, error) {
-	if wu.Kind != store.WorkUnitKindSingleShot {
+	if !isValidWorkUnitKind(wu.Kind) {
 		return false, s.failQueuedWorkUnit(ctx, wu, now, failure{
 			category: "UNSUPPORTED_EXECUTION_MODE", message: "The Work Unit execution mode is not activated.",
 		})
@@ -310,10 +311,29 @@ func (s *Scheduler) tryDispatchWorkUnit(ctx context.Context, wu *queuedWork, rou
 	}
 	execClass := executionClassToProto(wu.ExecutionClass)
 	budget := defaultBudgetForClass(execClass)
+	requiredCaps := route.capabilities
+	var unitSpec stageddag.StageUnitSpec
+	if wu.Kind == store.WorkUnitKindExecuteUnit {
+		plan, err := s.loadEvaluationPlan(ctx, routing, wu.EvaluationID)
+		if err != nil {
+			return false, fmt.Errorf("load evaluation plan %s for %s/%s: %w", wu.EvaluationID, wu.StageID, wu.UnitID, err)
+		}
+		stageSpec, foundUnit, ok := plan.FindUnit(wu.StageID, wu.UnitID)
+		if !ok {
+			return false, s.failQueuedWorkUnit(ctx, wu, now, failure{
+				category: "INVALID_PLUGIN_OUTPUT",
+				message:  fmt.Sprintf("work unit %s/%s not found in persisted execution plan", wu.StageID, wu.UnitID),
+			})
+		}
+		unitSpec = foundUnit
+		budget = mergeUnitBudget(execClass, unitSpec.ResourceBudget)
+		requiredCaps = mergeCapabilities(route.capabilities, stageSpec.RequiredCapabilities, unitSpec.RequiredCapabilities)
+	}
+
 	requirement := DispatchRequirement{
 		PluginID:             rev.PluginID,
 		PluginVersion:        rev.PluginVersion,
-		RequiredCapabilities: route.capabilities,
+		RequiredCapabilities: requiredCaps,
 		ExecutionClass:       execClass,
 		Budget:               budget,
 	}
@@ -336,6 +356,26 @@ func (s *Scheduler) tryDispatchWorkUnit(ctx context.Context, wu *queuedWork, rou
 	}
 	leaseID := uuidv7.NewAt(now)
 	attemptNo := wu.AttemptNo + 1
+
+	// Prepare kind-specific payload metadata before persisting the dispatch lease.
+	var (
+		resolvedInputs   map[string]*simulsysv1.ArtifactRef
+		inputAllowedSHAs []string
+		stageResultsJSON []byte
+		artifactRefs     []*simulsysv1.ArtifactRef
+	)
+	switch wu.Kind {
+	case store.WorkUnitKindExecuteUnit:
+		resolvedInputs, inputAllowedSHAs, err = s.resolveUnitInputs(ctx, wu.EvaluationID, unitSpec)
+		if err != nil {
+			return false, fmt.Errorf("resolve input_artifacts for %s/%s: %w", wu.StageID, wu.UnitID, err)
+		}
+	case store.WorkUnitKindAggregate:
+		stageResultsJSON, artifactRefs, err = s.buildAggregateDispatchPayload(ctx, routing, wu.EvaluationID)
+		if err != nil {
+			return false, fmt.Errorf("build aggregate payload for %s: %w", wu.EvaluationID, err)
+		}
+	}
 
 	// Write-Ahead Lease persistence BEFORE sending DispatchWorkUnit!
 	var sub store.Submission
@@ -388,12 +428,12 @@ func (s *Scheduler) tryDispatchWorkUnit(ctx context.Context, wu *queuedWork, rou
 	s.leases[leaseID.String()] = lease
 	s.mu.Unlock()
 	routing.reserve(lease)
-	// Mint short-lived scoped sim_data_* token strictly bound to this node, dataset_digest, and unit attachments.
+	// Mint short-lived scoped sim_data_* token strictly bound to this node, dataset_digest, and unit attachments/inputs.
 	var datasetDigest string
 	if rev.DatasetDigest != nil {
 		datasetDigest = *rev.DatasetDigest
 	}
-	attachmentSHAs := extractAnswerAttachmentSHA256s(sub.AnswerPayloadJSON)
+	allowedSHAs := mergeCapabilities(extractAnswerAttachmentSHA256s(sub.AnswerPayloadJSON), inputAllowedSHAs)
 	var dataToken, dataBaseURL string
 	if s.dataBaseURLFn != nil {
 		dataBaseURL = s.dataBaseURLFn()
@@ -404,7 +444,7 @@ func (s *Scheduler) tryDispatchWorkUnit(ctx context.Context, wu *queuedWork, rou
 			WorkUnitID:           wu.ID.String(),
 			LeaseID:              leaseID.String(),
 			AllowedDatasetDigest: datasetDigest,
-			AllowedBlobSHA256s:   attachmentSHAs,
+			AllowedBlobSHA256s:   allowedSHAs,
 			AllowStagingCommit:   true,
 			AllowBlobUpload:      true,
 			MaxUploadBytes:       MaxReportArtifactUploadBytes,
@@ -424,7 +464,7 @@ func (s *Scheduler) tryDispatchWorkUnit(ctx context.Context, wu *queuedWork, rou
 				SubmissionId:      sub.ID.String(),
 				LeaseId:           leaseID.String(),
 				AttemptNo:         int32(attemptNo),
-				Kind:              simulsysv1.WorkUnitKind_WORK_UNIT_KIND_SINGLE_SHOT,
+				Kind:              workUnitKindToProto(wu.Kind),
 				ExecutionClass:    execClass,
 				PluginId:          rev.PluginID,
 				PluginVersion:     rev.PluginVersion,
@@ -435,6 +475,11 @@ func (s *Scheduler) tryDispatchWorkUnit(ctx context.Context, wu *queuedWork, rou
 				Budget:            budget,
 				DataAccessToken:   dataToken,
 				DataBaseUrl:       dataBaseURL,
+				StageId:           wu.StageID,
+				UnitId:            wu.UnitID,
+				ResolvedInputs:    resolvedInputs,
+				StageResultsJson:  stageResultsJSON,
+				ArtifactRefs:      artifactRefs,
 			},
 		},
 	}
@@ -526,6 +571,7 @@ type dispatchRouting struct {
 	reserved      map[uuid.UUID]ReservedCredits
 	revisions     map[uuid.UUID]*revisionRoute
 	pluginEnabled map[string]bool
+	plans         map[uuid.UUID]*stageddag.ExecutionPlan
 }
 
 func pluginKey(pluginID, version string) string {
@@ -556,6 +602,7 @@ func (s *Scheduler) routingSnapshot() dispatchRouting {
 		nodes:         s.nodeControl.OnlineNodes(),
 		revisions:     make(map[uuid.UUID]*revisionRoute),
 		pluginEnabled: make(map[string]bool),
+		plans:         make(map[uuid.UUID]*stageddag.ExecutionPlan),
 	}
 	for _, lease := range s.leases {
 		if lease.reserved != nil {

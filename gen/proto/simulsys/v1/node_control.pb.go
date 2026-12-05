@@ -670,18 +670,21 @@ func (x *WorkUnitProgress) GetLogChunk() []byte {
 // WorkUnitCompleted carries the idempotent terminal report keyed by (lease_id, seq_no).
 // Judge Node retains completed entries in its retransmit cache until WorkUnitAck(ACCEPTED | STALE_LEASE).
 type WorkUnitCompleted struct {
-	state             protoimpl.MessageState `protogen:"open.v1"`
-	LeaseId           string                 `protobuf:"bytes,1,opt,name=lease_id,json=leaseId,proto3" json:"lease_id,omitempty"`
-	SeqNo             int64                  `protobuf:"varint,2,opt,name=seq_no,json=seqNo,proto3" json:"seq_no,omitempty"`
-	WorkUnitId        string                 `protobuf:"bytes,3,opt,name=work_unit_id,json=workUnitId,proto3" json:"work_unit_id,omitempty"`
-	AttemptNo         int32                  `protobuf:"varint,4,opt,name=attempt_no,json=attemptNo,proto3" json:"attempt_no,omitempty"`
-	Succeeded         bool                   `protobuf:"varint,5,opt,name=succeeded,proto3" json:"succeeded,omitempty"`
-	CompletionMode    CompletionMode         `protobuf:"varint,6,opt,name=completion_mode,json=completionMode,proto3,enum=simulsys.v1.CompletionMode" json:"completion_mode,omitempty"`
-	UnitOutcome       UnitOutcome            `protobuf:"varint,7,opt,name=unit_outcome,json=unitOutcome,proto3,enum=simulsys.v1.UnitOutcome" json:"unit_outcome,omitempty"`
-	GradeReportJson   []byte                 `protobuf:"bytes,8,opt,name=grade_report_json,json=gradeReportJson,proto3" json:"grade_report_json,omitempty"`
-	UnitResultJson    []byte                 `protobuf:"bytes,9,opt,name=unit_result_json,json=unitResultJson,proto3" json:"unit_result_json,omitempty"`
-	ExportedArtifacts []*ArtifactRef         `protobuf:"bytes,10,rep,name=exported_artifacts,json=exportedArtifacts,proto3" json:"exported_artifacts,omitempty"`
-	Error             *StructuredError       `protobuf:"bytes,11,opt,name=error,proto3" json:"error,omitempty"`
+	state             protoimpl.MessageState  `protogen:"open.v1"`
+	LeaseId           string                  `protobuf:"bytes,1,opt,name=lease_id,json=leaseId,proto3" json:"lease_id,omitempty"`
+	SeqNo             int64                   `protobuf:"varint,2,opt,name=seq_no,json=seqNo,proto3" json:"seq_no,omitempty"`
+	WorkUnitId        string                  `protobuf:"bytes,3,opt,name=work_unit_id,json=workUnitId,proto3" json:"work_unit_id,omitempty"`
+	AttemptNo         int32                   `protobuf:"varint,4,opt,name=attempt_no,json=attemptNo,proto3" json:"attempt_no,omitempty"`
+	Succeeded         bool                    `protobuf:"varint,5,opt,name=succeeded,proto3" json:"succeeded,omitempty"`
+	CompletionMode    CompletionMode          `protobuf:"varint,6,opt,name=completion_mode,json=completionMode,proto3,enum=simulsys.v1.CompletionMode" json:"completion_mode,omitempty"`
+	UnitOutcome       UnitOutcome             `protobuf:"varint,7,opt,name=unit_outcome,json=unitOutcome,proto3,enum=simulsys.v1.UnitOutcome" json:"unit_outcome,omitempty"`
+	GradeReportJson   []byte                  `protobuf:"bytes,8,opt,name=grade_report_json,json=gradeReportJson,proto3" json:"grade_report_json,omitempty"`
+	UnitResultJson    []byte                  `protobuf:"bytes,9,opt,name=unit_result_json,json=unitResultJson,proto3" json:"unit_result_json,omitempty"`
+	ExportedArtifacts []*ArtifactRef          `protobuf:"bytes,10,rep,name=exported_artifacts,json=exportedArtifacts,proto3" json:"exported_artifacts,omitempty"`
+	Error             *StructuredError        `protobuf:"bytes,11,opt,name=error,proto3" json:"error,omitempty"`
+	ExecutionPlanJson []byte                  `protobuf:"bytes,12,opt,name=execution_plan_json,json=executionPlanJson,proto3" json:"execution_plan_json,omitempty"`
+	NamedOutputs      map[string]*ArtifactRef `protobuf:"bytes,13,rep,name=named_outputs,json=namedOutputs,proto3" json:"named_outputs,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	UnitMetadataJson  []byte                  `protobuf:"bytes,14,opt,name=unit_metadata_json,json=unitMetadataJson,proto3" json:"unit_metadata_json,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -789,6 +792,27 @@ func (x *WorkUnitCompleted) GetExportedArtifacts() []*ArtifactRef {
 func (x *WorkUnitCompleted) GetError() *StructuredError {
 	if x != nil {
 		return x.Error
+	}
+	return nil
+}
+
+func (x *WorkUnitCompleted) GetExecutionPlanJson() []byte {
+	if x != nil {
+		return x.ExecutionPlanJson
+	}
+	return nil
+}
+
+func (x *WorkUnitCompleted) GetNamedOutputs() map[string]*ArtifactRef {
+	if x != nil {
+		return x.NamedOutputs
+	}
+	return nil
+}
+
+func (x *WorkUnitCompleted) GetUnitMetadataJson() []byte {
+	if x != nil {
+		return x.UnitMetadataJson
 	}
 	return nil
 }
@@ -941,23 +965,28 @@ func (x *PanelWelcome) GetHeartbeatIntervalMs() int64 {
 
 // DispatchWorkUnit dispatches a single Work Unit within the node's advertised Credits.
 type DispatchWorkUnit struct {
-	state             protoimpl.MessageState `protogen:"open.v1"`
-	WorkUnitId        string                 `protobuf:"bytes,1,opt,name=work_unit_id,json=workUnitId,proto3" json:"work_unit_id,omitempty"`
-	EvaluationId      string                 `protobuf:"bytes,2,opt,name=evaluation_id,json=evaluationId,proto3" json:"evaluation_id,omitempty"`
-	SubmissionId      string                 `protobuf:"bytes,3,opt,name=submission_id,json=submissionId,proto3" json:"submission_id,omitempty"`
-	LeaseId           string                 `protobuf:"bytes,4,opt,name=lease_id,json=leaseId,proto3" json:"lease_id,omitempty"`
-	AttemptNo         int32                  `protobuf:"varint,5,opt,name=attempt_no,json=attemptNo,proto3" json:"attempt_no,omitempty"`
-	Kind              WorkUnitKind           `protobuf:"varint,6,opt,name=kind,proto3,enum=simulsys.v1.WorkUnitKind" json:"kind,omitempty"`
-	ExecutionClass    ExecutionClass         `protobuf:"varint,7,opt,name=execution_class,json=executionClass,proto3,enum=simulsys.v1.ExecutionClass" json:"execution_class,omitempty"`
-	PluginId          string                 `protobuf:"bytes,8,opt,name=plugin_id,json=pluginId,proto3" json:"plugin_id,omitempty"`
-	PluginVersion     string                 `protobuf:"bytes,9,opt,name=plugin_version,json=pluginVersion,proto3" json:"plugin_version,omitempty"`
-	ProblemConfigJson []byte                 `protobuf:"bytes,10,opt,name=problem_config_json,json=problemConfigJson,proto3" json:"problem_config_json,omitempty"`
-	DatasetDigest     string                 `protobuf:"bytes,11,opt,name=dataset_digest,json=datasetDigest,proto3" json:"dataset_digest,omitempty"`
-	AnswerPayloadJson []byte                 `protobuf:"bytes,12,opt,name=answer_payload_json,json=answerPayloadJson,proto3" json:"answer_payload_json,omitempty"`
-	UnitPayloadJson   []byte                 `protobuf:"bytes,13,opt,name=unit_payload_json,json=unitPayloadJson,proto3" json:"unit_payload_json,omitempty"`
-	Budget            *ResourceBudget        `protobuf:"bytes,14,opt,name=budget,proto3" json:"budget,omitempty"`
-	DataAccessToken   string                 `protobuf:"bytes,15,opt,name=data_access_token,json=dataAccessToken,proto3" json:"data_access_token,omitempty"`
-	DataBaseUrl       string                 `protobuf:"bytes,16,opt,name=data_base_url,json=dataBaseUrl,proto3" json:"data_base_url,omitempty"`
+	state             protoimpl.MessageState  `protogen:"open.v1"`
+	WorkUnitId        string                  `protobuf:"bytes,1,opt,name=work_unit_id,json=workUnitId,proto3" json:"work_unit_id,omitempty"`
+	EvaluationId      string                  `protobuf:"bytes,2,opt,name=evaluation_id,json=evaluationId,proto3" json:"evaluation_id,omitempty"`
+	SubmissionId      string                  `protobuf:"bytes,3,opt,name=submission_id,json=submissionId,proto3" json:"submission_id,omitempty"`
+	LeaseId           string                  `protobuf:"bytes,4,opt,name=lease_id,json=leaseId,proto3" json:"lease_id,omitempty"`
+	AttemptNo         int32                   `protobuf:"varint,5,opt,name=attempt_no,json=attemptNo,proto3" json:"attempt_no,omitempty"`
+	Kind              WorkUnitKind            `protobuf:"varint,6,opt,name=kind,proto3,enum=simulsys.v1.WorkUnitKind" json:"kind,omitempty"`
+	ExecutionClass    ExecutionClass          `protobuf:"varint,7,opt,name=execution_class,json=executionClass,proto3,enum=simulsys.v1.ExecutionClass" json:"execution_class,omitempty"`
+	PluginId          string                  `protobuf:"bytes,8,opt,name=plugin_id,json=pluginId,proto3" json:"plugin_id,omitempty"`
+	PluginVersion     string                  `protobuf:"bytes,9,opt,name=plugin_version,json=pluginVersion,proto3" json:"plugin_version,omitempty"`
+	ProblemConfigJson []byte                  `protobuf:"bytes,10,opt,name=problem_config_json,json=problemConfigJson,proto3" json:"problem_config_json,omitempty"`
+	DatasetDigest     string                  `protobuf:"bytes,11,opt,name=dataset_digest,json=datasetDigest,proto3" json:"dataset_digest,omitempty"`
+	AnswerPayloadJson []byte                  `protobuf:"bytes,12,opt,name=answer_payload_json,json=answerPayloadJson,proto3" json:"answer_payload_json,omitempty"`
+	UnitPayloadJson   []byte                  `protobuf:"bytes,13,opt,name=unit_payload_json,json=unitPayloadJson,proto3" json:"unit_payload_json,omitempty"`
+	Budget            *ResourceBudget         `protobuf:"bytes,14,opt,name=budget,proto3" json:"budget,omitempty"`
+	DataAccessToken   string                  `protobuf:"bytes,15,opt,name=data_access_token,json=dataAccessToken,proto3" json:"data_access_token,omitempty"`
+	DataBaseUrl       string                  `protobuf:"bytes,16,opt,name=data_base_url,json=dataBaseUrl,proto3" json:"data_base_url,omitempty"`
+	StageId           string                  `protobuf:"bytes,17,opt,name=stage_id,json=stageId,proto3" json:"stage_id,omitempty"`
+	UnitId            string                  `protobuf:"bytes,18,opt,name=unit_id,json=unitId,proto3" json:"unit_id,omitempty"`
+	ResolvedInputs    map[string]*ArtifactRef `protobuf:"bytes,19,rep,name=resolved_inputs,json=resolvedInputs,proto3" json:"resolved_inputs,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	StageResultsJson  []byte                  `protobuf:"bytes,20,opt,name=stage_results_json,json=stageResultsJson,proto3" json:"stage_results_json,omitempty"`
+	ArtifactRefs      []*ArtifactRef          `protobuf:"bytes,21,rep,name=artifact_refs,json=artifactRefs,proto3" json:"artifact_refs,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -1102,6 +1131,41 @@ func (x *DispatchWorkUnit) GetDataBaseUrl() string {
 		return x.DataBaseUrl
 	}
 	return ""
+}
+
+func (x *DispatchWorkUnit) GetStageId() string {
+	if x != nil {
+		return x.StageId
+	}
+	return ""
+}
+
+func (x *DispatchWorkUnit) GetUnitId() string {
+	if x != nil {
+		return x.UnitId
+	}
+	return ""
+}
+
+func (x *DispatchWorkUnit) GetResolvedInputs() map[string]*ArtifactRef {
+	if x != nil {
+		return x.ResolvedInputs
+	}
+	return nil
+}
+
+func (x *DispatchWorkUnit) GetStageResultsJson() []byte {
+	if x != nil {
+		return x.StageResultsJson
+	}
+	return nil
+}
+
+func (x *DispatchWorkUnit) GetArtifactRefs() []*ArtifactRef {
+	if x != nil {
+		return x.ArtifactRefs
+	}
+	return nil
 }
 
 // CancelWorkUnit immediately cancels an in-flight lease and ALWAYS bypasses node Credit limits.
@@ -1438,7 +1502,7 @@ const file_simulsys_v1_node_control_proto_rawDesc = "" +
 	"\x0fcompleted_cases\x18\x03 \x01(\x05R\x0ecompletedCases\x12\x1f\n" +
 	"\vtotal_cases\x18\x04 \x01(\x05R\n" +
 	"totalCases\x12\x1b\n" +
-	"\tlog_chunk\x18\x05 \x01(\fR\blogChunk\"\xfa\x03\n" +
+	"\tlog_chunk\x18\x05 \x01(\fR\blogChunk\"\x8a\x06\n" +
 	"\x11WorkUnitCompleted\x12\x19\n" +
 	"\blease_id\x18\x01 \x01(\tR\aleaseId\x12\x15\n" +
 	"\x06seq_no\x18\x02 \x01(\x03R\x05seqNo\x12 \n" +
@@ -1453,7 +1517,13 @@ const file_simulsys_v1_node_control_proto_rawDesc = "" +
 	"\x10unit_result_json\x18\t \x01(\fR\x0eunitResultJson\x12G\n" +
 	"\x12exported_artifacts\x18\n" +
 	" \x03(\v2\x18.simulsys.v1.ArtifactRefR\x11exportedArtifacts\x122\n" +
-	"\x05error\x18\v \x01(\v2\x1c.simulsys.v1.StructuredErrorR\x05error\"\x8e\x02\n" +
+	"\x05error\x18\v \x01(\v2\x1c.simulsys.v1.StructuredErrorR\x05error\x12.\n" +
+	"\x13execution_plan_json\x18\f \x01(\fR\x11executionPlanJson\x12U\n" +
+	"\rnamed_outputs\x18\r \x03(\v20.simulsys.v1.WorkUnitCompleted.NamedOutputsEntryR\fnamedOutputs\x12,\n" +
+	"\x12unit_metadata_json\x18\x0e \x01(\fR\x10unitMetadataJson\x1aY\n" +
+	"\x11NamedOutputsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12.\n" +
+	"\x05value\x18\x02 \x01(\v2\x18.simulsys.v1.ArtifactRefR\x05value:\x028\x01\"\x8e\x02\n" +
 	"\x17ValidateProblemResponse\x122\n" +
 	"\x15validation_request_id\x18\x01 \x01(\tR\x13validationRequestId\x12\x14\n" +
 	"\x05valid\x18\x02 \x01(\bR\x05valid\x12C\n" +
@@ -1465,7 +1535,7 @@ const file_simulsys_v1_node_control_proto_rawDesc = "" +
 	"\x10cancel_lease_ids\x18\x02 \x03(\tR\x0ecancelLeaseIds\x12 \n" +
 	"\flease_ttl_ms\x18\x03 \x01(\x03R\n" +
 	"leaseTtlMs\x122\n" +
-	"\x15heartbeat_interval_ms\x18\x04 \x01(\x03R\x13heartbeatIntervalMs\"\xa9\x05\n" +
+	"\x15heartbeat_interval_ms\x18\x04 \x01(\x03R\x13heartbeatIntervalMs\"\x83\b\n" +
 	"\x10DispatchWorkUnit\x12 \n" +
 	"\fwork_unit_id\x18\x01 \x01(\tR\n" +
 	"workUnitId\x12#\n" +
@@ -1485,7 +1555,15 @@ const file_simulsys_v1_node_control_proto_rawDesc = "" +
 	"\x11unit_payload_json\x18\r \x01(\fR\x0funitPayloadJson\x123\n" +
 	"\x06budget\x18\x0e \x01(\v2\x1b.simulsys.v1.ResourceBudgetR\x06budget\x12*\n" +
 	"\x11data_access_token\x18\x0f \x01(\tR\x0fdataAccessToken\x12\"\n" +
-	"\rdata_base_url\x18\x10 \x01(\tR\vdataBaseUrl\"C\n" +
+	"\rdata_base_url\x18\x10 \x01(\tR\vdataBaseUrl\x12\x19\n" +
+	"\bstage_id\x18\x11 \x01(\tR\astageId\x12\x17\n" +
+	"\aunit_id\x18\x12 \x01(\tR\x06unitId\x12Z\n" +
+	"\x0fresolved_inputs\x18\x13 \x03(\v21.simulsys.v1.DispatchWorkUnit.ResolvedInputsEntryR\x0eresolvedInputs\x12,\n" +
+	"\x12stage_results_json\x18\x14 \x01(\fR\x10stageResultsJson\x12=\n" +
+	"\rartifact_refs\x18\x15 \x03(\v2\x18.simulsys.v1.ArtifactRefR\fartifactRefs\x1a[\n" +
+	"\x13ResolvedInputsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12.\n" +
+	"\x05value\x18\x02 \x01(\v2\x18.simulsys.v1.ArtifactRefR\x05value:\x028\x01\"C\n" +
 	"\x0eCancelWorkUnit\x12\x19\n" +
 	"\blease_id\x18\x01 \x01(\tR\aleaseId\x12\x16\n" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\"o\n" +
@@ -1524,7 +1602,7 @@ func file_simulsys_v1_node_control_proto_rawDescGZIP() []byte {
 	return file_simulsys_v1_node_control_proto_rawDescData
 }
 
-var file_simulsys_v1_node_control_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
+var file_simulsys_v1_node_control_proto_msgTypes = make([]protoimpl.MessageInfo, 17)
 var file_simulsys_v1_node_control_proto_goTypes = []any{
 	(*EnrollRequest)(nil),           // 0: simulsys.v1.EnrollRequest
 	(*EnrollResponse)(nil),          // 1: simulsys.v1.EnrollResponse
@@ -1541,19 +1619,21 @@ var file_simulsys_v1_node_control_proto_goTypes = []any{
 	(*WorkUnitAck)(nil),             // 12: simulsys.v1.WorkUnitAck
 	(*PrefetchDataset)(nil),         // 13: simulsys.v1.PrefetchDataset
 	(*DispatchValidateProblem)(nil), // 14: simulsys.v1.DispatchValidateProblem
-	(*PluginInfo)(nil),              // 15: simulsys.v1.PluginInfo
-	(*PoolCapacity)(nil),            // 16: simulsys.v1.PoolCapacity
-	(*PoolCredits)(nil),             // 17: simulsys.v1.PoolCredits
-	(*NodeTelemetry)(nil),           // 18: simulsys.v1.NodeTelemetry
-	(CompletionMode)(0),             // 19: simulsys.v1.CompletionMode
-	(UnitOutcome)(0),                // 20: simulsys.v1.UnitOutcome
-	(*ArtifactRef)(nil),             // 21: simulsys.v1.ArtifactRef
-	(*StructuredError)(nil),         // 22: simulsys.v1.StructuredError
-	(*ValidationDiagnostic)(nil),    // 23: simulsys.v1.ValidationDiagnostic
-	(WorkUnitKind)(0),               // 24: simulsys.v1.WorkUnitKind
-	(ExecutionClass)(0),             // 25: simulsys.v1.ExecutionClass
-	(*ResourceBudget)(nil),          // 26: simulsys.v1.ResourceBudget
-	(AckStatus)(0),                  // 27: simulsys.v1.AckStatus
+	nil,                             // 15: simulsys.v1.WorkUnitCompleted.NamedOutputsEntry
+	nil,                             // 16: simulsys.v1.DispatchWorkUnit.ResolvedInputsEntry
+	(*PluginInfo)(nil),              // 17: simulsys.v1.PluginInfo
+	(*PoolCapacity)(nil),            // 18: simulsys.v1.PoolCapacity
+	(*PoolCredits)(nil),             // 19: simulsys.v1.PoolCredits
+	(*NodeTelemetry)(nil),           // 20: simulsys.v1.NodeTelemetry
+	(CompletionMode)(0),             // 21: simulsys.v1.CompletionMode
+	(UnitOutcome)(0),                // 22: simulsys.v1.UnitOutcome
+	(*ArtifactRef)(nil),             // 23: simulsys.v1.ArtifactRef
+	(*StructuredError)(nil),         // 24: simulsys.v1.StructuredError
+	(*ValidationDiagnostic)(nil),    // 25: simulsys.v1.ValidationDiagnostic
+	(WorkUnitKind)(0),               // 26: simulsys.v1.WorkUnitKind
+	(ExecutionClass)(0),             // 27: simulsys.v1.ExecutionClass
+	(*ResourceBudget)(nil),          // 28: simulsys.v1.ResourceBudget
+	(AckStatus)(0),                  // 29: simulsys.v1.AckStatus
 }
 var file_simulsys_v1_node_control_proto_depIdxs = []int32{
 	4,  // 0: simulsys.v1.NodeToPanelMessage.hello:type_name -> simulsys.v1.NodeHello
@@ -1567,30 +1647,35 @@ var file_simulsys_v1_node_control_proto_depIdxs = []int32{
 	12, // 8: simulsys.v1.PanelToNodeMessage.work_unit_ack:type_name -> simulsys.v1.WorkUnitAck
 	13, // 9: simulsys.v1.PanelToNodeMessage.prefetch:type_name -> simulsys.v1.PrefetchDataset
 	14, // 10: simulsys.v1.PanelToNodeMessage.validate_req:type_name -> simulsys.v1.DispatchValidateProblem
-	15, // 11: simulsys.v1.NodeHello.plugins:type_name -> simulsys.v1.PluginInfo
-	16, // 12: simulsys.v1.NodeHello.total_capacity:type_name -> simulsys.v1.PoolCapacity
-	17, // 13: simulsys.v1.NodeHello.available_credits:type_name -> simulsys.v1.PoolCredits
-	17, // 14: simulsys.v1.CreditAndHeartbeat.available_credits:type_name -> simulsys.v1.PoolCredits
-	18, // 15: simulsys.v1.CreditAndHeartbeat.telemetry:type_name -> simulsys.v1.NodeTelemetry
-	19, // 16: simulsys.v1.WorkUnitCompleted.completion_mode:type_name -> simulsys.v1.CompletionMode
-	20, // 17: simulsys.v1.WorkUnitCompleted.unit_outcome:type_name -> simulsys.v1.UnitOutcome
-	21, // 18: simulsys.v1.WorkUnitCompleted.exported_artifacts:type_name -> simulsys.v1.ArtifactRef
-	22, // 19: simulsys.v1.WorkUnitCompleted.error:type_name -> simulsys.v1.StructuredError
-	23, // 20: simulsys.v1.ValidateProblemResponse.diagnostics:type_name -> simulsys.v1.ValidationDiagnostic
-	22, // 21: simulsys.v1.ValidateProblemResponse.error:type_name -> simulsys.v1.StructuredError
-	24, // 22: simulsys.v1.DispatchWorkUnit.kind:type_name -> simulsys.v1.WorkUnitKind
-	25, // 23: simulsys.v1.DispatchWorkUnit.execution_class:type_name -> simulsys.v1.ExecutionClass
-	26, // 24: simulsys.v1.DispatchWorkUnit.budget:type_name -> simulsys.v1.ResourceBudget
-	27, // 25: simulsys.v1.WorkUnitAck.status:type_name -> simulsys.v1.AckStatus
-	0,  // 26: simulsys.v1.NodeControlService.Enroll:input_type -> simulsys.v1.EnrollRequest
-	2,  // 27: simulsys.v1.NodeControlService.Connect:input_type -> simulsys.v1.NodeToPanelMessage
-	1,  // 28: simulsys.v1.NodeControlService.Enroll:output_type -> simulsys.v1.EnrollResponse
-	3,  // 29: simulsys.v1.NodeControlService.Connect:output_type -> simulsys.v1.PanelToNodeMessage
-	28, // [28:30] is the sub-list for method output_type
-	26, // [26:28] is the sub-list for method input_type
-	26, // [26:26] is the sub-list for extension type_name
-	26, // [26:26] is the sub-list for extension extendee
-	0,  // [0:26] is the sub-list for field type_name
+	17, // 11: simulsys.v1.NodeHello.plugins:type_name -> simulsys.v1.PluginInfo
+	18, // 12: simulsys.v1.NodeHello.total_capacity:type_name -> simulsys.v1.PoolCapacity
+	19, // 13: simulsys.v1.NodeHello.available_credits:type_name -> simulsys.v1.PoolCredits
+	19, // 14: simulsys.v1.CreditAndHeartbeat.available_credits:type_name -> simulsys.v1.PoolCredits
+	20, // 15: simulsys.v1.CreditAndHeartbeat.telemetry:type_name -> simulsys.v1.NodeTelemetry
+	21, // 16: simulsys.v1.WorkUnitCompleted.completion_mode:type_name -> simulsys.v1.CompletionMode
+	22, // 17: simulsys.v1.WorkUnitCompleted.unit_outcome:type_name -> simulsys.v1.UnitOutcome
+	23, // 18: simulsys.v1.WorkUnitCompleted.exported_artifacts:type_name -> simulsys.v1.ArtifactRef
+	24, // 19: simulsys.v1.WorkUnitCompleted.error:type_name -> simulsys.v1.StructuredError
+	15, // 20: simulsys.v1.WorkUnitCompleted.named_outputs:type_name -> simulsys.v1.WorkUnitCompleted.NamedOutputsEntry
+	25, // 21: simulsys.v1.ValidateProblemResponse.diagnostics:type_name -> simulsys.v1.ValidationDiagnostic
+	24, // 22: simulsys.v1.ValidateProblemResponse.error:type_name -> simulsys.v1.StructuredError
+	26, // 23: simulsys.v1.DispatchWorkUnit.kind:type_name -> simulsys.v1.WorkUnitKind
+	27, // 24: simulsys.v1.DispatchWorkUnit.execution_class:type_name -> simulsys.v1.ExecutionClass
+	28, // 25: simulsys.v1.DispatchWorkUnit.budget:type_name -> simulsys.v1.ResourceBudget
+	16, // 26: simulsys.v1.DispatchWorkUnit.resolved_inputs:type_name -> simulsys.v1.DispatchWorkUnit.ResolvedInputsEntry
+	23, // 27: simulsys.v1.DispatchWorkUnit.artifact_refs:type_name -> simulsys.v1.ArtifactRef
+	29, // 28: simulsys.v1.WorkUnitAck.status:type_name -> simulsys.v1.AckStatus
+	23, // 29: simulsys.v1.WorkUnitCompleted.NamedOutputsEntry.value:type_name -> simulsys.v1.ArtifactRef
+	23, // 30: simulsys.v1.DispatchWorkUnit.ResolvedInputsEntry.value:type_name -> simulsys.v1.ArtifactRef
+	0,  // 31: simulsys.v1.NodeControlService.Enroll:input_type -> simulsys.v1.EnrollRequest
+	2,  // 32: simulsys.v1.NodeControlService.Connect:input_type -> simulsys.v1.NodeToPanelMessage
+	1,  // 33: simulsys.v1.NodeControlService.Enroll:output_type -> simulsys.v1.EnrollResponse
+	3,  // 34: simulsys.v1.NodeControlService.Connect:output_type -> simulsys.v1.PanelToNodeMessage
+	33, // [33:35] is the sub-list for method output_type
+	31, // [31:33] is the sub-list for method input_type
+	31, // [31:31] is the sub-list for extension type_name
+	31, // [31:31] is the sub-list for extension extendee
+	0,  // [0:31] is the sub-list for field type_name
 }
 
 func init() { file_simulsys_v1_node_control_proto_init() }
@@ -1620,7 +1705,7 @@ func file_simulsys_v1_node_control_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_simulsys_v1_node_control_proto_rawDesc), len(file_simulsys_v1_node_control_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   15,
+			NumMessages:   17,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
