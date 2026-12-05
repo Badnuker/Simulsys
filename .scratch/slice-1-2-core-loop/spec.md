@@ -1,6 +1,6 @@
 # Slice 1 + Slice 2 可测实现规格：单机骨架、控制面调度与客观题/主观简答题闭环
 
-Status: ready-for-agent
+Status: resolved
 
 > **来源基线**：本规格从总架构规格（`.scratch/universal-assessment-platform/spec.md` v1.0）切分并细化 **Slice 1（基础底座与单机骨架）** 与 **Slice 2（控制面调度与节点核心 + 客观题/主观简答题闭环）**，用于直接拆票编码与自动化验收。  
 > **权威词汇表**：`GLOSSARY.md`（全文严格遵循既定术语）  
@@ -334,4 +334,4 @@ stateDiagram-v2
 
 - **服务端安全能力提前收口说明**：总架构规格 §13 将 Web SPA、`Plugin UI Slot`、运维可视化页与 `x-student-visible` / `DiagnosticSummary` 产品化整合归入 Slice 4；为确保 Slice 1 + Slice 2 的 API 闭环从首日即满足安全不变量，本期提前交付服务端 `x-student-visible` 默认拒绝投影、数据面可见性门禁、`DiagnosticSummary` 三级脱敏裁切以及供告警验收的最小运维状态 JSON 输出，前端渲染与完整监控指标仍后置至 Slice 4。
 - **为 Slice 3 零破坏演进预留的契约钩子**：Slice 1 已将 `ProblemPluginService` 全 6 方法、`HostService` 全原语、`evaluation_plans` 附表及三级 `Execution Class` 资源池计量纳入底座，但 Slice 2 仅激活 `single_shot` 与 `ValidateProblem` 的实际执行路径，避免过度实现未测的 `staged_dag` 执行分支。
-- **与后续拆票衔接**：本规格已标注 `Status: ready-for-agent`，后续可直接按依赖拆分为独立的垂直实现票（如数据库迁移与单活底座、认证 RBAC 与审计、LocalFS 数据面与 GC、gRPC 控制面与调度租约、内置双题型插件与端到端验收闭环）。
+- **实现状态**：工单 01–10 已在 `feat/slice-1-2-core-loop` 合入并关闭，审查修复截至 `918e46a`。PostgreSQL 16、真实 Judge Node 与 gRPC 故障注入定向验收通过。
