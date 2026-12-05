@@ -25,12 +25,16 @@ try {
             Write-Host "==> buf generate (drift check)"
             buf generate
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            git diff --exit-code -- gen/
-            if ($LASTEXITCODE -ne 0) {
-                Write-Error "Generated protobuf files under gen/ are out of date. Commit regenerated outputs."
+            $protoChanges = git status --porcelain -- gen/
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if ($protoChanges) {
+                Write-Error "Generated protobuf files under gen/ are out of date:`n$protoChanges"
                 exit 1
             }
         }
+    } elseif ($ProtoCheck) {
+        Write-Error "buf is required when -ProtoCheck is set."
+        exit 1
     } else {
         Write-Warning "buf not found on PATH; skipping buf lint."
     }
