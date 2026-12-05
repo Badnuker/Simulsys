@@ -21,6 +21,7 @@ import (
 	"simulsys/internal/node/pool"
 	"simulsys/internal/node/runner"
 	"simulsys/internal/plugins/objective"
+	"simulsys/internal/plugins/shortanswer"
 	"simulsys/internal/shared/clock"
 )
 
@@ -117,6 +118,7 @@ func NewJudgeNode(cfg nodeconfig.NodeConfig, opts ...Option) (*JudgeNode, error)
 		// Static built-in plugins compiled into simulsys-node are registered as available,
 		// but stay strictly DISABLED unless explicitly enabled via cfg.EnabledPlugins (ADR-0005).
 		n.pluginReg.RegisterAvailable(objective.New())
+		n.pluginReg.RegisterAvailable(shortanswer.New())
 	} else {
 		n.pluginReg.SetEnabledSelectors(cfg.EnabledPlugins)
 	}

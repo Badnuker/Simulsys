@@ -164,13 +164,14 @@ func (s *Scheduler) finalizeTx(ctx context.Context, tx pgx.Tx, sub store.Submiss
 }
 
 func (s *Scheduler) projectTx(ctx context.Context, tx pgx.Tx, sub store.Submission, eval store.Evaluation) error {
-	if sub.ActiveEvaluationID != nil && *sub.ActiveEvaluationID == eval.ID {
-		if err := s.submissions.UpdateEffectiveProjectionTx(ctx, tx, sub.ID, eval.Status, eval.Verdict, eval.EffectiveNormalizedScore, nil); err != nil {
-			return err
-		}
-		sub.EffectiveStatus, sub.EffectiveVerdict, sub.EffectiveNormalizedScore = eval.Status, eval.Verdict, eval.EffectiveNormalizedScore
-		sub.EffectivePoints = nil
+	if sub.ActiveEvaluationID == nil || *sub.ActiveEvaluationID != eval.ID {
+		return nil
 	}
+	if err := s.submissions.UpdateEffectiveProjectionTx(ctx, tx, sub.ID, eval.Status, eval.Verdict, eval.EffectiveNormalizedScore, nil); err != nil {
+		return err
+	}
+	sub.EffectiveStatus, sub.EffectiveVerdict, sub.EffectiveNormalizedScore = eval.Status, eval.Verdict, eval.EffectiveNormalizedScore
+	sub.EffectivePoints = nil
 	return s.runGradebookProjectorsTx(ctx, tx, sub, eval)
 }
 

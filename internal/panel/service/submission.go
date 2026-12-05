@@ -47,12 +47,6 @@ type AssessmentSubmissionAuthorizer interface {
 	AuthorizeSubmission(ctx context.Context, actor *auth.Principal, sub store.Submission) (SubmissionAccessRole, error)
 }
 
-// ReportViewTransformer is the Ticket 08 (two-phase visibility) & Ticket 09 (FP-3 review overlay)
-// extension seam for transforming a Grade Report before returning it to the caller.
-type ReportViewTransformer interface {
-	TransformReport(ctx context.Context, actor *auth.Principal, role SubmissionAccessRole, sub store.Submission, eval store.Evaluation, report *gradereport.GradeReport) (*gradereport.GradeReport, error)
-}
-
 // AnswerAttachment is a single attachment entry inside Answer Payload.
 type AnswerAttachment struct {
 	ArtifactID string `json:"artifact_id,omitempty"`
@@ -142,7 +136,6 @@ type SubmissionService struct {
 
 	mu                   sync.RWMutex
 	assessmentAuthz      AssessmentSubmissionAuthorizer
-	reportTransformers   []ReportViewTransformer
 	assessmentVisibility *AssessmentService
 	maxAttachmentBytes   int64
 }
@@ -188,16 +181,6 @@ func (s *SubmissionService) SetAssessmentPolicy(a *AssessmentService, maxAttachm
 	s.SetAssessmentAuthorizer(a)
 	s.assessmentVisibility = a
 	s.maxAttachmentBytes = maxAttachmentBytes
-}
-
-// AddReportViewTransformer registers a Ticket 08 / Ticket 09 report overlay or visibility transformer.
-func (s *SubmissionService) AddReportViewTransformer(t ReportViewTransformer) {
-	if t == nil {
-		return
-	}
-	s.mu.Lock()
-	s.reportTransformers = append(s.reportTransformers, t)
-	s.mu.Unlock()
 }
 
 // CreateFreePracticeSubmission creates an immutable open-practice Submission (assessment_id = NULL,
@@ -507,14 +490,8 @@ func (s *SubmissionService) GetEvaluation(ctx context.Context, actor *auth.Princ
 		// Apply overlays before visibility so derived review feedback receives the same filtering.
 		if report != nil {
 			report.InternalFullReportRef = nil
-			s.mu.RLock()
-			transformers := append([]ReportViewTransformer(nil), s.reportTransformers...)
-			s.mu.RUnlock()
-			for _, tr := range transformers {
-				report, err = tr.TransformReport(ctx, actor, role, sub, ev, report)
-				if err != nil {
-					return EvaluationView{}, err
-				}
+			if err := s.applyReviewReport(ctx, ev, sub, report); err != nil {
+				return EvaluationView{}, err
 			}
 		}
 		if role == SubmissionRoleOwnerStudent {
