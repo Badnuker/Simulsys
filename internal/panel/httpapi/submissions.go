@@ -33,6 +33,8 @@ func (h *SubmissionHandler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/submissions/{submission_id}", h.middleware.RequireAuth(http.HandlerFunc(h.handleGetSubmission)))
 	mux.Handle("GET /api/v1/submissions/{submission_id}/evaluations", h.middleware.RequireAuth(http.HandlerFunc(h.handleListSubmissionEvaluations)))
 	mux.Handle("GET /api/v1/evaluations/{evaluation_id}", h.middleware.RequireAuth(http.HandlerFunc(h.handleGetEvaluation)))
+	mux.Handle("GET /api/v1/evaluations/{evaluation_id}/reviews", h.middleware.RequireAuth(http.HandlerFunc(h.handleListReviews)))
+	mux.Handle("POST /api/v1/evaluations/{evaluation_id}/reviews", h.middleware.RequireAuth(http.HandlerFunc(h.handleCreateReview)))
 	mux.Handle("POST /api/v1/evaluations/{evaluation_id}/cancel", h.middleware.RequireAuth(http.HandlerFunc(h.handleCancelEvaluation)))
 }
 
@@ -49,10 +51,10 @@ func (h *SubmissionHandler) handleCreateFreePracticeSubmission(w http.ResponseWr
 	}
 
 	var req struct {
-		ProblemRevisionID *string                   `json:"problem_revision_id"`
-		AnswerPayload     *service.AnswerPayload    `json:"answer_payload"`
-		SchemaVersion     string                    `json:"schema_version"`
-		Content           json.RawMessage           `json:"content"`
+		ProblemRevisionID *string                    `json:"problem_revision_id"`
+		AnswerPayload     *service.AnswerPayload     `json:"answer_payload"`
+		SchemaVersion     string                     `json:"schema_version"`
+		Content           json.RawMessage            `json:"content"`
 		Attachments       []service.AnswerAttachment `json:"attachments"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {

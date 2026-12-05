@@ -30,8 +30,8 @@ func (s *AssessmentStore) Scores(ctx context.Context, id uuid.UUID) ([]Assessmen
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[AssessmentItemScore])
 }
 
-// ProjectScoresTx reads the active Evaluation and its immutable automatic report. The active
-// Evaluation carries the effective Review Record result and its submission carries the waiver.
+// ProjectScoresTx rebuilds scores from active Evaluations and immutable Review Records,
+// not from the cached Submission or Evaluation score and waiver projections.
 // A transaction advisory lock serializes writes after any attachment and submission locks.
 func (s *AssessmentStore) ProjectScoresTx(ctx context.Context, tx pgx.Tx, id uuid.UUID, user, item *uuid.UUID) error {
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text, 8708))`, id); err != nil {
@@ -43,15 +43,22 @@ func (s *AssessmentStore) ProjectScoresTx(ctx context.Context, tx pgx.Tx, id uui
 		}
 	}
 	_, err := tx.Exec(ctx, `WITH source AS (
- SELECT s.assessment_id,s.user_id,s.assessment_item_id,s.id,s.submission_order,e.verdict,
- CASE WHEN e.latest_review_id IS NOT NULL THEN e.effective_normalized_score
-      ELSE COALESCE(e.auto_normalized_score,(r.report_json->>'normalized_score')::double precision) END AS normalized_score,
- CASE WHEN s.late_waived THEN 0 ELSE s.late_penalty_ratio END AS penalty,
+ SELECT s.assessment_id,s.user_id,s.assessment_item_id,s.id,s.submission_order,
+ CASE WHEN latest.normalized_score IS NOT NULL AND EXISTS(
+        SELECT 1 FROM review_records WHERE evaluation_id=e.id AND review_seq=1 AND kind='initial_review')
+      THEN 'Graded' ELSE e.verdict END AS verdict,
+ CASE WHEN e.status='Completed'
+      THEN COALESCE(latest.normalized_score,e.auto_normalized_score)
+      END AS normalized_score,
+ CASE WHEN EXISTS(SELECT 1 FROM review_records WHERE evaluation_id=e.id AND waive_late_penalty)
+      THEN 0 ELSE s.late_penalty_ratio END AS penalty,
  i.max_points,COALESCE(i.policy_overrides_json->>'scoring_aggregation',a.scoring_aggregation) AS aggregation,
- CASE WHEN e.latest_review_id IS NOT NULL THEN e.updated_at ELSE COALESCE(e.finished_at,s.created_at) END AS event_time
+ COALESCE(latest.created_at,e.finished_at,s.created_at) AS event_time
  FROM submissions s JOIN evaluations e ON e.id=s.active_evaluation_id
  JOIN assessment_items i ON i.id=s.assessment_item_id JOIN assessments a ON a.id=s.assessment_id
- LEFT JOIN evaluation_reports r ON r.evaluation_id=e.id
+ LEFT JOIN LATERAL (
+   SELECT normalized_score,created_at FROM review_records WHERE evaluation_id=e.id ORDER BY review_seq DESC LIMIT 1
+ ) latest ON true
  WHERE s.assessment_id=$1 AND ($2::uuid IS NULL OR s.user_id=$2 AND s.assessment_item_id=$3)
  ), ranked AS (
  SELECT *, CASE WHEN normalized_score IS NOT NULL THEN greatest(0,normalized_score-penalty)*max_points END AS points,

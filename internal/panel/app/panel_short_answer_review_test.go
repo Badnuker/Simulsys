@@ -1,0 +1,285 @@
+package app_test
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	v1 "simulsys/gen/proto/simulsys/v1"
+	nodeconfig "simulsys/internal/node/config"
+	"simulsys/internal/panel/httpapi"
+	"simulsys/internal/panel/service"
+	"simulsys/internal/panel/store"
+	"simulsys/internal/plugins/shortanswer"
+	"simulsys/internal/testkit"
+)
+
+const shortConfig = `{"min_words":2,"max_words":3,"allow_attachments":true,"max_attachments":1,"rubric":[{"id":"a","label":"Accuracy","max_points":4},{"id":"b","label":"Reasoning","max_points":6}],"reference_solution":"staff answer","grading_notes":"staff guidance"}`
+
+func registerShortAnswer(t *testing.T, e *assessEnv) {
+	t.Helper()
+	manifest, err := shortanswer.New().GetManifest(context.Background(), &v1.GetManifestRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	responseJSON(t, e.admin.DoJSON(t, http.MethodPost, "/api/v1/admin/plugins", map[string]json.RawMessage{
+		"manifest": manifest.GetManifestJson(),
+	}), http.StatusCreated, nil)
+}
+
+func shortAnswer(text string, attachments ...map[string]any) map[string]any {
+	return map[string]any{"answer_payload": map[string]any{"schema_version": "1.0", "content": map[string]any{"text": text}, "attachments": attachments}}
+}
+
+func createShortProblem(t *testing.T, e *assessEnv, config string) string {
+	t.Helper()
+	var out struct {
+		Problem struct {
+			ID string `json:"id"`
+		} `json:"problem"`
+	}
+	responseJSON(t, e.inst2.DoJSON(t, http.MethodPost, "/api/v1/problems", map[string]any{
+		"title": "Explain your reasoning", "visibility": "public", "plugin_id": "builtin.short_answer", "plugin_version": "1.0.0", "draft_config": json.RawMessage(config),
+	}), http.StatusCreated, &out)
+	return out.Problem.ID
+}
+
+func responseJSON(t *testing.T, resp *http.Response, status int, out any) {
+	t.Helper()
+	if resp.StatusCode != status {
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		t.Fatalf("%s %s: got %d, want %d: %s", resp.Request.Method, resp.Request.URL.Path, resp.StatusCode, status, b)
+	}
+	decodeBody(t, resp, out)
+}
+
+func submitShort(t *testing.T, user *testkit.CookieClient, path, text string, attachments ...map[string]any) service.CreateSubmissionResult {
+	t.Helper()
+	var result service.CreateSubmissionResult
+	responseJSON(t, user.DoJSON(t, http.MethodPost, path+"/submissions", shortAnswer(text, attachments...)), http.StatusCreated, &result)
+	return result
+}
+
+func waitShort(t *testing.T, user *testkit.CookieClient, result service.CreateSubmissionResult, want string) service.EvaluationView {
+	t.Helper()
+	path := "/api/v1/evaluations/" + result.Evaluation.ID.String()
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); {
+		view := getAssessmentEvaluation(t, user.DoJSON(t, http.MethodGet, path, nil))
+		switch view.Status {
+		case "Pending", "Running":
+			time.Sleep(10 * time.Millisecond)
+		default:
+			if view.Status != want {
+				t.Fatalf("Evaluation %s: got %s want %s", view.ID, view.Status, want)
+			}
+			return view
+		}
+	}
+	t.Fatalf("Evaluation %s did not reach %s without advancing the heartbeat clock", result.Evaluation.ID, want)
+	return service.EvaluationView{}
+}
+
+func uploadShortAttachment(t *testing.T, e *assessEnv, user *testkit.CookieClient, path, text string) map[string]any {
+	t.Helper()
+	var result struct {
+		SHA  string `json:"sha256"`
+		Size int64  `json:"size_bytes"`
+	}
+	responseJSON(t, doRawDataReq(t, http.MethodPost, e.h.BaseURL()+path, []byte(text), map[string]string{"Content-Type": "text/plain", httpapi.CSRFHeaderName: user.CSRFToken}, []*http.Cookie{user.SessionCookie, user.CSRFCookie}), http.StatusCreated, &result)
+	return map[string]any{"name": "notes.txt", "sha256": result.SHA, "size_bytes": result.Size, "kind": "blob"}
+}
+
+func TestShortAnswerReview_RealNodePreflightAndInitialReview(t *testing.T) {
+	e := newAssessEnv(t, false)
+	registerShortAnswer(t, e)
+	e.h.StartJudgeNode(t, func(cfg *nodeconfig.NodeConfig) {
+		cfg.EnabledPlugins = []string{"builtin.short_answer", "builtin.objective"}
+		cfg.PoolCapacity.LightweightSlots = 1
+	})
+	invalid := createShortProblem(t, e, strings.Replace(shortConfig, `"min_words":2`, `"min_words":4`, 1))
+	badPublish := e.inst2.DoJSON(t, http.MethodPost, "/api/v1/problems/"+invalid+"/publish", nil)
+	if code := decodeErrCode(t, badPublish); badPublish.StatusCode != http.StatusBadRequest || code != httpapi.CodeProblemConfigInvalid {
+		t.Fatalf("Judge Node accepted invalid short-answer bounds: %d %s", badPublish.StatusCode, code)
+	}
+	p := createShortProblem(t, e, shortConfig)
+	rev := e.publish(t, e.inst2, p)
+	end := e.h.Clock.Now().Add(time.Minute)
+	aid := e.createAssessment(t, e.inst1, map[string]any{
+		"ends_at": end, "late_policy": "accept_with_penalty", "late_deadline": end.Add(time.Minute),
+		"late_penalty_config": map[string]any{"kind": "fixed", "ratio": 0.25},
+		"after_assessment":    "full_feedback", "during_assessment": "score_and_verdict_only",
+	})
+	path := "/api/v1/assessments/" + aid
+	item := path + "/items/" + e.mountItem(t, e.inst1, aid, p, 40, nil)
+	scoreOnly := path + "/items/" + e.mountItem(t, e.inst1, aid, p, 10, map[string]any{"policy_overrides": map[string]any{"after_assessment": "score_and_verdict_only"}})
+	if got := assessmentStatus(t, e.inst1, http.MethodPost, path+"/members", map[string]any{"user_id": e.ids["stuta"], "role": "grader"}); got != http.StatusCreated {
+		t.Fatalf("grant grader: %d", got)
+	}
+	for _, view := range []struct {
+		client *testkit.CookieClient
+		staff  bool
+	}{{e.stuA, false}, {e.stuTA, true}} {
+		var revision json.RawMessage
+		responseJSON(t, view.client.DoJSON(t, http.MethodGet, item+"/revision", nil), http.StatusOK, &revision)
+		data := string(revision)
+		if strings.Contains(data, "reference_solution") != view.staff || strings.Contains(data, "grading_notes") != view.staff || !strings.Contains(data, "Accuracy") {
+			t.Fatalf("student/staff config projection (staff=%t): %s", view.staff, data)
+		}
+	}
+	startAssessment(t, e.stuA, path)
+
+	asset := uploadShortAttachment(t, e, e.stuA, strings.Replace(item, "/api/v1/", "/data/v1/", 1)+"/uploads/attachments", "student A attachment")
+	other := uploadShortAttachment(t, e, e.stuB, "/data/v1/uploads/attachments", "other student's attachment")
+	if got := assessmentStatus(t, e.stuA, http.MethodPost, item+"/submissions", shortAnswer("two words", other)); got != http.StatusBadRequest {
+		t.Fatalf("foreign attachment: %d", got)
+	}
+	badSize := map[string]any{"name": asset["name"], "sha256": asset["sha256"], "size_bytes": 1}
+	if got := assessmentStatus(t, e.stuA, http.MethodPost, item+"/submissions", shortAnswer("two words", badSize)); got != http.StatusBadRequest {
+		t.Fatalf("wrong attachment size: %d", got)
+	}
+	responseJSON(t, doRawDataReq(t, http.MethodPost, e.h.BaseURL()+"/data/v1/uploads/attachments", []byte("a"), map[string]string{httpapi.CSRFHeaderName: e.stuA.CSRFToken, "X-Content-Length": "52428801"}, []*http.Cookie{e.stuA.SessionCookie, e.stuA.CSRFCookie}), http.StatusRequestEntityTooLarge, nil)
+	e.h.Clock.Advance(time.Minute + time.Second)
+	valid := submitShort(t, e.stuA, item, "two words", asset)
+	waiting := waitShort(t, e.inst1, valid, "AwaitingReview")
+	if waiting.Verdict != nil || waiting.AutoNormalizedScore != nil || waiting.Report == nil || len(waiting.Report.ScoreItems) != 2 || waiting.Report.ScoreItems[0].Score != nil || waiting.Report.ScoreItems[0].MaxScore != 4 {
+		t.Fatalf("awaiting review did not preserve ungraded preflight: %+v report=%+v", waiting, waiting.Report)
+	}
+	artifactPath := "/data/v1/submissions/" + valid.Submission.ID.String() + "/artifacts/" + asset["sha256"].(string)
+	responseJSON(t, e.stuA.DoJSON(t, http.MethodGet, artifactPath, nil), http.StatusOK, nil)
+	responseJSON(t, e.stuB.DoJSON(t, http.MethodGet, artifactPath, nil), http.StatusForbidden, nil)
+	// The only lightweight slot must immediately run these checks while the first submission still awaits review.
+	for _, scenario := range []struct {
+		text, check string
+		attachments []map[string]any
+	}{{"short", "word_count", nil}, {"two words", "attachments", []map[string]any{asset, asset}}} {
+		failed := waitShort(t, e.inst1, submitShort(t, e.stuA, item, scenario.text, scenario.attachments...), "Completed")
+		if failed.Verdict == nil || *failed.Verdict != "WrongAnswer" || failed.EffectiveNormalizedScore == nil || *failed.EffectiveNormalizedScore != 0 || failed.Report == nil {
+			t.Fatalf("failed preflight: %+v", failed)
+		}
+		found := false
+		for _, stage := range failed.Report.Stages {
+			for _, c := range stage.CaseRuns {
+				if c.CaseID == scenario.check && c.Verdict == "WrongAnswer" && c.Note != "" {
+					found = true
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("preflight missing %s failure: %+v", scenario.check, failed.Report)
+		}
+	}
+	subID := valid.Submission.ID.String()
+	reviewPath := "/api/v1/evaluations/" + valid.Evaluation.ID.String() + "/reviews"
+	initial := json.RawMessage(`{"kind":"initial_review","normalized_score":0.5,"score_item_scores":[{"score_item_id":"b","score":2,"max_score":6},{"score_item_id":"a","score":3,"max_score":4,"comment":"clear reasoning"}],"internal_note":"never reveal this note"}`)
+	// Publishing a changed Rubric must not affect review of an existing Submission.
+	responseJSON(t, e.inst2.DoJSON(t, http.MethodPatch, "/api/v1/problems/"+p, map[string]any{"draft_config": json.RawMessage(strings.Replace(shortConfig, `"max_points":4`, `"max_points":5`, 1))}), http.StatusOK, nil)
+	e.publish(t, e.inst2, p)
+	if valid.Submission.ProblemRevisionID.String() != rev {
+		t.Fatalf("submission revision = %s want %s", valid.Submission.ProblemRevisionID, rev)
+	}
+	for _, invalid := range []string{
+		`{"kind":"initial_review"}`,
+		`{"kind":"initial_review","normalized_score":1.01}`,
+		`{"kind":"initial_review","normalized_score":0.5,"score_item_scores":[]}`,
+		`{"kind":"initial_review","normalized_score":0.5,"score_item_scores":[{"score_item_id":"a","score":3,"max_score":4}]}`,
+		`{"kind":"initial_review","normalized_score":0.5,"score_item_scores":[{"score_item_id":"a","score":3,"max_score":4},{"score_item_id":"a","score":2,"max_score":4}]}`,
+		`{"kind":"initial_review","normalized_score":0.5,"score_item_scores":[{"score_item_id":"a","score":3,"max_score":4},{"score_item_id":"foreign","score":2,"max_score":6}]}`,
+		`{"kind":"initial_review","normalized_score":0.5,"score_item_scores":[{"score_item_id":"a","score":3,"max_score":5},{"score_item_id":"b","score":2,"max_score":6}]}`,
+		`{"kind":"initial_review","normalized_score":0.5,"score_item_scores":[{"score_item_id":"a","score":5,"max_score":4},{"score_item_id":"b","score":0,"max_score":6}]}`,
+		`{"kind":"initial_review","normalized_score":0.5,"score_item_scores":[{"score_item_id":"a","score":-1,"max_score":4},{"score_item_id":"b","score":6,"max_score":6}]}`,
+		`{"kind":"initial_review","normalized_score":0.55,"score_item_scores":[{"score_item_id":"a","score":3,"max_score":4},{"score_item_id":"b","score":2,"max_score":6}]}`,
+	} {
+		responseJSON(t, e.stuTA.DoJSON(t, http.MethodPost, reviewPath, json.RawMessage(invalid)), http.StatusBadRequest, nil)
+	}
+	for _, user := range []*testkit.CookieClient{e.stuA, e.inst2} {
+		responseJSON(t, user.DoJSON(t, http.MethodPost, reviewPath, initial), http.StatusForbidden, nil)
+	}
+	responseJSON(t, e.stuTA.DoJSON(t, http.MethodPost, reviewPath, json.RawMessage(`{"kind":"initial_review","normalized_score":0.5,"waive_late_penalty":true}`)), http.StatusForbidden, nil)
+	responseJSON(t, e.stuTA.DoJSON(t, http.MethodPost, reviewPath, json.RawMessage(`{"kind":"score_override","normalized_score":0.5}`)), http.StatusConflict, nil)
+	var created struct {
+		Review struct {
+			ID  string `json:"id"`
+			Seq int    `json:"review_seq"`
+		} `json:"review"`
+	}
+	responseJSON(t, e.stuTA.DoJSON(t, http.MethodPost, reviewPath, initial), http.StatusCreated, &created)
+	if created.Review.ID == "" || created.Review.Seq != 1 {
+		t.Fatalf("first Review Record: %+v", created)
+	}
+	responseJSON(t, e.stuTA.DoJSON(t, http.MethodPost, reviewPath, initial), http.StatusConflict, nil)
+	read := func(user *testkit.CookieClient, evalID string) service.EvaluationView {
+		return getAssessmentEvaluation(t, user.DoJSON(t, http.MethodGet, "/api/v1/evaluations/"+evalID, nil))
+	}
+	assertReport := func(view service.EvaluationView, normalized float64) {
+		t.Helper()
+		r := view.Report
+		if view.Status != "Completed" || view.Verdict == nil || *view.Verdict != "Graded" || view.EffectiveNormalizedScore == nil || *view.EffectiveNormalizedScore != normalized || view.AutoNormalizedScore != nil || r == nil || r.Verdict == nil || *r.Verdict != "Graded" || r.NormalizedScore == nil || *r.NormalizedScore != normalized || len(r.ScoreItems) != 2 || r.ScoreItems[0].ID != "a" || r.ScoreItems[0].Score == nil || *r.ScoreItems[0].Score != 3 || r.ScoreItems[0].MaxScore != 4 || r.ScoreItems[0].Comment != "clear reasoning" || !reflect.DeepEqual(waiting.Report.Stages, r.Stages) {
+			t.Fatalf("effective report lost immutable preflight or frozen scores: %+v report=%+v", view, r)
+		}
+	}
+	assertPoints := func(normalized, points float64, waived bool) {
+		t.Helper()
+		sub := getAssessmentSubmission(t, e.stuA, subID)
+		if sub.EffectiveStatus != "Completed" || sub.EffectiveVerdict == nil || *sub.EffectiveVerdict != "Graded" || !sub.HasReviewRecord || sub.LateWaived != waived || sub.EffectivePoints == nil || *sub.EffectivePoints != points {
+			t.Fatalf("submission projection: %+v", sub)
+		}
+		var before, after struct {
+			Scores []store.AssessmentItemScore `json:"scores"`
+		}
+		responseJSON(t, e.inst1.DoJSON(t, http.MethodGet, path+"/gradebook", nil), http.StatusOK, &before)
+		if len(before.Scores) != 1 || before.Scores[0].SubmissionID == nil || *before.Scores[0].SubmissionID != valid.Submission.ID || before.Scores[0].Points != points || before.Scores[0].NormalizedScore == nil || *before.Scores[0].NormalizedScore != normalized || before.Scores[0].Verdict == nil || *before.Scores[0].Verdict != "Graded" {
+			t.Fatalf("gradebook projection: %+v", before)
+		}
+		responseJSON(t, e.inst1.DoJSON(t, http.MethodPost, path+"/gradebook/rebuild", nil), http.StatusNoContent, nil)
+		responseJSON(t, e.inst1.DoJSON(t, http.MethodGet, path+"/gradebook", nil), http.StatusOK, &after)
+		if !reflect.DeepEqual(before, after) {
+			t.Fatalf("rebuild changed gradebook: before=%+v after=%+v", before, after)
+		}
+	}
+	assertReport(read(e.stuA, valid.Evaluation.ID.String()), 0.5)
+	assertPoints(0.5, 10, false)
+	override := json.RawMessage(`{"kind":"score_override","normalized_score":0.75,"waive_late_penalty":true}`)
+	responseJSON(t, e.stuTA.DoJSON(t, http.MethodPost, reviewPath, override), http.StatusForbidden, nil)
+	responseJSON(t, e.inst1.DoJSON(t, http.MethodPost, reviewPath, override), http.StatusCreated, &created)
+	effective := read(e.stuA, valid.Evaluation.ID.String())
+	assertReport(effective, 0.75)
+	if effective.Report.ScoreOverriddenBy == nil || *effective.Report.ScoreOverriddenBy != created.Review.ID {
+		t.Fatalf("scalar override lacks provenance: %+v", effective.Report)
+	}
+	assertPoints(0.75, 30, true)
+	responseJSON(t, e.stuTA.DoJSON(t, http.MethodPost, reviewPath, json.RawMessage(`{"kind":"score_override","normalized_score":0.5}`)), http.StatusCreated, nil)
+	assertPoints(0.5, 20, true) // a later review without a waiver cannot erase the prior waiver on the active Evaluation
+
+	for _, url := range []string{"/api/v1/evaluations/" + valid.Evaluation.ID.String(), "/api/v1/submissions/" + subID, "/api/v1/submissions/" + subID + "/evaluations"} {
+		var student json.RawMessage
+		responseJSON(t, e.stuA.DoJSON(t, http.MethodGet, url, nil), http.StatusOK, &student)
+		if strings.Contains(string(student), "internal_note") || strings.Contains(string(student), "never reveal this note") {
+			t.Fatalf("student received private note via %s: %s", url, student)
+		}
+	}
+	responseJSON(t, e.stuA.DoJSON(t, http.MethodGet, reviewPath, nil), http.StatusForbidden, nil)
+	var history json.RawMessage
+	responseJSON(t, e.stuTA.DoJSON(t, http.MethodGet, reviewPath, nil), http.StatusOK, &history)
+	if !strings.Contains(string(history), "never reveal this note") {
+		t.Fatalf("staff could not read private note: %s", history)
+	}
+	if actions := e.auditActions(t, "review_record.created"); len(actions) != 3 || strings.Contains(string(actions[0].Metadata), "never reveal this note") {
+		t.Fatalf("review audit missing or exposed private data: %+v", actions)
+	}
+
+	// Visibility operates on effective rather than automatic results.
+	limited := submitShort(t, e.stuA, scoreOnly, "two words")
+	waitShort(t, e.inst1, limited, "AwaitingReview")
+	limitedPath := "/api/v1/evaluations/" + limited.Evaluation.ID.String() + "/reviews"
+	responseJSON(t, e.stuTA.DoJSON(t, http.MethodPost, limitedPath, initial), http.StatusCreated, nil)
+	limitedView := read(e.stuA, limited.Evaluation.ID.String())
+	if limitedView.Report == nil || limitedView.Report.Verdict == nil || *limitedView.Report.Verdict != "Graded" || limitedView.Report.NormalizedScore == nil || *limitedView.Report.NormalizedScore != 0.5 || len(limitedView.Report.ScoreItems) != 0 || len(limitedView.Report.Stages) != 0 {
+		t.Fatalf("score-only effective report leaked or omitted feedback: %+v", limitedView.Report)
+	}
+}

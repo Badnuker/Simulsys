@@ -28,7 +28,7 @@ func (s *Scheduler) CancelEvaluation(ctx context.Context, evaluationID uuid.UUID
 		if err != nil {
 			return err
 		}
-		if !executionOpen(locked.Status) {
+		if !executionOpen(locked.Status) && locked.Status != gradereport.StatusAwaitingReview {
 			return store.ErrConflict
 		}
 		if err := s.evaluations.CancelTx(ctx, tx, locked.ID, now); err != nil {

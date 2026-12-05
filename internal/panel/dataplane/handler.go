@@ -105,6 +105,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 
 	// Scoped Judge Node data plane endpoints
 	mux.HandleFunc("POST /data/v1/nodes/{node_id}/staging/commit", h.handleNodeStagingCommit)
+	mux.HandleFunc("GET /data/v1/nodes/{node_id}/blobs/{sha256}", h.handleNodeBlobGet)
 	mux.HandleFunc("HEAD /data/v1/nodes/{node_id}/blobs/{sha256}", h.handleNodeBlobHead)
 	mux.HandleFunc("PUT /data/v1/nodes/{node_id}/blobs/{sha256}", h.handleNodeBlobPut)
 
@@ -238,7 +239,7 @@ func (h *Handler) handleDownloadUpload(w http.ResponseWriter, r *http.Request) {
 		httpapi.WriteError(w, r, http.StatusForbidden, httpapi.CodeForbidden, "attachment was not uploaded by this user", nil)
 		return
 	}
-	h.serveHumanArtifact(w, r, digest)
+	h.serveDownloadableArtifact(w, r, digest)
 }
 
 func (h *Handler) handleDownloadSubmissionArtifact(w http.ResponseWriter, r *http.Request) {
@@ -271,10 +272,10 @@ func (h *Handler) handleDownloadSubmissionArtifact(w http.ResponseWriter, r *htt
 		return
 	}
 
-	h.serveHumanArtifact(w, r, digest)
+	h.serveDownloadableArtifact(w, r, digest)
 }
 
-func (h *Handler) serveHumanArtifact(w http.ResponseWriter, r *http.Request, digest string) {
+func (h *Handler) serveDownloadableArtifact(w http.ResponseWriter, r *http.Request, digest string) {
 	// Overflow reports are reserved for server-side report reconstruction.
 	isOverflow, err := h.blobSvc.Store().HasActiveReportOverflowRef(r.Context(), digest)
 	if err != nil {
@@ -408,6 +409,23 @@ func (h *Handler) handleNodeStagingCommit(w http.ResponseWriter, r *http.Request
 		"fell_back_to_copy": res.FellBackToCopy,
 		"reference_id":      res.ReferenceID,
 	})
+}
+
+func (h *Handler) handleNodeBlobGet(w http.ResponseWriter, r *http.Request) {
+	claims, ok := h.authenticateNodeDataToken(w, r)
+	if !ok {
+		return
+	}
+	digest, err := blobstore.NormalizeSHA256(r.PathValue("sha256"))
+	if err != nil {
+		httpapi.WriteError(w, r, http.StatusBadRequest, httpapi.CodeBadRequest, "invalid artifact digest", nil)
+		return
+	}
+	if claims.NodeID != r.PathValue("node_id") || !claims.AllowsBlob(digest) {
+		httpapi.WriteError(w, r, http.StatusForbidden, httpapi.CodeForbidden, "data token is not scoped for this attachment", nil)
+		return
+	}
+	h.serveDownloadableArtifact(w, r, digest)
 }
 
 func (h *Handler) handleNodeBlobHead(w http.ResponseWriter, r *http.Request) {
