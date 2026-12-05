@@ -2,7 +2,7 @@
 
 Status: accepted
 
-`Panel` 侧结构化持久化统一收敛至单一 **PostgreSQL（16+）** 数据库，首期坚持**零 Redis**（调度公平队列、节点路由、SSE/WebSocket 广播、登录限流与短 TTL 会话读缓存全部驻留 `Panel` 进程内存，并通过独立长连接会话级 PG Advisory Lock 在数据库层强保证单活），配合 `pgx/v5` + `sqlc`、内嵌前向 SQL 迁移与原生 `UUIDv7` 主键；通过“状态跃迁写库 + 内存态 5s 租约续约 + 重启 30s 对账宽限窗”、“窄表 `evaluations` + 调度粒度 `work_units` + 1:1 `evaluation_reports` JSONB”、“独立 `blob_objects`/`blob_references` GC 索引表”及“`rejudge_batches` 分批入队 + 同事务生效得分投影”系统性消除高频写放大与重查询瓶颈。
+`Panel` 侧结构化持久化统一收敛至单一 **PostgreSQL（16+）** 数据库，首期坚持**零 Redis**（调度公平队列、节点路由、SSE/WebSocket 广播、登录限流与短 TTL 会话读缓存全部驻留 `Panel` 进程内存，并通过独立长连接会话级 PG Advisory Lock 在数据库层强保证单活），配合 `pgx/v5` SQL-first 强类型仓储（`sqlc` 为可选项，Slice 1–2 动态查询路径统一采用手写 `pgx/v5` 仓储）、内嵌前向 SQL 迁移与原生 `UUIDv7` 主键；通过“状态跃迁写库 + 内存态 5s 租约续约 + 重启 30s 对账宽限窗”、“窄表 `evaluations` + 调度粒度 `work_units` + 1:1 `evaluation_reports` JSONB”、“独立 `blob_objects`/`blob_references` GC 索引表”及“`rejudge_batches` 分批入队 + 同事务生效得分投影”系统性消除高频写放大与重查询瓶颈。
 
 ## Considered Options
 
@@ -18,3 +18,4 @@ Status: accepted
 - `Work Unit` 仅在离散状态跃迁时写库（派发前 Write-Ahead 写入 `node_id`/`attempt_no`/`lease_id` 确保 Fencing 崩溃安全，以及终态/取消/改派时落库）；`Panel` 重启后统一开启等于 Lease TTL（`30s`）的启动对账宽限窗，交由重连节点握手认领在途 `lease_id`。
 - `Grade Report` 落入 1:1 附表 `evaluation_reports`（单条 `report_json` 硬上限 `4MB`、常规软目标 `< 256KB`，超限输出溢出为 `ArtifactRef`），所有受管对象引用同步登记于 `blob_references`，由周期性 GC 按索引推进过期清理与大附件 `pruned_at` 墓碑标记，零 `JSONB` 扫描。
 - 业务代码层须将 `EventBroker`、`RateLimiter` 与 `SessionCache` 隔离在清晰 Go 接口后，以便未来演进横向多活 `Panel` 时按需接入外部消息/缓存中间件；`submissions` 生效投影列与 `assessment_item_scores` 与主事务同步维护并支持基于不可变 `Evaluation` / `Review Record` 全量重建。
+- Slice 1–2 数据访问层统一采用手写 SQL-first 强类型 `pgx/v5` 仓储（零 ORM 抽象），以直接支持动态过滤条件、显式 `FOR UPDATE` / `FOR NO KEY UPDATE` / `SKIP LOCKED` 行锁及事务内组合写入；`sqlc` 作为可选代码生成工具不作强制前置依赖。

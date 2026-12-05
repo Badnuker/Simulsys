@@ -1,6 +1,4 @@
-// Package store provides PostgreSQL repositories for the Panel control plane.
-//
-// _Contradicts ADR-0009 (sqlc codegen), using uniform hand-written pgx/v5 typed repositories in Slice 1–2 because sqlc is not part of the local toolchain and dynamic query paths span the store layer._
+// Package store provides uniform SQL-first typed pgx/v5 PostgreSQL repositories for the Panel control plane (ADR-0009).
 package store
 
 import (

@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -91,8 +92,14 @@ func ActorFromPrincipal(p *Principal) (actorUserID *uuid.UUID, actorType string)
 	}
 }
 
+// ErrAuditServiceUnavailable is returned when a mandatory Audit Log write cannot run because AuditService is nil.
+var ErrAuditServiceUnavailable = errors.New("audit service unavailable")
+
 // Record appends an immutable audit log entry outside a caller transaction.
 func (s *AuditService) Record(ctx context.Context, entry AuditEntry) error {
+	if s == nil {
+		return ErrAuditServiceUnavailable
+	}
 	rec, err := s.buildRecord(entry)
 	if err != nil {
 		return err
@@ -102,6 +109,9 @@ func (s *AuditService) Record(ctx context.Context, entry AuditEntry) error {
 
 // RecordTx appends an immutable audit log entry inside an existing PostgreSQL transaction.
 func (s *AuditService) RecordTx(ctx context.Context, tx pgx.Tx, entry AuditEntry) error {
+	if s == nil {
+		return ErrAuditServiceUnavailable
+	}
 	rec, err := s.buildRecord(entry)
 	if err != nil {
 		return err

@@ -96,7 +96,7 @@ Status: resolved
 
 ### 1. 模块划分与静态二进制边界
 - 系统交付两个 Go 静态二进制：控制面 `simulsys-panel`（`Panel`）与执行面 `simulsys-node`（`Judge Node`），严守 `Panel` 永不执行插件后端代码、单机与多机严格复用同一 gRPC Protobuf 契约与 `Node Credential` 鉴权的硬架构不变量。
-- 控制面按清晰内聚模块组织：**协议契约层**（共享 Protobuf 定义与类型）、**持久化与迁移层**（PostgreSQL 16+ / `pgx/v5` / `sqlc` / `go:embed` 前向迁移 / 单活锁）、**认证鉴权与审计层**（三类凭证中间件、两层 RBAC 策略判定、`Audit Log`）、**存储与数据面层**（`BlobStore` 抽象 + `LocalFS` 实现、CAS `Dataset Manifest` 装配器、`/data/v1/` 鉴权网关、`blob_references` 登记与 Mark-and-Sweep GC）、**领域业务与 HTTP API 层**（插件注册、题库与版本、测评活动、提交、人工评阅、`Rejudge` 与成绩册投影）、**控制面调度与租约引擎**（`NodeControlService` gRPC 服务端、内存公平队列、两步硬过滤路由、Fencing Lease 与重启对账、`ValidateProblem` 控制面代理）。
+- 控制面按清晰内聚模块组织：**协议契约层**（共享 Protobuf 定义与类型）、**持久化与迁移层**（PostgreSQL 16+ / `pgx/v5` SQL-first 强类型仓储（动态查询路径不强制 `sqlc`） / `go:embed` 前向迁移 / 单活锁）、**认证鉴权与审计层**（三类凭证中间件、两层 RBAC 策略判定、`Audit Log`）、**存储与数据面层**（`BlobStore` 抽象 + `LocalFS` 实现、CAS `Dataset Manifest` 装配器、`/data/v1/` 鉴权网关、`blob_references` 登记与 Mark-and-Sweep GC）、**领域业务与 HTTP API 层**（插件注册、题库与版本、测评活动、提交、人工评阅、`Rejudge` 与成绩册投影）、**控制面调度与租约引擎**（`NodeControlService` gRPC 服务端、内存公平队列、两步硬过滤路由、Fencing Lease 与重启对账、`ValidateProblem` 控制面代理）。
 - 执行面按清晰内聚模块组织：**节点控制流客户端**（`Enroll` + `Connect` 双向流、5s 心跳与 Credit 上报、本地终态重传缓存与幂等序号管理）、**三级 `Execution Class` 容量池**（`lightweight` / `isolated_single` / `heavy_parallel` 槽位与配额计量、优雅排空）、**本地数据集只读消费与暂存写回组件**（单机零拷贝 `:ro` 消费与同卷 `staging` 原子提交）、**插件路由与内置 `Problem Plugin` 运行时**（按同一 `ProblemPluginService` 契约挂载 `builtin.objective` 与 `builtin.short_answer`，并执行节点侧输出不变量校验）。
 
 ### 2. Protobuf 契约全量定义（Slice 1 冻结）

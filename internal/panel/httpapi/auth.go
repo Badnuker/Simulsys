@@ -275,7 +275,7 @@ func (h *AuthHandler) handleLogin(w http.ResponseWriter, r *http.Request) {
 		Username string `json:"username"`
 		Password string `json:"password"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, smallJSONBodyMaxBytes, &req); err != nil {
 		WriteError(w, r, http.StatusBadRequest, CodeBadRequest, "invalid JSON body", nil)
 		return
 	}
@@ -346,12 +346,14 @@ func (h *AuthHandler) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 func (h *AuthHandler) handleRegister(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Username    string `json:"username"`
-		Email       string `json:"email"`
-		DisplayName string `json:"display_name"`
-		Password    string `json:"password"`
+		Username    string          `json:"username"`
+		Email       string          `json:"email"`
+		DisplayName string          `json:"display_name"`
+		Password    string          `json:"password"`
+		// Explicitly accepted and ignored so self-registration always forces the student role.
+		IgnoredGlobalRole json.RawMessage `json:"global_role"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, smallJSONBodyMaxBytes, &req); err != nil {
 		WriteError(w, r, http.StatusBadRequest, CodeBadRequest, "invalid JSON body", nil)
 		return
 	}
@@ -428,7 +430,7 @@ func (h *AuthHandler) handleChangePassword(w http.ResponseWriter, r *http.Reques
 		CurrentPassword string `json:"current_password"`
 		NewPassword     string `json:"new_password"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, smallJSONBodyMaxBytes, &req); err != nil {
 		WriteError(w, r, http.StatusBadRequest, CodeBadRequest, "invalid JSON body", nil)
 		return
 	}

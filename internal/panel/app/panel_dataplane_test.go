@@ -505,6 +505,36 @@ func TestDataPlane_GCDeletingRaceOverHTTP_PanelRestartCrashRecovery_AndAdminPrun
 		t.Fatalf("expected 409 BLOB_DELETING_RETRY with Retry-After on node HEAD during deleting, got status=%d X-Error-Code=%q Retry-After=%q", r.StatusCode, headCode, headRetryAfter)
 	}
 
+	// Node staging/commit against a deleting blob MUST return 409 BLOB_DELETING_RETRY with Retry-After: 1
+	// AND preserve the staged file on disk so retrying with the same staged_path succeeds after GC finishes.
+	gcStageDir := filepath.Join(h.StorageDir, "staging", gcNode.NodeID().String())
+	if err := os.MkdirAll(gcStageDir, 0o755); err != nil {
+		t.Fatalf("mkdir gc staging dir: %v", err)
+	}
+	gcStagedFile := filepath.Join(gcStageDir, "retry-stage.bin")
+	if err := os.WriteFile(gcStagedFile, orphanBytes, 0o644); err != nil {
+		t.Fatalf("write gc staged file: %v", err)
+	}
+	stageRetryBody, _ := json.Marshal(map[string]any{
+		"staged_path":     "retry-stage.bin",
+		"expected_sha256": orphanSHA,
+		"expected_size":   len(orphanBytes),
+		"media_type":      "application/octet-stream",
+	})
+	r = doRawDataReq(t, http.MethodPost, gcNodeURL+"/staging/commit", stageRetryBody, map[string]string{
+		"Authorization": "Bearer " + gcNodeToken,
+		"Content-Type":  "application/json",
+	}, nil)
+	stageRetryAfter := r.Header.Get("Retry-After")
+	code = decodeErrCode(t, r)
+	r.Body.Close()
+	if r.StatusCode != http.StatusConflict || code != httpapi.CodeBlobDeletingRetry || stageRetryAfter != "1" {
+		t.Fatalf("expected 409 BLOB_DELETING_RETRY with Retry-After: 1 on staging/commit during deleting, got status=%d code=%s Retry-After=%q", r.StatusCode, code, stageRetryAfter)
+	}
+	if _, err := os.Stat(gcStagedFile); err != nil {
+		t.Fatalf("expected staged file preserved on disk after 409 BLOB_DELETING_RETRY, stat err=%v", err)
+	}
+
 	// A human attachment upload of the same digest must not revive a deleting blob.
 	r = doRawDataReq(t, http.MethodPost, h.BaseURL()+"/data/v1/uploads/attachments", orphanBytes, map[string]string{
 		httpapi.CSRFHeaderName: admin.CSRFToken,
@@ -569,6 +599,116 @@ func TestDataPlane_GCDeletingRaceOverHTTP_PanelRestartCrashRecovery_AndAdminPrun
 	}
 	if _, err := h.Panel.BlobService().CheckBlobStatus(ctx, bigReport.SHA256); !errors.Is(err, blobstore.ErrNotFound) {
 		t.Fatalf("expected pruned report blob swept, got %v", err)
+	}
+}
+
+func TestDataPlane_StagingCommitRetryAfterDeletingSweepPreservesSourceFile(t *testing.T) {
+	h := testkit.NewPanelHarness(t, testkit.WithConfigMutator(func(cfg *config.PanelConfig) {
+		cfg.DisableBackgroundGC = true
+	}))
+	ctx := context.Background()
+	admin := h.Login(t, h.AdminUsername, h.AdminPassword)
+
+	// Seed an orphan blob and mark it 'deleting' (Phase 1 only).
+	payload := []byte("http-staging-commit-retry-after-deleting")
+	digest := testSHA256(payload)
+	if _, err := h.Panel.BlobService().PutBlob(ctx, bytes.NewReader(payload), blobstore.PutOptions{}); err != nil {
+		t.Fatalf("seed blob: %v", err)
+	}
+	h.Clock.Advance(2 * time.Hour)
+	marked, err := h.Panel.BlobGC().RunMarkPhase(ctx)
+	if err != nil || len(marked) != 1 || marked[0] != digest {
+		t.Fatalf("expected [%s] marked deleting, got marked=%v err=%v", digest, marked, err)
+	}
+
+	// Obtain a live node lease token.
+	admin = h.Login(t, h.AdminUsername, h.AdminPassword)
+	registerRealObjectiveManifest(t, admin)
+	f := scheduleFixtureFor(h, admin)
+	node := f.node(t, "staging-retry-node")
+	problem := f.publish(t, admin)
+	_, _ = scheduleSubmit(t, admin, problem)
+	dispatch := scheduleReceive(t, f.dispatches)
+	nodeToken := dispatch.GetDataAccessToken()
+	nodeURL := h.BaseURL() + "/data/v1/nodes/" + node.NodeID().String()
+
+	// Stage the file in storage/staging/<node_id>/artifact.bin.
+	stageDir := filepath.Join(h.StorageDir, "staging", node.NodeID().String())
+	if err := os.MkdirAll(stageDir, 0o755); err != nil {
+		t.Fatalf("mkdir staging dir: %v", err)
+	}
+	stagedFile := filepath.Join(stageDir, "artifact.bin")
+	if err := os.WriteFile(stagedFile, payload, 0o644); err != nil {
+		t.Fatalf("write staged file: %v", err)
+	}
+
+	reqBody, _ := json.Marshal(map[string]any{
+		"staged_path":     "artifact.bin",
+		"expected_sha256": digest,
+		"expected_size":   len(payload),
+		"media_type":      "application/octet-stream",
+	})
+
+	// 1. First staging/commit while digest is 'deleting' -> 409 BLOB_DELETING_RETRY with Retry-After: 1.
+	r := doRawDataReq(t, http.MethodPost, nodeURL+"/staging/commit", reqBody, map[string]string{
+		"Authorization": "Bearer " + nodeToken,
+		"Content-Type":  "application/json",
+	}, nil)
+	retryAfter := r.Header.Get("Retry-After")
+	code := decodeErrCode(t, r)
+	r.Body.Close()
+	if r.StatusCode != http.StatusConflict || code != httpapi.CodeBlobDeletingRetry || retryAfter != "1" {
+		t.Fatalf("expected 409 BLOB_DELETING_RETRY with Retry-After: 1, got status=%d code=%s Retry-After=%q", r.StatusCode, code, retryAfter)
+	}
+
+	// Staged source file MUST still exist on disk.
+	if _, err := os.Stat(stagedFile); err != nil {
+		t.Fatalf("staged source file missing after 409 BLOB_DELETING_RETRY: %v", err)
+	}
+
+	// 2. Finish GC sweep so the 'deleting' row and old disk file are cleaned up.
+	gcResp := admin.DoJSON(t, http.MethodPost, "/api/v1/admin/blobs/gc", nil)
+	var gcStats blobstore.GCSweepStats
+	_ = json.NewDecoder(gcResp.Body).Decode(&gcStats)
+	gcResp.Body.Close()
+	if gcResp.StatusCode != http.StatusOK || gcStats.DeletedBlobs != 1 {
+		t.Fatalf("expected GC sweep to delete 1 blob, status=%d stats=%+v", gcResp.StatusCode, gcStats)
+	}
+
+	// 3. Retry staging/commit with the EXACT same staged_path -> succeeds zero-copy (201, fell_back_to_copy=false).
+	r = doRawDataReq(t, http.MethodPost, nodeURL+"/staging/commit", reqBody, map[string]string{
+		"Authorization": "Bearer " + nodeToken,
+		"Content-Type":  "application/json",
+	}, nil)
+	var stageResp struct {
+		SHA256         string `json:"sha256"`
+		SizeBytes      int64  `json:"size_bytes"`
+		FellBackToCopy bool   `json:"fell_back_to_copy"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&stageResp)
+	r.Body.Close()
+	if r.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 on staging/commit retry after GC sweep, got %d", r.StatusCode)
+	}
+	if stageResp.SHA256 != digest || stageResp.SizeBytes != int64(len(payload)) || stageResp.FellBackToCopy {
+		t.Fatalf("unexpected staging/commit retry response: %+v", stageResp)
+	}
+	if _, err := os.Stat(stagedFile); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected staged file removed after successful retry, stat err=%v", err)
+	}
+
+	// 4. Verify blob is readable with matching SHA-256.
+	rc, _, _, err := h.Panel.BlobService().OpenBlob(ctx, digest)
+	if err != nil {
+		t.Fatalf("OpenBlob after staging retry: %v", err)
+	}
+	got, err := io.ReadAll(rc)
+	rc.Close()
+	if err != nil {
+		t.Fatalf("read blob: %v", err)
+	}
+	if !bytes.Equal(got, payload) || testSHA256(got) != digest {
+		t.Fatalf("blob content mismatch after staging retry: got %q sha=%s want=%s", string(got), testSHA256(got), digest)
 	}
 }
 

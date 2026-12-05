@@ -104,6 +104,7 @@ func WriteError(w http.ResponseWriter, r *http.Request, status int, code, messag
 }
 
 const (
+	bulkJSONBodyMaxBytes    = 10 << 20 // 10 MiB for bulk JSON payloads (e.g., inline dataset files)
 	defaultJSONBodyMaxBytes = 1 << 20  // 1 MiB for general structured API request bodies
 	smallJSONBodyMaxBytes   = 64 << 10 // 64 KiB for control-plane action request bodies
 )

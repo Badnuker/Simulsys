@@ -47,7 +47,7 @@ func (h *PluginHandler) handleRegister(w http.ResponseWriter, r *http.Request) {
 		Manifest json.RawMessage `json:"manifest"`
 		Enabled  *bool           `json:"enabled"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, defaultJSONBodyMaxBytes, &req); err != nil {
 		WriteError(w, r, http.StatusBadRequest, CodeBadRequest, "invalid JSON body", nil)
 		return
 	}
@@ -113,7 +113,7 @@ func (h *PluginHandler) handleSetEnabled(w http.ResponseWriter, r *http.Request)
 	var req struct {
 		Enabled *bool `json:"enabled"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Enabled == nil {
+	if err := decodeJSONBody(w, r, smallJSONBodyMaxBytes, &req); err != nil || req.Enabled == nil {
 		WriteError(w, r, http.StatusBadRequest, CodeBadRequest, "invalid JSON body: boolean field 'enabled' is required", nil)
 		return
 	}

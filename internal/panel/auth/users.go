@@ -201,25 +201,20 @@ func (s *UserAdminService) BatchImport(ctx context.Context, actor *Principal, in
 			usernames = append(usernames, item.user.Username)
 		}
 
-		if s.audit != nil {
-			actorUserID, actorType := ActorFromPrincipal(actor)
-			if err := s.audit.RecordTx(ctx, tx, AuditEntry{
-				ActorUserID: actorUserID,
-				ActorType:   actorType,
-				Action:      AuditActionUserBatchImported,
-				TargetType:  "users",
-				TargetID:    fmt.Sprintf("batch:%d", len(created)),
-				Metadata: map[string]any{
-					"imported_count": len(created),
-					"format":         format,
-					"usernames":      usernames,
-				},
-				IPAddress: ipAddress,
-			}); err != nil {
-				return err
-			}
-		}
-		return nil
+		actorUserID, actorType := ActorFromPrincipal(actor)
+		return s.audit.RecordTx(ctx, tx, AuditEntry{
+			ActorUserID: actorUserID,
+			ActorType:   actorType,
+			Action:      AuditActionUserBatchImported,
+			TargetType:  "users",
+			TargetID:    fmt.Sprintf("batch:%d", len(created)),
+			Metadata: map[string]any{
+				"imported_count": len(created),
+				"format":         format,
+				"usernames":      usernames,
+			},
+			IPAddress: ipAddress,
+		})
 	})
 	if err != nil {
 		return nil, err
@@ -282,22 +277,20 @@ func (s *UserAdminService) UpdateUser(ctx context.Context, actor *Principal, tar
 		// Role change audit + cache eviction.
 		if newRole != existing.GlobalRole {
 			needCacheEvict = true
-			if s.audit != nil {
-				if err := s.audit.RecordTx(ctx, tx, AuditEntry{
-					ActorUserID: actorUserID,
-					ActorType:   actorType,
-					Action:      AuditActionUserGlobalRoleChanged,
-					TargetType:  "user",
-					TargetID:    targetUserID.String(),
-					Metadata: map[string]any{
-						"username": existing.Username,
-						"old_role": existing.GlobalRole,
-						"new_role": newRole,
-					},
-					IPAddress: ipAddress,
-				}); err != nil {
-					return err
-				}
+			if err := s.audit.RecordTx(ctx, tx, AuditEntry{
+				ActorUserID: actorUserID,
+				ActorType:   actorType,
+				Action:      AuditActionUserGlobalRoleChanged,
+				TargetType:  "user",
+				TargetID:    targetUserID.String(),
+				Metadata: map[string]any{
+					"username": existing.Username,
+					"old_role": existing.GlobalRole,
+					"new_role": newRole,
+				},
+				IPAddress: ipAddress,
+			}); err != nil {
+				return err
 			}
 		}
 
@@ -312,7 +305,7 @@ func (s *UserAdminService) UpdateUser(ctx context.Context, actor *Principal, tar
 					return err
 				}
 			}
-			if existing.IsActive && s.audit != nil {
+			if existing.IsActive {
 				if err := s.audit.RecordTx(ctx, tx, AuditEntry{
 					ActorUserID: actorUserID,
 					ActorType:   actorType,
@@ -330,20 +323,18 @@ func (s *UserAdminService) UpdateUser(ctx context.Context, actor *Principal, tar
 			}
 		} else if newActive && !existing.IsActive {
 			needCacheEvict = true
-			if s.audit != nil {
-				if err := s.audit.RecordTx(ctx, tx, AuditEntry{
-					ActorUserID: actorUserID,
-					ActorType:   actorType,
-					Action:      AuditActionUserReactivated,
-					TargetType:  "user",
-					TargetID:    targetUserID.String(),
-					Metadata: map[string]any{
-						"username": existing.Username,
-					},
-					IPAddress: ipAddress,
-				}); err != nil {
-					return err
-				}
+			if err := s.audit.RecordTx(ctx, tx, AuditEntry{
+				ActorUserID: actorUserID,
+				ActorType:   actorType,
+				Action:      AuditActionUserReactivated,
+				TargetType:  "user",
+				TargetID:    targetUserID.String(),
+				Metadata: map[string]any{
+					"username": existing.Username,
+				},
+				IPAddress: ipAddress,
+			}); err != nil {
+				return err
 			}
 		}
 

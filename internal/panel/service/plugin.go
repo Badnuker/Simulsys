@@ -178,24 +178,21 @@ func (s *PluginService) Register(ctx context.Context, actor *auth.Principal, raw
 		if err := s.plugins.CreateTx(ctx, tx, rec); err != nil {
 			return err
 		}
-		if s.auditSvc != nil {
-			return s.auditSvc.RecordTx(ctx, tx, auth.AuditEntry{
-				ActorUserID: actorID,
-				ActorType:   actorType,
-				Action:      auth.AuditActionPluginRegistered,
-				TargetType:  "plugin",
-				TargetID:    rec.PluginID + "@" + rec.Version,
-				Metadata: map[string]any{
-					"plugin_id":          rec.PluginID,
-					"version":            rec.Version,
-					"plugin_api_version": rec.PluginAPIVersion,
-					"execution_mode":     rec.ExecutionMode,
-					"enabled":            rec.Enabled,
-				},
-				IPAddress: ip,
-			})
-		}
-		return nil
+		return s.auditSvc.RecordTx(ctx, tx, auth.AuditEntry{
+			ActorUserID: actorID,
+			ActorType:   actorType,
+			Action:      auth.AuditActionPluginRegistered,
+			TargetType:  "plugin",
+			TargetID:    rec.PluginID + "@" + rec.Version,
+			Metadata: map[string]any{
+				"plugin_id":          rec.PluginID,
+				"version":            rec.Version,
+				"plugin_api_version": rec.PluginAPIVersion,
+				"execution_mode":     rec.ExecutionMode,
+				"enabled":            rec.Enabled,
+			},
+			IPAddress: ip,
+		})
 	})
 	if err != nil {
 		if errors.Is(err, store.ErrConflict) {
@@ -262,22 +259,19 @@ func (s *PluginService) SetEnabled(ctx context.Context, actor *auth.Principal, p
 		if enabled {
 			action = auth.AuditActionPluginEnabled
 		}
-		if s.auditSvc != nil {
-			return s.auditSvc.RecordTx(ctx, tx, auth.AuditEntry{
-				ActorUserID: actorID,
-				ActorType:   actorType,
-				Action:      action,
-				TargetType:  "plugin",
-				TargetID:    pluginID + "@" + version,
-				Metadata: map[string]any{
-					"plugin_id": pluginID,
-					"version":   version,
-					"enabled":   enabled,
-				},
-				IPAddress: ip,
-			})
-		}
-		return nil
+		return s.auditSvc.RecordTx(ctx, tx, auth.AuditEntry{
+			ActorUserID: actorID,
+			ActorType:   actorType,
+			Action:      action,
+			TargetType:  "plugin",
+			TargetID:    pluginID + "@" + version,
+			Metadata: map[string]any{
+				"plugin_id": pluginID,
+				"version":   version,
+				"enabled":   enabled,
+			},
+			IPAddress: ip,
+		})
 	})
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -308,21 +302,18 @@ func (s *PluginService) Uninstall(ctx context.Context, actor *auth.Principal, pl
 		if _, err := s.plugins.DeleteTx(ctx, tx, pluginID, version); err != nil {
 			return err
 		}
-		if s.auditSvc != nil {
-			return s.auditSvc.RecordTx(ctx, tx, auth.AuditEntry{
-				ActorUserID: actorID,
-				ActorType:   actorType,
-				Action:      auth.AuditActionPluginUninstalled,
-				TargetType:  "plugin",
-				TargetID:    pluginID + "@" + version,
-				Metadata: map[string]any{
-					"plugin_id": pluginID,
-					"version":   version,
-				},
-				IPAddress: ip,
-			})
-		}
-		return nil
+		return s.auditSvc.RecordTx(ctx, tx, auth.AuditEntry{
+			ActorUserID: actorID,
+			ActorType:   actorType,
+			Action:      auth.AuditActionPluginUninstalled,
+			TargetType:  "plugin",
+			TargetID:    pluginID + "@" + version,
+			Metadata: map[string]any{
+				"plugin_id": pluginID,
+				"version":   version,
+			},
+			IPAddress: ip,
+		})
 	})
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {

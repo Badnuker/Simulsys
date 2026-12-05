@@ -104,24 +104,19 @@ func (s *Service) IssueEnrollmentToken(ctx context.Context, actor *auth.Principa
 		if err := s.nodes.CreateEnrollmentTokenTx(ctx, tx, tok); err != nil {
 			return err
 		}
-		if s.auditSvc != nil {
-			if err := s.auditSvc.RecordTx(ctx, tx, auth.AuditEntry{
-				ActorUserID: actorID,
-				ActorType:   actorType,
-				Action:      auth.AuditActionNodeEnrollmentTokenCreated,
-				TargetType:  "node_enrollment_token",
-				TargetID:    tok.ID.String(),
-				Metadata: map[string]any{
-					"note":         tok.Note,
-					"is_bootstrap": false,
-					"expires_at":   tok.ExpiresAt.Format(time.RFC3339),
-				},
-				IPAddress: ip,
-			}); err != nil {
-				return err
-			}
-		}
-		return nil
+		return s.auditSvc.RecordTx(ctx, tx, auth.AuditEntry{
+			ActorUserID: actorID,
+			ActorType:   actorType,
+			Action:      auth.AuditActionNodeEnrollmentTokenCreated,
+			TargetType:  "node_enrollment_token",
+			TargetID:    tok.ID.String(),
+			Metadata: map[string]any{
+				"note":         tok.Note,
+				"is_bootstrap": false,
+				"expires_at":   tok.ExpiresAt.Format(time.RFC3339),
+			},
+			IPAddress: ip,
+		})
 	})
 	if err != nil {
 		return nil, err
@@ -166,20 +161,18 @@ func (s *Service) EnsureBootstrapEnrollmentToken(ctx context.Context, rawToken s
 		if err := s.nodes.CreateEnrollmentTokenTx(ctx, tx, tok); err != nil {
 			return err
 		}
-		if s.auditSvc != nil {
-			if err := s.auditSvc.RecordTx(ctx, tx, auth.AuditEntry{
-				ActorType:  store.AuditActorSystem,
-				Action:     auth.AuditActionNodeEnrollmentTokenCreated,
-				TargetType: "node_enrollment_token",
-				TargetID:   tok.ID.String(),
-				Metadata: map[string]any{
-					"note":         tok.Note,
-					"is_bootstrap": true,
-					"expires_at":   tok.ExpiresAt.Format(time.RFC3339),
-				},
-			}); err != nil {
-				return err
-			}
+		if err := s.auditSvc.RecordTx(ctx, tx, auth.AuditEntry{
+			ActorType:  store.AuditActorSystem,
+			Action:     auth.AuditActionNodeEnrollmentTokenCreated,
+			TargetType: "node_enrollment_token",
+			TargetID:   tok.ID.String(),
+			Metadata: map[string]any{
+				"note":         tok.Note,
+				"is_bootstrap": true,
+				"expires_at":   tok.ExpiresAt.Format(time.RFC3339),
+			},
+		}); err != nil {
+			return err
 		}
 		created = true
 		return nil
@@ -253,24 +246,19 @@ func (s *Service) Enroll(ctx context.Context, req *simulsysv1.EnrollRequest) (*s
 		if err := s.nodes.MarkEnrollmentTokenConsumedTx(ctx, tx, tok.ID, nodeID, now); err != nil {
 			return err
 		}
-		if s.auditSvc != nil {
-			if err := s.auditSvc.RecordTx(ctx, tx, auth.AuditEntry{
-				ActorType:  store.AuditActorNode,
-				Action:     auth.AuditActionNodeEnrolled,
-				TargetType: "judge_node",
-				TargetID:   nodeID.String(),
-				Metadata: map[string]any{
-					"node_name":           nodeName,
-					"host_arch":           strings.TrimSpace(req.GetHostArch()),
-					"hostname":            strings.TrimSpace(req.GetHostname()),
-					"enrollment_token_id": tok.ID.String(),
-					"is_bootstrap":        tok.IsBootstrap,
-				},
-			}); err != nil {
-				return err
-			}
-		}
-		return nil
+		return s.auditSvc.RecordTx(ctx, tx, auth.AuditEntry{
+			ActorType:  store.AuditActorNode,
+			Action:     auth.AuditActionNodeEnrolled,
+			TargetType: "judge_node",
+			TargetID:   nodeID.String(),
+			Metadata: map[string]any{
+				"node_name":           nodeName,
+				"host_arch":           strings.TrimSpace(req.GetHostArch()),
+				"hostname":            strings.TrimSpace(req.GetHostname()),
+				"enrollment_token_id": tok.ID.String(),
+				"is_bootstrap":        tok.IsBootstrap,
+			},
+		})
 	})
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {

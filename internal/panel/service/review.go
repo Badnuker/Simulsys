@@ -44,14 +44,7 @@ func (s *SubmissionService) evaluationStaff(ctx context.Context, tx pgx.Tx, acto
 		if err != nil {
 			return SubmissionRoleNone, err
 		}
-		switch role {
-		case "manager":
-			return SubmissionRoleAssessmentStaff, nil
-		case "grader":
-			return SubmissionRoleAssessmentGrader, nil
-		default:
-			return SubmissionRoleNone, nil
-		}
+		return assessmentStaffSubmissionRole(role), nil
 	}
 	var maintainer bool
 	var err error

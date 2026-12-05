@@ -289,12 +289,14 @@ func (s *Service) commitStagedBlob(ctx context.Context, nodeID, relPath string, 
 	if err != nil {
 		return StoredBlobResult{}, err
 	}
+	committed := false
 	defer staged.Cleanup()
-	defer func() { finish(err == nil) }()
+	defer func() { finish(committed) }()
 	result, err := s.persistPreparedBlob(ctx, staged, opts.MediaType, refSpec, lease)
 	if err != nil {
 		return StoredBlobResult{}, err
 	}
+	committed = true
 	result.FellBackToCopy = copied
 	return result, nil
 }

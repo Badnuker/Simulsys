@@ -430,6 +430,140 @@ func TestStagingCommit_SameVolumeAtomicRename_AndCrossVolumeEXDEVFallback(t *tes
 	}
 }
 
+func TestStagingCommit_PreservesSourceOnRetryableDeletingError_SameVolumeAndHardlink(t *testing.T) {
+	svc, fc, _, _ := newTestBlobService(t, blobstore.DefaultQuotas())
+	gc := blobstore.NewGC(svc, blobstore.DefaultGCGracePeriod)
+	ctx := context.Background()
+
+	nodeStagingDir, err := svc.LocalFS().NodeStagingDir("node-retry")
+	if err != nil {
+		t.Fatalf("NodeStagingDir: %v", err)
+	}
+	if err := os.MkdirAll(nodeStagingDir, 0o755); err != nil {
+		t.Fatalf("mkdir staging: %v", err)
+	}
+
+	// 1. Same-volume (nlink == 1): seed an orphan blob with identical content and mark it 'deleting'.
+	payload1 := []byte("staged-retry-same-volume-payload")
+	sha1 := sha256Hex(payload1)
+	if _, err := svc.PutBlob(ctx, bytes.NewReader(payload1), blobstore.PutOptions{}); err != nil {
+		t.Fatalf("seed blob 1: %v", err)
+	}
+	// 2. Hardlink (nlink > 1): seed a second orphan blob and mark it 'deleting'.
+	payload2 := []byte("staged-retry-hardlink-nlink-2-payload")
+	sha2 := sha256Hex(payload2)
+	if _, err := svc.PutBlob(ctx, bytes.NewReader(payload2), blobstore.PutOptions{}); err != nil {
+		t.Fatalf("seed blob 2: %v", err)
+	}
+
+	fc.Advance(2 * time.Hour)
+	marked, err := gc.RunMarkPhase(ctx)
+	if err != nil {
+		t.Fatalf("RunMarkPhase: %v", err)
+	}
+	if len(marked) != 2 {
+		t.Fatalf("expected 2 blobs marked deleting, got %v", marked)
+	}
+
+	// Stage both files in node staging directory.
+	staged1 := filepath.Join(nodeStagingDir, "retry-same.bin")
+	if err := os.WriteFile(staged1, payload1, 0o644); err != nil {
+		t.Fatalf("write staged1: %v", err)
+	}
+	alias2 := filepath.Join(nodeStagingDir, "retry-alias.bin")
+	staged2 := filepath.Join(nodeStagingDir, "retry-linked.bin")
+	if err := os.WriteFile(alias2, payload2, 0o644); err != nil {
+		t.Fatalf("write alias2: %v", err)
+	}
+	if err := os.Link(alias2, staged2); err != nil {
+		t.Fatalf("link staged2: %v", err)
+	}
+
+	// Attempting CommitStagedBlob while digest is 'deleting' MUST return ErrBlobDeleting AND preserve the staged source!
+	if _, err := svc.CommitStagedBlob(ctx, "node-retry", "retry-same.bin", blobstore.PutOptions{
+		ExpectedSHA256: sha1,
+		ExpectedSize:   int64(len(payload1)),
+		MaxSize:        blobstore.DefaultMaxReportAttach,
+	}, nil); !errors.Is(err, blobstore.ErrBlobDeleting) {
+		t.Fatalf("expected ErrBlobDeleting for same-volume staging commit, got %v", err)
+	}
+	if _, err := os.Stat(staged1); err != nil {
+		t.Fatalf("same-volume staged source was lost after retryable ErrBlobDeleting: %v", err)
+	}
+
+	if _, err := svc.CommitStagedBlob(ctx, "node-retry", "retry-linked.bin", blobstore.PutOptions{
+		ExpectedSHA256: sha2,
+		ExpectedSize:   int64(len(payload2)),
+		MaxSize:        blobstore.DefaultMaxReportAttach,
+	}, nil); !errors.Is(err, blobstore.ErrBlobDeleting) {
+		t.Fatalf("expected ErrBlobDeleting for hardlink staging commit, got %v", err)
+	}
+	if _, err := os.Stat(staged2); err != nil {
+		t.Fatalf("hardlink staged source was lost after retryable ErrBlobDeleting: %v", err)
+	}
+
+	// Complete GC sweep so both 'deleting' rows are finalized and removed.
+	stat, err := gc.RunSweep(ctx)
+	if err != nil {
+		t.Fatalf("RunSweep: %v", err)
+	}
+	if stat.DeletedBlobs != 2 {
+		t.Fatalf("expected 2 deleting blobs swept, got %+v", stat)
+	}
+
+	// Retry CommitStagedBlob with the EXACT same staged_path -> both MUST now succeed!
+	res1, err := svc.CommitStagedBlob(ctx, "node-retry", "retry-same.bin", blobstore.PutOptions{
+		ExpectedSHA256: sha1,
+		ExpectedSize:   int64(len(payload1)),
+		MaxSize:        blobstore.DefaultMaxReportAttach,
+	}, nil)
+	if err != nil {
+		t.Fatalf("retry CommitStagedBlob same-volume: %v", err)
+	}
+	if res1.FellBackToCopy {
+		t.Fatalf("expected same-volume retry to stay zero-copy (FellBackToCopy=false)")
+	}
+	if res1.SHA256 != sha1 {
+		t.Fatalf("got sha256 %s, want %s", res1.SHA256, sha1)
+	}
+	if _, err := os.Stat(staged1); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected staged1 removed after successful retry, stat err=%v", err)
+	}
+	rc1, _, _, err := svc.OpenBlob(ctx, sha1)
+	if err != nil {
+		t.Fatalf("OpenBlob sha1: %v", err)
+	}
+	got1, _ := io.ReadAll(rc1)
+	rc1.Close()
+	if !bytes.Equal(got1, payload1) {
+		t.Fatalf("blob1 content mismatch: got %q, want %q", string(got1), string(payload1))
+	}
+
+	res2, err := svc.CommitStagedBlob(ctx, "node-retry", "retry-linked.bin", blobstore.PutOptions{
+		ExpectedSHA256: sha2,
+		ExpectedSize:   int64(len(payload2)),
+		MaxSize:        blobstore.DefaultMaxReportAttach,
+	}, nil)
+	if err != nil {
+		t.Fatalf("retry CommitStagedBlob hardlink: %v", err)
+	}
+	if !res2.FellBackToCopy {
+		t.Fatalf("expected hardlink retry to use copy fallback (FellBackToCopy=true)")
+	}
+	if _, err := os.Stat(staged2); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected staged2 removed after successful retry, stat err=%v", err)
+	}
+	rc2, _, _, err := svc.OpenBlob(ctx, sha2)
+	if err != nil {
+		t.Fatalf("OpenBlob sha2: %v", err)
+	}
+	got2, _ := io.ReadAll(rc2)
+	rc2.Close()
+	if !bytes.Equal(got2, payload2) {
+		t.Fatalf("blob2 content mismatch: got %q, want %q", string(got2), string(payload2))
+	}
+}
+
 func TestGC_ReadCommittedConcurrentRegisterReferencePreventsDeletion(t *testing.T) {
 	svc, fc, _, _ := newTestBlobService(t, blobstore.DefaultQuotas())
 	gc := blobstore.NewGC(svc, blobstore.DefaultGCGracePeriod)
