@@ -3,6 +3,8 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 
 	"simulsys/internal/shared/clock"
@@ -99,4 +101,27 @@ func WriteError(w http.ResponseWriter, r *http.Request, status int, code, messag
 		},
 		RequestID: reqID,
 	})
+}
+
+const (
+	defaultJSONBodyMaxBytes = 1 << 20  // 1 MiB for general structured API request bodies
+	smallJSONBodyMaxBytes   = 64 << 10 // 64 KiB for control-plane action request bodies
+)
+
+// decodeJSONBody decodes a single JSON value from r.Body with a byte limit,
+// strict unknown-field rejection, and trailing-data rejection.
+func decodeJSONBody(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any) error {
+	body := r.Body
+	if maxBytes > 0 {
+		body = http.MaxBytesReader(w, r.Body, maxBytes)
+	}
+	decoder := json.NewDecoder(body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(dst); err != nil {
+		return err
+	}
+	if err := decoder.Decode(new(json.RawMessage)); !errors.Is(err, io.EOF) {
+		return errors.New("unexpected data after JSON body")
+	}
+	return nil
 }

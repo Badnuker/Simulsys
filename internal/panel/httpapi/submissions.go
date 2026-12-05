@@ -60,7 +60,7 @@ func (h *SubmissionHandler) handleCreateFreePracticeSubmission(w http.ResponseWr
 		Content           json.RawMessage            `json:"content"`
 		Attachments       []service.AnswerAttachment `json:"attachments"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, defaultJSONBodyMaxBytes, &req); err != nil {
 		WriteError(w, r, http.StatusBadRequest, CodeBadRequest, "invalid JSON body", nil)
 		return
 	}

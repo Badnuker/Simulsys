@@ -23,6 +23,8 @@ func (f ReadyCheckFunc) Name() string                      { return f.CheckName 
 func (f ReadyCheckFunc) Check(ctx context.Context) error   { return f.Fn(ctx) }
 
 // OpsHandler serves the local-only ops listener (default 127.0.0.1:2079): /healthz and /readyz.
+
+
 type OpsHandler struct {
 	mu       sync.RWMutex
 	checkers []ReadyChecker

@@ -51,7 +51,7 @@ func (s *SubmissionService) CancelEvaluation(ctx context.Context, actor *auth.Pr
 	if err != nil {
 		return EvaluationView{}, err
 	}
-	if role != "manager" && role != "maintainer" {
+	if role != SubmissionRoleAdmin && role != SubmissionRoleAssessmentStaff && role != SubmissionRoleMaintainer {
 		return EvaluationView{}, ErrForbidden
 	}
 	actorID, actorType := auth.ActorFromPrincipal(actor)

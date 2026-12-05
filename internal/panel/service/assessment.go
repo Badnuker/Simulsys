@@ -233,12 +233,12 @@ func (s *AssessmentService) SetMember(ctx context.Context, actor *auth.Principal
 		}
 		var changed bool
 		var err error
-		action := "assessment.member_role_granted"
+		action := auth.AuditActionAssessmentMemberRoleGranted
 		if grant {
 			changed, err = s.assessments.GrantTx(ctx, tx, id, user, actor.User.ID, role, s.clk.Now().UTC())
 		} else {
 			changed, err = s.assessments.RevokeTx(ctx, tx, id, user, role)
-			action = "assessment.member_role_revoked"
+			action = auth.AuditActionAssessmentMemberRoleRevoked
 			if err == nil && changed && role == "manager" {
 				n, countErr := s.assessments.ManagerCountTx(ctx, tx, id)
 				if countErr != nil {

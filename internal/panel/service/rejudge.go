@@ -34,7 +34,7 @@ func (s *SubmissionService) authorizeRejudge(ctx context.Context, tx pgx.Tx, act
 	if err != nil {
 		return err
 	}
-	if role != "manager" && role != "maintainer" {
+	if role != SubmissionRoleAdmin && role != SubmissionRoleAssessmentStaff && role != SubmissionRoleMaintainer {
 		return ErrForbidden
 	}
 	return nil

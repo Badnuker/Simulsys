@@ -766,27 +766,28 @@ func (s *ProblemService) WriteProblemDatasetTar(ctx context.Context, actor *auth
 		return "", err
 	}
 
-	if s.auditSvc != nil {
-		actorID, actorType := auth.ActorFromPrincipal(actor)
-		meta := map[string]any{
-			"problem_id":     problemID.String(),
-			"dataset_digest": digest,
-			"source":         "problem_dataset_endpoint",
-		}
-		if revisionID != nil {
-			meta["revision_id"] = revisionID.String()
-		}
-		if err := s.auditSvc.Record(ctx, auth.AuditEntry{
-			ActorUserID: actorID,
-			ActorType:   actorType,
-			Action:      auth.AuditActionProblemDatasetDownloaded,
-			TargetType:  "dataset",
-			TargetID:    digest,
-			Metadata:    meta,
-			IPAddress:   ip,
-		}); err != nil {
-			return "", err
-		}
+	if s.auditSvc == nil {
+		return "", errors.New("dataset export audit unavailable")
+	}
+	actorID, actorType := auth.ActorFromPrincipal(actor)
+	meta := map[string]any{
+		"problem_id":     problemID.String(),
+		"dataset_digest": digest,
+		"source":         "problem_dataset_endpoint",
+	}
+	if revisionID != nil {
+		meta["revision_id"] = revisionID.String()
+	}
+	if err := s.auditSvc.Record(ctx, auth.AuditEntry{
+		ActorUserID: actorID,
+		ActorType:   actorType,
+		Action:      auth.AuditActionProblemDatasetDownloaded,
+		TargetType:  "dataset",
+		TargetID:    digest,
+		Metadata:    meta,
+		IPAddress:   ip,
+	}); err != nil {
+		return "", fmt.Errorf("dataset export audit failed: %w", err)
 	}
 
 	tw := tar.NewWriter(w)

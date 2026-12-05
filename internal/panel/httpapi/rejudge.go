@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -24,7 +23,7 @@ func (h *SubmissionHandler) handleRejudgeSubmission(w http.ResponseWriter, r *ht
 		return
 	}
 	var in service.RejudgeInput
-	if err := decodeRejudgeRequest(w, r, &in); err != nil && !errors.Is(err, io.EOF) {
+	if err := decodeJSONBody(w, r, smallJSONBodyMaxBytes, &in); err != nil && !errors.Is(err, io.EOF) {
 		WriteError(w, r, http.StatusBadRequest, CodeBadRequest, "invalid JSON body", nil)
 		return
 	}
@@ -44,7 +43,7 @@ func (h *SubmissionHandler) handleCreateRejudgeBatch(w http.ResponseWriter, r *h
 		return
 	}
 	var in service.RejudgeBatchInput
-	if err := decodeRejudgeRequest(w, r, &in); err != nil {
+	if err := decodeJSONBody(w, r, smallJSONBodyMaxBytes, &in); err != nil {
 		WriteError(w, r, http.StatusBadRequest, CodeBadRequest, "invalid JSON body", nil)
 		return
 	}
@@ -74,16 +73,4 @@ func (h *SubmissionHandler) handleGetRejudgeBatch(w http.ResponseWriter, r *http
 		return
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{"batch": batch})
-}
-
-func decodeRejudgeRequest(w http.ResponseWriter, r *http.Request, out any) error {
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(out); err != nil {
-		return err
-	}
-	if err := decoder.Decode(new(json.RawMessage)); !errors.Is(err, io.EOF) {
-		return errors.New("unexpected data after request object")
-	}
-	return nil
 }

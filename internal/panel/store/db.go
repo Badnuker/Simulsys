@@ -1,3 +1,6 @@
+// Package store provides PostgreSQL repositories for the Panel control plane.
+//
+
 package store
 
 import (
