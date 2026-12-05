@@ -23,9 +23,9 @@ type assessEnv struct {
 	ids   map[string]string
 }
 
-func newAssessEnv(t *testing.T, withNode bool) *assessEnv {
+func newAssessEnv(t *testing.T, withNode bool, opts ...testkit.HarnessOption) *assessEnv {
 	t.Helper()
-	h := testkit.NewPanelHarness(t)
+	h := testkit.NewPanelHarness(t, opts...)
 	admin := h.Login(t, h.AdminUsername, h.AdminPassword)
 
 	users := []map[string]string{
