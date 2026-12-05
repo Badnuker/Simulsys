@@ -32,6 +32,7 @@ type Submission struct {
 	HasReviewRecord          bool
 	LateWaived               bool
 	CreatedAt                time.Time
+	RejudgeInProgress        bool
 }
 
 // SubmissionStore provides typed SQL-first PostgreSQL access to submissions.
@@ -74,6 +75,10 @@ func (s *SubmissionStore) CreateTx(ctx context.Context, tx pgx.Tx, sub Submissio
 	return err
 }
 
+// Read the effective projection and progress hint in the same MVCC snapshot.
+const rejudgeInProgressColumn = `, EXISTS (SELECT 1 FROM evaluations e
+	WHERE e.submission_id=submissions.id AND e.trigger_kind <> 'initial' AND e.status IN ('Pending','Running'))`
+
 // GetByID fetches a Submission by primary key.
 func (s *SubmissionStore) GetByID(ctx context.Context, id uuid.UUID) (Submission, error) {
 	return scanSubmission(s.pool.QueryRow(ctx, `
@@ -82,9 +87,9 @@ func (s *SubmissionStore) GetByID(ctx context.Context, id uuid.UUID) (Submission
 		       answer_payload_json, is_late, late_penalty_ratio,
 		       active_evaluation_id, next_eval_seq,
 		       effective_status, effective_verdict, effective_normalized_score, effective_points,
-		       has_review_record, late_waived, created_at
+		       has_review_record, late_waived, created_at`+rejudgeInProgressColumn+`
 		FROM submissions
-		WHERE id = $1`, id))
+		WHERE id = $1`, id), true)
 }
 
 // ListAssessment returns a stable, bounded page for activity staff.
@@ -95,7 +100,7 @@ func (s *SubmissionStore) ListAssessment(ctx context.Context, assessmentID uuid.
 		       answer_payload_json, is_late, late_penalty_ratio,
 		       active_evaluation_id, next_eval_seq,
 		       effective_status, effective_verdict, effective_normalized_score, effective_points,
-		       has_review_record, late_waived, created_at
+		       has_review_record, late_waived, created_at`+rejudgeInProgressColumn+`
 		FROM submissions
 		WHERE assessment_id=$1 AND ($2::uuid IS NULL OR submission_order>(
 			SELECT submission_order FROM submissions WHERE id=$2 AND assessment_id=$1))
@@ -104,7 +109,7 @@ func (s *SubmissionStore) ListAssessment(ctx context.Context, assessmentID uuid.
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Submission, error) {
-		return scanSubmission(row)
+		return scanSubmission(row, true)
 	})
 }
 
@@ -120,7 +125,7 @@ func (s *SubmissionStore) GetForUpdateTx(ctx context.Context, tx pgx.Tx, id uuid
 		       has_review_record, late_waived, created_at
 		FROM submissions
 		WHERE id = $1
-		FOR UPDATE`, id))
+		FOR UPDATE`, id), false)
 }
 
 // AllocateNextEvalSeqTx atomically locks the submission row and allocates the next strictly
@@ -151,6 +156,17 @@ func (s *SubmissionStore) SetActiveEvaluationTx(ctx context.Context, tx pgx.Tx, 
 		return ErrNotFound
 	}
 	return nil
+}
+
+// ActivateReadyRejudgeTx requires the Submission lock and a just-finalized, still-unreviewed
+// candidate. The new active run must not inherit a waiver from the previous active run.
+func (s *SubmissionStore) ActivateReadyRejudgeTx(ctx context.Context, tx pgx.Tx, sub Submission, eval Evaluation) (bool, error) {
+	tag, err := tx.Exec(ctx, `UPDATE submissions s
+		SET active_evaluation_id=$2, late_waived=false
+		FROM evaluations current
+		WHERE s.id=$1 AND current.id=s.active_evaluation_id AND current.eval_seq < $3`,
+		sub.ID, eval.ID, eval.EvalSeq)
+	return tag.RowsAffected() != 0, err
 }
 
 // UpdateEffectiveProjectionTx updates the same-tx effective score & status projection columns on submissions.
@@ -192,16 +208,20 @@ func (s *SubmissionStore) IsRevisionReferenced(ctx context.Context, tx pgx.Tx, r
 	return exists, err
 }
 
-func scanSubmission(row rowScanner) (Submission, error) {
+func scanSubmission(row rowScanner, includeRejudgeProgress bool) (Submission, error) {
 	var sub Submission
-	err := row.Scan(
+	dest := []any{
 		&sub.ID, &sub.UserID, &sub.ProblemID, &sub.ProblemRevisionID,
 		&sub.AssessmentID, &sub.AssessmentItemID, &sub.AssessmentAttemptID,
 		&sub.AnswerPayloadJSON, &sub.IsLate, &sub.LatePenaltyRatio,
 		&sub.ActiveEvaluationID, &sub.NextEvalSeq,
 		&sub.EffectiveStatus, &sub.EffectiveVerdict, &sub.EffectiveNormalizedScore, &sub.EffectivePoints,
 		&sub.HasReviewRecord, &sub.LateWaived, &sub.CreatedAt,
-	)
+	}
+	if includeRejudgeProgress {
+		dest = append(dest, &sub.RejudgeInProgress)
+	}
+	err := row.Scan(dest...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Submission{}, ErrNotFound
 	}

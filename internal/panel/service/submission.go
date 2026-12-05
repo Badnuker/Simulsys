@@ -84,6 +84,7 @@ type SubmissionView struct {
 	IsLate                   bool            `json:"is_late"`
 	LatePenaltyRatio         float64         `json:"late_penalty_ratio"`
 	ActiveEvaluationID       *uuid.UUID      `json:"active_evaluation_id"`
+	RejudgeInProgress        bool            `json:"rejudge_in_progress"`
 	EffectiveStatus          string          `json:"effective_status"`
 	EffectiveVerdict         *string         `json:"effective_verdict"`
 	EffectiveNormalizedScore *float64        `json:"effective_normalized_score"`
@@ -100,6 +101,7 @@ type EvaluationView struct {
 	SubmissionID             uuid.UUID                `json:"submission_id"`
 	EvalSeq                  int                      `json:"eval_seq"`
 	TriggerKind              string                   `json:"trigger_kind"`
+	RejudgeBatchID           *uuid.UUID               `json:"rejudge_batch_id,omitempty"`
 	Status                   string                   `json:"status"`
 	Verdict                  *string                  `json:"verdict"`
 	AutoNormalizedScore      *float64                 `json:"auto_normalized_score"`
@@ -124,15 +126,17 @@ type CreateSubmissionResult struct {
 type SubmissionService struct {
 	execution evaluationSupport
 
-	pool        *pgxpool.Pool
-	submissions *store.SubmissionStore
-	evaluations *store.EvaluationStore
-	workUnits   *store.WorkUnitStore
-	problems    *store.ProblemStore
-	blobs       *store.BlobStore
-	pluginSvc   *PluginService
-	enqueuer    WorkUnitEnqueuer
-	clk         clock.Clock
+	pool           *pgxpool.Pool
+	submissions    *store.SubmissionStore
+	evaluations    *store.EvaluationStore
+	workUnits      *store.WorkUnitStore
+	problems       *store.ProblemStore
+	rejudgeBatches *store.RejudgeBatchStore
+	rejudgeWake    chan struct{}
+	blobs          *store.BlobStore
+	pluginSvc      *PluginService
+	enqueuer       WorkUnitEnqueuer
+	clk            clock.Clock
 
 	mu                   sync.RWMutex
 	assessmentAuthz      AssessmentSubmissionAuthorizer
@@ -155,6 +159,8 @@ func NewSubmissionService(
 		submissions:        store.NewSubmissionStore(pool),
 		evaluations:        store.NewEvaluationStore(pool),
 		workUnits:          store.NewWorkUnitStore(pool),
+		rejudgeBatches:     store.NewRejudgeBatchStore(pool),
+		rejudgeWake:        make(chan struct{}, 1),
 		problems:           store.NewProblemStore(pool),
 		blobs:              blobs,
 		pluginSvc:          pluginSvc,
@@ -270,15 +276,10 @@ func (s *SubmissionService) createSubmissionTx(ctx context.Context, tx pgx.Tx, s
 	if err := s.submissions.CreateTx(ctx, tx, sub); err != nil {
 		return result, uuid.Nil, err
 	}
-	seq, err := s.submissions.AllocateNextEvalSeqTx(ctx, tx, sub.ID)
+	ev, workID, err := s.createEvaluationTx(ctx, tx, store.Evaluation{
+		SubmissionID: sub.ID, TriggerKind: store.EvalTriggerInitial, CreatedAt: now,
+	}, manifest.ExecutionMode, priority)
 	if err != nil {
-		return result, uuid.Nil, err
-	}
-	ev := store.Evaluation{
-		ID: uuidv7.NewAt(now), SubmissionID: sub.ID, EvalSeq: seq, TriggerKind: store.EvalTriggerInitial,
-		Status: gradereport.StatusPending, CreatedAt: now, UpdatedAt: now,
-	}
-	if err := s.evaluations.CreateTx(ctx, tx, ev); err != nil {
 		return result, uuid.Nil, err
 	}
 	if err := s.submissions.SetActiveEvaluationTx(ctx, tx, sub.ID, ev.ID); err != nil {
@@ -287,21 +288,32 @@ func (s *SubmissionService) createSubmissionTx(ctx context.Context, tx pgx.Tx, s
 	if err := s.referenceAttachmentsTx(ctx, tx, sub, attachments); err != nil {
 		return result, uuid.Nil, err
 	}
+	sub.ActiveEvaluationID = &ev.ID
+	sub.NextEvalSeq = ev.EvalSeq
+	return CreateSubmissionResult{Submission: toSubmissionView(sub), Evaluation: toEvaluationView(ev, nil, nil)}, workID, nil
+}
+
+func (s *SubmissionService) createEvaluationTx(ctx context.Context, tx pgx.Tx, ev store.Evaluation, executionMode, priority string) (store.Evaluation, uuid.UUID, error) {
+	seq, err := s.submissions.AllocateNextEvalSeqTx(ctx, tx, ev.SubmissionID)
+	if err != nil {
+		return ev, uuid.Nil, err
+	}
+	now := ev.CreatedAt
+	ev.ID, ev.EvalSeq, ev.Status, ev.UpdatedAt = uuidv7.NewAt(now), seq, gradereport.StatusPending, now
+	if err := s.evaluations.CreateTx(ctx, tx, ev); err != nil {
+		return ev, uuid.Nil, err
+	}
 	kind := store.WorkUnitKindSingleShot
-	if manifest.ExecutionMode == store.ExecutionModeStagedDAG {
+	if executionMode == store.ExecutionModeStagedDAG {
 		kind = store.WorkUnitKindPlan
 	}
 	workID := uuidv7.NewAt(now)
-	if err := s.workUnits.CreateTx(ctx, tx, store.WorkUnit{
+	err = s.workUnits.CreateTx(ctx, tx, store.WorkUnit{
 		ID: workID, EvaluationID: ev.ID, StageID: "single_shot", UnitID: "single_shot",
 		Kind: kind, ExecutionClass: store.ExecutionClassLightweight, Priority: priority,
 		Status: store.WorkUnitStatusQueued, MaxAttempts: 3, UnitPayloadJSON: []byte(`{}`), CreatedAt: now, UpdatedAt: now,
-	}); err != nil {
-		return result, uuid.Nil, err
-	}
-	sub.ActiveEvaluationID = &ev.ID
-	sub.NextEvalSeq = seq
-	return CreateSubmissionResult{Submission: toSubmissionView(sub), Evaluation: toEvaluationView(ev, nil, nil)}, workID, nil
+	})
+	return ev, workID, err
 }
 
 func (s *SubmissionService) referenceAttachmentsTx(ctx context.Context, tx pgx.Tx, sub store.Submission, attachments []AnswerAttachment) error {
@@ -723,6 +735,7 @@ func toSubmissionView(sub store.Submission) SubmissionView {
 		IsLate:                   sub.IsLate,
 		LatePenaltyRatio:         sub.LatePenaltyRatio,
 		ActiveEvaluationID:       sub.ActiveEvaluationID,
+		RejudgeInProgress:        sub.RejudgeInProgress,
 		EffectiveStatus:          sub.EffectiveStatus,
 		EffectiveVerdict:         sub.EffectiveVerdict,
 		EffectiveNormalizedScore: sub.EffectiveNormalizedScore,
@@ -742,6 +755,7 @@ func toEvaluationView(ev store.Evaluation, report *gradereport.GradeReport, diag
 		SubmissionID:             ev.SubmissionID,
 		EvalSeq:                  ev.EvalSeq,
 		TriggerKind:              ev.TriggerKind,
+		RejudgeBatchID:           ev.RejudgeBatchID,
 		Status:                   ev.Status,
 		Verdict:                  ev.Verdict,
 		AutoNormalizedScore:      ev.AutoNormalizedScore,

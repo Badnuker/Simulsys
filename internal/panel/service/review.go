@@ -35,19 +35,19 @@ type ReviewScoreInput struct {
 
 // evaluationStaff resolves authority in the Submission's context, never through ownership
 // of a Problem merely referenced by an Assessment.
-func (s *SubmissionService) evaluationStaff(ctx context.Context, tx pgx.Tx, actor *auth.Principal, sub store.Submission) (string, error) {
+func (s *SubmissionService) evaluationStaff(ctx context.Context, tx pgx.Tx, actor *auth.Principal, assessmentID *uuid.UUID, problemID uuid.UUID) (string, error) {
 	if actor.User.GlobalRole == rbac.RoleAdmin {
 		return "manager", nil
 	}
-	if sub.AssessmentID != nil {
-		return s.assessmentVisibility.staffRole(ctx, tx, actor, *sub.AssessmentID)
+	if assessmentID != nil {
+		return s.assessmentVisibility.staffRole(ctx, tx, actor, *assessmentID)
 	}
 	var maintainer bool
 	var err error
 	if tx == nil {
-		maintainer, err = s.problems.IsMaintainer(ctx, sub.ProblemID, actor.User.ID)
+		maintainer, err = s.problems.IsMaintainer(ctx, problemID, actor.User.ID)
 	} else {
-		maintainer, err = s.problems.IsMaintainerTx(ctx, tx, sub.ProblemID, actor.User.ID)
+		maintainer, err = s.problems.IsMaintainerTx(ctx, tx, problemID, actor.User.ID)
 	}
 	if maintainer {
 		return "maintainer", err
@@ -78,7 +78,7 @@ func (s *SubmissionService) CreateReview(ctx context.Context, actor *auth.Princi
 		if err != nil {
 			return err
 		}
-		role, err := s.evaluationStaff(ctx, tx, actor, sub)
+		role, err := s.evaluationStaff(ctx, tx, actor, sub.AssessmentID, sub.ProblemID)
 		if err != nil {
 			return err
 		}
@@ -170,7 +170,7 @@ func (s *SubmissionService) ListReviews(ctx context.Context, actor *auth.Princip
 	if err != nil {
 		return nil, err
 	}
-	role, err := s.evaluationStaff(ctx, nil, actor, sub)
+	role, err := s.evaluationStaff(ctx, nil, actor, sub.AssessmentID, sub.ProblemID)
 	if err != nil {
 		return nil, err
 	}

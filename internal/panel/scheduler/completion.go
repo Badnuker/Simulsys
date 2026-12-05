@@ -160,6 +160,18 @@ func (s *Scheduler) finalizeTx(ctx context.Context, tx pgx.Tx, sub store.Submiss
 	eval.Status, eval.Verdict, eval.Summary = status, verdict, summary
 	eval.AutoNormalizedScore, eval.EffectiveNormalizedScore = score, score
 	eval.UpdatedAt, eval.FinishedAt = now, &now
+	if sub.ActiveEvaluationID != nil && *sub.ActiveEvaluationID != eval.ID &&
+		(status == gradereport.StatusCompleted || status == gradereport.StatusAwaitingReview) &&
+		(!sub.HasReviewRecord || eval.ForceOverrideReviewed) {
+		switched, err := s.submissions.ActivateReadyRejudgeTx(ctx, tx, sub, eval)
+		if err != nil {
+			return err
+		}
+		if switched {
+			sub.ActiveEvaluationID = &eval.ID
+			sub.LateWaived = false
+		}
+	}
 	return s.projectTx(ctx, tx, sub, eval)
 }
 
