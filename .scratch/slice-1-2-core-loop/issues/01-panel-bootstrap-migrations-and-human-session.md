@@ -18,3 +18,4 @@
 ## Comments
 
 - 已合入 `feat/slice-1-2-core-loop`（`e664546`）。单活接管、锁连接丢失后的停机、前向迁移和 HumanSession 集成测试通过。
+- 审查加固：`/readyz` 主动执行 PostgreSQL `SELECT 1` 探活，并补充真实 PG 池不可用时 `/readyz` 返回 `503`（`postgres` 项不健康）且 `/healthz` 保持 `200` 的集成测试，同时保留单活锁丢失致命停机机制。

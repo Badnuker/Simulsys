@@ -22,6 +22,8 @@ type ReadinessDeps struct {
 }
 
 // Handler serves Judge Node's local-only ops listener (default 127.0.0.1:2080): /healthz and /readyz.
+// Note (ADR-0010 deferral): Prometheus /metrics export on the ops listener is explicitly
+// deferred to Slice 4 per .scratch/slice-1-2-core-loop/spec.md:327.
 type Handler struct {
 	deps ReadinessDeps
 	mux  *http.ServeMux

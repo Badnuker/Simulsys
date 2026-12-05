@@ -7,10 +7,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
-
-	"simulsys/internal/panel/store/sqlc"
 )
 
 // Work Unit kinds.
@@ -166,7 +163,11 @@ func (s *WorkUnitStore) HasReportReceiptTx(ctx context.Context, tx pgx.Tx, nodeI
 
 // LockArtifactUploadLeaseTx fences data-plane publication against a terminal or reassigned Work Unit.
 func LockArtifactUploadLeaseTx(ctx context.Context, tx pgx.Tx, workUnit, node, lease uuid.UUID) error {
-	_, err := sqlc.New(tx).LockArtifactUploadLease(ctx, sqlc.LockArtifactUploadLeaseParams{WorkUnitID: workUnit, Node: node, Lease: lease})
+	var id uuid.UUID
+	err := tx.QueryRow(ctx, `
+		SELECT id FROM work_units
+		WHERE id = $1 AND node_id = $2 AND lease_id = $3 AND status = 'Dispatched'
+		FOR SHARE`, workUnit, node, lease).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -199,40 +200,31 @@ type DispatchCandidate struct {
 	UpdatedAt                                         time.Time
 }
 
+const selectDispatchCandidatesSQL = `
+	SELECT w.id, w.evaluation_id, s.user_id, s.id AS submission_id, s.problem_revision_id,
+		w.kind, w.execution_class, w.priority, w.attempt_no,
+		w.unit_payload_json, w.unmatchable_since, w.updated_at
+	FROM work_units w
+	JOIN evaluations e ON e.id = w.evaluation_id
+	JOIN submissions s ON s.id = e.submission_id`
+
 func (s *WorkUnitStore) ListDispatchCandidates(ctx context.Context) ([]DispatchCandidate, error) {
-	rows, err := sqlc.New(s.pool).ListDispatchCandidates(ctx)
+	rows, err := s.pool.Query(ctx, selectDispatchCandidatesSQL+`
+		WHERE w.status = 'Queued' AND e.status IN ('Pending', 'Running')
+		ORDER BY w.updated_at, w.id`)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]DispatchCandidate, len(rows))
-	for i, r := range rows {
-		out[i] = dispatchCandidate(r.ID, r.EvaluationID, r.UserID, r.SubmissionID, r.ProblemRevisionID, r.Kind,
-			r.ExecutionClass, r.Priority, r.AttemptNo, r.UnitPayloadJson, r.UnmatchableSince, r.UpdatedAt)
-	}
-	return out, nil
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[DispatchCandidate])
 }
 
 func (s *WorkUnitStore) GetDispatchCandidates(ctx context.Context, ids []uuid.UUID) ([]DispatchCandidate, error) {
-	rows, err := sqlc.New(s.pool).GetDispatchCandidates(ctx, ids)
+	rows, err := s.pool.Query(ctx, selectDispatchCandidatesSQL+`
+		WHERE w.id = ANY($1::uuid[]) AND w.status = 'Queued' AND e.status IN ('Pending', 'Running')`, ids)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]DispatchCandidate, len(rows))
-	for i, r := range rows {
-		out[i] = dispatchCandidate(r.ID, r.EvaluationID, r.UserID, r.SubmissionID, r.ProblemRevisionID, r.Kind,
-			r.ExecutionClass, r.Priority, r.AttemptNo, r.UnitPayloadJson, r.UnmatchableSince, r.UpdatedAt)
-	}
-	return out, nil
-}
-
-func dispatchCandidate(id, evaluation, user, submission, revision uuid.UUID, kind, class, priority string,
-	attempt int32, payload []byte, since, updated pgtype.Timestamptz) DispatchCandidate {
-	c := DispatchCandidate{ID: id, EvaluationID: evaluation, UserID: user, SubmissionID: submission, RevisionID: revision,
-		Kind: kind, ExecutionClass: class, Priority: priority, AttemptNo: int(attempt), UnitPayloadJSON: payload, UpdatedAt: updated.Time}
-	if since.Valid {
-		c.UnmatchableSince = &since.Time
-	}
-	return c
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[DispatchCandidate])
 }
 
 // ListInFlight loads only leases needing reconciliation during startup.

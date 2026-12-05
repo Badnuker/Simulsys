@@ -19,3 +19,4 @@
 ## Comments
 
 - 已合入 `feat/slice-1-2-core-loop`（`f7e1608`）。公平调度、租约重试与重启对账、取消、溢出报告和诊断脱敏的协议故障注入测试通过。
+- 审查加固：排队中 `Work Unit` 的冻结插件被禁用时按无兼容节点路径处理（记录 `unmatchable_since`、`>60s` 运维红灯告警、超 `UnmatchableTimeout` 转 `Failed (SystemError)` 且不再每 250ms 重复写锁）；补齐跨租约伪造 `ArtifactRef` 拒收（`INVALID_ARTIFACT_REF`）测试；移除 Slice 5 范围外的后台磁盘水位自动撤回 Credit 逻辑，保留显式 `Pool.SetDiskRedline` 与 `/readyz` `disk_space` 探针。

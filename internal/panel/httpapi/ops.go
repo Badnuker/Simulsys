@@ -23,6 +23,8 @@ func (f ReadyCheckFunc) Name() string                      { return f.CheckName 
 func (f ReadyCheckFunc) Check(ctx context.Context) error   { return f.Fn(ctx) }
 
 // OpsHandler serves the local-only ops listener (default 127.0.0.1:2079): /healthz and /readyz.
+// Note (ADR-0010 deferral): Prometheus /metrics export on the ops listener is explicitly
+// deferred to Slice 4 per .scratch/slice-1-2-core-loop/spec.md:327.
 type OpsHandler struct {
 	mu       sync.RWMutex
 	checkers []ReadyChecker

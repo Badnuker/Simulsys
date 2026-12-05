@@ -1,8 +1,6 @@
 package httpapi
 
 import (
-	"encoding/json"
-	"io"
 	"net/http"
 
 	"github.com/google/uuid"
@@ -42,9 +40,7 @@ func (h *SubmissionHandler) handleCreateReview(w http.ResponseWriter, r *http.Re
 		return
 	}
 	var input service.ReviewInput
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
-	if decoder.Decode(&input) != nil || decoder.Decode(new(json.RawMessage)) != io.EOF {
+	if err := decodeJSONBody(w, r, defaultJSONBodyMaxBytes, &input); err != nil {
 		WriteError(w, r, http.StatusBadRequest, CodeBadRequest, "invalid Review Record body", nil)
 		return
 	}

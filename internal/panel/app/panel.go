@@ -422,7 +422,7 @@ func (p *Panel) Start(ctx context.Context) error {
 			AND to_regclass('public.blob_references') IS NOT NULL
 			AND to_regclass('public.dataset_manifests') IS NOT NULL`).Scan(&workUnitsReady, &rejudgeBatchesReady, &blobGCReady); err != nil {
 		cleanupOnError()
-		return fmt.Errorf("check background worker schemas: %w", err)
+		return fmt.Errorf("check background task schemas: %w", err)
 	}
 	if workUnitsReady {
 		if err := p.scheduler.Restore(ctx, p.blobSvc, p.cfg.UnmatchableWaitTimeout); err != nil {

@@ -118,7 +118,7 @@ func (s *SubmissionService) GetRejudgeBatch(ctx context.Context, actor *auth.Pri
 	return rejudgeBatchView(b), nil
 }
 
-// RunRejudgeBatches picks up persisted jobs at startup and yields between pages to
+// RunRejudgeBatches picks up persisted rejudge batches at startup and yields between pages to
 // keep bulk work from continuously competing with interactive requests for database locks.
 func (s *SubmissionService) RunRejudgeBatches(ctx context.Context, logger *slog.Logger) {
 	timer := s.clk.NewTimer(rejudgeWaveInterval)

@@ -16,3 +16,4 @@
 ## Comments
 
 - 已合入 `feat/slice-1-2-core-loop`（`3f92b2b`）；审查修复 `3fd8873`。LocalFS、CAS、两阶段 GC、崩溃恢复及数据面集成测试通过；跨卷分支由注入的 `EXDEV` 验证。
+- 审查加固：默认开启单机同卷原子 claim-before-verify 零拷贝暂存（`fell_back_to_copy=false`，硬链接 `nlink > 1` 与跨卷 `EXDEV` 自动安全回退校验拷贝）；补齐节点 `PUT`/`HEAD` 对 `deleting` 对象返回 `409 BLOB_DELETING_RETRY`、`sim_data_*` 过期 `401`、以及双连接 PostgreSQL 16 Read Committed 并发引用登记与 GC 互斥回归测试。
