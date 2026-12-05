@@ -38,6 +38,8 @@ const (
 	AuditActionProblemDatasetDownloaded   = "problem.dataset_downloaded"
 	AuditActionEvaluationCanceled         = "evaluation.canceled"
 	AuditActionReviewRecordCreated        = "review_record.created"
+	AuditActionEvaluationRejudgeRequested = "evaluation.rejudge_requested"
+	AuditActionRejudgeBatchCreated        = "rejudge_batch.created"
 )
 
 // AuditEntry describes a high-privilege control-plane or sensitive data-access event.

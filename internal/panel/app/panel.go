@@ -411,10 +411,11 @@ func (p *Panel) Start(ctx context.Context) error {
 	for _, gp := range p.gradebookProjectors {
 		p.scheduler.AddGradebookProjector(gp)
 	}
-	var workUnitsReady bool
-	if err := p.pool.QueryRow(ctx, "SELECT to_regclass('public.work_units') IS NOT NULL").Scan(&workUnitsReady); err != nil {
+	var workUnitsReady, rejudgeBatchesReady bool
+	if err := p.pool.QueryRow(ctx, `SELECT to_regclass('public.work_units') IS NOT NULL,
+		to_regclass('public.rejudge_batches') IS NOT NULL`).Scan(&workUnitsReady, &rejudgeBatchesReady); err != nil {
 		cleanupOnError()
-		return fmt.Errorf("check work unit schema: %w", err)
+		return fmt.Errorf("check work unit and rejudge batch schemas: %w", err)
 	}
 	if workUnitsReady {
 		if err := p.scheduler.Restore(ctx, p.blobSvc, p.cfg.UnmatchableWaitTimeout); err != nil {
@@ -596,6 +597,13 @@ func (p *Panel) Start(ctx context.Context) error {
 		go func() {
 			defer p.wg.Done()
 			p.scheduler.Run(bgCtx)
+		}()
+	}
+	if rejudgeBatchesReady {
+		p.wg.Add(1)
+		go func() {
+			defer p.wg.Done()
+			p.submissionSvc.RunRejudgeBatches(bgCtx, p.logger)
 		}()
 	}
 

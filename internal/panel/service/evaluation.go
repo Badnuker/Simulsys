@@ -47,7 +47,7 @@ func (s *SubmissionService) CancelEvaluation(ctx context.Context, actor *auth.Pr
 	if err != nil {
 		return EvaluationView{}, err
 	}
-	role, err := s.evaluationStaff(ctx, nil, actor, sub)
+	role, err := s.evaluationStaff(ctx, nil, actor, sub.AssessmentID, sub.ProblemID)
 	if err != nil {
 		return EvaluationView{}, err
 	}
