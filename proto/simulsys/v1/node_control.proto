@@ -95,6 +95,9 @@ message WorkUnitCompleted {
   bytes unit_result_json = 9;
   repeated ArtifactRef exported_artifacts = 10;
   StructuredError error = 11;
+  bytes execution_plan_json = 12;
+  map<string, ArtifactRef> named_outputs = 13;
+  bytes unit_metadata_json = 14;
 }
 
 // ValidateProblemResponse returns the result of an independent non-Evaluation ValidateProblem call (FP-1).
@@ -132,6 +135,11 @@ message DispatchWorkUnit {
   ResourceBudget budget = 14;
   string data_access_token = 15;
   string data_base_url = 16;
+  string stage_id = 17;
+  string unit_id = 18;
+  map<string, ArtifactRef> resolved_inputs = 19;
+  bytes stage_results_json = 20;
+  repeated ArtifactRef artifact_refs = 21;
 }
 
 // CancelWorkUnit immediately cancels an in-flight lease and ALWAYS bypasses node Credit limits.

@@ -39,6 +39,13 @@ type Evaluation struct {
 	UpdatedAt                time.Time
 }
 
+// EvaluationPlan mirrors a 1:1 row in evaluation_plans storing the validated Execution Plan topology.
+type EvaluationPlan struct {
+	EvaluationID uuid.UUID
+	PlanJSON     []byte
+	CreatedAt    time.Time
+}
+
 // EvaluationReport mirrors a 1:1 immutable row in evaluation_reports.
 type EvaluationReport struct {
 	EvaluationID             uuid.UUID
@@ -195,6 +202,44 @@ func (s *EvaluationStore) CancelTx(ctx context.Context, tx pgx.Tx, id uuid.UUID,
 		return ErrConflict
 	}
 	return err
+}
+
+// InsertPlanOnceTx inserts the 1:1 evaluation_plans record once after Plan validation succeeds.
+func (s *EvaluationStore) InsertPlanOnceTx(ctx context.Context, tx pgx.Tx, p EvaluationPlan) error {
+	_, err := tx.Exec(ctx, `
+		INSERT INTO evaluation_plans (evaluation_id, plan_json, created_at)
+		VALUES ($1, $2, $3)`,
+		p.EvaluationID, p.PlanJSON, p.CreatedAt,
+	)
+	if IsUniqueViolation(err) {
+		return ErrConflict
+	}
+	return err
+}
+
+// GetPlan fetches the 1:1 evaluation_plans record for evaluationID.
+func (s *EvaluationStore) GetPlan(ctx context.Context, evaluationID uuid.UUID) (EvaluationPlan, error) {
+	return scanEvaluationPlan(s.pool.QueryRow(ctx, `
+		SELECT evaluation_id, plan_json, created_at
+		FROM evaluation_plans
+		WHERE evaluation_id = $1`, evaluationID))
+}
+
+// GetPlanTx fetches the 1:1 evaluation_plans record within an active transaction.
+func (s *EvaluationStore) GetPlanTx(ctx context.Context, tx pgx.Tx, evaluationID uuid.UUID) (EvaluationPlan, error) {
+	return scanEvaluationPlan(tx.QueryRow(ctx, `
+		SELECT evaluation_id, plan_json, created_at
+		FROM evaluation_plans
+		WHERE evaluation_id = $1`, evaluationID))
+}
+
+func scanEvaluationPlan(row rowScanner) (EvaluationPlan, error) {
+	var p EvaluationPlan
+	err := row.Scan(&p.EvaluationID, &p.PlanJSON, &p.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return EvaluationPlan{}, ErrNotFound
+	}
+	return p, err
 }
 
 // InsertReportOnceTx inserts the 1:1 immutable evaluation_reports record (written ONCE, never modified).

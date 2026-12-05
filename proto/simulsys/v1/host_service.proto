@@ -16,6 +16,29 @@ service HostService {
   rpc ExportArtifact(ExportArtifactRequest) returns (ExportArtifactResponse);
 }
 
+// ProcessStatus is the normalized sandbox execution status returned by HostService.
+enum ProcessStatus {
+  PROCESS_STATUS_UNSPECIFIED = 0;
+  PROCESS_STATUS_OK = 1;
+  PROCESS_STATUS_TIME_LIMIT_EXCEEDED = 2;
+  PROCESS_STATUS_MEMORY_LIMIT_EXCEEDED = 3;
+  PROCESS_STATUS_OUTPUT_LIMIT_EXCEEDED = 4;
+  PROCESS_STATUS_RUNTIME_ERROR = 5;
+  PROCESS_STATUS_NONZERO_EXIT = 6;
+  PROCESS_STATUS_SIGNALED = 7;
+  PROCESS_STATUS_DANGEROUS_SYSCALL = 8;
+  PROCESS_STATUS_INTERNAL_ERROR = 9;
+}
+
+// CopyInSource locates a file to place inside the sandbox working directory.
+message CopyInSource {
+  oneof source {
+    string host_path = 1;
+    string file_handle = 2;
+    bytes content = 3;
+  }
+}
+
 message ProcessSpec {
   string name = 1;
   string sandbox_profile = 2;
@@ -32,6 +55,12 @@ message ProcessSpec {
   bool strict_address_space_limit = 13;
   bool stream_output = 14;
   map<string, string> file_handles = 15;
+  int64 max_output_bytes = 16;
+  int32 pids_limit = 17;
+  map<string, CopyInSource> copy_in = 18;
+  map<string, string> copy_out = 19;
+  int64 copy_out_max_bytes = 20;
+  repeated string copy_out_cached = 21;
 }
 
 message PipeMapping {
@@ -43,42 +72,26 @@ message PipeMapping {
 
 message ProcessResult {
   string name = 1;
-  int32 exit_code = 2;
-  int32 signal = 3;
-  bool oom_killed = 4;
-  bool ole = 5;
-  int64 cpu_time_ms = 6;
-  int64 clock_time_ms = 7;
-  int64 memory_peak_kb = 8;
-  int32 exit_order = 9;
+  ProcessStatus status = 2;
+  int32 exit_code = 3;
+  int32 signal = 4;
+  bool oom_killed = 5;
+  bool ole = 6;
+  int64 cpu_time_ms = 7;
+  int64 clock_time_ms = 8;
+  int64 memory_peak_kb = 9;
+  int32 exit_order = 10;
+  map<string, string> cached_file_handles = 11;
+  string error_message = 12;
 }
 
 message RunProcessRequest {
   string task_token = 1;
-  string sandbox_profile = 2;
-  string toolchain_image = 3;
-  repeated string argv = 4;
-  map<string, string> env = 5;
-  string workdir = 6;
-  string stdin_path = 7;
-  string stdout_path = 8;
-  string stderr_path = 9;
-  int64 cpu_limit_ms = 10;
-  int64 clock_limit_ms = 11;
-  int64 memory_limit_mb = 12;
-  bool strict_address_space_limit = 13;
-  bool stream_output = 14;
-  map<string, string> file_handles = 15;
+  ProcessSpec process = 2;
 }
 
 message RunProcessResponse {
-  int32 exit_code = 1;
-  int32 signal = 2;
-  bool oom_killed = 3;
-  bool ole = 4;
-  int64 cpu_time_ms = 5;
-  int64 clock_time_ms = 6;
-  int64 memory_peak_kb = 7;
+  ProcessResult result = 1;
 }
 
 message RunProcessGroupRequest {

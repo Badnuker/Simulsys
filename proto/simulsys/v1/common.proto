@@ -148,6 +148,9 @@ message NodeTelemetry {
   bool disk_redline = 5;
   bool sidecar_healthy = 6;
   repeated PluginInfo plugins = 7;
+  repeated string capabilities = 8;
+  bool has_capabilities_update = 9;
+  bool has_plugins_update = 10;
 }
 
 // StructuredError conveys sanitized error diagnostics across plugin and node boundaries.

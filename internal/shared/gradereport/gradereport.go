@@ -67,10 +67,11 @@ type GradeReport struct {
 
 // StageReport represents a logical Stage inside a Grade Report.
 type StageReport struct {
-	StageID  string          `json:"stage_id"`
-	Kind     string          `json:"kind,omitempty"`
-	Verdict  string          `json:"verdict,omitempty"`
-	CaseRuns []CaseRunReport `json:"case_runs,omitempty"`
+	StageID      string          `json:"stage_id"`
+	Kind         string          `json:"kind,omitempty"`
+	Verdict      string          `json:"verdict,omitempty"`
+	MaxAttemptNo int32           `json:"max_attempt_no,omitempty"`
+	CaseRuns     []CaseRunReport `json:"case_runs,omitempty"`
 }
 
 // CaseRunReport represents a single atomic Case Run inside a Stage.
@@ -297,10 +298,11 @@ func RedactForFreePracticeStudent(rep *GradeReport) *GradeReport {
 				}
 			}
 			stages = append(stages, StageReport{
-				StageID:  st.StageID,
-				Kind:     st.Kind,
-				Verdict:  st.Verdict,
-				CaseRuns: filteredCases,
+				StageID:      st.StageID,
+				Kind:         st.Kind,
+				Verdict:      st.Verdict,
+				MaxAttemptNo: st.MaxAttemptNo,
+				CaseRuns:     filteredCases,
 			})
 		}
 		out.Stages = stages

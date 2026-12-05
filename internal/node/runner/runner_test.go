@@ -2,6 +2,8 @@ package runner_test
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -196,4 +198,249 @@ func TestRunner_DisabledPluginRefused(t *testing.T) {
 	if sent[0].GetCompleted().GetError().GetCategory() != "PLUGIN_UNAVAILABLE" {
 		t.Fatalf("expected PLUGIN_UNAVAILABLE, got %+v", sent[0].GetCompleted().GetError())
 	}
+}
+
+type stagedTestPlugin struct {
+	simulsysv1.UnimplementedProblemPluginServiceServer
+	id      string
+	version string
+
+	planFn func(context.Context, *simulsysv1.PlanRequest) (*simulsysv1.PlanResponse, error)
+	execFn func(context.Context, *simulsysv1.ExecuteUnitRequest) (*simulsysv1.ExecuteUnitResponse, error)
+	aggFn  func(context.Context, *simulsysv1.AggregateRequest) (*simulsysv1.AggregateResponse, error)
+}
+
+func (p *stagedTestPlugin) PluginID() string           { return p.id }
+func (p *stagedTestPlugin) Version() string            { return p.version }
+func (p *stagedTestPlugin) PluginAPIVersion() string   { return "v1" }
+func (p *stagedTestPlugin) ExecutionMode() string      { return "staged_dag" }
+func (p *stagedTestPlugin) BaseCapabilities() []string { return []string{"plugin:" + p.id + "@^1.0"} }
+func (p *stagedTestPlugin) Plan(ctx context.Context, req *simulsysv1.PlanRequest) (*simulsysv1.PlanResponse, error) {
+	return p.planFn(ctx, req)
+}
+func (p *stagedTestPlugin) ExecuteUnit(ctx context.Context, req *simulsysv1.ExecuteUnitRequest) (*simulsysv1.ExecuteUnitResponse, error) {
+	return p.execFn(ctx, req)
+}
+func (p *stagedTestPlugin) Aggregate(ctx context.Context, req *simulsysv1.AggregateRequest) (*simulsysv1.AggregateResponse, error) {
+	return p.aggFn(ctx, req)
+}
+
+func TestRunner_StagedDAG_PlanExecuteAggregate_AndTaskWorkDirCleanup(t *testing.T) {
+	clk := clock.NewFake(time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
+	p := pool.New(pool.Capacity{LightweightSlots: 2, IsolatedSingleSlots: 1, IsolatedSingleMemoryMB: 1024})
+	workRoot := t.TempDir()
+
+	var seenDirs []string
+	var seenTokens []string
+	plug := &stagedTestPlugin{
+		id:      "test.staged",
+		version: "1.0.0",
+		planFn: func(_ context.Context, req *simulsysv1.PlanRequest) (*simulsysv1.PlanResponse, error) {
+			if req.GetTaskWorkDir() == "" {
+				t.Error("expected non-empty task_work_dir in PlanRequest")
+			}
+			if _, err := os.Stat(req.GetTaskWorkDir()); err != nil {
+				t.Errorf("expected task_work_dir to exist during Plan: %v", err)
+			}
+			if err := os.WriteFile(filepath.Join(req.GetTaskWorkDir(), "scratch.txt"), []byte("tmp"), 0o600); err != nil {
+				t.Errorf("write inside task_work_dir: %v", err)
+			}
+			seenDirs = append(seenDirs, req.GetTaskWorkDir())
+			seenTokens = append(seenTokens, req.GetTaskToken())
+			return &simulsysv1.PlanResponse{
+				ExecutionPlanJson: []byte(`{"stages":[{"stage_id":"run","units":[{"unit_id":"u1","execution_class":"isolated_single"}]}]}`),
+			}, nil
+		},
+		execFn: func(_ context.Context, req *simulsysv1.ExecuteUnitRequest) (*simulsysv1.ExecuteUnitResponse, error) {
+			if req.GetStageId() != "run" || req.GetUnitId() != "u1" {
+				t.Errorf("unexpected stage/unit: %s/%s", req.GetStageId(), req.GetUnitId())
+			}
+			if _, err := os.Stat(req.GetTaskWorkDir()); err != nil {
+				t.Errorf("expected task_work_dir to exist during ExecuteUnit: %v", err)
+			}
+			seenDirs = append(seenDirs, req.GetTaskWorkDir())
+			seenTokens = append(seenTokens, req.GetTaskToken())
+			outcome := simulsysv1.UnitOutcome_UNIT_OUTCOME_PASSED
+			if string(req.GetUnitPayloadJson()) == `{"fail_user":true}` {
+				outcome = simulsysv1.UnitOutcome_UNIT_OUTCOME_FAILED
+			}
+			return &simulsysv1.ExecuteUnitResponse{
+				UnitOutcome:      outcome,
+				UnitResultJson:   []byte(`{"case_runs":[{"case_id":"c1","verdict":"Accepted"}]}`),
+				UnitMetadataJson: []byte(`{"runner":"test"}`),
+			}, nil
+		},
+		aggFn: func(_ context.Context, req *simulsysv1.AggregateRequest) (*simulsysv1.AggregateResponse, error) {
+			if string(req.GetStageResultsJson()) != `{"stages":[]}` {
+				t.Errorf("unexpected stage_results_json: %s", string(req.GetStageResultsJson()))
+			}
+			if _, err := os.Stat(req.GetTaskWorkDir()); err != nil {
+				t.Errorf("expected task_work_dir to exist during Aggregate: %v", err)
+			}
+			seenDirs = append(seenDirs, req.GetTaskWorkDir())
+			seenTokens = append(seenTokens, req.GetTaskToken())
+			return &simulsysv1.AggregateResponse{
+				CompletionMode:  simulsysv1.CompletionMode_COMPLETION_MODE_COMPLETED,
+				GradeReportJson: []byte(`{"verdict":"Accepted","normalized_score":1}`),
+			}, nil
+		},
+	}
+
+	reg := pluginhost.NewRegistry([]string{"test.staged"})
+	reg.RegisterAvailable(plug)
+
+	var mu sync.Mutex
+	var sent []*simulsysv1.WorkUnitCompleted
+	r := runner.New(p, reg, func(msg *simulsysv1.NodeToPanelMessage) error {
+		mu.Lock()
+		if comp := msg.GetCompleted(); comp != nil {
+			sent = append(sent, comp)
+		}
+		mu.Unlock()
+		return nil
+	}, nil, nil, clk)
+	r.SetWorkDir(workRoot)
+
+	// 1. PLAN
+	r.HandleDispatchWork(context.Background(), &simulsysv1.DispatchWorkUnit{
+		WorkUnitId: "wu-plan", LeaseId: "lease-plan", AttemptNo: 1,
+		Kind: simulsysv1.WorkUnitKind_WORK_UNIT_KIND_PLAN, ExecutionClass: simulsysv1.ExecutionClass_EXECUTION_CLASS_LIGHTWEIGHT,
+		PluginId: "test.staged", PluginVersion: "1.0.0", DataAccessToken: "sim_data_secret_1",
+		Budget: &simulsysv1.ResourceBudget{LightweightSlots: 1, TimeoutMs: 5000},
+	})
+	// 2. EXECUTE_UNIT (PASSED)
+	r.HandleDispatchWork(context.Background(), &simulsysv1.DispatchWorkUnit{
+		WorkUnitId: "wu-exec-1", LeaseId: "lease-exec-1", AttemptNo: 1,
+		StageId: "run", UnitId: "u1", UnitPayloadJson: []byte(`{}`),
+		Kind: simulsysv1.WorkUnitKind_WORK_UNIT_KIND_EXECUTE_UNIT, ExecutionClass: simulsysv1.ExecutionClass_EXECUTION_CLASS_ISOLATED_SINGLE,
+		PluginId: "test.staged", PluginVersion: "1.0.0", DataAccessToken: "sim_data_secret_2",
+		Budget: &simulsysv1.ResourceBudget{MemoryMb: 256, TimeoutMs: 5000},
+	})
+	// 3. EXECUTE_UNIT (user answer FAILED -> Succeeded=true, UnitOutcome=FAILED, zero infra failure)
+	r.HandleDispatchWork(context.Background(), &simulsysv1.DispatchWorkUnit{
+		WorkUnitId: "wu-exec-2", LeaseId: "lease-exec-2", AttemptNo: 1,
+		StageId: "run", UnitId: "u1", UnitPayloadJson: []byte(`{"fail_user":true}`),
+		Kind: simulsysv1.WorkUnitKind_WORK_UNIT_KIND_EXECUTE_UNIT, ExecutionClass: simulsysv1.ExecutionClass_EXECUTION_CLASS_ISOLATED_SINGLE,
+		PluginId: "test.staged", PluginVersion: "1.0.0", DataAccessToken: "sim_data_secret_3",
+		Budget: &simulsysv1.ResourceBudget{MemoryMb: 256, TimeoutMs: 5000},
+	})
+	// 4. AGGREGATE
+	r.HandleDispatchWork(context.Background(), &simulsysv1.DispatchWorkUnit{
+		WorkUnitId: "wu-agg", LeaseId: "lease-agg", AttemptNo: 1,
+		StageResultsJson: []byte(`{"stages":[]}`),
+		Kind: simulsysv1.WorkUnitKind_WORK_UNIT_KIND_AGGREGATE, ExecutionClass: simulsysv1.ExecutionClass_EXECUTION_CLASS_LIGHTWEIGHT,
+		PluginId: "test.staged", PluginVersion: "1.0.0", DataAccessToken: "sim_data_secret_4",
+		Budget: &simulsysv1.ResourceBudget{LightweightSlots: 1, TimeoutMs: 5000},
+	})
+
+	if len(sent) != 4 {
+		t.Fatalf("expected 4 completions, got %d", len(sent))
+	}
+	if !sent[0].GetSucceeded() || len(sent[0].GetExecutionPlanJson()) == 0 {
+		t.Fatalf("unexpected plan completion: %+v", sent[0])
+	}
+	if !sent[1].GetSucceeded() || sent[1].GetUnitOutcome() != simulsysv1.UnitOutcome_UNIT_OUTCOME_PASSED || len(sent[1].GetUnitMetadataJson()) == 0 {
+		t.Fatalf("unexpected exec1 completion: %+v", sent[1])
+	}
+	if !sent[2].GetSucceeded() || sent[2].GetUnitOutcome() != simulsysv1.UnitOutcome_UNIT_OUTCOME_FAILED {
+		t.Fatalf("expected exec2 user failure as Succeeded=true UnitOutcome=FAILED, got %+v", sent[2])
+	}
+	if _, fails := reg.CircuitStats("test.staged", "1.0.0"); fails != 0 {
+		t.Fatalf("expected zero infra failures for normal user-answer FAILED outcome, got %d", fails)
+	}
+	if !sent[3].GetSucceeded() || len(sent[3].GetGradeReportJson()) == 0 {
+		t.Fatalf("unexpected aggregate completion: %+v", sent[3])
+	}
+
+	// All 4 task_work_dirs must be distinct and automatically cleaned up.
+	dirSet := make(map[string]struct{})
+	for i, dir := range seenDirs {
+		if _, dup := dirSet[dir]; dup {
+			t.Fatalf("duplicate task_work_dir reused: %s", dir)
+		}
+		dirSet[dir] = struct{}{}
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Fatalf("expected task_work_dir[%d] (%s) cleaned up, stat err=%v", i, dir, err)
+		}
+	}
+	// Task tokens must be opaque and never expose raw sim_data_* tokens.
+	for i, tok := range seenTokens {
+		if tok == "" || tok == "sim_data_secret_1" || tok == "sim_data_secret_2" {
+			t.Fatalf("expected opaque task_token[%d], got %q", i, tok)
+		}
+	}
+}
+
+func TestRunner_StagedDAG_CancelCleansTaskWorkDir_AndInvalidPlanRejected(t *testing.T) {
+	clk := clock.NewFake(time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
+	p := pool.New(pool.Capacity{LightweightSlots: 2})
+	workRoot := t.TempDir()
+
+	startedCh := make(chan string, 1)
+	doneCh := make(chan struct{})
+	plug := &stagedTestPlugin{
+		id:      "test.staged.fault",
+		version: "1.0.0",
+		planFn: func(_ context.Context, _ *simulsysv1.PlanRequest) (*simulsysv1.PlanResponse, error) {
+			return &simulsysv1.PlanResponse{ExecutionPlanJson: []byte(`{"stages":[]}`)}, nil
+		},
+		execFn: func(ctx context.Context, req *simulsysv1.ExecuteUnitRequest) (*simulsysv1.ExecuteUnitResponse, error) {
+			startedCh <- req.GetTaskWorkDir()
+			<-ctx.Done()
+			close(doneCh)
+			return nil, ctx.Err()
+		},
+	}
+
+	reg := pluginhost.NewRegistry([]string{"test.staged.fault"})
+	reg.RegisterAvailable(plug)
+
+	var mu sync.Mutex
+	var sent []*simulsysv1.WorkUnitCompleted
+	r := runner.New(p, reg, func(msg *simulsysv1.NodeToPanelMessage) error {
+		mu.Lock()
+		if comp := msg.GetCompleted(); comp != nil {
+			sent = append(sent, comp)
+		}
+		mu.Unlock()
+		return nil
+	}, nil, nil, clk)
+	r.SetWorkDir(workRoot)
+
+	// Invalid plan rejected with INVALID_PLUGIN_OUTPUT.
+	r.HandleDispatchWork(context.Background(), &simulsysv1.DispatchWorkUnit{
+		WorkUnitId: "wu-bad-plan", LeaseId: "lease-bad-plan", AttemptNo: 1,
+		Kind: simulsysv1.WorkUnitKind_WORK_UNIT_KIND_PLAN, ExecutionClass: simulsysv1.ExecutionClass_EXECUTION_CLASS_LIGHTWEIGHT,
+		PluginId: "test.staged.fault", PluginVersion: "1.0.0",
+		Budget: &simulsysv1.ResourceBudget{LightweightSlots: 1},
+	})
+	mu.Lock()
+	if len(sent) != 1 || sent[0].GetSucceeded() || sent[0].GetError().GetCategory() != "INVALID_PLUGIN_OUTPUT" {
+		mu.Unlock()
+		t.Fatalf("expected INVALID_PLUGIN_OUTPUT for empty plan, got %+v", sent)
+	}
+	mu.Unlock()
+
+	// Cancel in-flight execute_unit cleans up task_work_dir.
+	r.StartDispatchWork(context.Background(), &simulsysv1.DispatchWorkUnit{
+		WorkUnitId: "wu-cancel", LeaseId: "lease-cancel", AttemptNo: 1,
+		StageId: "run", UnitId: "u1",
+		Kind: simulsysv1.WorkUnitKind_WORK_UNIT_KIND_EXECUTE_UNIT, ExecutionClass: simulsysv1.ExecutionClass_EXECUTION_CLASS_LIGHTWEIGHT,
+		PluginId: "test.staged.fault", PluginVersion: "1.0.0",
+		Budget: &simulsysv1.ResourceBudget{LightweightSlots: 1},
+	})
+	dir := <-startedCh
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatalf("expected task_work_dir to exist while running: %v", err)
+	}
+	r.HandleCancelWork(&simulsysv1.CancelWorkUnit{LeaseId: "lease-cancel", Reason: "test"})
+	<-doneCh
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(dir); os.IsNotExist(err) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("expected task_work_dir %s removed after cancel", dir)
 }
