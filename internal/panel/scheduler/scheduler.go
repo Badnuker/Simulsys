@@ -439,6 +439,17 @@ func (s *Scheduler) tryDispatchWorkUnit(ctx context.Context, wu *queuedWork, rou
 		dataBaseURL = s.dataBaseURLFn()
 	}
 	if s.dataTokens != nil {
+		maxUploadBytes := int64(MaxReportArtifactUploadBytes)
+		if s.blobService != nil {
+			q := s.blobService.Quotas()
+			if wu.Kind == store.WorkUnitKindExecuteUnit {
+				maxUploadBytes = max(q.MaxIntermediateArtifact, q.MaxReportAttachment)
+			} else {
+				maxUploadBytes = q.MaxReportAttachment
+			}
+		} else if wu.Kind == store.WorkUnitKindExecuteUnit {
+			maxUploadBytes = blobstore.DefaultMaxIntermediateArtifact
+		}
 		tok, tokErr := s.dataTokens.Issue(dataplane.TokenClaims{
 			NodeID:               targetNodeID.String(),
 			WorkUnitID:           wu.ID.String(),
@@ -447,7 +458,7 @@ func (s *Scheduler) tryDispatchWorkUnit(ctx context.Context, wu *queuedWork, rou
 			AllowedBlobSHA256s:   allowedSHAs,
 			AllowStagingCommit:   true,
 			AllowBlobUpload:      true,
-			MaxUploadBytes:       MaxReportArtifactUploadBytes,
+			MaxUploadBytes:       maxUploadBytes,
 		}, DefaultWorkUnitDataTokenTTL)
 		if tokErr != nil {
 			s.expireLease(leaseID.String(), "DISPATCH_FAILED")
