@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: simulsys
+          POSTGRES_PASSWORD: simulsys
+          POSTGRES_DB: simulsys_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U simulsys -d simulsys_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: bufbuild/buf-setup-action@v1
+
+      - name: Lint Protobuf contracts
+        run: buf lint
+
+      - name: Vet and architecture guardrails
+        run: |
+          go vet ./...
+          go test -count=1 ./internal/archguard
+
+      - name: Build all binaries and packages
+        run: go build ./...
+
+      - name: Run full integration and race test suite
+        env:
+          TEST_DATABASE_URL: postgres://simulsys:simulsys@127.0.0.1:5432/simulsys_test?sslmode=disable
+        run: go test -race -count=1 -timeout 300s ./...

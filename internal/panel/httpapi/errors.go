@@ -109,9 +109,9 @@ const (
 	smallJSONBodyMaxBytes   = 64 << 10 // 64 KiB for control-plane action request bodies
 )
 
-// decodeJSONBody decodes a single JSON value from r.Body with a byte limit,
+// DecodeJSONBody decodes a single JSON value from r.Body with a byte limit,
 // strict unknown-field rejection, and trailing-data rejection.
-func decodeJSONBody(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any) error {
+func DecodeJSONBody(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any) error {
 	body := r.Body
 	if maxBytes > 0 {
 		body = http.MaxBytesReader(w, r.Body, maxBytes)
@@ -125,4 +125,8 @@ func decodeJSONBody(w http.ResponseWriter, r *http.Request, maxBytes int64, dst 
 		return errors.New("unexpected data after JSON body")
 	}
 	return nil
+}
+
+func decodeJSONBody(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any) error {
+	return DecodeJSONBody(w, r, maxBytes, dst)
 }

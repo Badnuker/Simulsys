@@ -2,7 +2,6 @@ package dataplane
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -375,9 +374,7 @@ func (h *Handler) handleNodeStagingCommit(w http.ResponseWriter, r *http.Request
 		ExpectedSize   *int64 `json:"expected_size"`
 		MediaType      string `json:"media_type"`
 	}
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&req); err != nil || !errors.Is(decoder.Decode(new(json.RawMessage)), io.EOF) {
+	if err := httpapi.DecodeJSONBody(w, r, 8<<10, &req); err != nil {
 		httpapi.WriteError(w, r, http.StatusBadRequest, httpapi.CodeBadRequest, "invalid JSON body", nil)
 		return
 	}
@@ -544,7 +541,7 @@ func (h *Handler) handleAdminPruneReports(w http.ResponseWriter, r *http.Request
 		MinSizeBytes     int64 `json:"min_size_bytes"`
 		OlderThanSeconds int64 `json:"older_than_seconds"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := httpapi.DecodeJSONBody(w, r, 64<<10, &req); err != nil {
 		httpapi.WriteError(w, r, http.StatusBadRequest, httpapi.CodeBadRequest, "invalid JSON body", nil)
 		return
 	}

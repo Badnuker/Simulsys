@@ -1,0 +1,204 @@
+# 部署与运维指南
+
+本指南面向**系统管理员与运维人员**，说明如何在单机或多节点环境中部署、加固、监控与备份 Simulsys。
+
+---
+
+## 1. 部署拓扑
+
+Simulsys 由两个 Go 可执行文件和一个数据库组成，**无需 Redis**：
+
+- **`simulsys-panel`（管理面板）**：单活运行，负责 Web/REST API、文件数据面、任务调度与成绩汇总。
+- **`simulsys-node`（测评节点）**：无特权执行节点，主动向面板建立长连接并拉取评测任务；可按需横向扩展多台。
+- **PostgreSQL 16+**：唯一持久化数据库（负责业务数据、调度状态、审计日志与单活锁）。
+
+> **单活保护**：`simulsys-panel` 启动时会自动通过 PostgreSQL 会话级锁保证同一数据库同一时刻只有一个活跃实例。如果误启动第二个实例，新实例会直接报错退出，防止调度冲突。
+
+### 单机部署 vs 多节点扩展
+
+| 场景 | 部署方式 | 关键注意点 |
+| :--- | :--- | :--- |
+| **单机教学/社团起步** | `Panel`、`Judge Node` 与 PostgreSQL 运行在同一台服务器 | 共享同一块磁盘卷下的存储目录，本机节点可直接只读访问 `storage/datasets`；同机回环或 Unix 域套接字（`unix://`）通信时允许显式开启 `--local-insecure-transport` |
+| **多节点横向扩展** | 1 台中心 `Panel` + 多台独立 `Judge Node` | 跨主机节点连接（`:2078`）**强制启用 TLS**（可选双向 mTLS）；每台新节点凭管理员签发的一次性 `Enrollment Token` 注册接入 |
+
+---
+
+## 2. 端口规划与防火墙建议
+
+Simulsys 将对外业务、节点控制与本机运维监控在网络端口上物理隔离：
+
+| 组件 | 端口/默认地址 | 用途 | 防火墙与暴露建议 |
+| :--- | :--- | :--- | :--- |
+| `simulsys-panel` | `:2077`（`--http-addr`） | REST API 与文件数据面（`/api/v1/*`、`/data/v1/*`） | 对外经 Nginx / Caddy 等反向代理提供 HTTPS |
+| `simulsys-panel` | `:2078`（`--control-addr`） | 测评节点注册与 gRPC 双向控制流 | **不要暴露到公网**；仅对测评节点所在内网网段开放，跨主机必须启用 TLS |
+| `simulsys-panel` | `127.0.0.1:2079`（`--ops-addr`） | 面板存活与就绪探针（`/healthz`、`/readyz`） | 仅监听本机回环，不要对外暴露 |
+| `simulsys-node` | `127.0.0.1:2080`（`--ops-addr`） | 节点存活与就绪探针（`/healthz`、`/readyz`） | 仅监听本机回环，不要对外暴露 |
+
+### 反向代理配置提示
+
+如果 `simulsys-panel` 部署在 Nginx / Caddy 之后，请配置 `TRUSTED_PROXIES`（逗号分隔的反代 IP 或 CIDR，例如 `127.0.0.1`）。仅当直连对端命中受信任反代时，面板才会信任 `X-Forwarded-Proto`（用于正确设置 `Secure` Cookie）与 `X-Forwarded-For` 第一项（用于登录限流与审计日志记录客户端 IP）。请务必只将实际反代地址加入 `TRUSTED_PROXIES`，并在入口反代清理、重写客户端原始携带的转发头，防止伪造来源 IP。
+
+---
+
+## 3. 传输安全与 TLS 配置
+
+### 生产环境（推荐与跨主机强制要求）
+
+跨主机接入测评节点时，`simulsys-panel` 与 `simulsys-node` **默认强制 TLS 1.2+**。
+
+- **面板端**：未配置证书且未开启本机明文开关时面板会拒绝启动。通过 `--control-tls-cert` 与 `--control-tls-key` 配置服务端证书与私钥；如需双向认证（mTLS），额外指定 `--control-tls-client-ca`。
+- **节点端**：默认使用系统根 CA 发起 TLS 1.2+ 连接；仅当面板使用自定义/自签 CA 时才需通过 `--tls-ca` 指定 CA 证书（必要时用 `--tls-server-name` 覆写校验域名），开启 mTLS 时额外提供 `--tls-cert` 与 `--tls-key`。
+
+### 本机调试 / 同机部署明文豁免
+
+同机经回环地址（`127.0.0.1` / `localhost`）或 Unix 域套接字（`unix:///path/to/sock`）通信时，允许两端显式传入 `--local-insecure-transport` 免配自签证书。严禁在公网或通配监听地址（如 `:2078` / `0.0.0.0:2078`）上开启该开关。
+
+> 提示：面板侧还支持通过 `SIMULSYS_CONTROL_INSECURE_PRIVATE_CIDRS` 为受控私网放行监听地址，但 `simulsys-node` 的 CLI/环境变量未提供私网明文白名单；跨主机或容器跨网段部署请直接使用 TLS。无论是否启用明文模式，节点注册（`Enrollment Token`）与连接凭证（`Node Credential`）鉴权均全程强制生效。
+
+---
+
+## 4. 新增与管理测评节点
+
+### 4.1 首次引导（单机首启）
+
+当数据库中尚无任何引导令牌记录与测评节点时，可在启动 `simulsys-panel` 时通过 `--bootstrap-enrollment-token "sim_enroll_<随机串>"` 写入该一次性引导令牌（有效期 15 分钟）。该操作仅在首次初始化时生效一次，令牌过期后重启面板不会自动续期，请改用下方接口签发新令牌。
+
+### 4.2 后续扩容新节点
+
+系统已运行后，管理员通过接口签发一次性节点注册令牌（默认及最长有效期均为 15 分钟）：
+
+```bash
+curl -s -X POST http://127.0.0.1:2077/api/v1/admin/nodes/enrollment-tokens \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"note": "lab-node-02", "ttl_seconds": 900}'
+```
+
+将返回的 `enrollment_token` 传给新启动的 `simulsys-node --enrollment-token ...`。注册成功后，节点会将长期机器凭证写入 `--credential-file`（默认 `<work-dir>/node_credential.json`，权限 `0600`），数据库仅保存凭证哈希。
+
+### 4.3 节点日常运维接口
+
+- `GET /api/v1/admin/nodes`：查看全部已注册节点的状态、插件与资源池容量；
+- `GET /api/v1/admin/ops/status`：查看面板内存态运行摘要与告警状态；
+- `POST /api/v1/admin/nodes/{node_id}/drain`：将指定节点置为排空（`Draining`）状态，不再接收新任务，等待在途任务完成后安全下线维护；
+- `POST /api/v1/admin/nodes/{node_id}/revoke`：立即吊销节点凭证并强制断开其控制流。
+
+---
+
+## 5. 命令行与环境变量参考
+
+所有配置均支持通过环境变量预设，并在需要时由命令行参数覆盖。
+
+### 5.1 `simulsys-panel` 子命令
+
+| 子命令 | 用途 |
+| :--- | :--- |
+| *（无子命令）* | 启动管理面板服务（默认启动时自动执行数据库迁移） |
+| `migrate` | 仅执行内嵌数据库前向迁移并退出（配合 `--skip-auto-migrate` 用于受控发布流程） |
+| `bootstrap-admin` | 幂等创建首个管理员账号（支持 `--database-url`、`--username`、`--email`、`--display-name`、`--password`；若库中已存在管理员则无副作用跳过） |
+| `rebuild-datasets` | 根据 PostgreSQL 记录与 `storage/blobs/` 重建 `storage/datasets/` 只读数据集目录 |
+
+### 5.2 `simulsys-panel` 启动参数与环境变量
+
+| 命令行参数 | 环境变量 | 默认值 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `--database-url` | `SIMULSYS_DATABASE_URL` / `DATABASE_URL` | *（必填）* | PostgreSQL 16+ 连接串（`SIMULSYS_DATABASE_URL` 优先级更高） |
+| `--http-addr` | `SIMULSYS_HTTP_ADDR` | `:2077` | 业务 API 与数据面监听地址 |
+| `--control-addr` | `SIMULSYS_CONTROL_ADDR` | `:2078` | 节点控制面 gRPC 监听地址（支持 `unix://`） |
+| `--ops-addr` | `SIMULSYS_OPS_ADDR` | `127.0.0.1:2079` | 本机运维探针监听地址 |
+| `--storage-dir` | `SIMULSYS_STORAGE_DIR` | `./storage` | 本地文件存储根目录 |
+| `--skip-auto-migrate` | `SIMULSYS_SKIP_AUTO_MIGRATE` | `false` | 跳过启动时自动数据库迁移 |
+| `--local-insecure-transport` | `SIMULSYS_LOCAL_INSECURE_TRANSPORT` | `false` | 仅允许在回环/UDS/受控私网使用明文 gRPC |
+| `--control-tls-cert` | `SIMULSYS_CONTROL_TLS_CERT_FILE` | — | 控制面 TLS 服务端证书 PEM 路径 |
+| `--control-tls-key` | `SIMULSYS_CONTROL_TLS_KEY_FILE` | — | 控制面 TLS 服务端私钥 PEM 路径 |
+| `--control-tls-client-ca` | `SIMULSYS_CONTROL_TLS_CLIENT_CA_FILE` | — | 可选 mTLS 客户端 CA PEM 路径 |
+| `--bootstrap-enrollment-token` | `SIMULSYS_BOOTSTRAP_ENROLLMENT_TOKEN` | — | 首启一次性节点引导令牌（须以 `sim_enroll_` 开头） |
+| — | `SIMULSYS_BOOTSTRAP_ADMIN_USERNAME` / `EMAIL` / `DISPLAY_NAME` / `PASSWORD` | — | 首启自动创建管理员（同时设置用户名与密码时生效） |
+| — | `PUBLIC_BASE_URL` | — | *预留配置项*（当前版本仅读入配置，暂未用于对外链接生成） |
+| — | `INTERNAL_DATA_BASE_URL` | — | *预留配置项*（当前版本仅读入配置，发往节点的数据面基址当前由 `--http-addr` 自动推导） |
+| — | `TRUSTED_PROXIES` | — | 受信任反向代理 IP 或 CIDR（逗号分隔） |
+| — | `SIMULSYS_DATA_TOKEN_SECRET` | 自动随机生成 | 数据面短时签名令牌密钥（建议生产固定） |
+| — | `SIMULSYS_CONTROL_INSECURE_PRIVATE_CIDRS` | — | 面板侧允许明文监听的私有网段 CIDR 白名单（逗号分隔） |
+| — | `SIMULSYS_UNMATCHABLE_WAIT_TIMEOUT` | `10m` | 无匹配节点任务的排队兜底超时（Go duration 格式，如 `10m`） |
+
+### 5.3 `simulsys-node` 启动参数与环境变量
+
+| 命令行参数 | 环境变量 | 默认值 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `--panel-addr` | `SIMULSYS_PANEL_ADDR` | `127.0.0.1:2078` | 面板控制面地址（`host:port` 或 `unix:///path`） |
+| `--ops-addr` | `SIMULSYS_NODE_OPS_ADDR` | `127.0.0.1:2080` | 节点本机运维探针监听地址 |
+| `--work-dir` | `SIMULSYS_NODE_WORK_DIR` | `./node-work` | 节点本地工作目录 |
+| `--data-dir` | `SIMULSYS_NODE_DATA_DIR` | — | 可选只读数据集目录（同机部署指向面板 `storage/datasets`） |
+| `--staging-dir` | `SIMULSYS_NODE_STAGING_DIR` | — | 可选暂存目录（当前内置节点用于 `/readyz` 目录可访问性校验；面板同时提供 `/data/v1/nodes/{node_id}/staging/commit` 原子提交接口） |
+| `--node-name` | `SIMULSYS_NODE_NAME` | 本机主机名 | 节点显示名称 |
+| `--enrollment-token` | `SIMULSYS_ENROLLMENT_TOKEN` | — | 首次注册用一次性引导令牌 |
+| `--credential-file` | `SIMULSYS_NODE_CREDENTIAL_FILE` | `<work-dir>/node_credential.json` | 持久化节点凭证文件路径 |
+| — | `SIMULSYS_NODE_ID` / `SIMULSYS_NODE_CREDENTIAL` | — | 可选：直接通过环境变量注入既有节点身份与凭证 |
+| `--enabled-plugins` | `SIMULSYS_ENABLED_PLUGINS` | — | 显式启用的内置插件列表，逗号分隔（如 `builtin.objective,builtin.short_answer`） |
+| `--capabilities` | `SIMULSYS_NODE_CAPABILITIES` | — | 节点声明的额外能力标签（逗号分隔） |
+| `--local-insecure-transport` | `SIMULSYS_LOCAL_INSECURE_TRANSPORT` | `false` | 允许连接本地回环/UDS 面板时不使用 TLS |
+| `--tls-ca` | `SIMULSYS_TLS_CA_FILE` | — | 面板控制面 TLS CA 证书路径 |
+| `--tls-cert` / `--tls-key` | `SIMULSYS_TLS_CERT_FILE` / `SIMULSYS_TLS_KEY_FILE` | — | 可选 mTLS 客户端证书与私钥 |
+| `--tls-server-name` | `SIMULSYS_TLS_SERVER_NAME` | — | 可选 TLS 服务端证书校验域名覆写 |
+| `--drain-timeout-seconds` | `SIMULSYS_DRAIN_TIMEOUT_SECONDS` | `60` | 收到停止信号后等待在途任务排空的超时秒数 |
+| `--min-free-disk-bytes` | — | `104857600` (100 MiB) | 低于此可用磁盘空间时 `/readyz` 返回 `503` 未就绪 |
+| `--lightweight-slots` | `SIMULSYS_POOL_LIGHTWEIGHT_SLOTS` | `8` | 轻量任务并发槽位（客观题、主观预检、发布校验） |
+| `--isolated-slots` / `--isolated-memory-mb` | `SIMULSYS_POOL_ISOLATED_SLOTS` / `SIMULSYS_POOL_ISOLATED_MEMORY_MB` | `1` / `1024` | 独占核执行池槽位与内存上限（MB） |
+| `--heavy-cpu-cores` / `--heavy-memory-mb` | `SIMULSYS_POOL_HEAVY_CPU_CORES` / `SIMULSYS_POOL_HEAVY_MEMORY_MB` | `2` / `4096` | 重型并行执行池 CPU 核数与内存上限（MB） |
+
+---
+
+## 6. 健康监控、日志与优雅停机
+
+### 6.1 健康探针
+
+- **`GET /healthz`**：进程存活探针，进程正常即返回 `200 OK`。
+- **`GET /readyz`**：业务就绪探针，异常时返回 `503 Service Unavailable` 并列出具体失败项：
+  - `simulsys-panel`（默认 `127.0.0.1:2079`）：检查数据库连接、单活锁状态与存储目录可读写；
+  - `simulsys-node`（默认 `127.0.0.1:2080`）：检查与面板的控制流连接、是否处于 `Draining` 状态、本地工作/数据目录可访问性以及磁盘剩余空间。
+
+> 注：Prometheus `/metrics` 指标导出计划在后续版本提供。
+
+### 6.2 日志
+
+两个二进制均以结构化 JSON 格式将日志输出至标准输出（`stdout`），可直接由 `systemd` / `journald` 或容器日志驱动采集轮转。
+
+### 6.3 优雅停机与重启恢复
+
+- **重启 `simulsys-panel`**：收到 `SIGINT` / `SIGTERM` 后优雅关闭监听并释放单活锁。重新启动后，面板自动开启 30 秒对账宽限窗，与重连上来的测评节点核对并续接在途任务；若窗口结束前未被认领，则按重试策略自动重新排队（重试耗尽则标记失败）。
+- **重启 `simulsys-node`**：收到 `SIGINT` / `SIGTERM` 后立刻对外停止接收新任务（可用额度归零），在 `--drain-timeout-seconds`（默认 60 秒）内等待在途任务执行完毕再安全退出。
+
+---
+
+## 7. 存储布局、清理与灾备恢复
+
+### 7.1 目录布局
+
+面板 `--storage-dir`（默认 `./storage`）下的核心目录：
+
+- `storage/blobs/`：按内容哈希存储的不可变文件对象（测试数据文件、学生提交附件、评测报告产物等）；
+- `storage/datasets/`：按数据集摘要预装配的只读目录视图（供同机测评节点直接读取）；
+- `storage/staging/`：面板数据面 `/data/v1/nodes/{node_id}/staging/commit` 接口使用的同卷原子暂存区。
+
+### 7.2 存储空间回收
+
+面板内置后台垃圾回收（默认每 10 分钟扫描一次），安全清理已无业务引用且超过 1 小时宽限期的孤儿文件对象。管理员也可按需手动触发：
+
+- `POST /api/v1/admin/blobs/gc`：立即执行一轮存储垃圾回收；
+- `POST /api/v1/admin/blobs/prune-reports`：按策略裁剪历史超大评测报告附件（保留成绩与报告摘要，释放磁盘空间）。
+
+### 7.3 备份与恢复
+
+Simulsys 的**最小灾备真源**非常简单，只需定期备份以下三项：
+
+1. **PostgreSQL 数据库**（例如使用 `pg_dump`）；
+2. **`storage/blobs/` 目录**；
+3. **环境变量/配置文件与 TLS 证书密钥**。
+
+恢复时只需还原数据库与 `storage/blobs/`，然后执行一条命令即可重建 `storage/datasets/` 目录：
+
+```bash
+./simulsys-panel rebuild-datasets \
+  --database-url "$DATABASE_URL" \
+  --storage-dir "./storage"
+```
