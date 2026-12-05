@@ -11,3 +11,7 @@ Uses the five default canonical triage roles (`needs-triage`, `needs-info`, `rea
 ### Domain docs
 
 Single-context layout (`GLOSSARY.md` and `docs/adr/` at the repo root). See `docs/agents/domain.md`.
+
+### Dev environment & checks
+
+Read `docs/agents/dev-env.md` before running tests, verification scripts, or Protobuf codegen.
