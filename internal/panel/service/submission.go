@@ -22,6 +22,7 @@ import (
 	"simulsys/internal/shared/clock"
 	"simulsys/internal/shared/gradereport"
 	"simulsys/internal/shared/jsonschema"
+	"simulsys/internal/shared/stageddag"
 	"simulsys/internal/shared/uuidv7"
 )
 
@@ -281,7 +282,7 @@ func (s *SubmissionService) createSubmissionTx(ctx context.Context, tx pgx.Tx, s
 	}
 	ev, workID, err := s.createEvaluationTx(ctx, tx, store.Evaluation{
 		SubmissionID: sub.ID, TriggerKind: store.EvalTriggerInitial, CreatedAt: now,
-	}, priority)
+	}, pluginRec.ExecutionMode, priority)
 	if err != nil {
 		return result, uuid.Nil, err
 	}
@@ -297,13 +298,13 @@ func (s *SubmissionService) createSubmissionTx(ctx context.Context, tx pgx.Tx, s
 }
 
 func requireActivatedExecutionMode(mode string) error {
-	if mode != store.ExecutionModeSingleShot {
+	if mode != store.ExecutionModeSingleShot && mode != store.ExecutionModeStagedDAG {
 		return fmt.Errorf("%w: execution mode %q is not activated", ErrInvalidInput, mode)
 	}
 	return nil
 }
 
-func (s *SubmissionService) createEvaluationTx(ctx context.Context, tx pgx.Tx, ev store.Evaluation, priority string) (store.Evaluation, uuid.UUID, error) {
+func (s *SubmissionService) createEvaluationTx(ctx context.Context, tx pgx.Tx, ev store.Evaluation, executionMode, priority string) (store.Evaluation, uuid.UUID, error) {
 	seq, err := s.submissions.AllocateNextEvalSeqTx(ctx, tx, ev.SubmissionID)
 	if err != nil {
 		return ev, uuid.Nil, err
@@ -314,9 +315,13 @@ func (s *SubmissionService) createEvaluationTx(ctx context.Context, tx pgx.Tx, e
 		return ev, uuid.Nil, err
 	}
 	workID := uuidv7.NewAt(now)
+	stageID, unitID, kind := "single_shot", "single_shot", store.WorkUnitKindSingleShot
+	if executionMode == store.ExecutionModeStagedDAG {
+		stageID, unitID, kind = stageddag.PlanStageID, stageddag.PlanUnitID, store.WorkUnitKindPlan
+	}
 	err = s.workUnits.CreateTx(ctx, tx, store.WorkUnit{
-		ID: workID, EvaluationID: ev.ID, StageID: "single_shot", UnitID: "single_shot",
-		Kind: store.WorkUnitKindSingleShot, ExecutionClass: store.ExecutionClassLightweight, Priority: priority,
+		ID: workID, EvaluationID: ev.ID, StageID: stageID, UnitID: unitID,
+		Kind: kind, ExecutionClass: store.ExecutionClassLightweight, Priority: priority,
 		Status: store.WorkUnitStatusQueued, MaxAttempts: 3, UnitPayloadJSON: []byte(`{}`), CreatedAt: now, UpdatedAt: now,
 	})
 	return ev, workID, err

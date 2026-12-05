@@ -148,6 +148,7 @@ func (s *Scheduler) handleUnmatchable(ctx context.Context, wu *queuedWork, now t
 }
 
 func (s *Scheduler) failQueuedWorkUnit(ctx context.Context, wu *queuedWork, now time.Time, f failure) error {
+	var effects commitEffects
 	err := store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		sub, eval, err := s.lockEvaluation(ctx, tx, wu.SubmissionID, wu.EvaluationID)
 		if err != nil {
@@ -160,10 +161,14 @@ func (s *Scheduler) failQueuedWorkUnit(ctx context.Context, wu *queuedWork, now 
 		if !executionOpen(eval.Status) || locked.Status != store.WorkUnitStatusQueued {
 			return nil
 		}
-		return s.failAttemptTx(ctx, tx, sub, eval, locked, nil, f, false, now)
+		effects, err = s.failAttemptTx(ctx, tx, sub, eval, locked, nil, f, false, now)
+		return err
 	})
 	if err == nil || errors.Is(err, store.ErrNotFound) {
 		delete(s.queue, wu.ID)
+		if len(effects.canceledUnits) > 0 {
+			s.applyCanceledUnitsPostCommit(effects.canceledUnits, "evaluation_failed")
+		}
 		return nil
 	}
 	return err
@@ -305,6 +310,7 @@ func (s *Scheduler) recoverExpired(ctx context.Context, now time.Time) {
 		}
 		meta, err := s.evaluations.GetByID(ctx, lease.evaluationID)
 		retried := false
+		var effects commitEffects
 		if err == nil {
 			err = store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 				sub, eval, err := s.lockEvaluation(ctx, tx, meta.SubmissionID, meta.ID)
@@ -319,9 +325,10 @@ func (s *Scheduler) recoverExpired(ctx context.Context, now time.Time) {
 					return nil
 				}
 				retried = wu.AttemptNo < wu.MaxAttempts
-				return s.failAttemptTx(ctx, tx, sub, eval, wu, nil, failure{
+				effects, err = s.failAttemptTx(ctx, tx, sub, eval, wu, nil, failure{
 					category: cause, message: "The dispatch lease was lost before a result was committed.",
 				}, true, now)
+				return err
 			})
 		}
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -331,6 +338,9 @@ func (s *Scheduler) recoverExpired(ctx context.Context, now time.Time) {
 			continue
 		}
 		s.removeLease(id)
+		if len(effects.canceledUnits) > 0 {
+			s.applyCanceledUnitsPostCommit(effects.canceledUnits, "evaluation_failed")
+		}
 		if err == nil && retried {
 			s.Enqueue(lease.workUnitID)
 		}

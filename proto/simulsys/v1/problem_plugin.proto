@@ -28,6 +28,7 @@ message ValidateProblemRequest {
   string dataset_dir = 2;
   string dataset_digest = 3;
   string task_token = 4;
+  string task_work_dir = 5;
 }
 
 message PluginValidateProblemResponse {
@@ -44,6 +45,7 @@ message EvaluateSingleShotRequest {
   bytes answer_payload_json = 4;
   string task_token = 5;
   int32 attempt_no = 6;
+  string task_work_dir = 7;
 }
 
 message EvaluateSingleShotResponse {
@@ -59,6 +61,7 @@ message PlanRequest {
   string dataset_digest = 3;
   bytes answer_payload_json = 4;
   string task_token = 5;
+  string task_work_dir = 6;
 }
 
 message PlanResponse {
@@ -77,6 +80,8 @@ message ExecuteUnitRequest {
   bytes answer_payload_json = 8;
   string task_token = 9;
   int32 attempt_no = 10;
+  string task_work_dir = 11;
+  map<string, string> resolved_input_paths = 12;
 }
 
 message ExecuteUnitResponse {
@@ -85,6 +90,7 @@ message ExecuteUnitResponse {
   map<string, ArtifactRef> named_outputs = 3;
   bytes unit_metadata_json = 4;
   StructuredError error = 5;
+  repeated ArtifactRef exported_artifacts = 6;
 }
 
 message AggregateRequest {
@@ -92,6 +98,7 @@ message AggregateRequest {
   bytes stage_results_json = 2;
   repeated ArtifactRef artifact_refs = 3;
   string task_token = 4;
+  string task_work_dir = 5;
 }
 
 message AggregateResponse {

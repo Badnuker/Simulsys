@@ -107,6 +107,7 @@ type ValidateProblemRequest struct {
 	DatasetDir        string                 `protobuf:"bytes,2,opt,name=dataset_dir,json=datasetDir,proto3" json:"dataset_dir,omitempty"`
 	DatasetDigest     string                 `protobuf:"bytes,3,opt,name=dataset_digest,json=datasetDigest,proto3" json:"dataset_digest,omitempty"`
 	TaskToken         string                 `protobuf:"bytes,4,opt,name=task_token,json=taskToken,proto3" json:"task_token,omitempty"`
+	TaskWorkDir       string                 `protobuf:"bytes,5,opt,name=task_work_dir,json=taskWorkDir,proto3" json:"task_work_dir,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -165,6 +166,13 @@ func (x *ValidateProblemRequest) GetDatasetDigest() string {
 func (x *ValidateProblemRequest) GetTaskToken() string {
 	if x != nil {
 		return x.TaskToken
+	}
+	return ""
+}
+
+func (x *ValidateProblemRequest) GetTaskWorkDir() string {
+	if x != nil {
+		return x.TaskWorkDir
 	}
 	return ""
 }
@@ -245,6 +253,7 @@ type EvaluateSingleShotRequest struct {
 	AnswerPayloadJson []byte                 `protobuf:"bytes,4,opt,name=answer_payload_json,json=answerPayloadJson,proto3" json:"answer_payload_json,omitempty"`
 	TaskToken         string                 `protobuf:"bytes,5,opt,name=task_token,json=taskToken,proto3" json:"task_token,omitempty"`
 	AttemptNo         int32                  `protobuf:"varint,6,opt,name=attempt_no,json=attemptNo,proto3" json:"attempt_no,omitempty"`
+	TaskWorkDir       string                 `protobuf:"bytes,7,opt,name=task_work_dir,json=taskWorkDir,proto3" json:"task_work_dir,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -319,6 +328,13 @@ func (x *EvaluateSingleShotRequest) GetAttemptNo() int32 {
 		return x.AttemptNo
 	}
 	return 0
+}
+
+func (x *EvaluateSingleShotRequest) GetTaskWorkDir() string {
+	if x != nil {
+		return x.TaskWorkDir
+	}
+	return ""
 }
 
 type EvaluateSingleShotResponse struct {
@@ -396,6 +412,7 @@ type PlanRequest struct {
 	DatasetDigest     string                 `protobuf:"bytes,3,opt,name=dataset_digest,json=datasetDigest,proto3" json:"dataset_digest,omitempty"`
 	AnswerPayloadJson []byte                 `protobuf:"bytes,4,opt,name=answer_payload_json,json=answerPayloadJson,proto3" json:"answer_payload_json,omitempty"`
 	TaskToken         string                 `protobuf:"bytes,5,opt,name=task_token,json=taskToken,proto3" json:"task_token,omitempty"`
+	TaskWorkDir       string                 `protobuf:"bytes,6,opt,name=task_work_dir,json=taskWorkDir,proto3" json:"task_work_dir,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -465,6 +482,13 @@ func (x *PlanRequest) GetTaskToken() string {
 	return ""
 }
 
+func (x *PlanRequest) GetTaskWorkDir() string {
+	if x != nil {
+		return x.TaskWorkDir
+	}
+	return ""
+}
+
 type PlanResponse struct {
 	state             protoimpl.MessageState `protogen:"open.v1"`
 	ExecutionPlanJson []byte                 `protobuf:"bytes,1,opt,name=execution_plan_json,json=executionPlanJson,proto3" json:"execution_plan_json,omitempty"`
@@ -518,19 +542,21 @@ func (x *PlanResponse) GetError() *StructuredError {
 }
 
 type ExecuteUnitRequest struct {
-	state             protoimpl.MessageState  `protogen:"open.v1"`
-	StageId           string                  `protobuf:"bytes,1,opt,name=stage_id,json=stageId,proto3" json:"stage_id,omitempty"`
-	UnitId            string                  `protobuf:"bytes,2,opt,name=unit_id,json=unitId,proto3" json:"unit_id,omitempty"`
-	ProblemConfigJson []byte                  `protobuf:"bytes,3,opt,name=problem_config_json,json=problemConfigJson,proto3" json:"problem_config_json,omitempty"`
-	UnitPayloadJson   []byte                  `protobuf:"bytes,4,opt,name=unit_payload_json,json=unitPayloadJson,proto3" json:"unit_payload_json,omitempty"`
-	ResolvedInputs    map[string]*ArtifactRef `protobuf:"bytes,5,rep,name=resolved_inputs,json=resolvedInputs,proto3" json:"resolved_inputs,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	DatasetDir        string                  `protobuf:"bytes,6,opt,name=dataset_dir,json=datasetDir,proto3" json:"dataset_dir,omitempty"`
-	DatasetDigest     string                  `protobuf:"bytes,7,opt,name=dataset_digest,json=datasetDigest,proto3" json:"dataset_digest,omitempty"`
-	AnswerPayloadJson []byte                  `protobuf:"bytes,8,opt,name=answer_payload_json,json=answerPayloadJson,proto3" json:"answer_payload_json,omitempty"`
-	TaskToken         string                  `protobuf:"bytes,9,opt,name=task_token,json=taskToken,proto3" json:"task_token,omitempty"`
-	AttemptNo         int32                   `protobuf:"varint,10,opt,name=attempt_no,json=attemptNo,proto3" json:"attempt_no,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	state              protoimpl.MessageState  `protogen:"open.v1"`
+	StageId            string                  `protobuf:"bytes,1,opt,name=stage_id,json=stageId,proto3" json:"stage_id,omitempty"`
+	UnitId             string                  `protobuf:"bytes,2,opt,name=unit_id,json=unitId,proto3" json:"unit_id,omitempty"`
+	ProblemConfigJson  []byte                  `protobuf:"bytes,3,opt,name=problem_config_json,json=problemConfigJson,proto3" json:"problem_config_json,omitempty"`
+	UnitPayloadJson    []byte                  `protobuf:"bytes,4,opt,name=unit_payload_json,json=unitPayloadJson,proto3" json:"unit_payload_json,omitempty"`
+	ResolvedInputs     map[string]*ArtifactRef `protobuf:"bytes,5,rep,name=resolved_inputs,json=resolvedInputs,proto3" json:"resolved_inputs,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	DatasetDir         string                  `protobuf:"bytes,6,opt,name=dataset_dir,json=datasetDir,proto3" json:"dataset_dir,omitempty"`
+	DatasetDigest      string                  `protobuf:"bytes,7,opt,name=dataset_digest,json=datasetDigest,proto3" json:"dataset_digest,omitempty"`
+	AnswerPayloadJson  []byte                  `protobuf:"bytes,8,opt,name=answer_payload_json,json=answerPayloadJson,proto3" json:"answer_payload_json,omitempty"`
+	TaskToken          string                  `protobuf:"bytes,9,opt,name=task_token,json=taskToken,proto3" json:"task_token,omitempty"`
+	AttemptNo          int32                   `protobuf:"varint,10,opt,name=attempt_no,json=attemptNo,proto3" json:"attempt_no,omitempty"`
+	TaskWorkDir        string                  `protobuf:"bytes,11,opt,name=task_work_dir,json=taskWorkDir,proto3" json:"task_work_dir,omitempty"`
+	ResolvedInputPaths map[string]string       `protobuf:"bytes,12,rep,name=resolved_input_paths,json=resolvedInputPaths,proto3" json:"resolved_input_paths,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *ExecuteUnitRequest) Reset() {
@@ -633,15 +659,30 @@ func (x *ExecuteUnitRequest) GetAttemptNo() int32 {
 	return 0
 }
 
+func (x *ExecuteUnitRequest) GetTaskWorkDir() string {
+	if x != nil {
+		return x.TaskWorkDir
+	}
+	return ""
+}
+
+func (x *ExecuteUnitRequest) GetResolvedInputPaths() map[string]string {
+	if x != nil {
+		return x.ResolvedInputPaths
+	}
+	return nil
+}
+
 type ExecuteUnitResponse struct {
-	state            protoimpl.MessageState  `protogen:"open.v1"`
-	UnitOutcome      UnitOutcome             `protobuf:"varint,1,opt,name=unit_outcome,json=unitOutcome,proto3,enum=simulsys.v1.UnitOutcome" json:"unit_outcome,omitempty"`
-	UnitResultJson   []byte                  `protobuf:"bytes,2,opt,name=unit_result_json,json=unitResultJson,proto3" json:"unit_result_json,omitempty"`
-	NamedOutputs     map[string]*ArtifactRef `protobuf:"bytes,3,rep,name=named_outputs,json=namedOutputs,proto3" json:"named_outputs,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	UnitMetadataJson []byte                  `protobuf:"bytes,4,opt,name=unit_metadata_json,json=unitMetadataJson,proto3" json:"unit_metadata_json,omitempty"`
-	Error            *StructuredError        `protobuf:"bytes,5,opt,name=error,proto3" json:"error,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	state             protoimpl.MessageState  `protogen:"open.v1"`
+	UnitOutcome       UnitOutcome             `protobuf:"varint,1,opt,name=unit_outcome,json=unitOutcome,proto3,enum=simulsys.v1.UnitOutcome" json:"unit_outcome,omitempty"`
+	UnitResultJson    []byte                  `protobuf:"bytes,2,opt,name=unit_result_json,json=unitResultJson,proto3" json:"unit_result_json,omitempty"`
+	NamedOutputs      map[string]*ArtifactRef `protobuf:"bytes,3,rep,name=named_outputs,json=namedOutputs,proto3" json:"named_outputs,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	UnitMetadataJson  []byte                  `protobuf:"bytes,4,opt,name=unit_metadata_json,json=unitMetadataJson,proto3" json:"unit_metadata_json,omitempty"`
+	Error             *StructuredError        `protobuf:"bytes,5,opt,name=error,proto3" json:"error,omitempty"`
+	ExportedArtifacts []*ArtifactRef          `protobuf:"bytes,6,rep,name=exported_artifacts,json=exportedArtifacts,proto3" json:"exported_artifacts,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *ExecuteUnitResponse) Reset() {
@@ -709,12 +750,20 @@ func (x *ExecuteUnitResponse) GetError() *StructuredError {
 	return nil
 }
 
+func (x *ExecuteUnitResponse) GetExportedArtifacts() []*ArtifactRef {
+	if x != nil {
+		return x.ExportedArtifacts
+	}
+	return nil
+}
+
 type AggregateRequest struct {
 	state             protoimpl.MessageState `protogen:"open.v1"`
 	ProblemConfigJson []byte                 `protobuf:"bytes,1,opt,name=problem_config_json,json=problemConfigJson,proto3" json:"problem_config_json,omitempty"`
 	StageResultsJson  []byte                 `protobuf:"bytes,2,opt,name=stage_results_json,json=stageResultsJson,proto3" json:"stage_results_json,omitempty"`
 	ArtifactRefs      []*ArtifactRef         `protobuf:"bytes,3,rep,name=artifact_refs,json=artifactRefs,proto3" json:"artifact_refs,omitempty"`
 	TaskToken         string                 `protobuf:"bytes,4,opt,name=task_token,json=taskToken,proto3" json:"task_token,omitempty"`
+	TaskWorkDir       string                 `protobuf:"bytes,5,opt,name=task_work_dir,json=taskWorkDir,proto3" json:"task_work_dir,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -773,6 +822,13 @@ func (x *AggregateRequest) GetArtifactRefs() []*ArtifactRef {
 func (x *AggregateRequest) GetTaskToken() string {
 	if x != nil {
 		return x.TaskToken
+	}
+	return ""
+}
+
+func (x *AggregateRequest) GetTaskWorkDir() string {
+	if x != nil {
+		return x.TaskWorkDir
 	}
 	return ""
 }
@@ -852,19 +908,20 @@ const file_simulsys_v1_problem_plugin_proto_rawDesc = "" +
 	" simulsys/v1/problem_plugin.proto\x12\vsimulsys.v1\x1a\x18simulsys/v1/common.proto\"\x14\n" +
 	"\x12GetManifestRequest\":\n" +
 	"\x13GetManifestResponse\x12#\n" +
-	"\rmanifest_json\x18\x01 \x01(\fR\fmanifestJson\"\xaf\x01\n" +
+	"\rmanifest_json\x18\x01 \x01(\fR\fmanifestJson\"\xd3\x01\n" +
 	"\x16ValidateProblemRequest\x12.\n" +
 	"\x13problem_config_json\x18\x01 \x01(\fR\x11problemConfigJson\x12\x1f\n" +
 	"\vdataset_dir\x18\x02 \x01(\tR\n" +
 	"datasetDir\x12%\n" +
 	"\x0edataset_digest\x18\x03 \x01(\tR\rdatasetDigest\x12\x1d\n" +
 	"\n" +
-	"task_token\x18\x04 \x01(\tR\ttaskToken\"\xe0\x01\n" +
+	"task_token\x18\x04 \x01(\tR\ttaskToken\x12\"\n" +
+	"\rtask_work_dir\x18\x05 \x01(\tR\vtaskWorkDir\"\xe0\x01\n" +
 	"\x1dPluginValidateProblemResponse\x12\x14\n" +
 	"\x05valid\x18\x01 \x01(\bR\x05valid\x12C\n" +
 	"\vdiagnostics\x18\x02 \x03(\v2!.simulsys.v1.ValidationDiagnosticR\vdiagnostics\x120\n" +
 	"\x14derived_summary_json\x18\x03 \x01(\fR\x12derivedSummaryJson\x122\n" +
-	"\x05error\x18\x04 \x01(\v2\x1c.simulsys.v1.StructuredErrorR\x05error\"\x81\x02\n" +
+	"\x05error\x18\x04 \x01(\v2\x1c.simulsys.v1.StructuredErrorR\x05error\"\xa5\x02\n" +
 	"\x19EvaluateSingleShotRequest\x12.\n" +
 	"\x13problem_config_json\x18\x01 \x01(\fR\x11problemConfigJson\x12\x1f\n" +
 	"\vdataset_dir\x18\x02 \x01(\tR\n" +
@@ -874,12 +931,13 @@ const file_simulsys_v1_problem_plugin_proto_rawDesc = "" +
 	"\n" +
 	"task_token\x18\x05 \x01(\tR\ttaskToken\x12\x1d\n" +
 	"\n" +
-	"attempt_no\x18\x06 \x01(\x05R\tattemptNo\"\x8b\x02\n" +
+	"attempt_no\x18\x06 \x01(\x05R\tattemptNo\x12\"\n" +
+	"\rtask_work_dir\x18\a \x01(\tR\vtaskWorkDir\"\x8b\x02\n" +
 	"\x1aEvaluateSingleShotResponse\x12D\n" +
 	"\x0fcompletion_mode\x18\x01 \x01(\x0e2\x1b.simulsys.v1.CompletionModeR\x0ecompletionMode\x12*\n" +
 	"\x11grade_report_json\x18\x02 \x01(\fR\x0fgradeReportJson\x12G\n" +
 	"\x12exported_artifacts\x18\x03 \x03(\v2\x18.simulsys.v1.ArtifactRefR\x11exportedArtifacts\x122\n" +
-	"\x05error\x18\x04 \x01(\v2\x1c.simulsys.v1.StructuredErrorR\x05error\"\xd4\x01\n" +
+	"\x05error\x18\x04 \x01(\v2\x1c.simulsys.v1.StructuredErrorR\x05error\"\xf8\x01\n" +
 	"\vPlanRequest\x12.\n" +
 	"\x13problem_config_json\x18\x01 \x01(\fR\x11problemConfigJson\x12\x1f\n" +
 	"\vdataset_dir\x18\x02 \x01(\tR\n" +
@@ -887,10 +945,11 @@ const file_simulsys_v1_problem_plugin_proto_rawDesc = "" +
 	"\x0edataset_digest\x18\x03 \x01(\tR\rdatasetDigest\x12.\n" +
 	"\x13answer_payload_json\x18\x04 \x01(\fR\x11answerPayloadJson\x12\x1d\n" +
 	"\n" +
-	"task_token\x18\x05 \x01(\tR\ttaskToken\"r\n" +
+	"task_token\x18\x05 \x01(\tR\ttaskToken\x12\"\n" +
+	"\rtask_work_dir\x18\x06 \x01(\tR\vtaskWorkDir\"r\n" +
 	"\fPlanResponse\x12.\n" +
 	"\x13execution_plan_json\x18\x01 \x01(\fR\x11executionPlanJson\x122\n" +
-	"\x05error\x18\x02 \x01(\v2\x1c.simulsys.v1.StructuredErrorR\x05error\"\x95\x04\n" +
+	"\x05error\x18\x02 \x01(\v2\x1c.simulsys.v1.StructuredErrorR\x05error\"\xeb\x05\n" +
 	"\x12ExecuteUnitRequest\x12\x19\n" +
 	"\bstage_id\x18\x01 \x01(\tR\astageId\x12\x17\n" +
 	"\aunit_id\x18\x02 \x01(\tR\x06unitId\x12.\n" +
@@ -905,25 +964,32 @@ const file_simulsys_v1_problem_plugin_proto_rawDesc = "" +
 	"task_token\x18\t \x01(\tR\ttaskToken\x12\x1d\n" +
 	"\n" +
 	"attempt_no\x18\n" +
-	" \x01(\x05R\tattemptNo\x1a[\n" +
+	" \x01(\x05R\tattemptNo\x12\"\n" +
+	"\rtask_work_dir\x18\v \x01(\tR\vtaskWorkDir\x12i\n" +
+	"\x14resolved_input_paths\x18\f \x03(\v27.simulsys.v1.ExecuteUnitRequest.ResolvedInputPathsEntryR\x12resolvedInputPaths\x1a[\n" +
 	"\x13ResolvedInputsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12.\n" +
-	"\x05value\x18\x02 \x01(\v2\x18.simulsys.v1.ArtifactRefR\x05value:\x028\x01\"\x92\x03\n" +
+	"\x05value\x18\x02 \x01(\v2\x18.simulsys.v1.ArtifactRefR\x05value:\x028\x01\x1aE\n" +
+	"\x17ResolvedInputPathsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xdb\x03\n" +
 	"\x13ExecuteUnitResponse\x12;\n" +
 	"\funit_outcome\x18\x01 \x01(\x0e2\x18.simulsys.v1.UnitOutcomeR\vunitOutcome\x12(\n" +
 	"\x10unit_result_json\x18\x02 \x01(\fR\x0eunitResultJson\x12W\n" +
 	"\rnamed_outputs\x18\x03 \x03(\v22.simulsys.v1.ExecuteUnitResponse.NamedOutputsEntryR\fnamedOutputs\x12,\n" +
 	"\x12unit_metadata_json\x18\x04 \x01(\fR\x10unitMetadataJson\x122\n" +
-	"\x05error\x18\x05 \x01(\v2\x1c.simulsys.v1.StructuredErrorR\x05error\x1aY\n" +
+	"\x05error\x18\x05 \x01(\v2\x1c.simulsys.v1.StructuredErrorR\x05error\x12G\n" +
+	"\x12exported_artifacts\x18\x06 \x03(\v2\x18.simulsys.v1.ArtifactRefR\x11exportedArtifacts\x1aY\n" +
 	"\x11NamedOutputsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12.\n" +
-	"\x05value\x18\x02 \x01(\v2\x18.simulsys.v1.ArtifactRefR\x05value:\x028\x01\"\xce\x01\n" +
+	"\x05value\x18\x02 \x01(\v2\x18.simulsys.v1.ArtifactRefR\x05value:\x028\x01\"\xf2\x01\n" +
 	"\x10AggregateRequest\x12.\n" +
 	"\x13problem_config_json\x18\x01 \x01(\fR\x11problemConfigJson\x12,\n" +
 	"\x12stage_results_json\x18\x02 \x01(\fR\x10stageResultsJson\x12=\n" +
 	"\rartifact_refs\x18\x03 \x03(\v2\x18.simulsys.v1.ArtifactRefR\fartifactRefs\x12\x1d\n" +
 	"\n" +
-	"task_token\x18\x04 \x01(\tR\ttaskToken\"\x82\x02\n" +
+	"task_token\x18\x04 \x01(\tR\ttaskToken\x12\"\n" +
+	"\rtask_work_dir\x18\x05 \x01(\tR\vtaskWorkDir\"\x82\x02\n" +
 	"\x11AggregateResponse\x12D\n" +
 	"\x0fcompletion_mode\x18\x01 \x01(\x0e2\x1b.simulsys.v1.CompletionModeR\x0ecompletionMode\x12*\n" +
 	"\x11grade_report_json\x18\x02 \x01(\fR\x0fgradeReportJson\x12G\n" +
@@ -949,7 +1015,7 @@ func file_simulsys_v1_problem_plugin_proto_rawDescGZIP() []byte {
 	return file_simulsys_v1_problem_plugin_proto_rawDescData
 }
 
-var file_simulsys_v1_problem_plugin_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
+var file_simulsys_v1_problem_plugin_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
 var file_simulsys_v1_problem_plugin_proto_goTypes = []any{
 	(*GetManifestRequest)(nil),            // 0: simulsys.v1.GetManifestRequest
 	(*GetManifestResponse)(nil),           // 1: simulsys.v1.GetManifestResponse
@@ -964,47 +1030,50 @@ var file_simulsys_v1_problem_plugin_proto_goTypes = []any{
 	(*AggregateRequest)(nil),              // 10: simulsys.v1.AggregateRequest
 	(*AggregateResponse)(nil),             // 11: simulsys.v1.AggregateResponse
 	nil,                                   // 12: simulsys.v1.ExecuteUnitRequest.ResolvedInputsEntry
-	nil,                                   // 13: simulsys.v1.ExecuteUnitResponse.NamedOutputsEntry
-	(*ValidationDiagnostic)(nil),          // 14: simulsys.v1.ValidationDiagnostic
-	(*StructuredError)(nil),               // 15: simulsys.v1.StructuredError
-	(CompletionMode)(0),                   // 16: simulsys.v1.CompletionMode
-	(*ArtifactRef)(nil),                   // 17: simulsys.v1.ArtifactRef
-	(UnitOutcome)(0),                      // 18: simulsys.v1.UnitOutcome
+	nil,                                   // 13: simulsys.v1.ExecuteUnitRequest.ResolvedInputPathsEntry
+	nil,                                   // 14: simulsys.v1.ExecuteUnitResponse.NamedOutputsEntry
+	(*ValidationDiagnostic)(nil),          // 15: simulsys.v1.ValidationDiagnostic
+	(*StructuredError)(nil),               // 16: simulsys.v1.StructuredError
+	(CompletionMode)(0),                   // 17: simulsys.v1.CompletionMode
+	(*ArtifactRef)(nil),                   // 18: simulsys.v1.ArtifactRef
+	(UnitOutcome)(0),                      // 19: simulsys.v1.UnitOutcome
 }
 var file_simulsys_v1_problem_plugin_proto_depIdxs = []int32{
-	14, // 0: simulsys.v1.PluginValidateProblemResponse.diagnostics:type_name -> simulsys.v1.ValidationDiagnostic
-	15, // 1: simulsys.v1.PluginValidateProblemResponse.error:type_name -> simulsys.v1.StructuredError
-	16, // 2: simulsys.v1.EvaluateSingleShotResponse.completion_mode:type_name -> simulsys.v1.CompletionMode
-	17, // 3: simulsys.v1.EvaluateSingleShotResponse.exported_artifacts:type_name -> simulsys.v1.ArtifactRef
-	15, // 4: simulsys.v1.EvaluateSingleShotResponse.error:type_name -> simulsys.v1.StructuredError
-	15, // 5: simulsys.v1.PlanResponse.error:type_name -> simulsys.v1.StructuredError
+	15, // 0: simulsys.v1.PluginValidateProblemResponse.diagnostics:type_name -> simulsys.v1.ValidationDiagnostic
+	16, // 1: simulsys.v1.PluginValidateProblemResponse.error:type_name -> simulsys.v1.StructuredError
+	17, // 2: simulsys.v1.EvaluateSingleShotResponse.completion_mode:type_name -> simulsys.v1.CompletionMode
+	18, // 3: simulsys.v1.EvaluateSingleShotResponse.exported_artifacts:type_name -> simulsys.v1.ArtifactRef
+	16, // 4: simulsys.v1.EvaluateSingleShotResponse.error:type_name -> simulsys.v1.StructuredError
+	16, // 5: simulsys.v1.PlanResponse.error:type_name -> simulsys.v1.StructuredError
 	12, // 6: simulsys.v1.ExecuteUnitRequest.resolved_inputs:type_name -> simulsys.v1.ExecuteUnitRequest.ResolvedInputsEntry
-	18, // 7: simulsys.v1.ExecuteUnitResponse.unit_outcome:type_name -> simulsys.v1.UnitOutcome
-	13, // 8: simulsys.v1.ExecuteUnitResponse.named_outputs:type_name -> simulsys.v1.ExecuteUnitResponse.NamedOutputsEntry
-	15, // 9: simulsys.v1.ExecuteUnitResponse.error:type_name -> simulsys.v1.StructuredError
-	17, // 10: simulsys.v1.AggregateRequest.artifact_refs:type_name -> simulsys.v1.ArtifactRef
-	16, // 11: simulsys.v1.AggregateResponse.completion_mode:type_name -> simulsys.v1.CompletionMode
-	17, // 12: simulsys.v1.AggregateResponse.exported_artifacts:type_name -> simulsys.v1.ArtifactRef
-	15, // 13: simulsys.v1.AggregateResponse.error:type_name -> simulsys.v1.StructuredError
-	17, // 14: simulsys.v1.ExecuteUnitRequest.ResolvedInputsEntry.value:type_name -> simulsys.v1.ArtifactRef
-	17, // 15: simulsys.v1.ExecuteUnitResponse.NamedOutputsEntry.value:type_name -> simulsys.v1.ArtifactRef
-	0,  // 16: simulsys.v1.ProblemPluginService.GetManifest:input_type -> simulsys.v1.GetManifestRequest
-	2,  // 17: simulsys.v1.ProblemPluginService.ValidateProblem:input_type -> simulsys.v1.ValidateProblemRequest
-	4,  // 18: simulsys.v1.ProblemPluginService.EvaluateSingleShot:input_type -> simulsys.v1.EvaluateSingleShotRequest
-	6,  // 19: simulsys.v1.ProblemPluginService.Plan:input_type -> simulsys.v1.PlanRequest
-	8,  // 20: simulsys.v1.ProblemPluginService.ExecuteUnit:input_type -> simulsys.v1.ExecuteUnitRequest
-	10, // 21: simulsys.v1.ProblemPluginService.Aggregate:input_type -> simulsys.v1.AggregateRequest
-	1,  // 22: simulsys.v1.ProblemPluginService.GetManifest:output_type -> simulsys.v1.GetManifestResponse
-	3,  // 23: simulsys.v1.ProblemPluginService.ValidateProblem:output_type -> simulsys.v1.PluginValidateProblemResponse
-	5,  // 24: simulsys.v1.ProblemPluginService.EvaluateSingleShot:output_type -> simulsys.v1.EvaluateSingleShotResponse
-	7,  // 25: simulsys.v1.ProblemPluginService.Plan:output_type -> simulsys.v1.PlanResponse
-	9,  // 26: simulsys.v1.ProblemPluginService.ExecuteUnit:output_type -> simulsys.v1.ExecuteUnitResponse
-	11, // 27: simulsys.v1.ProblemPluginService.Aggregate:output_type -> simulsys.v1.AggregateResponse
-	22, // [22:28] is the sub-list for method output_type
-	16, // [16:22] is the sub-list for method input_type
-	16, // [16:16] is the sub-list for extension type_name
-	16, // [16:16] is the sub-list for extension extendee
-	0,  // [0:16] is the sub-list for field type_name
+	13, // 7: simulsys.v1.ExecuteUnitRequest.resolved_input_paths:type_name -> simulsys.v1.ExecuteUnitRequest.ResolvedInputPathsEntry
+	19, // 8: simulsys.v1.ExecuteUnitResponse.unit_outcome:type_name -> simulsys.v1.UnitOutcome
+	14, // 9: simulsys.v1.ExecuteUnitResponse.named_outputs:type_name -> simulsys.v1.ExecuteUnitResponse.NamedOutputsEntry
+	16, // 10: simulsys.v1.ExecuteUnitResponse.error:type_name -> simulsys.v1.StructuredError
+	18, // 11: simulsys.v1.ExecuteUnitResponse.exported_artifacts:type_name -> simulsys.v1.ArtifactRef
+	18, // 12: simulsys.v1.AggregateRequest.artifact_refs:type_name -> simulsys.v1.ArtifactRef
+	17, // 13: simulsys.v1.AggregateResponse.completion_mode:type_name -> simulsys.v1.CompletionMode
+	18, // 14: simulsys.v1.AggregateResponse.exported_artifacts:type_name -> simulsys.v1.ArtifactRef
+	16, // 15: simulsys.v1.AggregateResponse.error:type_name -> simulsys.v1.StructuredError
+	18, // 16: simulsys.v1.ExecuteUnitRequest.ResolvedInputsEntry.value:type_name -> simulsys.v1.ArtifactRef
+	18, // 17: simulsys.v1.ExecuteUnitResponse.NamedOutputsEntry.value:type_name -> simulsys.v1.ArtifactRef
+	0,  // 18: simulsys.v1.ProblemPluginService.GetManifest:input_type -> simulsys.v1.GetManifestRequest
+	2,  // 19: simulsys.v1.ProblemPluginService.ValidateProblem:input_type -> simulsys.v1.ValidateProblemRequest
+	4,  // 20: simulsys.v1.ProblemPluginService.EvaluateSingleShot:input_type -> simulsys.v1.EvaluateSingleShotRequest
+	6,  // 21: simulsys.v1.ProblemPluginService.Plan:input_type -> simulsys.v1.PlanRequest
+	8,  // 22: simulsys.v1.ProblemPluginService.ExecuteUnit:input_type -> simulsys.v1.ExecuteUnitRequest
+	10, // 23: simulsys.v1.ProblemPluginService.Aggregate:input_type -> simulsys.v1.AggregateRequest
+	1,  // 24: simulsys.v1.ProblemPluginService.GetManifest:output_type -> simulsys.v1.GetManifestResponse
+	3,  // 25: simulsys.v1.ProblemPluginService.ValidateProblem:output_type -> simulsys.v1.PluginValidateProblemResponse
+	5,  // 26: simulsys.v1.ProblemPluginService.EvaluateSingleShot:output_type -> simulsys.v1.EvaluateSingleShotResponse
+	7,  // 27: simulsys.v1.ProblemPluginService.Plan:output_type -> simulsys.v1.PlanResponse
+	9,  // 28: simulsys.v1.ProblemPluginService.ExecuteUnit:output_type -> simulsys.v1.ExecuteUnitResponse
+	11, // 29: simulsys.v1.ProblemPluginService.Aggregate:output_type -> simulsys.v1.AggregateResponse
+	24, // [24:30] is the sub-list for method output_type
+	18, // [18:24] is the sub-list for method input_type
+	18, // [18:18] is the sub-list for extension type_name
+	18, // [18:18] is the sub-list for extension extendee
+	0,  // [0:18] is the sub-list for field type_name
 }
 
 func init() { file_simulsys_v1_problem_plugin_proto_init() }
@@ -1019,7 +1088,7 @@ func file_simulsys_v1_problem_plugin_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_simulsys_v1_problem_plugin_proto_rawDesc), len(file_simulsys_v1_problem_plugin_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   14,
+			NumMessages:   15,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

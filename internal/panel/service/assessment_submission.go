@@ -259,6 +259,9 @@ func (v submissionVisibility) redactReport(report *gradereport.GradeReport) *gra
 		if len(cases) != len(stage.CaseRuns) {
 			stage.Verdict = ""
 		}
+		if casesOnly {
+			stage.MaxAttemptNo = 0
+		}
 		stage.CaseRuns = cases
 	}
 	stages := report.Stages[:0]

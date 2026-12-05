@@ -145,6 +145,96 @@ func TestFrozenV1ProtobufContracts(t *testing.T) {
 				},
 			},
 		},
+		&simulsysv1.NodeToPanelMessage{
+			Payload: &simulsysv1.NodeToPanelMessage_Heartbeat{
+				Heartbeat: &simulsysv1.CreditAndHeartbeat{
+					AvailableCredits: &simulsysv1.PoolCredits{LightweightSlots: 4},
+					Telemetry: &simulsysv1.NodeTelemetry{
+						SidecarHealthy:        false,
+						Capabilities:          []string{"plugin:oi_coding@^1.0"},
+						HasCapabilitiesUpdate: true,
+						HasPluginsUpdate:      true,
+					},
+					TimestampUnixMs: 1700000000000,
+				},
+			},
+		},
+		&simulsysv1.PanelToNodeMessage{
+			Payload: &simulsysv1.PanelToNodeMessage_Dispatch{
+				Dispatch: &simulsysv1.DispatchWorkUnit{
+					WorkUnitId:       "wu-1",
+					EvaluationId:     "eval-1",
+					SubmissionId:     "sub-1",
+					LeaseId:          "lease-1",
+					AttemptNo:        1,
+					Kind:             simulsysv1.WorkUnitKind_WORK_UNIT_KIND_EXECUTE_UNIT,
+					ExecutionClass:   simulsysv1.ExecutionClass_EXECUTION_CLASS_ISOLATED_SINGLE,
+					PluginId:         "plugin.oi_coding",
+					PluginVersion:    "1.0.0",
+					StageId:          "run",
+					UnitId:           "batch-1",
+					ResolvedInputs:   map[string]*simulsysv1.ArtifactRef{"bin": {Name: "main", Sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", SizeBytes: 128, Kind: simulsysv1.ArtifactKind_ARTIFACT_KIND_BLOB, Purpose: simulsysv1.ArtifactPurpose_ARTIFACT_PURPOSE_INTERMEDIATE}},
+					StageResultsJson: []byte(`{"stages":[]}`),
+					ArtifactRefs:     []*simulsysv1.ArtifactRef{{Name: "main", Sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", SizeBytes: 128}},
+				},
+			},
+		},
+		&simulsysv1.NodeToPanelMessage{
+			Payload: &simulsysv1.NodeToPanelMessage_Completed{
+				Completed: &simulsysv1.WorkUnitCompleted{
+					LeaseId:           "lease-1",
+					SeqNo:             1,
+					WorkUnitId:        "wu-1",
+					AttemptNo:         1,
+					Succeeded:         true,
+					UnitOutcome:       simulsysv1.UnitOutcome_UNIT_OUTCOME_PASSED,
+					ExecutionPlanJson: []byte(`{"stages":[]}`),
+					NamedOutputs:      map[string]*simulsysv1.ArtifactRef{"bin": {Name: "main", Sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", SizeBytes: 128}},
+					UnitMetadataJson:  []byte(`{"compiler":"g++"}`),
+				},
+			},
+		},
+		&simulsysv1.ExecuteUnitRequest{
+			StageId:            "run",
+			UnitId:             "batch-1",
+			TaskToken:          "tok-1",
+			TaskWorkDir:        "/tmp/task-1",
+			ResolvedInputPaths: map[string]string{"bin": "/tmp/task-1/inputs/bin"},
+		},
+		&simulsysv1.AggregateRequest{
+			StageResultsJson: []byte(`{"stages":[]}`),
+			TaskToken:        "tok-2",
+			TaskWorkDir:      "/tmp/task-2",
+		},
+		&simulsysv1.RunProcessRequest{
+			TaskToken: "tok-1",
+			Process: &simulsysv1.ProcessSpec{
+				Name:            "solution",
+				SandboxProfile:  "precision_sandbox",
+				Argv:            []string{"./main"},
+				CpuLimitMs:      1000,
+				ClockLimitMs:    2000,
+				MemoryLimitMb:   256,
+				MaxOutputBytes:  65536,
+				PidsLimit:       16,
+				CopyIn:          map[string]*simulsysv1.CopyInSource{"main": {Source: &simulsysv1.CopyInSource_FileHandle{FileHandle: "fh-1"}}},
+				CopyOut:         map[string]string{"out.txt": "/tmp/task-1/out.txt"},
+				CopyOutMaxBytes: 1048576,
+				CopyOutCached:   []string{"main.bin"},
+			},
+		},
+		&simulsysv1.RunProcessResponse{
+			Result: &simulsysv1.ProcessResult{
+				Name:              "solution",
+				Status:            simulsysv1.ProcessStatus_PROCESS_STATUS_OK,
+				ExitCode:          0,
+				CpuTimeMs:         12,
+				ClockTimeMs:       15,
+				MemoryPeakKb:      4096,
+				ExitOrder:         1,
+				CachedFileHandles: map[string]string{"main.bin": "fh-2"},
+			},
+		},
 	}
 
 	for i, m := range msgs {

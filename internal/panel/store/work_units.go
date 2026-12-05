@@ -69,6 +69,7 @@ type WorkUnit struct {
 	UnitOutcome              *string
 	NamedOutputsJSON         []byte
 	UnitResultJSON           []byte
+	UnitMetadataJSON         []byte
 	UnmatchableSince         *time.Time
 	DiagnosticSummaryJSON    []byte
 	DiagnosticOverflowSHA256 *string
@@ -97,21 +98,21 @@ func (s *WorkUnitStore) CreateTx(ctx context.Context, tx pgx.Tx, wu WorkUnit) er
 			id, evaluation_id, stage_id, unit_id, kind, execution_class, priority,
 			status, node_id, attempt_no, max_attempts, lease_id,
 			committed_lease_id, committed_seq_no, unit_payload_json,
-			unit_outcome, named_outputs_json, unit_result_json,
+			unit_outcome, named_outputs_json, unit_result_json, unit_metadata_json,
 			unmatchable_since, diagnostic_summary_json, diagnostic_overflow_sha256,
 			dispatched_at, finished_at, created_at, updated_at
 		) VALUES (
 			$1, $2, $3, $4, $5, $6, $7,
 			$8, $9, $10, $11, $12,
 			$13, $14, $15,
-			$16, $17, $18,
-			$19, $20, $21,
-			$22, $23, $24, $25
+			$16, $17, $18, $19,
+			$20, $21, $22,
+			$23, $24, $25, $26
 		)`,
 		wu.ID, wu.EvaluationID, wu.StageID, wu.UnitID, wu.Kind, wu.ExecutionClass, wu.Priority,
 		wu.Status, wu.NodeID, wu.AttemptNo, wu.MaxAttempts, wu.LeaseID,
 		wu.CommittedLeaseID, wu.CommittedSeqNo, payload,
-		wu.UnitOutcome, wu.NamedOutputsJSON, wu.UnitResultJSON,
+		wu.UnitOutcome, wu.NamedOutputsJSON, wu.UnitResultJSON, wu.UnitMetadataJSON,
 		wu.UnmatchableSince, wu.DiagnosticSummaryJSON, wu.DiagnosticOverflowSHA256,
 		wu.DispatchedAt, wu.FinishedAt, wu.CreatedAt, wu.UpdatedAt,
 	)
@@ -119,6 +120,43 @@ func (s *WorkUnitStore) CreateTx(ctx context.Context, tx pgx.Tx, wu WorkUnit) er
 		return ErrConflict
 	}
 	return err
+}
+
+// CreateIdempotentTx inserts a Work Unit keyed by (evaluation_id, stage_id, unit_id), returning
+// (true, nil) if inserted or (false, nil) if already present.
+func (s *WorkUnitStore) CreateIdempotentTx(ctx context.Context, tx pgx.Tx, wu WorkUnit) (bool, error) {
+	payload := wu.UnitPayloadJSON
+	if len(payload) == 0 {
+		payload = []byte(`{}`)
+	}
+	tag, err := tx.Exec(ctx, `
+		INSERT INTO work_units (
+			id, evaluation_id, stage_id, unit_id, kind, execution_class, priority,
+			status, node_id, attempt_no, max_attempts, lease_id,
+			committed_lease_id, committed_seq_no, unit_payload_json,
+			unit_outcome, named_outputs_json, unit_result_json, unit_metadata_json,
+			unmatchable_since, diagnostic_summary_json, diagnostic_overflow_sha256,
+			dispatched_at, finished_at, created_at, updated_at
+		) VALUES (
+			$1, $2, $3, $4, $5, $6, $7,
+			$8, $9, $10, $11, $12,
+			$13, $14, $15,
+			$16, $17, $18, $19,
+			$20, $21, $22,
+			$23, $24, $25, $26
+		)
+		ON CONFLICT (evaluation_id, stage_id, unit_id) DO NOTHING`,
+		wu.ID, wu.EvaluationID, wu.StageID, wu.UnitID, wu.Kind, wu.ExecutionClass, wu.Priority,
+		wu.Status, wu.NodeID, wu.AttemptNo, wu.MaxAttempts, wu.LeaseID,
+		wu.CommittedLeaseID, wu.CommittedSeqNo, payload,
+		wu.UnitOutcome, wu.NamedOutputsJSON, wu.UnitResultJSON, wu.UnitMetadataJSON,
+		wu.UnmatchableSince, wu.DiagnosticSummaryJSON, wu.DiagnosticOverflowSHA256,
+		wu.DispatchedAt, wu.FinishedAt, wu.CreatedAt, wu.UpdatedAt,
+	)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
 }
 
 func (s *WorkUnitStore) GetByID(ctx context.Context, id uuid.UUID) (WorkUnit, error) {
@@ -193,15 +231,17 @@ func (s *WorkUnitStore) RetryTx(ctx context.Context, tx pgx.Tx, wu WorkUnit, seq
 // DispatchCandidate is the narrow, resident view of a Queued Work Unit.
 type DispatchCandidate struct {
 	ID, EvaluationID, UserID, SubmissionID, RevisionID uuid.UUID
-	Kind, ExecutionClass, Priority                    string
-	AttemptNo                                         int
-	UnitPayloadJSON                                   []byte
-	UnmatchableSince                                  *time.Time
-	UpdatedAt                                         time.Time
+	StageID, UnitID                                    string
+	Kind, ExecutionClass, Priority                     string
+	AttemptNo                                          int
+	UnitPayloadJSON                                    []byte
+	UnmatchableSince                                   *time.Time
+	UpdatedAt                                          time.Time
 }
 
 const selectDispatchCandidatesSQL = `
 	SELECT w.id, w.evaluation_id, s.user_id, s.id AS submission_id, s.problem_revision_id,
+		w.stage_id, w.unit_id,
 		w.kind, w.execution_class, w.priority, w.attempt_no,
 		w.unit_payload_json, w.unmatchable_since, w.updated_at
 	FROM work_units w
@@ -291,7 +331,17 @@ func (s *WorkUnitStore) PruneFinishedBefore(ctx context.Context, before time.Tim
 
 // ListByEvaluation returns all Work Units belonging to evaluationID ordered by created_at ASC.
 func (s *WorkUnitStore) ListByEvaluation(ctx context.Context, evaluationID uuid.UUID) ([]WorkUnit, error) {
-	rows, err := s.pool.Query(ctx, selectWorkUnitCols+` WHERE evaluation_id = $1 ORDER BY created_at ASC`, evaluationID)
+	rows, err := s.pool.Query(ctx, selectWorkUnitCols+` WHERE evaluation_id = $1 ORDER BY created_at ASC, id ASC`, evaluationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanWorkUnits(rows)
+}
+
+// ListByEvaluationTx returns all Work Units belonging to evaluationID within an active transaction.
+func (s *WorkUnitStore) ListByEvaluationTx(ctx context.Context, tx pgx.Tx, evaluationID uuid.UUID) ([]WorkUnit, error) {
+	rows, err := tx.Query(ctx, selectWorkUnitCols+` WHERE evaluation_id = $1 ORDER BY created_at ASC, id ASC`, evaluationID)
 	if err != nil {
 		return nil, err
 	}
@@ -374,10 +424,47 @@ func (s *WorkUnitStore) MarkTerminalTx(
 	return nil
 }
 
+// MarkExecuteUnitTerminalTx transitions a Dispatched ExecuteUnit Work Unit to Succeeded,
+// durably persisting its outcome, named_outputs_json, Panel-stamped unit_result_json, and unit_metadata_json.
+func (s *WorkUnitStore) MarkExecuteUnitTerminalTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	id uuid.UUID,
+	leaseID uuid.UUID,
+	seqNo int64,
+	unitOutcome string,
+	namedOutputsJSON []byte,
+	unitResultJSON []byte,
+	unitMetadataJSON []byte,
+	now time.Time,
+) error {
+	tag, err := tx.Exec(ctx, `
+		UPDATE work_units
+		SET status = 'Succeeded',
+		    committed_lease_id = $2,
+		    committed_seq_no = $3,
+		    unit_outcome = $4,
+		    named_outputs_json = $5,
+		    unit_result_json = $6,
+		    unit_metadata_json = $7,
+		    finished_at = $8,
+		    updated_at = $8
+		WHERE id = $1 AND status = 'Dispatched' AND lease_id = $2`,
+		id, leaseID, seqNo, unitOutcome, namedOutputsJSON, unitResultJSON, unitMetadataJSON, now,
+	)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrConflict
+	}
+	return nil
+}
+
 const workUnitCols = `w.id, w.evaluation_id, w.stage_id, w.unit_id, w.kind, w.execution_class, w.priority,
 	w.status, w.node_id, w.attempt_no, w.max_attempts, w.lease_id,
 	w.committed_lease_id, w.committed_seq_no, w.unit_payload_json,
-	w.unit_outcome, w.named_outputs_json, w.unit_result_json,
+	w.unit_outcome, w.named_outputs_json, w.unit_result_json, w.unit_metadata_json,
 	w.unmatchable_since, w.diagnostic_summary_json, w.diagnostic_overflow_sha256,
 	w.dispatched_at, w.finished_at, w.created_at, w.updated_at`
 
@@ -393,7 +480,7 @@ func scanWorkUnitWith(row rowScanner, extra ...any) (WorkUnit, error) {
 		&wu.ID, &wu.EvaluationID, &wu.StageID, &wu.UnitID, &wu.Kind, &wu.ExecutionClass, &wu.Priority,
 		&wu.Status, &wu.NodeID, &wu.AttemptNo, &wu.MaxAttempts, &wu.LeaseID,
 		&wu.CommittedLeaseID, &wu.CommittedSeqNo, &wu.UnitPayloadJSON,
-		&wu.UnitOutcome, &wu.NamedOutputsJSON, &wu.UnitResultJSON,
+		&wu.UnitOutcome, &wu.NamedOutputsJSON, &wu.UnitResultJSON, &wu.UnitMetadataJSON,
 		&wu.UnmatchableSince, &wu.DiagnosticSummaryJSON, &wu.DiagnosticOverflowSHA256,
 		&wu.DispatchedAt, &wu.FinishedAt, &wu.CreatedAt, &wu.UpdatedAt,
 	}

@@ -561,12 +561,15 @@ func (s *Service) handleInboundMessage(sess *nodeSession, msg *simulsysv1.NodeTo
 		sess.activeLeaseIDs = append([]string(nil), hb.GetActiveLeaseIds()...)
 		if hb.GetTelemetry() != nil {
 			sess.telemetry = proto.Clone(hb.GetTelemetry()).(*simulsysv1.NodeTelemetry)
-			if len(hb.GetTelemetry().GetPlugins()) > 0 {
+			if hb.GetTelemetry().GetHasPluginsUpdate() || len(hb.GetTelemetry().GetPlugins()) > 0 {
 				pluginsCopy := make([]*simulsysv1.PluginInfo, 0, len(hb.GetTelemetry().GetPlugins()))
 				for _, pi := range hb.GetTelemetry().GetPlugins() {
 					pluginsCopy = append(pluginsCopy, proto.Clone(pi).(*simulsysv1.PluginInfo))
 				}
 				sess.plugins = pluginsCopy
+			}
+			if hb.GetTelemetry().GetHasCapabilitiesUpdate() || len(hb.GetTelemetry().GetCapabilities()) > 0 {
+				sess.capabilities = append([]string(nil), hb.GetTelemetry().GetCapabilities()...)
 			}
 		}
 		onHB := s.hub.hooks.OnHeartbeat
