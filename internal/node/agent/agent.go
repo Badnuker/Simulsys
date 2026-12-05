@@ -563,7 +563,7 @@ func (a *Agent) buildHeartbeatMessage() *simulsysv1.NodeToPanelMessage {
 func (a *Agent) sampleFreeDisk() int64 {
 	if a.freeDisk != nil && a.cfg.WorkDir != "" {
 		if bytes, err := a.freeDisk(a.cfg.WorkDir); err == nil {
-			a.pool.SetDiskRedline(bytes < a.cfg.MinFreeDiskBytes)
+			a.pool.SetMeasuredDiskRedline(bytes < a.cfg.MinFreeDiskBytes)
 			return int64(bytes)
 		}
 	}
