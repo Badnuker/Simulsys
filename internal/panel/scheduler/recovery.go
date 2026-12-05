@@ -22,12 +22,18 @@ const (
 	priorityAgeInterval   = time.Minute
 )
 
-// Restore rebuilds the in-flight lease registry before the control listener starts accepting connections.
-// Queued units already reside in the durable dispatch queue and can be scheduled immediately.
+// Restore rebuilds the resident queue and in-flight lease registry before accepting connections.
 func (s *Scheduler) Restore(ctx context.Context, blobs *blobstore.Service, unmatchableTimeout time.Duration) error {
 	outstanding, err := s.workUnits.ListInFlight(ctx)
 	if err != nil {
 		return err
+	}
+	queued, err := s.workUnits.ListDispatchCandidates(ctx)
+	if err != nil {
+		return err
+	}
+	for _, candidate := range queued {
+		s.queue[candidate.ID] = &queuedWork{DispatchCandidate: candidate}
 	}
 	s.blobService = blobs
 	if unmatchableTimeout > 0 {
@@ -62,7 +68,13 @@ func dispatchPriority(priority string, queuedAt, now time.Time) int {
 	return tier - min(tier, max(0, int(now.Sub(queuedAt)/priorityAgeInterval)))
 }
 
-func (s *Scheduler) dispatchFairly(ctx context.Context, candidates []store.DispatchCandidate, routing dispatchRouting, now time.Time) {
+func (s *Scheduler) dispatchFairly(ctx context.Context, candidates []*queuedWork, routing dispatchRouting, now time.Time) {
+	slices.SortFunc(candidates, func(a, b *queuedWork) int {
+		if cmp := a.UpdatedAt.Compare(b.UpdatedAt); cmp != 0 {
+			return cmp
+		}
+		return bytes.Compare(a.ID[:], b.ID[:])
+	})
 	var tiers [4]map[uuid.UUID][]int
 	for i, candidate := range candidates {
 		tier := dispatchPriority(candidate.Priority, candidate.UpdatedAt, now)
@@ -115,15 +127,29 @@ func (s *Scheduler) dispatchFairly(ctx context.Context, candidates []store.Dispa
 	}
 }
 
-func (s *Scheduler) handleUnmatchable(ctx context.Context, wu store.WorkUnit, submissionID uuid.UUID, now time.Time) error {
+func (s *Scheduler) setUnmatchable(ctx context.Context, wu *queuedWork, since *time.Time) error {
+	if err := s.workUnits.SetUnmatchableSince(ctx, wu.ID, since); err != nil {
+		return err
+	}
+	wu.UnmatchableSince = since
+	return nil
+}
+
+func (s *Scheduler) handleUnmatchable(ctx context.Context, wu *queuedWork, now time.Time) error {
 	if wu.UnmatchableSince == nil {
-		return s.workUnits.SetUnmatchableSince(ctx, wu.ID, &now)
+		return s.setUnmatchable(ctx, wu, &now)
 	}
 	if now.Sub(*wu.UnmatchableSince) <= s.unmatchableTimeout {
 		return nil
 	}
-	return store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		sub, eval, err := s.lockEvaluation(ctx, tx, submissionID, wu.EvaluationID)
+	return s.failQueuedWorkUnit(ctx, wu, now, failure{
+		category: "NO_COMPATIBLE_NODE", message: "No compatible Judge Node became available.",
+	})
+}
+
+func (s *Scheduler) failQueuedWorkUnit(ctx context.Context, wu *queuedWork, now time.Time, f failure) error {
+	err := store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		sub, eval, err := s.lockEvaluation(ctx, tx, wu.SubmissionID, wu.EvaluationID)
 		if err != nil {
 			return err
 		}
@@ -134,10 +160,13 @@ func (s *Scheduler) handleUnmatchable(ctx context.Context, wu store.WorkUnit, su
 		if !executionOpen(eval.Status) || locked.Status != store.WorkUnitStatusQueued {
 			return nil
 		}
-		return s.failAttemptTx(ctx, tx, sub, eval, locked, nil, failure{
-			category: "NO_COMPATIBLE_NODE", message: "No compatible Judge Node became available.",
-		}, false, now)
+		return s.failAttemptTx(ctx, tx, sub, eval, locked, nil, f, false, now)
 	})
+	if err == nil || errors.Is(err, store.ErrNotFound) {
+		delete(s.queue, wu.ID)
+		return nil
+	}
+	return err
 }
 
 func executionOpen(status string) bool {
@@ -175,6 +204,15 @@ func (s *Scheduler) reconcileHello(_ context.Context, nodeID uuid.UUID, hello *s
 		lease.reserved = nil // Already reflected in the Hello credits.
 		s.leases[id] = lease
 		keep = append(keep, id)
+	}
+	for id, lease := range s.leases {
+		if lease.nodeID != nodeID || lease.reconciling || !now.Before(lease.deadline) {
+			continue
+		}
+		if _, reported := seen[id]; !reported {
+			lease.deadline, lease.expiryCause = now, "LEASE_NOT_RECONCILED"
+			s.leases[id] = lease
+		}
 	}
 	return keep, cancel
 }
@@ -266,6 +304,7 @@ func (s *Scheduler) recoverExpired(ctx context.Context, now time.Time) {
 			}
 		}
 		meta, err := s.evaluations.GetByID(ctx, lease.evaluationID)
+		retried := false
 		if err == nil {
 			err = store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 				sub, eval, err := s.lockEvaluation(ctx, tx, meta.SubmissionID, meta.ID)
@@ -279,6 +318,7 @@ func (s *Scheduler) recoverExpired(ctx context.Context, now time.Time) {
 				if wu.Status != store.WorkUnitStatusDispatched || wu.LeaseID == nil || wu.LeaseID.String() != id {
 					return nil
 				}
+				retried = wu.AttemptNo < wu.MaxAttempts
 				return s.failAttemptTx(ctx, tx, sub, eval, wu, nil, failure{
 					category: cause, message: "The dispatch lease was lost before a result was committed.",
 				}, true, now)
@@ -291,6 +331,9 @@ func (s *Scheduler) recoverExpired(ctx context.Context, now time.Time) {
 			continue
 		}
 		s.removeLease(id)
+		if err == nil && retried {
+			s.Enqueue(lease.workUnitID)
+		}
 		if cause == "LEASE_EXPIRED" {
 			s.sendCancel(lease.nodeID, id, cause)
 		}

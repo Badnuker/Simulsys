@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -24,7 +26,7 @@ const safeFailureMessage = "An internal evaluation error occurred."
 
 // HandleWorkUnitCompleted acknowledges a report only after every consequence of that report commits.
 // The receipt lookup precedes live-lease fencing so that a lost ACK remains replayable after restart.
-func (s *Scheduler) HandleWorkUnitCompleted(nodeID uuid.UUID, completed *simulsysv1.WorkUnitCompleted) {
+func (s *Scheduler) HandleWorkUnitCompleted(streamCtx context.Context, nodeID uuid.UUID, completed *simulsysv1.WorkUnitCompleted) {
 	id := completed.GetLeaseId()
 	seq := completed.GetSeqNo()
 	leaseID, err := uuid.Parse(id)
@@ -35,9 +37,10 @@ func (s *Scheduler) HandleWorkUnitCompleted(nodeID uuid.UUID, completed *simulsy
 
 	s.dispatchMu.Lock()
 	defer s.dispatchMu.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(streamCtx, 15*time.Second)
 	defer cancel()
-	var accepted, finished bool
+	var accepted, finished, retried bool
+	var finishedWork uuid.UUID
 	err = store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		committed, err := s.workUnits.HasReportReceiptTx(ctx, tx, nodeID, leaseID, seq)
 		if err != nil || committed {
@@ -45,7 +48,7 @@ func (s *Scheduler) HandleWorkUnitCompleted(nodeID uuid.UUID, completed *simulsy
 			return err
 		}
 		lease, live := s.liveLease(nodeID, id)
-		if !live || completed.GetWorkUnitId() != lease.workUnitID.String() {
+		if !live || lease.reconciling || completed.GetWorkUnitId() != lease.workUnitID.String() {
 			return nil
 		}
 		meta, err := s.evaluations.GetByID(ctx, lease.evaluationID)
@@ -64,6 +67,9 @@ func (s *Scheduler) HandleWorkUnitCompleted(nodeID uuid.UUID, completed *simulsy
 			return nil
 		}
 		accepted, finished = true, true
+		finishedWork = wu.ID
+		retried = !completed.GetSucceeded() && wu.AttemptNo < wu.MaxAttempts &&
+			completed.GetError().GetCode() == simulsysv1.PluginErrorCode_PLUGIN_ERROR_CODE_TRANSIENT_INFRA_ERROR
 		return s.commitReportTx(ctx, tx, sub, eval, wu, completed, s.clk.Now().UTC())
 	})
 	if err != nil {
@@ -76,7 +82,11 @@ func (s *Scheduler) HandleWorkUnitCompleted(nodeID uuid.UUID, completed *simulsy
 	}
 	if finished {
 		s.removeLease(id)
-		s.Wake()
+		if retried {
+			s.Enqueue(finishedWork)
+		} else {
+			s.Wake()
+		}
 	}
 	s.sendAck(nodeID, id, seq, simulsysv1.AckStatus_ACK_STATUS_ACCEPTED)
 }
@@ -104,6 +114,13 @@ func (s *Scheduler) commitReportTx(ctx context.Context, tx pgx.Tx, sub store.Sub
 			report.Stages[i].CaseRuns[j].DispatchAttempt = int32(wu.AttemptNo)
 		}
 	}
+	exports, err := s.verifyExportedArtifactsTx(ctx, tx, *wu.LeaseID, report, completed.GetExportedArtifacts(), now)
+	if errors.Is(err, errInvalidArtifact) {
+		return s.failAttemptTx(ctx, tx, sub, eval, wu, &seq, failure{category: "INVALID_ARTIFACT_REF", message: err.Error()}, false, now)
+	}
+	if err != nil {
+		return err
+	}
 	raw, err := json.Marshal(report)
 	if err != nil {
 		return err
@@ -111,7 +128,7 @@ func (s *Scheduler) commitReportTx(ctx context.Context, tx pgx.Tx, sub store.Sub
 	if len(raw) > gradereport.MaxAutoReportBytes {
 		return s.failAttemptTx(ctx, tx, sub, eval, wu, &seq, failure{category: "REPORT_SIZE_EXCEEDED", message: "Canonical Grade Report exceeds the report size limit."}, false, now)
 	}
-	if err := s.registerExportedArtifactsTx(ctx, tx, eval.ID, completed.GetExportedArtifacts()); err != nil {
+	if err := s.registerExportedArtifactsTx(ctx, tx, eval.ID, exports); err != nil {
 		if errors.Is(err, errInvalidArtifact) {
 			return s.failAttemptTx(ctx, tx, sub, eval, wu, &seq, failure{category: "INVALID_ARTIFACT_REF", message: err.Error()}, false, now)
 		}
@@ -189,8 +206,53 @@ func (s *Scheduler) projectTx(ctx context.Context, tx pgx.Tx, sub store.Submissi
 
 var errInvalidArtifact = errors.New("invalid exported artifact")
 
-func (s *Scheduler) registerExportedArtifactsTx(ctx context.Context, tx pgx.Tx, evaluationID uuid.UUID, artifacts []*simulsysv1.ArtifactRef) error {
-	if len(artifacts) == 0 {
+type artifactPublication struct {
+	size       int64
+	visibility string
+	mediaType  string
+}
+
+func (s *Scheduler) verifyExportedArtifactsTx(ctx context.Context, tx pgx.Tx, leaseID uuid.UUID, report *gradereport.GradeReport, artifacts []*simulsysv1.ArtifactRef, now time.Time) (map[string]artifactPublication, error) {
+	if len(artifacts) == 0 && len(report.Artifacts) == 0 {
+		return nil, nil
+	}
+	exports := make(map[string]artifactPublication, len(artifacts))
+	for _, art := range artifacts {
+		digest, err := blobstore.NormalizeSHA256(art.GetSha256())
+		visibility := protoVisibilityToStore(art.GetVisibility())
+		if err != nil || art.GetSizeBytes() < 0 || visibility == "" ||
+			art.GetPurpose() != simulsysv1.ArtifactPurpose_ARTIFACT_PURPOSE_REPORT_ATTACHMENT {
+			return nil, fmt.Errorf("%w: invalid digest, size, visibility or purpose", errInvalidArtifact)
+		}
+		if prior, ok := exports[digest]; ok {
+			if prior.size != art.GetSizeBytes() || prior.visibility != visibility {
+				return nil, fmt.Errorf("%w: inconsistent declarations for one digest", errInvalidArtifact)
+			}
+			continue
+		}
+		obj, err := s.blobService.Store().GetLeaseArtifactTx(ctx, tx, leaseID.String(), digest, now)
+		if errors.Is(err, store.ErrNotFound) || err == nil && (obj.Status != store.BlobStatusActive || obj.SizeBytes != art.GetSizeBytes()) {
+			return nil, fmt.Errorf("%w: no matching upload from the completing lease", errInvalidArtifact)
+		}
+		if err != nil {
+			return nil, err
+		}
+		exports[digest] = artifactPublication{obj.SizeBytes, visibility, obj.MediaType}
+	}
+	for i := range report.Artifacts {
+		ref := &report.Artifacts[i]
+		digest, err := blobstore.NormalizeSHA256(ref.SHA256)
+		published, ok := exports[digest]
+		if err != nil || !ok || published.size != ref.SizeBytes || published.visibility != gradereport.NormalizeVisibility(ref.Visibility) {
+			return nil, fmt.Errorf("%w: report artifact does not match its export", errInvalidArtifact)
+		}
+		ref.SHA256, ref.Visibility, ref.MediaType, ref.Purpose = digest, published.visibility, published.mediaType, store.BlobOwnerReportAttachment
+	}
+	return exports, nil
+}
+
+func (s *Scheduler) registerExportedArtifactsTx(ctx context.Context, tx pgx.Tx, evaluationID uuid.UUID, exports map[string]artifactPublication) error {
+	if len(exports) == 0 {
 		return nil
 	}
 	// Roll back all registrations on a bad reference, without aborting the outer failure transition.
@@ -199,17 +261,9 @@ func (s *Scheduler) registerExportedArtifactsTx(ctx context.Context, tx pgx.Tx, 
 		return err
 	}
 	defer nested.Rollback(ctx)
-	for _, art := range artifacts {
-		digest, err := blobstore.NormalizeSHA256(art.GetSha256())
-		if err != nil {
-			return fmt.Errorf("%w: %v", errInvalidArtifact, err)
-		}
-		ownerType := store.BlobOwnerReportAttachment
-		if art.GetPurpose() == simulsysv1.ArtifactPurpose_ARTIFACT_PURPOSE_INTERMEDIATE {
-			ownerType = store.BlobOwnerIntermediateArtifact
-		}
+	for _, digest := range slices.Sorted(maps.Keys(exports)) {
 		_, err = s.blobService.RegisterReferenceTx(ctx, nested, blobstore.ReferenceSpec{
-			BlobSHA256: digest, OwnerType: ownerType, OwnerID: evaluationID.String(), Visibility: protoVisibilityToStore(art.GetVisibility()),
+			BlobSHA256: digest, OwnerType: store.BlobOwnerReportAttachment, OwnerID: evaluationID.String(), Visibility: exports[digest].visibility,
 		})
 		if errors.Is(err, blobstore.ErrNotFound) || errors.Is(err, blobstore.ErrBlobDeleting) {
 			return fmt.Errorf("%w: %v", errInvalidArtifact, err)

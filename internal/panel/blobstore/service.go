@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -15,6 +16,23 @@ import (
 	"simulsys/internal/shared/clock"
 	"simulsys/internal/shared/uuidv7"
 )
+
+const leaseUploadTTL = 15 * time.Minute
+
+var ErrInactiveUploadLease = errors.New("artifact upload lease is not active")
+
+// LeaseUpload identifies the dispatched Work Unit that owns bytes prior to publication.
+type LeaseUpload struct {
+	WorkUnitID, LeaseID, NodeID uuid.UUID
+	Active                    func() bool
+}
+
+func (l LeaseUpload) reference(now time.Time) ReferenceSpec {
+	expires := now.Add(leaseUploadTTL)
+	return ReferenceSpec{OwnerType: store.BlobOwnerLeaseUpload, OwnerID: l.LeaseID.String(),
+		Visibility: store.BlobVisibilityHidden, ExpiresAt: &expires}
+}
+
 
 // Quotas defines enforced storage size and file count limits.
 type Quotas struct {
@@ -165,12 +183,17 @@ func (s *Service) OpenBlob(ctx context.Context, sha256 string) (ReadSeekCloser, 
 // It strictly respects two-phase GC: if the same sha256 is in status='deleting', it returns
 // ErrBlobDeleting without touching the target blob path.
 func (s *Service) PutBlob(ctx context.Context, r io.Reader, opts PutOptions) (StoredBlobResult, error) {
-	return s.putBlobInternal(ctx, r, opts, nil)
+	return s.putBlobInternal(ctx, r, opts, nil, nil)
 }
 
 // PutBlobWithReference streams a blob and registers a blob_references row atomically in the same DB transaction.
 func (s *Service) PutBlobWithReference(ctx context.Context, r io.Reader, opts PutOptions, ref ReferenceSpec) (StoredBlobResult, error) {
-	return s.putBlobInternal(ctx, r, opts, &ref)
+	return s.putBlobInternal(ctx, r, opts, &ref, nil)
+}
+
+// PutLeaseArtifact stages the full request before taking the lease's row lock.
+func (s *Service) PutLeaseArtifact(ctx context.Context, r io.Reader, opts PutOptions, lease LeaseUpload) (StoredBlobResult, error) {
+	return s.putBlobInternal(ctx, r, opts, nil, &lease)
 }
 
 // PutBlobWithReferenceTx makes a server-owned artifact and its reference part of a business transaction.
@@ -180,24 +203,36 @@ func (s *Service) PutBlobWithReferenceTx(ctx context.Context, tx pgx.Tx, r io.Re
 		return StoredBlobResult{}, err
 	}
 	defer staged.Cleanup()
-	return s.promoteBlobTx(ctx, tx, staged, normalizeMediaType(opts.MediaType), &ref, s.clk.Now().UTC())
+	return s.promoteBlobTx(ctx, tx, staged, normalizeMediaType(opts.MediaType), &ref, nil, s.clk.Now().UTC())
 }
 
-func (s *Service) putBlobInternal(ctx context.Context, r io.Reader, opts PutOptions, refSpec *ReferenceSpec) (StoredBlobResult, error) {
-
+func (s *Service) putBlobInternal(ctx context.Context, r io.Reader, opts PutOptions, refSpec *ReferenceSpec, lease *LeaseUpload) (StoredBlobResult, error) {
 	// 1. Stream & verify into temp file first — never touch blobs/<aa>/<bb>/<sha256> before locking DB!
 	staged, err := s.backend.StageStream(ctx, r, opts)
 	if err != nil {
 		return StoredBlobResult{}, err
 	}
 	defer staged.Cleanup()
+	return s.persistPreparedBlob(ctx, staged, opts.MediaType, refSpec, lease)
+}
 
-	var result StoredBlobResult
+func (s *Service) persistPreparedBlob(ctx context.Context, staged *StagedTemp, media string, refSpec *ReferenceSpec, lease *LeaseUpload) (result StoredBlobResult, err error) {
 	now := s.clk.Now().UTC()
-	mediaType := normalizeMediaType(opts.MediaType)
+	mediaType := normalizeMediaType(media)
 
 	err = store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		result, err = s.promoteBlobTx(ctx, tx, staged, mediaType, refSpec, now)
+		if lease != nil {
+			err := store.LockArtifactUploadLeaseTx(ctx, tx, lease.WorkUnitID, lease.NodeID, lease.LeaseID)
+			if errors.Is(err, store.ErrNotFound) {
+				return ErrInactiveUploadLease
+			}
+			if err != nil {
+				return err
+			}
+			ref := lease.reference(now)
+			refSpec = &ref
+		}
+		result, err = s.promoteBlobTx(ctx, tx, staged, mediaType, refSpec, lease, now)
 		return err
 	})
 	if err != nil {
@@ -206,10 +241,15 @@ func (s *Service) putBlobInternal(ctx context.Context, r io.Reader, opts PutOpti
 	return result, nil
 }
 
-func (s *Service) promoteBlobTx(ctx context.Context, tx pgx.Tx, staged *StagedTemp, mediaType string, refSpec *ReferenceSpec, now time.Time) (StoredBlobResult, error) {
+func (s *Service) promoteBlobTx(ctx context.Context, tx pgx.Tx, staged *StagedTemp, mediaType string, refSpec *ReferenceSpec, lease *LeaseUpload, now time.Time) (StoredBlobResult, error) {
 	dedup, promote, err := s.lockOrInsertBlobTx(ctx, tx, staged.SHA256, staged.SizeBytes, mediaType, now)
 	if err != nil {
 		return StoredBlobResult{}, err
+	}
+	// Recheck the live control-plane binding after waiting for the CAS row lock.
+	// The Work Unit's row stays locked until this transaction commits.
+	if lease != nil && !lease.Active() {
+		return StoredBlobResult{}, ErrInactiveUploadLease
 	}
 	if promote {
 		if _, err := s.backend.PromoteTemp(ctx, staged); err != nil {
@@ -231,65 +271,31 @@ func (s *Service) promoteBlobTx(ctx context.Context, tx pgx.Tx, staged *StagedTe
 	return result, nil
 }
 
-// CommitStagedBlob verifies a file staged by a local Judge Node in storage/staging/<node_id>/<relPath>,
-// checks row-level GC status, atomically renames it into blobs/ (falling back to streaming copy cross-FS),
-// and persists blob_objects (+ optional blob_references) in one transaction.
+// CommitStagedBlob verifies local staging and commits the Panel-owned result under CAS/GC exclusion.
 func (s *Service) CommitStagedBlob(ctx context.Context, nodeID, relPath string, opts PutOptions, refSpec *ReferenceSpec) (StoredBlobResult, error) {
+	return s.commitStagedBlob(ctx, nodeID, relPath, opts, refSpec, nil)
+}
+
+// CommitStagedLeaseArtifact makes LocalFS staging and HTTP PUT use the same lease provenance.
+func (s *Service) CommitStagedLeaseArtifact(ctx context.Context, relPath string, opts PutOptions, lease LeaseUpload) (StoredBlobResult, error) {
+	return s.commitStagedBlob(ctx, lease.NodeID.String(), relPath, opts, nil, &lease)
+}
+
+func (s *Service) commitStagedBlob(ctx context.Context, nodeID, relPath string, opts PutOptions, refSpec *ReferenceSpec, lease *LeaseUpload) (StoredBlobResult, error) {
 	if s.localFS == nil {
 		return StoredBlobResult{}, errors.New("staging commit is only supported on LocalFS backend")
 	}
-	mediaType := normalizeMediaType(opts.MediaType)
-
-	// 1. Verify staged file path safety, size, quota, and SHA-256 before DB lock.
-	verified, err := s.localFS.VerifyStagedFile(ctx, nodeID, relPath, opts)
+	staged, copied, finish, err := s.localFS.prepareStagedBlob(ctx, nodeID, relPath, opts)
 	if err != nil {
 		return StoredBlobResult{}, err
 	}
-
-	now := s.clk.Now().UTC()
-	var result StoredBlobResult
-
-	err = store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		dedup, promote, err := s.lockOrInsertBlobTx(ctx, tx, verified.SHA256, verified.SizeBytes, mediaType, now)
-		if err != nil {
-			return err
-		}
-
-		var fellBack bool
-		if promote {
-			_, fellBack, err = s.localFS.PromoteStagedFile(ctx, verified)
-			if err != nil {
-				return err
-			}
-		} else {
-			// Blob already active; remove the redundant staged copy cleanly.
-			_ = s.localFS.removeStagedCopy(verified.FullPath)
-		}
-
-		var refID string
-		if refSpec != nil {
-			spec := *refSpec
-			spec.BlobSHA256 = verified.SHA256
-			rec, err := s.insertRefLockedTx(ctx, tx, spec, now)
-			if err != nil {
-				return err
-			}
-			refID = rec.ID.String()
-		}
-
-		result = StoredBlobResult{
-			SHA256:         verified.SHA256,
-			SizeBytes:      verified.SizeBytes,
-			MediaType:      mediaType,
-			Deduplicated:   dedup,
-			FellBackToCopy: fellBack,
-			ReferenceID:    refID,
-		}
-		return nil
-	})
+	defer staged.Cleanup()
+	defer func() { finish(err == nil) }()
+	result, err := s.persistPreparedBlob(ctx, staged, opts.MediaType, refSpec, lease)
 	if err != nil {
 		return StoredBlobResult{}, err
 	}
+	result.FellBackToCopy = copied
 	return result, nil
 }
 

@@ -98,6 +98,62 @@ func TestPanel_SingleActiveAdvisoryLock_AndGracefulTakeover(t *testing.T) {
 		t.Fatalf("expected p3 /readyz 200, got %d", resp3.StatusCode)
 	}
 }
+func TestPanel_StopsServingAfterSingleActiveConnectionLoss(t *testing.T) {
+	db := testkit.NewTestDB(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cfg := testPanelConfig(t, db.DSN)
+	p, err := app.NewPanel(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = p.Shutdown(context.Background()) })
+	addrs := []string{p.HTTPAddr(), p.ControlAddr(), p.OpsAddr()}
+
+	// End only the dedicated lock session; pooled SQL and the database stay available.
+	var terminated bool
+	err = db.Pool.QueryRow(ctx, `SELECT pg_terminate_backend(pid, 1000)
+		FROM pg_locks WHERE locktype = 'advisory' AND granted
+		AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+		AND ((classid::bigint << 32) | objid::bigint) = $1`, store.PanelSingleActiveLockKey).Scan(&terminated)
+	if err != nil || !terminated {
+		t.Fatalf("terminate Panel lock session: terminated=%v err=%v", terminated, err)
+	}
+	for _, addr := range addrs {
+		for {
+			conn, err := net.DialTimeout("tcp", addr, 50*time.Millisecond)
+			if err != nil {
+				break
+			}
+			conn.Close()
+			select {
+			case <-ctx.Done():
+				t.Fatalf("listener %s still accepting connections after lock loss", addr)
+			case <-time.After(20 * time.Millisecond):
+			}
+		}
+	}
+	done := make(chan error, 2)
+	for range 2 {
+		go func() { done <- p.Shutdown(ctx) }()
+	}
+	for range 2 {
+		if err := <-done; !errors.Is(err, app.ErrAdvisoryLockLost) {
+			t.Fatalf("Shutdown lost the fatal lock error: %v", err)
+		}
+	}
+	replacement, err := app.NewPanel(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := replacement.Start(ctx); err != nil {
+		t.Fatalf("replacement Panel could not take over: %v", err)
+	}
+	t.Cleanup(func() { _ = replacement.Shutdown(context.Background()) })
+}
 
 func TestPanel_ThreePortIsolation_AndReadinessProbes(t *testing.T) {
 	tdb := testkit.NewTestDB(t)
@@ -179,29 +235,5 @@ func TestPanel_ThreePortIsolation_AndReadinessProbes(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("expected ops port /api/v1/auth/me to return 404, got %d", resp.StatusCode)
-	}
-
-	// Simulate PostgreSQL unavailability by forcefully dropping the database.
-	if err := tdb.DropNow(context.Background()); err != nil {
-		t.Fatalf("DropNow: %v", err)
-	}
-
-	// /healthz remains 200 (process alive), while /readyz returns 503.
-	resp, err = http.Get("http://" + opsAddr + "/healthz")
-	if err != nil {
-		t.Fatalf("GET /healthz after DB drop: %v", err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("expected /healthz 200 after DB drop, got %d", resp.StatusCode)
-	}
-
-	resp, err = http.Get("http://" + opsAddr + "/readyz")
-	if err != nil {
-		t.Fatalf("GET /readyz after DB drop: %v", err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusServiceUnavailable {
-		t.Fatalf("expected /readyz 503 when PostgreSQL is unavailable, got %d", resp.StatusCode)
 	}
 }

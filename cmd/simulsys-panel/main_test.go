@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"simulsys/internal/panel/app"
 	"simulsys/internal/panel/blobstore"
 	"simulsys/internal/panel/migrations"
 	"simulsys/internal/panel/store"
@@ -115,6 +116,45 @@ func TestCLI_Migrate_BootstrapAdmin_SkipAutoMigrate_AndGracefulStop(t *testing.T
 	}
 	if adminCount != 1 {
 		t.Fatalf("expected exactly 1 admin after idempotent bootstrap-admin, got %d", adminCount)
+	}
+}
+
+func TestCLI_ExitsWhenSingleActiveLockIsLost(t *testing.T) {
+	db := testkit.NewTestDB(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	started := make(chan struct{})
+	result := make(chan error, 1)
+	storage := t.TempDir()
+	go func() {
+		result <- runWithHooks(ctx, []string{
+			"--database-url", db.DSN, "--storage-dir", storage,
+			"--http-addr", "127.0.0.1:0", "--control-addr", "127.0.0.1:0", "--ops-addr", "127.0.0.1:0",
+			"--local-insecure-transport",
+		}, func(string) { close(started) })
+	}()
+	select {
+	case <-started:
+	case err := <-result:
+		t.Fatalf("Panel exited before startup: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	var terminated bool
+	err := db.Pool.QueryRow(ctx, `SELECT pg_terminate_backend(pid, 1000)
+		FROM pg_locks WHERE locktype = 'advisory' AND granted
+		AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+		AND ((classid::bigint << 32) | objid::bigint) = $1`, store.PanelSingleActiveLockKey).Scan(&terminated)
+	if err != nil || !terminated {
+		t.Fatalf("end dedicated lock session: terminated=%v err=%v", terminated, err)
+	}
+	select {
+	case err := <-result:
+		if !errors.Is(err, app.ErrAdvisoryLockLost) || ctx.Err() != nil {
+			t.Fatalf("CLI did not fail on lock loss before signal/cancellation: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("CLI remained alive after losing the single-active lock")
 	}
 }
 

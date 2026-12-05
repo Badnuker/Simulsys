@@ -50,6 +50,10 @@ func (s *Scheduler) CancelEvaluation(ctx context.Context, evaluationID uuid.UUID
 		return store.Evaluation{}, err
 	}
 	for _, unit := range units {
+		delete(s.queue, unit.ID)
+		s.mu.Lock()
+		delete(s.pendingEnqueues, unit.ID)
+		s.mu.Unlock()
 		if unit.LeaseID != nil && unit.NodeID != nil {
 			id := unit.LeaseID.String()
 			s.removeLease(id)

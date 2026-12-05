@@ -81,6 +81,7 @@ type RejudgeCandidate struct {
 	ID              uuid.UUID
 	HasReviewRecord bool
 	ExecutionMode   string
+	PluginEnabled   bool
 }
 
 const frozenRejudgeTarget = `FROM submissions s JOIN problem_revisions r ON r.id=s.problem_revision_id
@@ -94,9 +95,9 @@ type RejudgeTarget struct {
 
 // RejudgeTargetForUpdateTx locks the Submission without fetching its immutable Answer Payload.
 func (s *SubmissionStore) RejudgeTargetForUpdateTx(ctx context.Context, tx pgx.Tx, id uuid.UUID) (target RejudgeTarget, err error) {
-	err = tx.QueryRow(ctx, `SELECT s.id, s.has_review_record, p.execution_mode, s.assessment_id, s.problem_id
-		`+frozenRejudgeTarget+` WHERE s.id=$1 FOR UPDATE OF s`, id).
-		Scan(&target.ID, &target.HasReviewRecord, &target.ExecutionMode, &target.AssessmentID, &target.ProblemID)
+	err = tx.QueryRow(ctx, `SELECT s.id, s.has_review_record, p.execution_mode, p.enabled, s.assessment_id, s.problem_id
+		`+frozenRejudgeTarget+` WHERE s.id=$1 FOR UPDATE OF s FOR SHARE OF p`, id).
+		Scan(&target.ID, &target.HasReviewRecord, &target.ExecutionMode, &target.PluginEnabled, &target.AssessmentID, &target.ProblemID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = ErrNotFound
 	}
@@ -109,11 +110,11 @@ func (s *RejudgeBatchStore) PageForUpdateTx(ctx context.Context, tx pgx.Tx, b Re
 		return nil, nil
 	}
 	predicate, scopeID := b.submissionScope()
-	rows, err := tx.Query(ctx, `SELECT s.id, s.has_review_record, p.execution_mode
+	rows, err := tx.Query(ctx, `SELECT s.id, s.has_review_record, p.execution_mode, p.enabled
 		`+frozenRejudgeTarget+`
 		WHERE `+predicate+` AND s.id > COALESCE($2::uuid, '00000000-0000-0000-0000-000000000000')
 		AND s.id <= $3 AND s.submission_order <= $4
-		ORDER BY s.id LIMIT $5 FOR UPDATE OF s`, scopeID, b.Cursor, b.UpperSubmissionID, b.UpperSubmissionOrder, limit)
+		ORDER BY s.id LIMIT $5 FOR UPDATE OF s FOR SHARE OF p`, scopeID, b.Cursor, b.UpperSubmissionID, b.UpperSubmissionOrder, limit)
 	if err != nil {
 		return nil, err
 	}

@@ -7,7 +7,10 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"simulsys/internal/panel/store/sqlc"
 )
 
 // Work Unit kinds.
@@ -161,6 +164,15 @@ func (s *WorkUnitStore) HasReportReceiptTx(ctx context.Context, tx pgx.Tx, nodeI
 	return exists, err
 }
 
+// LockArtifactUploadLeaseTx fences data-plane publication against a terminal or reassigned Work Unit.
+func LockArtifactUploadLeaseTx(ctx context.Context, tx pgx.Tx, workUnit, node, lease uuid.UUID) error {
+	_, err := sqlc.New(tx).LockArtifactUploadLease(ctx, sqlc.LockArtifactUploadLeaseParams{WorkUnitID: workUnit, Node: node, Lease: lease})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	return err
+}
+
 // RetryTx fences the old lease while retaining the attempt count and diagnostics.
 func (s *WorkUnitStore) RetryTx(ctx context.Context, tx pgx.Tx, wu WorkUnit, seqNo *int64, diagnostic []byte, now time.Time) error {
 	if seqNo != nil {
@@ -177,37 +189,53 @@ func (s *WorkUnitStore) RetryTx(ctx context.Context, tx pgx.Tx, wu WorkUnit, seq
 	return err
 }
 
+// DispatchCandidate is the narrow, resident view of a Queued Work Unit.
 type DispatchCandidate struct {
-	WorkUnit
-	UserID       uuid.UUID
-	SubmissionID uuid.UUID
-	RevisionID   uuid.UUID
+	ID, EvaluationID, UserID, SubmissionID, RevisionID uuid.UUID
+	Kind, ExecutionClass, Priority                    string
+	AttemptNo                                         int
+	UnitPayloadJSON                                   []byte
+	UnmatchableSince                                  *time.Time
+	UpdatedAt                                         time.Time
 }
 
 func (s *WorkUnitStore) ListDispatchCandidates(ctx context.Context) ([]DispatchCandidate, error) {
-	rows, err := s.pool.Query(ctx, `SELECT `+workUnitCols+`, s.user_id, s.id, s.problem_revision_id
-		FROM work_units w
-		JOIN evaluations e ON e.id = w.evaluation_id
-		JOIN submissions s ON s.id = e.submission_id
-		WHERE w.status = 'Queued' AND e.status IN ('Pending', 'Running')
-		ORDER BY w.updated_at, w.id`)
+	rows, err := sqlc.New(s.pool).ListDispatchCandidates(ctx)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []DispatchCandidate
-	for rows.Next() {
-		var candidate DispatchCandidate
-		candidate.WorkUnit, err = scanWorkUnitWith(rows, &candidate.UserID, &candidate.SubmissionID, &candidate.RevisionID)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, candidate)
+	out := make([]DispatchCandidate, len(rows))
+	for i, r := range rows {
+		out[i] = dispatchCandidate(r.ID, r.EvaluationID, r.UserID, r.SubmissionID, r.ProblemRevisionID, r.Kind,
+			r.ExecutionClass, r.Priority, r.AttemptNo, r.UnitPayloadJson, r.UnmatchableSince, r.UpdatedAt)
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
-// ListInFlight loads only leases needing in-memory state during startup. Queued work remains in PostgreSQL.
+func (s *WorkUnitStore) GetDispatchCandidates(ctx context.Context, ids []uuid.UUID) ([]DispatchCandidate, error) {
+	rows, err := sqlc.New(s.pool).GetDispatchCandidates(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]DispatchCandidate, len(rows))
+	for i, r := range rows {
+		out[i] = dispatchCandidate(r.ID, r.EvaluationID, r.UserID, r.SubmissionID, r.ProblemRevisionID, r.Kind,
+			r.ExecutionClass, r.Priority, r.AttemptNo, r.UnitPayloadJson, r.UnmatchableSince, r.UpdatedAt)
+	}
+	return out, nil
+}
+
+func dispatchCandidate(id, evaluation, user, submission, revision uuid.UUID, kind, class, priority string,
+	attempt int32, payload []byte, since, updated pgtype.Timestamptz) DispatchCandidate {
+	c := DispatchCandidate{ID: id, EvaluationID: evaluation, UserID: user, SubmissionID: submission, RevisionID: revision,
+		Kind: kind, ExecutionClass: class, Priority: priority, AttemptNo: int(attempt), UnitPayloadJSON: payload, UpdatedAt: updated.Time}
+	if since.Valid {
+		c.UnmatchableSince = &since.Time
+	}
+	return c
+}
+
+// ListInFlight loads only leases needing reconciliation during startup.
 func (s *WorkUnitStore) ListInFlight(ctx context.Context) ([]WorkUnit, error) {
 	rows, err := s.pool.Query(ctx, selectWorkUnitCols+`
 		WHERE w.status = 'Dispatched' AND EXISTS (

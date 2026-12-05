@@ -73,10 +73,16 @@ func (s *SubmissionService) Rejudge(ctx context.Context, actor *auth.Principal, 
 		if target.HasReviewRecord && !in.ForceOverrideReviewed {
 			return ErrConflict
 		}
+		if !target.PluginEnabled {
+			return ErrPluginDisabled
+		}
+		if err := requireActivatedExecutionMode(target.ExecutionMode); err != nil {
+			return err
+		}
 		ev, workID, err = s.createEvaluationTx(ctx, tx, store.Evaluation{
 			SubmissionID: target.ID, TriggerKind: store.EvalTriggerSingleRejudge,
 			ForceOverrideReviewed: in.ForceOverrideReviewed, RejudgeReason: reason, CreatedAt: s.clk.Now().UTC(),
-		}, target.ExecutionMode, store.WorkUnitPrioritySingleRejudge)
+		}, store.WorkUnitPrioritySingleRejudge)
 		if err != nil {
 			return err
 		}

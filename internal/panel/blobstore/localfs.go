@@ -27,6 +27,14 @@ func WithRenameFunc(fn func(oldpath, newpath string) error) LocalFSOption {
 	}
 }
 
+// WithSealedLocalStaging permits zero-copy only in a trusted local deployment:
+// its producer closes all writable handles before commit, creates no writable
+// aliases, and leaves the file and its parent directories alone after handoff.
+// The staging mount must never be writable by untrusted executors or users.
+func WithSealedLocalStaging(enabled bool) LocalFSOption {
+	return func(l *LocalFS) { l.sealedStaging = enabled }
+}
+
 // LocalFS implements BlobStore on a local filesystem with layout:
 //
 //	<root>/blobs/<aa>/<bb>/<sha256>
@@ -40,6 +48,7 @@ type LocalFS struct {
 	stagingDir  string
 	tmpDir      string
 	renameFn    func(oldpath, newpath string) error
+	sealedStaging bool
 }
 
 // NewLocalFS initializes the LocalFS directory hierarchy under root.
@@ -212,7 +221,7 @@ func (l *LocalFS) StageStream(ctx context.Context, r io.Reader, opts PutOptions)
 		return nil, fmt.Errorf("localfs: close temp file: %w", err)
 	}
 
-	if opts.ExpectedSize > 0 && total != opts.ExpectedSize {
+	if (opts.ExpectedSize > 0 || opts.RequireExactZeroSize) && total != opts.ExpectedSize {
 		removeTmp()
 		return nil, fmt.Errorf("%w: expected %d bytes, got %d", ErrSizeMismatch, opts.ExpectedSize, total)
 	}
@@ -287,155 +296,185 @@ func (l *LocalFS) PutStream(ctx context.Context, r io.Reader, opts PutOptions) (
 	}, nil
 }
 
-// VerifiedStagedSource holds a validated file path inside storage/staging/<node_id>/ ready for promotion.
-type VerifiedStagedSource struct {
-	FullPath  string
-	SHA256    string
-	SizeBytes int64
-}
-
-// VerifyStagedFile validates a staged file under storage/staging/<node_id>/<relPath> against
-// path traversal, symlinks, non-regular files, MaxSize, ExpectedSize, and ExpectedSHA256.
-func (l *LocalFS) VerifyStagedFile(ctx context.Context, nodeID, relPath string, opts PutOptions) (VerifiedStagedSource, error) {
-	if err := ctx.Err(); err != nil {
-		return VerifiedStagedSource{}, err
+// prepareStagedBlob returns only Panel-owned bytes ready for CAS promotion.
+// Unsealed (and cross-volume) input is hashed while copying to a private file.
+// For sealed input the private rename must happen before the first byte is read.
+func (l *LocalFS) prepareStagedBlob(ctx context.Context, nodeID, relPath string, opts PutOptions) (*StagedTemp, bool, func(bool), error) {
+	if _, err := l.NodeStagingDir(nodeID); err != nil {
+		return nil, false, nil, err
 	}
-	nodeDir, err := l.NodeStagingDir(nodeID)
+	rel, err := ValidateRelativePath(relPath)
 	if err != nil {
-		return VerifiedStagedSource{}, err
+		return nil, false, nil, err
 	}
-	cleanRel, err := ValidateRelativePath(relPath)
+	parent, name, err := l.openStagingParent(nodeID, rel)
 	if err != nil {
-		return VerifiedStagedSource{}, err
+		return nil, false, nil, err
 	}
-
-	fullPath := filepath.Join(nodeDir, filepath.FromSlash(cleanRel))
-	// Check every path component from nodeDir down to fullPath for symlinks.
-	if err := rejectSymlinksInSubpath(nodeDir, cleanRel); err != nil {
-		return VerifiedStagedSource{}, err
-	}
-
-	lfi, err := os.Lstat(fullPath)
+	info, err := regularStagedFile(parent, name)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return VerifiedStagedSource{}, ErrNotFound
-		}
-		return VerifiedStagedSource{}, fmt.Errorf("localfs: lstat staged file: %w", err)
-	}
-	if !lfi.Mode().IsRegular() {
-		return VerifiedStagedSource{}, fmt.Errorf("%w: staged path must be a regular file", ErrUnsupportedMode)
-	}
-	if opts.MaxSize > 0 && lfi.Size() > opts.MaxSize {
-		return VerifiedStagedSource{}, fmt.Errorf("%w: staged file size %d exceeds limit %d", ErrQuotaExceeded, lfi.Size(), opts.MaxSize)
+		parent.Close()
+		return nil, false, nil, err
 	}
 
-	var wantSHA string
-	if strings.TrimSpace(opts.ExpectedSHA256) != "" {
-		norm, err := NormalizeSHA256(opts.ExpectedSHA256)
+	if l.sealedStaging {
+		dir, err := os.MkdirTemp(l.tmpDir, "claim-*")
 		if err != nil {
-			return VerifiedStagedSource{}, err
+			parent.Close()
+			return nil, false, nil, err
 		}
-		wantSHA = norm
-	}
-
-	f, err := os.Open(fullPath)
-	if err != nil {
-		return VerifiedStagedSource{}, fmt.Errorf("localfs: open staged file: %w", err)
-	}
-	defer f.Close()
-
-	hasher := sha256.New()
-	var total int64
-	buf := make([]byte, 32*1024)
-	for {
-		if err := ctx.Err(); err != nil {
-			return VerifiedStagedSource{}, err
-		}
-		n, readErr := f.Read(buf)
-		if n > 0 {
-			total += int64(n)
-			if opts.MaxSize > 0 && total > opts.MaxSize {
-				return VerifiedStagedSource{}, fmt.Errorf("%w: staged file exceeded limit %d", ErrQuotaExceeded, opts.MaxSize)
+		claimed := filepath.Join(dir, "blob")
+		err = l.renameFn(filepath.Join(parent.Name(), name), claimed)
+		if err == nil {
+			parent.Close()
+			temp, err := verifyClaimedFile(ctx, dir, claimed, opts)
+			if err != nil {
+				_ = os.RemoveAll(dir)
+				return nil, false, nil, err
 			}
-			_, _ = hasher.Write(buf[:n])
+			return temp, false, func(bool) { _ = os.RemoveAll(dir) }, nil
 		}
-		if readErr == io.EOF {
-			break
-		}
-		if readErr != nil {
-			return VerifiedStagedSource{}, fmt.Errorf("localfs: read staged file: %w", readErr)
+		_ = os.RemoveAll(dir)
+		if !isCrossDeviceError(err) {
+			parent.Close()
+			return nil, false, nil, fmt.Errorf("claim sealed staged file: %w", err)
 		}
 	}
 
-	if opts.ExpectedSize > 0 && total != opts.ExpectedSize {
-		return VerifiedStagedSource{}, fmt.Errorf("%w: expected %d bytes, got %d", ErrSizeMismatch, opts.ExpectedSize, total)
+	f, err := openStagedFile(parent, name, info)
+	if err != nil {
+		parent.Close()
+		return nil, false, nil, err
 	}
-	gotSHA := hex.EncodeToString(hasher.Sum(nil))
-	if wantSHA != "" && gotSHA != wantSHA {
-		return VerifiedStagedSource{}, fmt.Errorf("%w: expected %s, got %s", ErrDigestMismatch, wantSHA, gotSHA)
+	temp, err := l.StageStream(ctx, f, opts)
+	_ = f.Close()
+	if err != nil {
+		parent.Close()
+		return nil, false, nil, err
 	}
-
-	return VerifiedStagedSource{
-		FullPath:  fullPath,
-		SHA256:    gotSHA,
-		SizeBytes: total,
+	return temp, true, func(committed bool) {
+		defer parent.Close()
+		if committed {
+			if current, err := parent.Lstat(name); err == nil && os.SameFile(info, current) {
+				_ = parent.Remove(name)
+			}
+		}
 	}, nil
 }
 
-// PromoteStagedFile moves a verified staged file into blobs/<aa>/<bb>/<sha256> via atomic rename,
-// automatically falling back to verified streaming copy + remove on cross-device (EXDEV) errors.
-func (l *LocalFS) PromoteStagedFile(ctx context.Context, src VerifiedStagedSource) (existed bool, fellBackToCopy bool, err error) {
-	if err := ctx.Err(); err != nil {
-		return false, false, err
-	}
-	target, err := l.BlobPath(src.SHA256)
+func (l *LocalFS) openStagingParent(nodeID, rel string) (*os.Root, string, error) {
+	root, err := os.OpenRoot(l.stagingDir)
 	if err != nil {
-		return false, false, err
+		return nil, "", err
 	}
-	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-		return false, false, fmt.Errorf("localfs: ensure blob shard dir: %w", err)
-	}
-
-	// Dedup fast path.
-	if fi, statErr := os.Stat(target); statErr == nil && !fi.IsDir() {
-		_ = os.Remove(src.FullPath)
-		return true, false, nil
-	}
-
-	if runtime.GOOS != "windows" {
-		_ = os.Chmod(src.FullPath, 0o444)
-	}
-	renameErr := l.renameFn(src.FullPath, target)
-	if renameErr == nil {
-		return false, false, nil
-	}
-	if !isCrossDeviceError(renameErr) {
-		// Check if another writer raced and placed the exact same CAS blob.
-		if fi, statErr := os.Stat(target); statErr == nil && !fi.IsDir() {
-			_ = os.Remove(src.FullPath)
-			return true, false, nil
+	parts := strings.Split(nodeID+"/"+rel, "/")
+	for _, dir := range parts[:len(parts)-1] {
+		before, err := root.Lstat(dir)
+		if err != nil || !before.IsDir() {
+			root.Close()
+			return nil, "", stagingPathError(err)
 		}
-		return false, false, fmt.Errorf("localfs: rename staged file: %w", renameErr)
+		next, err := root.OpenRoot(dir)
+		root.Close()
+		if err != nil {
+			return nil, "", stagingPathError(err)
+		}
+		opened, err := next.Stat(".")
+		if err != nil || !os.SameFile(before, opened) {
+			next.Close()
+			return nil, "", stagingPathError(err)
+		}
+		root = next
 	}
+	return root, parts[len(parts)-1], nil
+}
 
-	// Cross-volume fallback: stream copy with full SHA-256 + length re-verification into tmp/ then atomic rename.
-	f, err := os.Open(src.FullPath)
+func regularStagedFile(root *os.Root, name string) (os.FileInfo, error) {
+	info, err := root.Lstat(name)
 	if err != nil {
-		return false, true, fmt.Errorf("localfs: open staged file for cross-volume copy: %w", err)
+		return nil, stagingPathError(err)
 	}
-	res, putErr := l.PutStream(ctx, f, PutOptions{
-		ExpectedSHA256: src.SHA256,
-		ExpectedSize:   src.SizeBytes,
-	})
-	_ = f.Close()
-	if putErr != nil {
-		return false, true, putErr
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: staged path must be a regular file", ErrUnsupportedMode)
 	}
-	if runtime.GOOS == "windows" {
-		_ = os.Chmod(src.FullPath, 0o600)
+	return info, nil
+}
+
+func openStagedFile(root *os.Root, name string, expected os.FileInfo) (*os.File, error) {
+	f, err := root.OpenFile(name, stagedReadFlags, 0)
+	if err != nil {
+		return nil, stagingPathError(err)
 	}
-	_ = os.Remove(src.FullPath)
-	return res.Existed, true, nil
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || !os.SameFile(expected, info) {
+		f.Close()
+		return nil, stagingPathError(err)
+	}
+	singleLink, err := hasSingleStagingLink(f, info)
+	if err != nil || !singleLink {
+		f.Close()
+		return nil, stagingPathError(err)
+	}
+	return f, nil
+}
+
+func stagingPathError(err error) error {
+	if errors.Is(err, os.ErrNotExist) {
+		return ErrNotFound
+	}
+	return fmt.Errorf("%w: not a confined staging path: %v", ErrInvalidPath, err)
+}
+
+func verifyClaimedFile(ctx context.Context, dir, claimed string, opts PutOptions) (*StagedTemp, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	name := filepath.Base(claimed)
+	info, err := regularStagedFile(root, name)
+	if err != nil {
+		return nil, err
+	}
+	f, err := openStagedFile(root, name, info)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	h := sha256.New()
+	var size int64
+	var buf [32 * 1024]byte
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		n, err := f.Read(buf[:])
+		size += int64(n)
+		if opts.MaxSize > 0 && size > opts.MaxSize {
+			return nil, ErrQuotaExceeded
+		}
+		_, _ = h.Write(buf[:n])
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	digest := hex.EncodeToString(h.Sum(nil))
+	if (opts.ExpectedSize > 0 || opts.RequireExactZeroSize) && size != opts.ExpectedSize {
+		return nil, ErrSizeMismatch
+	}
+	if strings.TrimSpace(opts.ExpectedSHA256) != "" {
+		want, err := NormalizeSHA256(opts.ExpectedSHA256)
+		if err != nil {
+			return nil, err
+		}
+		if digest != want {
+			return nil, ErrDigestMismatch
+		}
+	}
+	return &StagedTemp{SHA256: digest, SizeBytes: size, Path: claimed}, nil
 }
 
 // Open opens a stored blob for streaming reads & seeking (HTTP Range compatible).
@@ -509,16 +548,6 @@ func (l *LocalFS) Delete(ctx context.Context, digest string) error {
 	return nil
 }
 
-func (l *LocalFS) removeStagedCopy(fullPath string) error {
-	if runtime.GOOS == "windows" {
-		_ = os.Chmod(fullPath, 0o600)
-	}
-	if err := os.Remove(fullPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	return nil
-}
-
 // isCrossDeviceError detects EXDEV (Unix) and ERROR_NOT_SAME_DEVICE (Windows errno 17).
 func isCrossDeviceError(err error) bool {
 	if errors.Is(err, syscall.EXDEV) {
@@ -574,30 +603,6 @@ func ValidateRelativePath(raw string) (string, error) {
 		}
 	}
 	return strings.Join(parts, "/"), nil
-}
-
-func rejectSymlinksInSubpath(baseDir, cleanRel string) error {
-	// Also check baseDir itself if it exists.
-	if fi, err := os.Lstat(baseDir); err == nil {
-		if fi.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("%w: symlink base directory not permitted", ErrInvalidPath)
-		}
-	}
-	cur := baseDir
-	for _, part := range strings.Split(cleanRel, "/") {
-		cur = filepath.Join(cur, part)
-		fi, err := os.Lstat(cur)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				return ErrNotFound
-			}
-			return fmt.Errorf("lstat %s: %w", part, err)
-		}
-		if fi.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("%w: symlink not permitted at %q", ErrInvalidPath, part)
-		}
-	}
-	return nil
 }
 
 func randomHex(nBytes int) string {

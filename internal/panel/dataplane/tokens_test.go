@@ -18,8 +18,11 @@ func TestTokenEngine_IssueVerify_Tamper_AndClockExpiry(t *testing.T) {
 	}
 
 	digest := strings.Repeat("a", 64)
+	const nodeID = "018f381d-aa8f-711e-8ba0-386c82498761"
 	tok, err := eng.Issue(dataplane.TokenClaims{
-		NodeID:               "node-42",
+		NodeID:               nodeID,
+		WorkUnitID:           "018f381d-aa8f-711e-8ba0-386c82498762",
+		LeaseID:              "018f381d-aa8f-711e-8ba0-386c82498763",
 		AllowedDatasetDigest: digest,
 		AllowStagingCommit:   true,
 	}, 5*time.Minute)
@@ -34,7 +37,7 @@ func TestTokenEngine_IssueVerify_Tamper_AndClockExpiry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Verify valid: %v", err)
 	}
-	if claims.NodeID != "node-42" || !claims.AllowsDataset(digest) || !claims.AllowStagingCommit || claims.AllowBlobUpload {
+	if claims.NodeID != nodeID || !claims.AllowsDataset(digest) || !claims.AllowStagingCommit || claims.AllowBlobUpload {
 		t.Fatalf("unexpected verified claims: %+v", claims)
 	}
 

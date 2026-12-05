@@ -56,6 +56,7 @@ type ReadSeekCloser interface {
 type PutOptions struct {
 	ExpectedSHA256 string
 	ExpectedSize   int64 // <= 0 means unspecified (unless RequireExactZeroSize is true)
+	RequireExactZeroSize bool
 	MaxSize        int64 // <= 0 means no explicit cap enforced by BlobStore
 	MediaType      string
 }

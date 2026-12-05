@@ -144,6 +144,24 @@ func TestAssessment_VisibilityAndSystemErrorQuota(t *testing.T) {
 			if ev.Report == nil || ev.Report.NormalizedScore == nil || *ev.Report.NormalizedScore != 1 || len(ev.Report.Stages) != 0 || ev.Summary != "" {
 				t.Fatalf("score-only evaluation: %+v", ev)
 			}
+			evalPath := "/api/v1/evaluations/" + last.Evaluation.ID.String()
+			responseJSON(t, e.stuTA.DoJSON(t, http.MethodPost, evalPath+"/reviews", map[string]any{
+				"kind": "score_override", "normalized_score": 0.25,
+			}), http.StatusCreated, nil)
+			var history struct {
+				Evaluations []service.EvaluationView `json:"evaluations"`
+			}
+			responseJSON(t, e.stuA.DoJSON(t, http.MethodGet, "/api/v1/submissions/"+last.Submission.ID.String()+"/evaluations", nil),
+				http.StatusOK, &history)
+			if len(history.Evaluations) != 1 {
+				t.Fatalf("wrong visible history: %+v", history)
+			}
+			for _, view := range []service.EvaluationView{read(e.stuA, last), history.Evaluations[0]} {
+				if view.AutoNormalizedScore != nil || view.EffectiveNormalizedScore == nil ||
+					*view.EffectiveNormalizedScore != 0.25 || view.Verdict == nil || *view.Verdict != "Accepted" {
+					t.Fatalf("score-only override exposed old automatic score or lost effective result: %+v", view)
+				}
+			}
 		default:
 			if ev.Report == nil || len(ev.Report.Stages) != 1 || len(ev.Report.Stages[0].CaseRuns) != 1 || ev.Report.Stages[0].CaseRuns[0].CaseID != "public" {
 				t.Fatalf("wrong visible cases: %+v", ev.Report)

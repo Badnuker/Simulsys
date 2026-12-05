@@ -312,7 +312,7 @@ func TestStagingCommit_SameVolumeAtomicRename_AndCrossVolumeEXDEVFallback(t *tes
 
 	// 1. Same-volume atomic rename.
 	root1 := t.TempDir()
-	lfs1, err := blobstore.NewLocalFS(root1)
+	lfs1, err := blobstore.NewLocalFS(root1, blobstore.WithSealedLocalStaging(true))
 	if err != nil {
 		t.Fatalf("NewLocalFS: %v", err)
 	}
@@ -351,8 +351,8 @@ func TestStagingCommit_SameVolumeAtomicRename_AndCrossVolumeEXDEVFallback(t *tes
 
 	// 2. Simulated cross-volume EXDEV -> automatic verified streaming copy fallback!
 	root2 := t.TempDir()
-	lfs2, err := blobstore.NewLocalFS(root2, blobstore.WithRenameFunc(func(oldpath, newpath string) error {
-		// Fail ONLY staging -> blobs rename with EXDEV, allow tmp -> blobs rename cleanly.
+	lfs2, err := blobstore.NewLocalFS(root2, blobstore.WithSealedLocalStaging(true), blobstore.WithRenameFunc(func(oldpath, newpath string) error {
+		// Fail the source-to-quarantine move with EXDEV, not Panel's CAS promotion.
 		if filepath.Dir(oldpath) == filepath.Join(root2, "staging", "node-2") {
 			return &os.LinkError{Op: "rename", Old: oldpath, New: newpath, Err: syscall.EXDEV}
 		}

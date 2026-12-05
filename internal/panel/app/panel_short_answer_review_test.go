@@ -118,6 +118,7 @@ func TestShortAnswerReview_RealNodePreflightAndInitialReview(t *testing.T) {
 	path := "/api/v1/assessments/" + aid
 	item := path + "/items/" + e.mountItem(t, e.inst1, aid, p, 40, nil)
 	scoreOnly := path + "/items/" + e.mountItem(t, e.inst1, aid, p, 10, map[string]any{"policy_overrides": map[string]any{"after_assessment": "score_and_verdict_only"}})
+	caseSummary := path + "/items/" + e.mountItem(t, e.inst1, aid, p, 10, map[string]any{"policy_overrides": map[string]any{"after_assessment": "case_summary"}})
 	if got := assessmentStatus(t, e.inst1, http.MethodPost, path+"/members", map[string]any{"user_id": e.ids["stuta"], "role": "grader"}); got != http.StatusCreated {
 		t.Fatalf("grant grader: %d", got)
 	}
@@ -281,5 +282,16 @@ func TestShortAnswerReview_RealNodePreflightAndInitialReview(t *testing.T) {
 	limitedView := read(e.stuA, limited.Evaluation.ID.String())
 	if limitedView.Report == nil || limitedView.Report.Verdict == nil || *limitedView.Report.Verdict != "Graded" || limitedView.Report.NormalizedScore == nil || *limitedView.Report.NormalizedScore != 0.5 || len(limitedView.Report.ScoreItems) != 0 || len(limitedView.Report.Stages) != 0 {
 		t.Fatalf("score-only effective report leaked or omitted feedback: %+v", limitedView.Report)
+	}
+
+	condensed := submitShort(t, e.stuA, caseSummary, "two words")
+	waitShort(t, e.inst1, condensed, "AwaitingReview")
+	condensedPath := "/api/v1/evaluations/" + condensed.Evaluation.ID.String() + "/reviews"
+	responseJSON(t, e.stuTA.DoJSON(t, http.MethodPost, condensedPath, initial), http.StatusCreated, nil)
+	responseJSON(t, e.inst1.DoJSON(t, http.MethodPost, condensedPath, override), http.StatusCreated, &created)
+	report := read(e.stuA, condensed.Evaluation.ID.String()).Report
+	if report == nil || report.ScoreOverriddenBy == nil || *report.ScoreOverriddenBy != created.Review.ID ||
+		len(report.ScoreItems) != 2 || report.ScoreItems[0].Score == nil || *report.ScoreItems[0].Score != 3 || report.ScoreItems[0].Comment != "" {
+		t.Fatalf("case-summary rubric lost historical scores or their override attribution: %+v", report)
 	}
 }

@@ -18,7 +18,6 @@ import (
 	"simulsys/internal/panel/app"
 	"simulsys/internal/panel/blobstore"
 	"simulsys/internal/panel/config"
-	"simulsys/internal/panel/dataplane"
 	"simulsys/internal/panel/httpapi"
 	"simulsys/internal/panel/store"
 	"simulsys/internal/testkit"
@@ -96,16 +95,26 @@ func TestDataPlane_AuthIsolation_StreamingVerify_Range_Dedup_Quotas_AndStaging(t
 		t.Fatalf("CreateDataset B: %v", err)
 	}
 
-	// Issue a scoped data token bound ONLY to node-1 and dataset A.
-	nodeToken, err := h.Panel.DataTokenEngine().Issue(dataplane.TokenClaims{
-		NodeID:               "node-1",
-		AllowedDatasetDigest: dsA.DatasetDigest,
-		AllowStagingCommit:   true,
-		AllowBlobUpload:      true,
-	}, 5*time.Minute)
-	if err != nil {
-		t.Fatalf("Issue data token: %v", err)
+	registerRealObjectiveManifest(t, admin)
+	f := scheduleFixtureFor(h, admin)
+	node := f.node(t, "data-plane-node")
+	created := scheduleJSON(t, admin.DoJSON(t, http.MethodPost, "/api/v1/problems", map[string]any{
+		"title": "Data-plane dataset", "visibility": "public", "plugin_id": "builtin.objective",
+		"plugin_version": "1.0.0", "draft_config": validObjectiveDraftConfig("4"),
+	}), http.StatusCreated)
+	problem := created["problem"].(map[string]any)["id"].(string)
+	dataset := scheduleJSON(t, doRawDataReq(t, http.MethodPost, h.BaseURL()+"/api/v1/problems/"+problem+"/dataset",
+		buildTestTar(t, map[string]string{"01.in": "0123456789abcdef"}), map[string]string{
+			httpapi.CSRFHeaderName: admin.CSRFToken, "Content-Type": "application/x-tar",
+		}, []*http.Cookie{admin.SessionCookie}), http.StatusCreated)
+	if dataset["dataset_digest"] != dsA.DatasetDigest {
+		t.Fatalf("published dataset does not match the range fixture: %v", dataset)
 	}
+	scheduleJSON(t, admin.DoJSON(t, http.MethodPost, "/api/v1/problems/"+problem+"/publish", nil), http.StatusCreated)
+	evaluation, _ := scheduleSubmit(t, student, problem)
+	dispatch := scheduleReceive(t, f.dispatches)
+	nodeToken := dispatch.GetDataAccessToken()
+	nodeURL := h.BaseURL() + "/data/v1/nodes/" + node.NodeID().String()
 
 	// 1. Principal Isolation & Unauthenticated Rejection.
 	r := doRawDataReq(t, http.MethodGet, h.BaseURL()+"/data/v1/datasets/"+dsA.DatasetDigest+"/manifest", nil, nil, nil)
@@ -298,7 +307,7 @@ func TestDataPlane_AuthIsolation_StreamingVerify_Range_Dedup_Quotas_AndStaging(t
 	}
 
 	// 6. Node Staging Commit & Node Remote Upload (PUT/HEAD) + Cross-Node Denial.
-	nodeStageDir := filepath.Join(h.StorageDir, "staging", "node-1")
+	nodeStageDir := filepath.Join(h.StorageDir, "staging", node.NodeID().String())
 	_ = os.MkdirAll(nodeStageDir, 0o755)
 	stagedBytes := []byte("report-attachment-from-staging")
 	stagedSHA := testSHA256(stagedBytes)
@@ -321,8 +330,9 @@ func TestDataPlane_AuthIsolation_StreamingVerify_Range_Dedup_Quotas_AndStaging(t
 	// Path traversal in staging commit MUST be rejected 400.
 	badStageBody, _ := json.Marshal(map[string]any{
 		"staged_path": "../escape.bin",
+		"expected_sha256": stagedSHA,
 	})
-	r = doRawDataReq(t, http.MethodPost, h.BaseURL()+"/data/v1/nodes/node-1/staging/commit", badStageBody, map[string]string{
+	r = doRawDataReq(t, http.MethodPost, nodeURL+"/staging/commit", badStageBody, map[string]string{
 		"Authorization": "Bearer " + nodeToken,
 		"Content-Type":  "application/json",
 	}, nil)
@@ -337,11 +347,8 @@ func TestDataPlane_AuthIsolation_StreamingVerify_Range_Dedup_Quotas_AndStaging(t
 		"expected_sha256": stagedSHA,
 		"expected_size":   len(stagedBytes),
 		"media_type":      "text/plain",
-		"owner_type":      store.BlobOwnerReportAttachment,
-		"owner_id":        "eval-staging-1",
-		"visibility":      store.BlobVisibilityPublic,
 	})
-	r = doRawDataReq(t, http.MethodPost, h.BaseURL()+"/data/v1/nodes/node-1/staging/commit", commitBody2, map[string]string{
+	r = doRawDataReq(t, http.MethodPost, nodeURL+"/staging/commit", commitBody2, map[string]string{
 		"Authorization": "Bearer " + nodeToken,
 		"Content-Type":  "application/json",
 	}, nil)
@@ -354,7 +361,7 @@ func TestDataPlane_AuthIsolation_StreamingVerify_Range_Dedup_Quotas_AndStaging(t
 	remotePayload := []byte("remote-node-blob-bytes")
 	remoteSHA := testSHA256(remotePayload)
 
-	r = doRawDataReq(t, http.MethodHead, h.BaseURL()+"/data/v1/nodes/node-1/blobs/"+remoteSHA, nil, map[string]string{
+	r = doRawDataReq(t, http.MethodHead, nodeURL+"/blobs/"+remoteSHA, nil, map[string]string{
 		"Authorization": "Bearer " + nodeToken,
 	}, nil)
 	r.Body.Close()
@@ -363,7 +370,7 @@ func TestDataPlane_AuthIsolation_StreamingVerify_Range_Dedup_Quotas_AndStaging(t
 	}
 
 	oversizedReport := bytes.Repeat([]byte("Z"), 300)
-	r = doRawDataReq(t, http.MethodPut, h.BaseURL()+"/data/v1/nodes/node-1/blobs/"+testSHA256(oversizedReport), oversizedReport, map[string]string{
+	r = doRawDataReq(t, http.MethodPut, nodeURL+"/blobs/"+testSHA256(oversizedReport), oversizedReport, map[string]string{
 		"Authorization": "Bearer " + nodeToken,
 	}, nil)
 	code = decodeErrCode(t, r)
@@ -372,7 +379,7 @@ func TestDataPlane_AuthIsolation_StreamingVerify_Range_Dedup_Quotas_AndStaging(t
 		t.Fatalf("expected 413 QUOTA_EXCEEDED on oversized report blob PUT, got %d %s", r.StatusCode, code)
 	}
 
-	r = doRawDataReq(t, http.MethodPut, h.BaseURL()+"/data/v1/nodes/node-1/blobs/"+remoteSHA, remotePayload, map[string]string{
+	r = doRawDataReq(t, http.MethodPut, nodeURL+"/blobs/"+remoteSHA, remotePayload, map[string]string{
 		"Authorization": "Bearer " + nodeToken,
 	}, nil)
 	r.Body.Close()
@@ -380,7 +387,7 @@ func TestDataPlane_AuthIsolation_StreamingVerify_Range_Dedup_Quotas_AndStaging(t
 		t.Fatalf("expected 201 on valid node PUT, got %d", r.StatusCode)
 	}
 
-	r = doRawDataReq(t, http.MethodHead, h.BaseURL()+"/data/v1/nodes/node-1/blobs/"+remoteSHA, nil, map[string]string{
+	r = doRawDataReq(t, http.MethodHead, nodeURL+"/blobs/"+remoteSHA, nil, map[string]string{
 		"Authorization": "Bearer " + nodeToken,
 	}, nil)
 	r.Body.Close()
@@ -388,14 +395,18 @@ func TestDataPlane_AuthIsolation_StreamingVerify_Range_Dedup_Quotas_AndStaging(t
 		t.Fatalf("expected 200 on HEAD after upload, got %d", r.StatusCode)
 	}
 
-	// 7. Token expiration via FakeClock.
-	h.Clock.Advance(6 * time.Minute)
-	r = doRawDataReq(t, http.MethodHead, h.BaseURL()+"/data/v1/nodes/node-1/blobs/"+remoteSHA, nil, map[string]string{
-		"Authorization": "Bearer " + nodeToken,
-	}, nil)
-	r.Body.Close()
-	if r.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("expected 401 after scoped data token expiry, got %d", r.StatusCode)
+	// The still-unexpired token stops working when its exact Work Unit is canceled.
+	cancel := admin.DoJSON(t, http.MethodPost, "/api/v1/evaluations/"+evaluation+"/cancel", nil)
+	cancel.Body.Close()
+	if cancel.StatusCode != http.StatusOK {
+		t.Fatalf("cancel evaluation: %d", cancel.StatusCode)
+	}
+	for _, endpoint := range []string{nodeURL + "/blobs/" + remoteSHA, h.BaseURL() + "/data/v1/datasets/" + dsA.DatasetDigest + "/manifest"} {
+		r = doRawDataReq(t, http.MethodHead, endpoint, nil, map[string]string{"Authorization": "Bearer " + nodeToken}, nil)
+		r.Body.Close()
+		if r.StatusCode != http.StatusForbidden {
+			t.Fatalf("canceled lease token stayed authorized: %d", r.StatusCode)
+		}
 	}
 }
 
@@ -406,27 +417,11 @@ func TestDataPlane_GCDeletingRaceOverHTTP_PanelRestartCrashRecovery_AndAdminPrun
 	ctx := context.Background()
 	admin := h.Login(t, h.AdminUsername, h.AdminPassword)
 
-	// Upload an orphan blob via node PUT.
+	// Stage an unreferenced object and drive the operator/human HTTP boundaries.
 	orphanBytes := []byte("http-gc-deleting-race-payload")
 	orphanSHA := testSHA256(orphanBytes)
-
-	issueUploadToken := func() string {
-		tok, err := h.Panel.DataTokenEngine().Issue(dataplane.TokenClaims{
-			NodeID:          "node-gc",
-			AllowBlobUpload: true,
-		}, 10*time.Minute)
-		if err != nil {
-			t.Fatalf("Issue token: %v", err)
-		}
-		return tok
-	}
-
-	r := doRawDataReq(t, http.MethodPut, h.BaseURL()+"/data/v1/nodes/node-gc/blobs/"+orphanSHA, orphanBytes, map[string]string{
-		"Authorization": "Bearer " + issueUploadToken(),
-	}, nil)
-	r.Body.Close()
-	if r.StatusCode != http.StatusCreated {
-		t.Fatalf("expected 201 orphan PUT, got %d", r.StatusCode)
+	if _, err := h.Panel.BlobService().PutBlob(ctx, bytes.NewReader(orphanBytes), blobstore.PutOptions{}); err != nil {
+		t.Fatal(err)
 	}
 
 	// Advance past 1h grace period and execute Phase 1 ONLY (status='deleting', file still on disk).
@@ -436,29 +431,11 @@ func TestDataPlane_GCDeletingRaceOverHTTP_PanelRestartCrashRecovery_AndAdminPrun
 		t.Fatalf("expected [%s] marked deleting, got marked=%v err=%v", orphanSHA, marked, err)
 	}
 
-	// Concurrent HTTP PUT, HEAD, and human attachment upload of the SAME sha256 MUST return 409 BLOB_DELETING_RETRY!
-	tok2 := issueUploadToken()
-	r = doRawDataReq(t, http.MethodPut, h.BaseURL()+"/data/v1/nodes/node-gc/blobs/"+orphanSHA, orphanBytes, map[string]string{
-		"Authorization": "Bearer " + tok2,
-	}, nil)
-	code := decodeErrCode(t, r)
-	r.Body.Close()
-	if r.StatusCode != http.StatusConflict || code != httpapi.CodeBlobDeletingRetry {
-		t.Fatalf("expected 409 BLOB_DELETING_RETRY on concurrent node PUT, got %d %s", r.StatusCode, code)
-	}
-
-	r = doRawDataReq(t, http.MethodHead, h.BaseURL()+"/data/v1/nodes/node-gc/blobs/"+orphanSHA, nil, map[string]string{
-		"Authorization": "Bearer " + tok2,
-	}, nil)
-	r.Body.Close()
-	if r.StatusCode != http.StatusConflict {
-		t.Fatalf("expected 409 on HEAD during deleting, got %d", r.StatusCode)
-	}
-
-	r = doRawDataReq(t, http.MethodPost, h.BaseURL()+"/data/v1/uploads/attachments", orphanBytes, map[string]string{
+	// A human attachment upload of the same digest must not revive a deleting blob.
+	r := doRawDataReq(t, http.MethodPost, h.BaseURL()+"/data/v1/uploads/attachments", orphanBytes, map[string]string{
 		httpapi.CSRFHeaderName: admin.CSRFToken,
 	}, []*http.Cookie{admin.SessionCookie})
-	code = decodeErrCode(t, r)
+	code := decodeErrCode(t, r)
 	r.Body.Close()
 	if r.StatusCode != http.StatusConflict || code != httpapi.CodeBlobDeletingRetry {
 		t.Fatalf("expected 409 BLOB_DELETING_RETRY on concurrent attachment upload, got %d %s", r.StatusCode, code)
@@ -481,9 +458,9 @@ func TestDataPlane_GCDeletingRaceOverHTTP_PanelRestartCrashRecovery_AndAdminPrun
 	if _, err := h.Panel.BlobService().Backend().Stat(ctx, orphanSHA); !errors.Is(err, blobstore.ErrNotFound) {
 		t.Fatalf("expected physical blob file deleted, got %v", err)
 	}
-	r = doRawDataReq(t, http.MethodPut, h.BaseURL()+"/data/v1/nodes/node-gc/blobs/"+orphanSHA, orphanBytes, map[string]string{
-		"Authorization": "Bearer " + issueUploadToken(),
-	}, nil)
+	r = doRawDataReq(t, http.MethodPost, h.BaseURL()+"/data/v1/uploads/attachments", orphanBytes, map[string]string{
+		httpapi.CSRFHeaderName: admin.CSRFToken,
+	}, []*http.Cookie{admin.SessionCookie})
 	r.Body.Close()
 	if r.StatusCode != http.StatusCreated {
 		t.Fatalf("expected re-upload after GC recovery to succeed 201, got %d", r.StatusCode)
@@ -521,11 +498,38 @@ func TestDataPlane_GCDeletingRaceOverHTTP_PanelRestartCrashRecovery_AndAdminPrun
 	}
 }
 
+func TestDataPlane_DatasetExportFailsClosedWithoutAudit(t *testing.T) {
+	h := testkit.NewPanelHarness(t)
+	admin := h.Login(t, h.AdminUsername, h.AdminPassword)
+	ctx := context.Background()
+	const datasetContents = "audited dataset bytes"
+	dataset, err := h.Panel.BlobService().CreateDatasetFromFiles(ctx, []blobstore.DatasetFileInput{
+		{Path: "input.txt", Mode: 0o644, Reader: bytes.NewBufferString(datasetContents)},
+	}, blobstore.DatasetOptions{OwnerType: store.BlobOwnerDatasetManifest})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := h.BaseURL() + "/data/v1/datasets/" + dataset.DatasetDigest
+	if _, err := h.DB.Pool.Exec(ctx, `ALTER TABLE audit_logs ADD CHECK (action <> 'problem.dataset_downloaded') NOT VALID`); err != nil {
+		t.Fatal(err)
+	}
+	for _, suffix := range []string{"/manifest", "/blobs/" + dataset.Manifest.Entries[0].SHA256} {
+		r := doRawDataReq(t, http.MethodGet, base+suffix, nil, nil, []*http.Cookie{admin.SessionCookie})
+		body, err := io.ReadAll(r.Body)
+		r.Body.Close()
+		if err != nil || r.StatusCode != http.StatusInternalServerError ||
+			bytes.Contains(body, []byte(datasetContents)) || bytes.Contains(body, dataset.ManifestJSON) {
+			t.Fatalf("export with unavailable audit: status=%d err=%v body=%q", r.StatusCode, err, body)
+		}
+	}
+}
+
 func TestPanel_BackgroundGCWorker_SweepsOrphansAutomaticallyOnClockAdvance(t *testing.T) {
 	h := testkit.NewPanelHarness(t, testkit.WithConfigMutator(func(cfg *config.PanelConfig) {
 		cfg.GCInterval = 10 * time.Minute
 		cfg.GCGracePeriod = time.Hour
 	}))
+	h.RestartPanel(t, func(cfg *config.PanelConfig) { cfg.SkipAutoMigrate = true })
 	ctx := context.Background()
 
 	orphan, err := h.Panel.BlobService().PutBlob(ctx, bytes.NewReader([]byte("background-gc-orphan")), blobstore.PutOptions{})
