@@ -25,7 +25,8 @@ import (
 const safeFailureMessage = "An internal evaluation error occurred."
 
 // HandleWorkUnitCompleted acknowledges a report only after every consequence of that report commits.
-// The receipt lookup precedes live-lease fencing so that a lost ACK remains replayable after restart.
+// The receipt lookup precedes live-lease fencing so that a lost ACK remains replayable after restart,
+// and an authoritative reconciling lease may still commit an uncommitted completion within the startup grace window.
 func (s *Scheduler) HandleWorkUnitCompleted(streamCtx context.Context, nodeID uuid.UUID, completed *simulsysv1.WorkUnitCompleted) {
 	id := completed.GetLeaseId()
 	seq := completed.GetSeqNo()
@@ -48,7 +49,7 @@ func (s *Scheduler) HandleWorkUnitCompleted(streamCtx context.Context, nodeID uu
 			return err
 		}
 		lease, live := s.liveLease(nodeID, id)
-		if !live || lease.reconciling || completed.GetWorkUnitId() != lease.workUnitID.String() {
+		if !live || completed.GetWorkUnitId() != lease.workUnitID.String() {
 			return nil
 		}
 		meta, err := s.evaluations.GetByID(ctx, lease.evaluationID)
@@ -63,7 +64,7 @@ func (s *Scheduler) HandleWorkUnitCompleted(streamCtx context.Context, nodeID uu
 		if err != nil {
 			return err
 		}
-		if wu.Status != store.WorkUnitStatusDispatched || wu.LeaseID == nil || *wu.LeaseID != leaseID || int32(wu.AttemptNo) != completed.GetAttemptNo() {
+		if wu.Status != store.WorkUnitStatusDispatched || wu.NodeID == nil || *wu.NodeID != nodeID || wu.LeaseID == nil || *wu.LeaseID != leaseID || int32(wu.AttemptNo) != completed.GetAttemptNo() {
 			return nil
 		}
 		accepted, finished = true, true

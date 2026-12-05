@@ -381,6 +381,132 @@ func TestPanel_Scheduler_RestartReconcilesLeasesAndLostACK(t *testing.T) {
 	f.expectAck(t, retry.GetLeaseId(), simulsysv1.AckStatus_ACK_STATUS_ACCEPTED)
 }
 
+func TestPanel_Scheduler_RestartAcceptsUncommittedCompletionReplay(t *testing.T) {
+	f := newScheduleFixture(t)
+	node := f.node(t, "pending-ack-replay")
+	problem := f.publish(t, f.admin)
+	eval, _ := scheduleSubmit(t, f.admin, problem)
+	dispatch := scheduleReceive(t, f.dispatches)
+
+	// Panel restarts after DispatchWorkUnit and before WorkUnitCompleted is sent or committed.
+	f.h.RestartPanel(t)
+	f.admin = f.h.Login(t, f.h.AdminUsername, f.h.AdminPassword)
+	f.h.Clock.Advance(10 * time.Second)
+
+	// Per spec.md:192, a locally finished unit waiting for ACK is omitted from inflight_lease_ids[].
+	node.Reconnect(t, func(hello *simulsysv1.NodeHello) {
+		hello.InflightLeaseIds = nil
+	})
+	welcome := node.Welcome()
+	if len(welcome.GetKeepLeaseIds()) != 0 || len(welcome.GetCancelLeaseIds()) != 0 {
+		t.Fatalf("unexpected welcome lease instructions = %v", welcome)
+	}
+
+	// Replay the uncommitted WorkUnitCompleted right after NodeHello -> PanelWelcome.
+	scheduleReport(t, node, scheduleCompleted(dispatch))
+	f.expectAck(t, dispatch.GetLeaseId(), simulsysv1.AckStatus_ACK_STATUS_ACCEPTED)
+	select {
+	case cancel := <-f.cancels:
+		t.Fatalf("unexpected CancelWorkUnit for authoritative replay: %v", cancel)
+	default:
+	}
+
+	view := scheduleEvaluation(t, f.admin, eval)
+	if view["status"] != "Completed" || view["verdict"] != "Accepted" || view["effective_normalized_score"] != float64(1) {
+		t.Fatalf("evaluation after uncommitted replay = %v", view)
+	}
+
+	// Advancing past the 30s startup reconciliation grace window must not retry or alter the committed Evaluation.
+	f.h.Clock.Advance(25 * time.Second)
+	f.heartbeat(t, node, 1, false)
+	select {
+	case retry := <-f.dispatches:
+		t.Fatalf("unexpected retry dispatch after committed replay: %v", retry)
+	case <-time.After(150 * time.Millisecond):
+	}
+	after := scheduleEvaluation(t, f.admin, eval)
+	if after["status"] != "Completed" || after["verdict"] != "Accepted" || after["effective_normalized_score"] != float64(1) {
+		t.Fatalf("evaluation altered after grace window = %v", after)
+	}
+}
+
+func TestPanel_Scheduler_RestartFencesStaleCompletionReplays(t *testing.T) {
+	f := newScheduleFixture(t)
+	canceledOwner := f.node(t, "stale-canceled-owner")
+	problem := f.publish(t, f.admin)
+
+	evalCanceled, _ := scheduleSubmit(t, f.admin, problem)
+	dCanceled := scheduleReceive(t, f.dispatches)
+	f.heartbeat(t, canceledOwner, 0, false, dCanceled.GetLeaseId())
+
+	expiredOwner := f.node(t, "stale-expired-owner")
+	evalExpired, _ := scheduleSubmit(t, f.admin, problem)
+	dExpired := scheduleReceive(t, f.dispatches)
+	f.heartbeat(t, expiredOwner, 0, false, dExpired.GetLeaseId())
+
+	impostor := f.node(t, "stale-impostor")
+
+	f.h.RestartPanel(t)
+	f.admin = f.h.Login(t, f.h.AdminUsername, f.h.AdminPassword)
+	f.h.Clock.Advance(10 * time.Second)
+
+	// 1. Wrong nodeID replaying an uncommitted reconciling lease during the grace window must be fenced.
+	impostor.Reconnect(t, func(hello *simulsysv1.NodeHello) {
+		hello.InflightLeaseIds = nil
+		hello.AvailableCredits = &simulsysv1.PoolCredits{}
+	})
+	scheduleReport(t, impostor, scheduleCompleted(dExpired))
+	f.expectAck(t, dExpired.GetLeaseId(), simulsysv1.AckStatus_ACK_STATUS_STALE_LEASE)
+	if cancel := scheduleReceive(t, f.cancels); cancel.GetLeaseId() != dExpired.GetLeaseId() {
+		t.Fatalf("wrong-node stale cancel = %v", cancel)
+	}
+	if status := scheduleEvaluation(t, f.admin, evalExpired)["status"]; status != "Running" {
+		t.Fatalf("wrong-node replay altered evaluation: %v", status)
+	}
+
+	// 2. Canceled evaluation during the grace window must fence the original owner's replay.
+	scheduleJSON(t, f.admin.DoJSON(t, http.MethodPost, evalRoute+evalCanceled+"/cancel", nil), http.StatusOK)
+	canceledOwner.Reconnect(t, func(hello *simulsysv1.NodeHello) {
+		hello.InflightLeaseIds = nil
+		hello.AvailableCredits = &simulsysv1.PoolCredits{}
+	})
+	scheduleReport(t, canceledOwner, scheduleCompleted(dCanceled))
+	f.expectAck(t, dCanceled.GetLeaseId(), simulsysv1.AckStatus_ACK_STATUS_STALE_LEASE)
+	if cancel := scheduleReceive(t, f.cancels); cancel.GetLeaseId() != dCanceled.GetLeaseId() {
+		t.Fatalf("canceled stale cancel = %v", cancel)
+	}
+	if status := scheduleEvaluation(t, f.admin, evalCanceled)["status"]; status != "Canceled" {
+		t.Fatalf("canceled evaluation altered by replay: %v", status)
+	}
+
+	// 3. Reconciling lease expired past the 30s grace window and retried must fence the old lease replay.
+	f.h.Clock.Advance(25 * time.Second)
+	f.heartbeat(t, canceledOwner, 1, false)
+	retry := scheduleReceive(t, f.dispatches)
+	if retry.GetEvaluationId() != evalExpired || retry.GetAttemptNo() != 2 || retry.GetLeaseId() == dExpired.GetLeaseId() {
+		t.Fatalf("grace expiry retry = %v", retry)
+	}
+	expiredOwner.Reconnect(t, func(hello *simulsysv1.NodeHello) {
+		hello.InflightLeaseIds = nil
+		hello.AvailableCredits = &simulsysv1.PoolCredits{}
+	})
+	scheduleReport(t, expiredOwner, scheduleCompleted(dExpired))
+	f.expectAck(t, dExpired.GetLeaseId(), simulsysv1.AckStatus_ACK_STATUS_STALE_LEASE)
+	if cancel := scheduleReceive(t, f.cancels); cancel.GetLeaseId() != dExpired.GetLeaseId() {
+		t.Fatalf("expired stale cancel = %v", cancel)
+	}
+	if status := scheduleEvaluation(t, f.admin, evalExpired)["status"]; status != "Running" {
+		t.Fatalf("expired replay altered evaluation: %v", status)
+	}
+
+	// Completing the newer retry attempt still commits cleanly.
+	scheduleReport(t, canceledOwner, scheduleCompleted(retry))
+	f.expectAck(t, retry.GetLeaseId(), simulsysv1.AckStatus_ACK_STATUS_ACCEPTED)
+	if view := scheduleEvaluation(t, f.admin, evalExpired); view["status"] != "Completed" || view["verdict"] != "Accepted" {
+		t.Fatalf("retry completion = %v", view)
+	}
+}
+
 func TestPanel_Scheduler_RejectsExportedArtifactNotUploadedByCompletingLease(t *testing.T) {
 	f := newScheduleFixture(t)
 	node := f.node(t, "foreign-artifact-node")
