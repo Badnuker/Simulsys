@@ -27,6 +27,7 @@ func newTestBlobService(t *testing.T, quotas blobstore.Quotas) (*blobstore.Servi
 		t.Fatalf("migrations.Run: %v", err)
 	}
 	root := t.TempDir()
+	t.Cleanup(func() { blobstore.MakeTreeWritable(root) })
 	lfs, err := blobstore.NewLocalFS(root)
 	if err != nil {
 		t.Fatalf("NewLocalFS: %v", err)
@@ -178,7 +179,7 @@ func TestDatasetManifest_CanonicalOrder_Dedup_HardlinkZeroCopy_AndRebuild(t *tes
 
 	// Disaster recovery: wipe storage/datasets/ completely and rebuild from PG + storage/blobs/.
 	datasetsDir := filepath.Join(root, "datasets")
-	if err := os.RemoveAll(datasetsDir); err != nil {
+	if err := blobstore.RemoveTreeWritable(datasetsDir); err != nil {
 		t.Fatalf("wipe datasetsDir: %v", err)
 	}
 	if err := os.MkdirAll(datasetsDir, 0o755); err != nil {

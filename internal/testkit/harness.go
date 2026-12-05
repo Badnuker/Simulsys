@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"simulsys/internal/panel/app"
+	"simulsys/internal/panel/blobstore"
 	"simulsys/internal/panel/config"
 	"simulsys/internal/panel/httpapi"
 	"simulsys/internal/shared/clock"
@@ -78,6 +79,7 @@ func NewPanelHarness(t testing.TB, opts ...HarnessOption) *PanelHarness {
 	tdb := NewTestDB(t)
 	fc := clock.NewFake(settings.initialTime)
 	storageDir := t.TempDir()
+	t.Cleanup(func() { blobstore.MakeTreeWritable(storageDir) })
 
 	cfg := config.DefaultPanelConfig()
 	cfg.DatabaseURL = tdb.DSN

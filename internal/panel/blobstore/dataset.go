@@ -607,11 +607,12 @@ func (l *LocalFS) CleanupStaleDatasetTemps() error {
 	return nil
 }
 
-func removeTreeWritable(root string) error {
+// MakeTreeWritable ensures directories under root are writable (0755) so cleanup on Unix
+// can remove read-only (0555) dataset views safely.
+func MakeTreeWritable(root string) {
 	if _, err := os.Lstat(root); errors.Is(err, os.ErrNotExist) {
-		return nil
+		return
 	}
-	// Ensure directories are writable before removal (necessary on Unix for 0555 dataset dirs).
 	_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
 			return nil
@@ -623,6 +624,18 @@ func removeTreeWritable(root string) error {
 		}
 		return nil
 	})
+}
+
+// RemoveTreeWritable makes any read-only directories under root writable and removes root idempotently.
+func RemoveTreeWritable(root string) error {
+	return removeTreeWritable(root)
+}
+
+func removeTreeWritable(root string) error {
+	if _, err := os.Lstat(root); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	MakeTreeWritable(root)
 	if err := os.RemoveAll(root); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}

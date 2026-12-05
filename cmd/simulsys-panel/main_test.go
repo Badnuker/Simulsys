@@ -162,6 +162,7 @@ func TestCLI_RebuildDatasets_RestoresHardlinkViewFromPGAndBlobs(t *testing.T) {
 	tdb := testkit.NewTestDB(t)
 	ctx := context.Background()
 	storageDir := t.TempDir()
+	t.Cleanup(func() { blobstore.MakeTreeWritable(storageDir) })
 
 	if _, err := migrations.Run(ctx, tdb.Pool, clock.NewReal()); err != nil {
 		t.Fatalf("migrations.Run: %v", err)
@@ -181,7 +182,7 @@ func TestCLI_RebuildDatasets_RestoresHardlinkViewFromPGAndBlobs(t *testing.T) {
 
 	// Wipe storage/datasets completely to simulate disaster recovery from backup (PG + storage/blobs).
 	datasetsDir := filepath.Join(storageDir, "datasets")
-	if err := os.RemoveAll(datasetsDir); err != nil {
+	if err := blobstore.RemoveTreeWritable(datasetsDir); err != nil {
 		t.Fatalf("RemoveAll datasets: %v", err)
 	}
 
