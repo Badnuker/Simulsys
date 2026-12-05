@@ -60,6 +60,7 @@ func runServe(ctx context.Context, args []string, onStarted func(opsAddr string)
 	fs.StringVar(&cfg.ControlAddr, "control-addr", cfg.ControlAddr, "Node control plane gRPC listen address")
 	fs.StringVar(&cfg.OpsAddr, "ops-addr", cfg.OpsAddr, "Local ops probes listen address")
 	fs.StringVar(&cfg.StorageDir, "storage-dir", cfg.StorageDir, "LocalFS BlobStore root directory")
+	fs.BoolVar(&cfg.SealedLocalStaging, "sealed-local-staging", cfg.SealedLocalStaging, "Allow zero-copy only from trusted local staging producers that close all writable handles before handoff")
 	fs.BoolVar(&cfg.SkipAutoMigrate, "skip-auto-migrate", cfg.SkipAutoMigrate, "Skip automatic embedded migrations at startup")
 	fs.BoolVar(&cfg.LocalInsecureTransport, "local-insecure-transport", cfg.LocalInsecureTransport, "Allow plaintext control-plane gRPC ONLY on loopback/UDS/private network")
 	fs.StringVar(&cfg.ControlTLSCertFile, "control-tls-cert", cfg.ControlTLSCertFile, "Control-plane gRPC TLS certificate PEM file")
@@ -87,8 +88,11 @@ func runServe(ctx context.Context, args []string, onStarted func(opsAddr string)
 		onStarted(panel.OpsAddr())
 	}
 
-	<-ctx.Done()
-	slog.Info("simulsys-panel shutting down gracefully")
+	select {
+	case <-panel.Done():
+	case <-ctx.Done():
+		slog.Info("simulsys-panel shutting down gracefully")
+	}
 
 	shutCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()

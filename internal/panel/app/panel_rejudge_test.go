@@ -97,6 +97,26 @@ func TestPanel_RejudgeBatchResumesBoundedRange(t *testing.T) {
 	}
 }
 
+func TestPanel_RejudgeSkipsDisabledFrozenPlugin(t *testing.T) {
+	f := newScheduleFixture(t)
+	node := f.node(t, "rejudge-frozen-plugin")
+	problem := f.publish(t, f.admin)
+	_, submission := scheduleSubmit(t, f.admin, problem)
+	scheduleReport(t, node, scheduleCompleted(scheduleReceive(t, f.dispatches)))
+	scheduleReceive(t, f.acks)
+	responseJSON(t, f.admin.DoJSON(t, http.MethodPatch, "/api/v1/admin/plugins/builtin.objective/1.0.0", map[string]bool{"enabled": false}),
+		http.StatusOK, nil)
+	responseJSON(t, f.admin.DoJSON(t, http.MethodPost, "/api/v1/submissions/"+submission+"/rejudge", nil), http.StatusBadRequest, nil)
+	batch := startRejudgeBatch(t, f.admin, map[string]any{"problem_id": problem})
+	waitEventually(t, 2*time.Second, func() bool {
+		batch = getRejudgeBatch(t, f.admin, batch.Batch.ID)
+		return batch.Batch.Status == "Completed"
+	})
+	if batch.Batch.Cursor == nil || batch.Batch.Cursor.String() != submission || batch.Batch.EvaluationsCreated != 0 || batch.Batch.ReviewedSkipped != 0 {
+		t.Fatalf("batch did not checkpoint the disabled candidate without enqueueing it: %+v", batch)
+	}
+}
+
 func rejudgeSubmission(t *testing.T, actor *testkit.CookieClient, submissionID uuid.UUID, body any) service.EvaluationView {
 	t.Helper()
 	var out struct {

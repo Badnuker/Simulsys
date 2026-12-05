@@ -35,7 +35,7 @@ type StreamHooks struct {
 	OnNodeReady               func()
 	OnHeartbeat               func(nodeID uuid.UUID, hb *simulsysv1.CreditAndHeartbeat)
 	OnWorkUnitProgress        func(nodeID uuid.UUID, progress *simulsysv1.WorkUnitProgress)
-	OnWorkUnitCompleted       func(nodeID uuid.UUID, completed *simulsysv1.WorkUnitCompleted)
+	OnWorkUnitCompleted       func(ctx context.Context, nodeID uuid.UUID, completed *simulsysv1.WorkUnitCompleted)
 	OnValidateProblemResponse func(nodeID uuid.UUID, resp *simulsysv1.ValidateProblemResponse)
 	OnNodeDisconnected        func(nodeID uuid.UUID)
 }
@@ -265,6 +265,14 @@ func (s *Service) OnlineNodes() []LiveNodeSnapshot {
 	return out
 }
 
+// NodeOnline reports live stream membership without cloning routing state.
+func (s *Service) NodeOnline(nodeID uuid.UUID) bool {
+	s.hub.mu.RLock()
+	defer s.hub.mu.RUnlock()
+	sess := s.hub.sessions[nodeID]
+	return !s.hub.shuttingDown && sess != nil && sess.ready && sess.ctx.Err() == nil
+}
+
 // GetLiveNode returns the live in-memory snapshot of nodeID if connected.
 func (s *Service) GetLiveNode(nodeID uuid.UUID) (LiveNodeSnapshot, bool) {
 	s.hub.mu.RLock()
@@ -281,10 +289,17 @@ func (s *Service) SendToNode(nodeID uuid.UUID, msg *simulsysv1.PanelToNodeMessag
 	s.hub.mu.Lock()
 	defer s.hub.mu.Unlock()
 	sess, ok := s.hub.sessions[nodeID]
-	if !ok || sess.ctx.Err() != nil {
+	if s.hub.shuttingDown || !ok || sess.ctx.Err() != nil {
 		return ErrNodeOffline
 	}
-	if msg.GetDispatch() != nil && (!sess.ready || sess.adminDraining || sess.nodeDraining || sess.telemetry.GetDiskRedline()) {
+	validation := msg.GetValidateReq()
+	if validation != nil {
+		pending := s.hub.pendingValidations[validation.GetValidationRequestId()]
+		if pending == nil || pending.session != sess {
+			return ErrNodeOffline
+		}
+	}
+	if (msg.GetDispatch() != nil || validation != nil) && (!sess.ready || sess.adminDraining || sess.nodeDraining || sess.telemetry.GetDiskRedline()) {
 		return ErrNodeUnavailable
 	}
 	control := msg.GetCancel() != nil || msg.GetWorkUnitAck() != nil
@@ -340,7 +355,10 @@ func (s *Service) Connect(stream simulsysv1.NodeControlService_ConnectServer) er
 	capsJSON, _ := json.Marshal(hello.GetCapabilities())
 	pluginsJSON, _ := json.Marshal(protoPluginsToViews(hello.GetPlugins()))
 	poolCapJSON, _ := json.Marshal(protoPoolCapToView(hello.GetTotalCapacity()))
+	// A revocation and a successful registration must have the same ordering in SQL and the hub.
+	s.hub.lifecycle.Lock()
 	if err := s.nodes.UpdateHelloSnapshot(stream.Context(), p.NodeID, strings.TrimSpace(hello.GetNodeName()), capsJSON, pluginsJSON, poolCapJSON, now); err != nil {
+		s.hub.lifecycle.Unlock()
 		if errors.Is(err, store.ErrNotFound) {
 			return status.Error(codes.Unauthenticated, "node credential has been revoked")
 		}
@@ -396,7 +414,6 @@ func (s *Service) Connect(stream simulsysv1.NodeControlService_ConnectServer) er
 		adminDraining:    dbNode.Status == store.NodeStatusDraining,
 	}
 
-	s.hub.lifecycle.Lock()
 	s.hub.mu.Lock()
 	if s.hub.shuttingDown {
 		s.hub.mu.Unlock()
@@ -406,6 +423,7 @@ func (s *Service) Connect(stream simulsysv1.NodeControlService_ConnectServer) er
 	if prev, exists := s.hub.sessions[p.NodeID]; exists {
 		prev.revokeReason = "replaced by newer Connect stream"
 		prev.cancel()
+		s.hub.failPendingValidationsLocked(prev)
 	}
 	s.hub.sessions[p.NodeID] = sess
 	hooks := s.hub.hooks
@@ -418,15 +436,13 @@ func (s *Service) Connect(stream simulsysv1.NodeControlService_ConnectServer) er
 		current := s.hub.sessions[p.NodeID] == sess
 		if current {
 			delete(s.hub.sessions, p.NodeID)
+			s.hub.failPendingValidationsLocked(sess)
 		}
 		onDisc := s.hub.hooks.OnNodeDisconnected
 		shuttingDown := s.hub.shuttingDown
 		s.hub.mu.Unlock()
-		if current {
-			s.failPendingValidationsForNode(p.NodeID)
-			if onDisc != nil && !shuttingDown {
-				onDisc(p.NodeID)
-			}
+		if current && onDisc != nil && !shuttingDown {
+			onDisc(p.NodeID)
 		}
 	}()
 
@@ -572,12 +588,12 @@ func (s *Service) handleInboundMessage(sess *nodeSession, msg *simulsysv1.NodeTo
 		onComp := s.hub.hooks.OnWorkUnitCompleted
 		s.hub.mu.RUnlock()
 		if onComp != nil && payload.Completed != nil {
-			onComp(sess.nodeID, payload.Completed)
+			onComp(sess.ctx, sess.nodeID, payload.Completed)
 		}
 
 	case *simulsysv1.NodeToPanelMessage_ValidateResp:
 		if payload.ValidateResp != nil {
-			s.deliverValidateResponse(sess.nodeID, payload.ValidateResp)
+			s.deliverValidateResponse(sess, payload.ValidateResp)
 		}
 		s.hub.mu.RLock()
 		onVal := s.hub.hooks.OnValidateProblemResponse
@@ -671,6 +687,9 @@ func (s *Service) RevokeNode(ctx context.Context, actor *auth.Principal, nodeID 
 	now := s.clk.Now().UTC()
 	actorID, actorType := auth.ActorFromPrincipal(actor)
 
+	s.hub.lifecycle.Lock()
+	defer s.hub.lifecycle.Unlock()
+
 	var revoked store.JudgeNode
 	err := store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
@@ -702,14 +721,21 @@ func (s *Service) RevokeNode(ctx context.Context, actor *auth.Principal, nodeID 
 		return NodeView{}, err
 	}
 
-	// Immediately terminate active gRPC Connect stream!
+	// Detach and fence immediately; the old stream's deferred cleanup will no longer own it.
 	s.hub.mu.Lock()
-	if sess, ok := s.hub.sessions[nodeID]; ok {
+	sess := s.hub.sessions[nodeID]
+	if sess != nil {
 		sess.revokeReason = "revoked"
 		sess.cancel()
 		delete(s.hub.sessions, nodeID)
+		s.hub.failPendingValidationsLocked(sess)
 	}
+	onDisc := s.hub.hooks.OnNodeDisconnected
+	shuttingDown := s.hub.shuttingDown
 	s.hub.mu.Unlock()
+	if sess != nil && onDisc != nil && !shuttingDown {
+		onDisc(nodeID)
+	}
 
 	return buildNodeView(revoked, nil), nil
 }

@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"simulsys/internal/panel/blobstore"
 	"simulsys/internal/shared/clock"
 )
@@ -29,10 +31,12 @@ var (
 	ErrTokenExpired = errors.New("scoped data token expired")
 )
 
-// TokenClaims binds a short-lived Judge Node data-plane token to an exact node, dataset,
-// optional blob allowlist, and upload/staging capabilities (ADR-0006, ADR-0007).
+// TokenClaims scopes data access to one node and either one Work Unit lease or one validation.
 type TokenClaims struct {
 	NodeID               string   `json:"nid"`
+	WorkUnitID           string   `json:"wid,omitempty"`
+	LeaseID              string   `json:"lid,omitempty"`
+	ValidationRequestID  string   `json:"vid,omitempty"`
 	AllowedDatasetDigest string   `json:"ds,omitempty"`
 	AllowedBlobSHA256s   []string `json:"blobs,omitempty"`
 	AllowStagingCommit   bool     `json:"stg,omitempty"`
@@ -92,8 +96,8 @@ func NewTokenEngine(secret string, clk clock.Clock) (*TokenEngine, error) {
 
 // Issue mints a signed sim_data_<payload>.<sig> token valid for ttl from Clock.Now().
 func (e *TokenEngine) Issue(claims TokenClaims, ttl time.Duration) (string, error) {
-	if strings.TrimSpace(claims.NodeID) == "" {
-		return "", errors.New("data token requires non-empty node_id")
+	if !claims.hasRequestBinding() {
+		return "", errors.New("data token requires a node and exactly one request binding")
 	}
 	if ttl <= 0 {
 		ttl = DefaultTokenTTL
@@ -142,7 +146,7 @@ func (e *TokenEngine) Verify(rawToken string) (TokenClaims, error) {
 		return TokenClaims{}, ErrTokenInvalid
 	}
 
-	providedSig, err := base64.RawURLEncoding.DecodeString(parts[1])
+	providedSig, err := base64.RawURLEncoding.Strict().DecodeString(parts[1])
 	if err != nil {
 		return TokenClaims{}, ErrTokenInvalid
 	}
@@ -151,7 +155,7 @@ func (e *TokenEngine) Verify(rawToken string) (TokenClaims, error) {
 		return TokenClaims{}, ErrTokenInvalid
 	}
 
-	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
+	payloadBytes, err := base64.RawURLEncoding.Strict().DecodeString(parts[0])
 	if err != nil {
 		return TokenClaims{}, ErrTokenInvalid
 	}
@@ -159,13 +163,30 @@ func (e *TokenEngine) Verify(rawToken string) (TokenClaims, error) {
 	if err := json.Unmarshal(payloadBytes, &claims); err != nil {
 		return TokenClaims{}, ErrTokenInvalid
 	}
-	if strings.TrimSpace(claims.NodeID) == "" {
+	if !claims.hasRequestBinding() {
 		return TokenClaims{}, ErrTokenInvalid
 	}
 	if e.clk.Now().UTC().Unix() >= claims.ExpiresAt {
 		return TokenClaims{}, ErrTokenExpired
 	}
 	return claims, nil
+}
+
+func (c TokenClaims) hasRequestBinding() bool {
+	if !nonzeroUUID(c.NodeID) {
+		return false
+	}
+	if c.ValidationRequestID != "" {
+		return nonzeroUUID(c.ValidationRequestID) && c.WorkUnitID == "" && c.LeaseID == "" &&
+			c.AllowedDatasetDigest != "" && len(c.AllowedBlobSHA256s) == 0 &&
+			!c.AllowBlobUpload && !c.AllowStagingCommit && c.MaxUploadBytes == 0
+	}
+	return nonzeroUUID(c.WorkUnitID) && nonzeroUUID(c.LeaseID)
+}
+
+func nonzeroUUID(raw string) bool {
+	id, err := uuid.Parse(raw)
+	return err == nil && id != uuid.Nil && id.String() == raw
 }
 
 func (e *TokenEngine) sign(encodedPayload string) []byte {

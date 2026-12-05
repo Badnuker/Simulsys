@@ -8,6 +8,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"simulsys/internal/panel/store/sqlc"
 )
 
 const (
@@ -40,14 +42,11 @@ func NewPluginStore(pool *pgxpool.Pool) *PluginStore {
 }
 
 func (s *PluginStore) CreateTx(ctx context.Context, tx pgx.Tx, p Plugin) error {
-	_, err := tx.Exec(ctx, `
-		INSERT INTO plugins (
-			id, plugin_id, version, major_version, plugin_api_version,
-			execution_mode, manifest_json, enabled, created_by, created_at, updated_at
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
-		p.ID, p.PluginID, p.Version, p.MajorVersion, p.PluginAPIVersion,
-		p.ExecutionMode, p.ManifestJSON, p.Enabled, p.CreatedBy, p.CreatedAt, p.UpdatedAt,
-	)
+	err := sqlc.New(tx).CreatePlugin(ctx, sqlc.CreatePluginParams{
+		ID: p.ID, PluginID: p.PluginID, Version: p.Version, MajorVersion: int32(p.MajorVersion),
+		PluginApiVersion: p.PluginAPIVersion, ExecutionMode: p.ExecutionMode, ManifestJson: p.ManifestJSON,
+		Enabled: p.Enabled, CreatedBy: p.CreatedBy, CreatedAt: timestamp(p.CreatedAt), UpdatedAt: timestamp(p.UpdatedAt),
+	})
 	if IsUniqueViolation(err) {
 		return ErrConflict
 	}
@@ -55,90 +54,62 @@ func (s *PluginStore) CreateTx(ctx context.Context, tx pgx.Tx, p Plugin) error {
 }
 
 func (s *PluginStore) GetByIDVersion(ctx context.Context, pluginID, version string) (Plugin, error) {
-	return scanPlugin(s.pool.QueryRow(ctx, `
-		SELECT id, plugin_id, version, major_version, plugin_api_version,
-		       execution_mode, manifest_json, enabled, created_by, created_at, updated_at
-		FROM plugins
-		WHERE plugin_id = $1 AND version = $2`, pluginID, version))
+	return fromPluginRow(sqlc.New(s.pool).GetPlugin(ctx, sqlc.GetPluginParams{PluginID: pluginID, Version: version}))
 }
 
 func (s *PluginStore) GetByIDVersionTx(ctx context.Context, tx pgx.Tx, pluginID, version string) (Plugin, error) {
-	return scanPlugin(tx.QueryRow(ctx, `
-		SELECT id, plugin_id, version, major_version, plugin_api_version,
-		       execution_mode, manifest_json, enabled, created_by, created_at, updated_at
-		FROM plugins
-		WHERE plugin_id = $1 AND version = $2`, pluginID, version))
+	return fromPluginRow(sqlc.New(tx).GetPlugin(ctx, sqlc.GetPluginParams{PluginID: pluginID, Version: version}))
+}
+
+func (s *PluginStore) GetForSubmissionTx(ctx context.Context, tx pgx.Tx, pluginID, version string) (Plugin, error) {
+	return fromPluginRow(sqlc.New(tx).GetPluginForSubmission(ctx, sqlc.GetPluginForSubmissionParams{PluginID: pluginID, Version: version}))
+}
+
+func (s *PluginStore) LockDispatchableTx(ctx context.Context, tx pgx.Tx, pluginID, version string) (bool, error) {
+	_, err := sqlc.New(tx).LockDispatchablePlugin(ctx, sqlc.LockDispatchablePluginParams{PluginID: pluginID, Version: version})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func (s *PluginStore) List(ctx context.Context, onlyEnabled bool) ([]Plugin, error) {
-	query := `
-		SELECT id, plugin_id, version, major_version, plugin_api_version,
-		       execution_mode, manifest_json, enabled, created_by, created_at, updated_at
-		FROM plugins`
-	if onlyEnabled {
-		query += ` WHERE enabled = TRUE`
-	}
-	query += ` ORDER BY plugin_id ASC, version ASC`
-
-	rows, err := s.pool.Query(ctx, query)
-	if err != nil {
+	rows, err := sqlc.New(s.pool).ListPlugins(ctx, onlyEnabled)
+	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
-	defer rows.Close()
-
-	var out []Plugin
-	for rows.Next() {
-		p, err := scanPlugin(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, p)
+	out := make([]Plugin, len(rows))
+	for i := range rows {
+		out[i], _ = fromPluginRow(rows[i], nil)
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 func (s *PluginStore) SetEnabledTx(ctx context.Context, tx pgx.Tx, pluginID, version string, enabled bool, now time.Time) (Plugin, error) {
-	return scanPlugin(tx.QueryRow(ctx, `
-		UPDATE plugins
-		SET enabled = $3, updated_at = $4
-		WHERE plugin_id = $1 AND version = $2
-		RETURNING id, plugin_id, version, major_version, plugin_api_version,
-		          execution_mode, manifest_json, enabled, created_by, created_at, updated_at`,
-		pluginID, version, enabled, now))
+	return fromPluginRow(sqlc.New(tx).SetPluginEnabled(ctx, sqlc.SetPluginEnabledParams{
+		PluginID: pluginID, Version: version, Enabled: enabled, UpdatedAt: timestamp(now),
+	}))
 }
 
 func (s *PluginStore) IsReferencedTx(ctx context.Context, tx pgx.Tx, pluginID, version string) (bool, error) {
-	var referenced bool
-	err := tx.QueryRow(ctx, `
-		SELECT EXISTS (
-			SELECT 1 FROM problems WHERE plugin_id = $1 AND plugin_version = $2
-			UNION ALL
-			SELECT 1 FROM problem_revisions WHERE plugin_id = $1 AND plugin_version = $2
-		)`, pluginID, version).Scan(&referenced)
-	return referenced, err
+	return sqlc.New(tx).IsPluginReferenced(ctx, sqlc.IsPluginReferencedParams{PluginID: pluginID, Version: version})
 }
 
 func (s *PluginStore) DeleteTx(ctx context.Context, tx pgx.Tx, pluginID, version string) (Plugin, error) {
-	return scanPlugin(tx.QueryRow(ctx, `
-		DELETE FROM plugins
-		WHERE plugin_id = $1 AND version = $2
-		RETURNING id, plugin_id, version, major_version, plugin_api_version,
-		          execution_mode, manifest_json, enabled, created_by, created_at, updated_at`,
-		pluginID, version))
+	return fromPluginRow(sqlc.New(tx).DeletePlugin(ctx, sqlc.DeletePluginParams{PluginID: pluginID, Version: version}))
 }
 
 type rowScanner interface {
 	Scan(dest ...any) error
 }
 
-func scanPlugin(row rowScanner) (Plugin, error) {
-	var p Plugin
-	err := row.Scan(
-		&p.ID, &p.PluginID, &p.Version, &p.MajorVersion, &p.PluginAPIVersion,
-		&p.ExecutionMode, &p.ManifestJSON, &p.Enabled, &p.CreatedBy, &p.CreatedAt, &p.UpdatedAt,
-	)
+func fromPluginRow(p sqlc.Plugin, err error) (Plugin, error) {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Plugin{}, ErrNotFound
 	}
-	return p, err
+	return Plugin{
+		ID: p.ID, PluginID: p.PluginID, Version: p.Version, MajorVersion: int(p.MajorVersion),
+		PluginAPIVersion: p.PluginApiVersion, ExecutionMode: p.ExecutionMode, ManifestJSON: p.ManifestJson,
+		Enabled: p.Enabled, CreatedBy: p.CreatedBy, CreatedAt: p.CreatedAt.Time, UpdatedAt: p.UpdatedAt.Time,
+	}, err
 }

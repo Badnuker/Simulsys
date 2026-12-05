@@ -9,7 +9,10 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"simulsys/internal/panel/store/sqlc"
 )
 
 // Blob lifecycle statuses for two-phase Mark-and-Sweep GC.
@@ -27,6 +30,7 @@ const (
 	BlobOwnerReportAttachment     = "report_attachment"
 	BlobOwnerReportOverflow       = "report_overflow"
 	BlobOwnerDiagnosticOverflow   = "diagnostic_overflow"
+	BlobOwnerLeaseUpload          = "lease_upload"
 )
 
 // Canonical blob_references visibility tags.
@@ -308,52 +312,54 @@ func (s *BlobStore) ListAllDatasetManifests(ctx context.Context) ([]DatasetManif
 	return out, nil
 }
 
-// MarkGCTargetsTx runs GC Phase 1 inside tx: locks candidate unreferenced blobs older than graceCutoff
-// with FOR UPDATE SKIP LOCKED and transitions them to status='deleting'.
-func (s *BlobStore) MarkGCTargetsTx(ctx context.Context, tx pgx.Tx, graceCutoff, now time.Time, limit int) ([]string, error) {
-	if limit <= 0 {
-		limit = 200
-	}
-	rows, err := tx.Query(ctx, `
-		WITH candidates AS (
-			SELECT b.sha256
-			FROM blob_objects b
-			WHERE b.status = 'active'
-			  AND b.created_at <= $1
-			  AND NOT EXISTS (
-				  SELECT 1
-				  FROM blob_references r
-				  WHERE r.blob_sha256 = b.sha256
-					AND r.pruned_at IS NULL
-					AND (r.expires_at IS NULL OR r.expires_at > $2)
-			  )
-			ORDER BY b.created_at ASC
-			LIMIT $3
-			FOR UPDATE OF b SKIP LOCKED
-		)
-		UPDATE blob_objects b
-		SET status = 'deleting'
-		FROM candidates c
-		WHERE b.sha256 = c.sha256
-		RETURNING b.sha256
-	`, graceCutoff, now, limit)
+// MarkGCTargets locks a bounded batch and rechecks references in a fresh READ COMMITTED snapshot.
+func (s *BlobStore) MarkGCTargets(ctx context.Context, graceCutoff, now time.Time, limit int32) (marked []string, more bool, err error) {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
-		return nil, fmt.Errorf("mark gc deleting targets: %w", err)
+		return nil, false, err
 	}
-	defer rows.Close()
+	defer tx.Rollback(ctx)
+	q := sqlc.New(tx)
+	cutoff, asOf := timestamp(graceCutoff), timestamp(now)
+	locked, err := q.LockBlobGCCandidates(ctx, sqlc.LockBlobGCCandidatesParams{
+		GraceCutoff: cutoff, AsOf: asOf, BatchSize: limit,
+	})
+	if err != nil {
+		return nil, false, fmt.Errorf("lock GC candidates: %w", err)
+	}
+	if len(locked) == 0 {
+		return nil, false, nil
+	}
+	// A writer can commit a live reference between the first snapshot and row lock.
+	// Every reference writer takes the same object lock; this recheck sees that commit.
+	marked, err = q.MarkLockedBlobsDeleting(ctx, sqlc.MarkLockedBlobsDeletingParams{
+		LockedDigests: locked, GraceCutoff: cutoff, AsOf: asOf,
+	})
+	if err != nil {
+		return nil, false, fmt.Errorf("mark locked GC candidates: %w", err)
+	}
+	return marked, len(locked) == int(limit), tx.Commit(ctx)
+}
 
-	var marked []string
-	for rows.Next() {
-		var digest string
-		if err := rows.Scan(&digest); err != nil {
-			return nil, fmt.Errorf("scan marked gc target: %w", err)
-		}
-		marked = append(marked, digest)
+func (s *BlobStore) GetLeaseArtifact(ctx context.Context, leaseID, digest string, now time.Time) (BlobObject, error) {
+	return getLeaseArtifact(ctx, s.pool, leaseID, digest, now)
+}
+
+func (s *BlobStore) GetLeaseArtifactTx(ctx context.Context, tx pgx.Tx, leaseID, digest string, now time.Time) (BlobObject, error) {
+	return getLeaseArtifact(ctx, tx, leaseID, digest, now)
+}
+
+func getLeaseArtifact(ctx context.Context, db sqlc.DBTX, leaseID, digest string, now time.Time) (BlobObject, error) {
+	b, err := sqlc.New(db).GetLeaseArtifact(ctx, sqlc.GetLeaseArtifactParams{Digest: digest, LeaseID: leaseID, AsOf: timestamp(now)})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return BlobObject{}, ErrNotFound
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate marked gc targets: %w", err)
-	}
-	return marked, nil
+	return BlobObject{SHA256: b.Sha256, SizeBytes: b.SizeBytes, MediaType: b.MediaType, StorageBackend: b.StorageBackend,
+		Status: b.Status, CreatedAt: b.CreatedAt.Time}, err
+}
+
+func timestamp(t time.Time) pgtype.Timestamptz {
+	return pgtype.Timestamptz{Time: t, Valid: true}
 }
 
 // ListDeletingObjects returns blob_objects currently in status='deleting' (for GC Phase 2 & crash recovery).

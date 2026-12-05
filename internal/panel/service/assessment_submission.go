@@ -285,7 +285,6 @@ func (v submissionVisibility) redactReport(report *gradereport.GradeReport) *gra
 		report.RawScore = nil
 		report.Metrics = nil
 		report.Summary = ""
-		report.ScoreOverriddenBy = nil
 	} else {
 		artifacts := report.Artifacts[:0]
 		for _, artifact := range report.Artifacts {

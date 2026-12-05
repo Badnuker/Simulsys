@@ -2,13 +2,11 @@ package scheduler
 
 import (
 	"sort"
-	"strings"
 
 	"github.com/google/uuid"
 
 	simulsysv1 "simulsys/gen/proto/simulsys/v1"
 	"simulsys/internal/panel/controlplane"
-	"simulsys/internal/shared/semver"
 )
 
 // DispatchRequirement describes the capability, plugin version, Execution Class, and ResourceBudget
@@ -42,20 +40,11 @@ type FilterResult struct {
 
 // SelectNode executes the two-step hard filter deterministically over live Judge Node snapshots.
 func SelectNode(nodes []controlplane.LiveNodeSnapshot, req DispatchRequirement, reserved map[uuid.UUID]ReservedCredits) FilterResult {
-	constraint := strings.TrimSpace(req.PluginVersion)
-	if caret, err := semver.CaretConstraint(constraint); err == nil {
-		constraint = caret
-	}
+	constraint := controlplane.PluginVersionConstraint(req.PluginVersion)
 
 	var compatible []controlplane.LiveNodeSnapshot
 	for _, sn := range nodes {
-		if sn.Draining || sn.DiskRedline {
-			continue
-		}
-		if !nodeHasHealthyPlugin(sn.Plugins, req.PluginID, constraint) {
-			continue
-		}
-		if !nodeSatisfiesAllCapabilities(sn.Capabilities, req.RequiredCapabilities) {
+		if !sn.EligibleForPlugin(req.PluginID, constraint, req.RequiredCapabilities) {
 			continue
 		}
 		if !totalCapacityFits(sn.TotalCapacity, req.ExecutionClass, req.Budget) {
@@ -98,30 +87,6 @@ func SelectNode(nodes []controlplane.LiveNodeSnapshot, req DispatchRequirement, 
 		out.SelectedNode = &chosen
 	}
 	return out
-}
-
-func nodeHasHealthyPlugin(plugins []*simulsysv1.PluginInfo, pluginID, constraint string) bool {
-	for _, p := range plugins {
-		if p.GetPluginId() != pluginID {
-			continue
-		}
-		if strings.EqualFold(p.GetCircuitState(), "open") {
-			continue
-		}
-		if ok, err := semver.Matches(constraint, p.GetVersion()); err == nil && ok {
-			return true
-		}
-	}
-	return false
-}
-
-func nodeSatisfiesAllCapabilities(nodeCaps, required []string) bool {
-	for _, req := range required {
-		if !semver.NodeSatisfiesCapability(nodeCaps, req) {
-			return false
-		}
-	}
-	return true
 }
 
 func totalCapacityFits(cap *simulsysv1.PoolCapacity, class simulsysv1.ExecutionClass, budget *simulsysv1.ResourceBudget) bool {

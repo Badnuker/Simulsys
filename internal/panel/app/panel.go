@@ -34,6 +34,8 @@ import (
 // GRPCRegistrar registers gRPC services onto the Panel node control plane server (:2078).
 type GRPCRegistrar func(s *grpc.Server)
 
+var ErrAdvisoryLockLost = errors.New("Panel single-active PostgreSQL lock lost")
+
 // Option configures Panel construction.
 type Option func(*Panel)
 
@@ -206,7 +208,11 @@ type Panel struct {
 
 	mu            sync.Mutex
 	started       bool
+	stopStarted   bool
+	done          chan struct{}
+	shutdownErr   error
 	bgCancel      context.CancelFunc
+	watchCancel   context.CancelFunc
 	advisoryLock  *store.AdvisoryLock
 	pool          *pgxpool.Pool
 	auditSvc      *auth.AuditService
@@ -308,11 +314,10 @@ func NewPanel(cfg config.PanelConfig, opts ...Option) (*Panel, error) {
 // bootstraps the first Admin idempotently if configured, and starts the 3 isolated listeners.
 func (p *Panel) Start(ctx context.Context) error {
 	p.mu.Lock()
+	defer p.mu.Unlock()
 	if p.started {
-		p.mu.Unlock()
 		return errors.New("panel already started")
 	}
-	p.mu.Unlock()
 
 	// 1. Acquire single-active session-level PG Advisory Lock on a dedicated connection.
 	lock, err := store.AcquireAdvisoryLock(ctx, p.cfg.DatabaseURL, store.PanelSingleActiveLockKey)
@@ -362,7 +367,7 @@ func (p *Panel) Start(ctx context.Context) error {
 	// 4. Initialize LocalFS BlobStore, audit, PAT, auth, and user-admin services + idempotent first-Admin bootstrap.
 	blobBackend := p.blobBackend
 	if blobBackend == nil {
-		lfs, err := blobstore.NewLocalFS(p.cfg.StorageDir)
+		lfs, err := blobstore.NewLocalFS(p.cfg.StorageDir, blobstore.WithSealedLocalStaging(p.cfg.SealedLocalStaging))
 		if err != nil {
 			cleanupOnError()
 			return fmt.Errorf("init localfs blobstore: %w", err)
@@ -397,25 +402,27 @@ func (p *Panel) Start(ctx context.Context) error {
 	}
 	p.nodeControl = controlplane.NewService(pool, p.auditSvc, p.clk)
 	p.nodeControl.SetDataAccessConfig(
-		controlplane.DatasetTokenIssuerFunc(func(nodeID, datasetDigest string, ttl time.Duration) (string, error) {
+		func(nodeID, requestID, datasetDigest string, ttl time.Duration) (string, error) {
 			return p.dataTokens.Issue(dataplane.TokenClaims{
 				NodeID:               nodeID,
+				ValidationRequestID:  requestID,
 				AllowedDatasetDigest: datasetDigest,
-				AllowStagingCommit:   false,
-				AllowBlobUpload:      false,
 			}, ttl)
-		}),
+		},
 		dataBaseURLFn,
 	)
 	p.scheduler = scheduler.New(pool, p.nodeControl, p.dataTokens, dataBaseURLFn, p.clk, p.logger)
 	for _, gp := range p.gradebookProjectors {
 		p.scheduler.AddGradebookProjector(gp)
 	}
-	var workUnitsReady, rejudgeBatchesReady bool
+	var workUnitsReady, rejudgeBatchesReady, blobGCReady bool
 	if err := p.pool.QueryRow(ctx, `SELECT to_regclass('public.work_units') IS NOT NULL,
-		to_regclass('public.rejudge_batches') IS NOT NULL`).Scan(&workUnitsReady, &rejudgeBatchesReady); err != nil {
+		to_regclass('public.rejudge_batches') IS NOT NULL,
+		to_regclass('public.blob_objects') IS NOT NULL
+			AND to_regclass('public.blob_references') IS NOT NULL
+			AND to_regclass('public.dataset_manifests') IS NOT NULL`).Scan(&workUnitsReady, &rejudgeBatchesReady, &blobGCReady); err != nil {
 		cleanupOnError()
-		return fmt.Errorf("check work unit and rejudge batch schemas: %w", err)
+		return fmt.Errorf("check background worker schemas: %w", err)
 	}
 	if workUnitsReady {
 		if err := p.scheduler.Restore(ctx, p.blobSvc, p.cfg.UnmatchableWaitTimeout); err != nil {
@@ -458,6 +465,7 @@ func (p *Panel) Start(ctx context.Context) error {
 	submissionHandler := httpapi.NewSubmissionHandler(p.submissionSvc, p.authMW)
 	assessmentHandler := httpapi.NewAssessmentHandler(p.assessmentSvc, submissionHandler, p.trustedProxies)
 	p.dataHandler = dataplane.NewHandler(p.blobSvc, p.blobGC, p.dataTokens, p.authMW, p.auditSvc, p.trustedProxies)
+	p.dataHandler.SetNodeDataAuthorizers(p.scheduler.WorkUnitDataActive, p.nodeControl.ValidationDataActive)
 	p.dataHandler.SetAssessmentUploadAuthorizer(p.assessmentSvc, p.clk)
 	if p.datasetAuthz != nil {
 		p.dataHandler.SetDatasetAuthorizer(p.datasetAuthz)
@@ -539,8 +547,10 @@ func (p *Panel) Start(ctx context.Context) error {
 		},
 		httpapi.ReadyCheckFunc{
 			CheckName: "advisory_lock",
-			Fn: func(ctx context.Context) error {
-				return p.advisoryLock.Ping(ctx)
+			Fn: func(context.Context) error {
+				p.mu.Lock()
+				defer p.mu.Unlock()
+				return p.shutdownErr
 			},
 		},
 		httpapi.ReadyCheckFunc{
@@ -557,12 +567,16 @@ func (p *Panel) Start(ctx context.Context) error {
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
+	if err := lock.Ping(ctx); err != nil {
+		cleanupOnError()
+		return fmt.Errorf("%w: %v", ErrAdvisoryLockLost, err)
+	}
 	bgCtx, bgCancel := context.WithCancel(context.Background())
-
-	p.mu.Lock()
+	watchCtx, watchCancel := context.WithCancel(context.Background())
 	p.started = true
 	p.bgCancel = bgCancel
-	p.mu.Unlock()
+	p.watchCancel = watchCancel
+	p.done = make(chan struct{})
 
 	p.wg.Add(3)
 	go func() {
@@ -584,7 +598,7 @@ func (p *Panel) Start(ctx context.Context) error {
 		}
 	}()
 
-	if !p.cfg.DisableBackgroundGC && !p.cfg.SkipAutoMigrate && p.cfg.GCInterval > 0 {
+	if blobGCReady && !p.cfg.DisableBackgroundGC && p.cfg.GCInterval > 0 {
 		p.wg.Add(1)
 		go func() {
 			defer p.wg.Done()
@@ -606,67 +620,120 @@ func (p *Panel) Start(ctx context.Context) error {
 			p.submissionSvc.RunRejudgeBatches(bgCtx, p.logger)
 		}()
 	}
+	go p.watchSingleActiveLock(watchCtx, lock)
 
 	return nil
 }
 
-// Shutdown gracefully stops all listeners, closes the DB pool, and releases the single-active Advisory Lock.
+// Done closes once Panel has stopped serving and released its runtime resources.
+func (p *Panel) Done() <-chan struct{} {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.done
+}
+
+func (p *Panel) watchSingleActiveLock(ctx context.Context, lock *store.AdvisoryLock) {
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			// This monitor does not join p.wg: it owns shutdown on failure.
+			checkCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+			err := lock.Ping(checkCtx)
+			cancel()
+			if err != nil && ctx.Err() == nil {
+				fatal := fmt.Errorf("%w: %v", ErrAdvisoryLockLost, err)
+				p.logger.Error("stopping panel", "err", fatal)
+				_ = p.shutdown(context.Background(), fatal)
+				return
+			}
+		}
+	}
+}
+
+// Shutdown gracefully stops all listeners, closes the DB pool, and releases the single-active lock.
 func (p *Panel) Shutdown(ctx context.Context) error {
+	return p.shutdown(ctx, nil)
+}
+
+func (p *Panel) shutdown(ctx context.Context, fatal error) error {
 	p.mu.Lock()
 	if !p.started {
 		p.mu.Unlock()
 		return nil
 	}
-	p.started = false
-	bgCancel := p.bgCancel
-	p.bgCancel = nil
-	p.mu.Unlock()
-
-	if bgCancel != nil {
-		bgCancel()
+	done := p.done
+	if fatal != nil {
+		p.shutdownErr = fatal
 	}
-
-	var errs []error
-	if p.httpServer != nil {
-		if err := p.httpServer.Shutdown(ctx); err != nil {
-			errs = append(errs, fmt.Errorf("shutdown http server: %w", err))
+	if p.stopStarted {
+		p.mu.Unlock()
+		if fatal != nil {
+			p.closeServing()
 		}
-	}
-	if p.nodeControl != nil {
-		p.nodeControl.CloseAllStreams()
-	}
-	if p.grpcServer != nil {
-		done := make(chan struct{})
-		go func() {
-			p.grpcServer.GracefulStop()
-			close(done)
-		}()
 		select {
 		case <-done:
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			return p.shutdownErr
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	p.stopStarted = true
+	p.mu.Unlock()
+
+	p.bgCancel()
+	p.nodeControl.CloseAllStreams()
+	var errs []error
+	if fatal != nil {
+		p.closeServing()
+	} else {
+		stopped := make(chan struct{})
+		go func() {
+			p.grpcServer.GracefulStop()
+			close(stopped)
+		}()
+		if err := p.httpServer.Shutdown(ctx); err != nil {
+			_ = p.httpServer.Close()
+			errs = append(errs, err)
+		}
+		if err := p.opsServer.Shutdown(ctx); err != nil {
+			_ = p.opsServer.Close()
+			errs = append(errs, err)
+		}
+		select {
+		case <-stopped:
 		case <-ctx.Done():
 			p.grpcServer.Stop()
 		}
 	}
-	if p.opsServer != nil {
-		if err := p.opsServer.Shutdown(ctx); err != nil {
-			errs = append(errs, fmt.Errorf("shutdown ops server: %w", err))
-		}
-	}
 
+	p.watchCancel()
 	p.wg.Wait()
-
 	if p.controlCleanup != nil {
 		p.controlCleanup()
 	}
-	if p.pool != nil {
-		p.pool.Close()
+	p.pool.Close()
+	releaseCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := p.advisoryLock.Release(releaseCtx); err != nil && fatal == nil {
+		errs = append(errs, fmt.Errorf("release advisory lock: %w", err))
 	}
-	if p.advisoryLock != nil {
-		if err := p.advisoryLock.Release(ctx); err != nil {
-			errs = append(errs, fmt.Errorf("release advisory lock: %w", err))
-		}
-	}
-	return errors.Join(errs...)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.shutdownErr = errors.Join(append(errs, p.shutdownErr)...)
+	close(done)
+	return p.shutdownErr
+}
+
+func (p *Panel) closeServing() {
+	_ = p.httpServer.Close()
+	_ = p.opsServer.Close()
+	p.grpcServer.Stop()
 }
 
 // HTTPAddr returns the bound address of the business & data plane HTTP listener.

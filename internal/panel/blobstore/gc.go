@@ -84,17 +84,12 @@ func (g *GC) RunMarkPhase(ctx context.Context) ([]string, error) {
 		if err := ctx.Err(); err != nil {
 			return allMarked, err
 		}
-		var batch []string
-		err := store.WithTx(ctx, g.svc.pool, func(ctx context.Context, tx pgx.Tx) error {
-			var mErr error
-			batch, mErr = g.svc.dbStore.MarkGCTargetsTx(ctx, tx, graceCutoff, now, g.batchSize)
-			return mErr
-		})
+		batch, more, err := g.svc.dbStore.MarkGCTargets(ctx, graceCutoff, now, int32(g.batchSize))
 		if err != nil {
 			return allMarked, err
 		}
 		allMarked = append(allMarked, batch...)
-		if len(batch) < g.batchSize {
+		if !more {
 			break
 		}
 	}

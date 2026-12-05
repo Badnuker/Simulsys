@@ -40,6 +40,7 @@ type PanelConfig struct {
 	ControlAddr            string
 	OpsAddr                string
 	StorageDir             string
+	SealedLocalStaging          bool
 	PublicBaseURL               string
 	InternalDataBaseURL         string
 	LocalInsecureTransport      bool
@@ -95,6 +96,7 @@ func LoadPanelConfigFromEnv() PanelConfig {
 	if v := strings.TrimSpace(os.Getenv("SIMULSYS_OPS_ADDR")); v != "" {
 		cfg.OpsAddr = v
 	}
+	cfg.SealedLocalStaging = strings.EqualFold(strings.TrimSpace(os.Getenv("SIMULSYS_SEALED_LOCAL_STAGING")), "true")
 	if v := strings.TrimSpace(os.Getenv("SIMULSYS_STORAGE_DIR")); v != "" {
 		cfg.StorageDir = v
 	}

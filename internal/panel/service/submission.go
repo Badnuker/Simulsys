@@ -258,12 +258,15 @@ func (s *SubmissionService) CreateFreePracticeSubmission(
 
 func (s *SubmissionService) createSubmissionTx(ctx context.Context, tx pgx.Tx, sub store.Submission, rev store.ProblemRevision, payload AnswerPayload, priority string) (CreateSubmissionResult, uuid.UUID, error) {
 	var result CreateSubmissionResult
-	pluginRec, manifest, err := decodeStoredPlugin(s.pluginSvc.plugins.GetByIDVersionTx(ctx, tx, rev.PluginID, rev.PluginVersion))
+	pluginRec, manifest, err := decodeStoredPlugin(s.pluginSvc.plugins.GetForSubmissionTx(ctx, tx, rev.PluginID, rev.PluginVersion))
 	if err != nil {
 		return result, uuid.Nil, err
 	}
 	if !pluginRec.Enabled {
 		return result, uuid.Nil, fmt.Errorf("%w: plugin %s@%s is disabled", ErrPluginDisabled, rev.PluginID, rev.PluginVersion)
+	}
+	if err := requireActivatedExecutionMode(pluginRec.ExecutionMode); err != nil {
+		return result, uuid.Nil, err
 	}
 	canonical, attachments, err := ValidateAndCanonicalizeAnswerPayload(manifest, payload)
 	if err != nil {
@@ -278,7 +281,7 @@ func (s *SubmissionService) createSubmissionTx(ctx context.Context, tx pgx.Tx, s
 	}
 	ev, workID, err := s.createEvaluationTx(ctx, tx, store.Evaluation{
 		SubmissionID: sub.ID, TriggerKind: store.EvalTriggerInitial, CreatedAt: now,
-	}, manifest.ExecutionMode, priority)
+	}, priority)
 	if err != nil {
 		return result, uuid.Nil, err
 	}
@@ -293,7 +296,14 @@ func (s *SubmissionService) createSubmissionTx(ctx context.Context, tx pgx.Tx, s
 	return CreateSubmissionResult{Submission: toSubmissionView(sub), Evaluation: toEvaluationView(ev, nil, nil)}, workID, nil
 }
 
-func (s *SubmissionService) createEvaluationTx(ctx context.Context, tx pgx.Tx, ev store.Evaluation, executionMode, priority string) (store.Evaluation, uuid.UUID, error) {
+func requireActivatedExecutionMode(mode string) error {
+	if mode != store.ExecutionModeSingleShot {
+		return fmt.Errorf("%w: execution mode %q is not activated", ErrInvalidInput, mode)
+	}
+	return nil
+}
+
+func (s *SubmissionService) createEvaluationTx(ctx context.Context, tx pgx.Tx, ev store.Evaluation, priority string) (store.Evaluation, uuid.UUID, error) {
 	seq, err := s.submissions.AllocateNextEvalSeqTx(ctx, tx, ev.SubmissionID)
 	if err != nil {
 		return ev, uuid.Nil, err
@@ -303,14 +313,10 @@ func (s *SubmissionService) createEvaluationTx(ctx context.Context, tx pgx.Tx, e
 	if err := s.evaluations.CreateTx(ctx, tx, ev); err != nil {
 		return ev, uuid.Nil, err
 	}
-	kind := store.WorkUnitKindSingleShot
-	if executionMode == store.ExecutionModeStagedDAG {
-		kind = store.WorkUnitKindPlan
-	}
 	workID := uuidv7.NewAt(now)
 	err = s.workUnits.CreateTx(ctx, tx, store.WorkUnit{
 		ID: workID, EvaluationID: ev.ID, StageID: "single_shot", UnitID: "single_shot",
-		Kind: kind, ExecutionClass: store.ExecutionClassLightweight, Priority: priority,
+		Kind: store.WorkUnitKindSingleShot, ExecutionClass: store.ExecutionClassLightweight, Priority: priority,
 		Status: store.WorkUnitStatusQueued, MaxAttempts: 3, UnitPayloadJSON: []byte(`{}`), CreatedAt: now, UpdatedAt: now,
 	})
 	return ev, workID, err
@@ -432,7 +438,7 @@ func (s *SubmissionService) ListSubmissionEvaluations(ctx context.Context, actor
 	}
 	out := make([]EvaluationView, 0, len(evals))
 	for _, ev := range evals {
-		out = append(out, visibleEvaluation(toEvaluationView(ev, nil, nil), visibility))
+		out = append(out, visibleEvaluation(toEvaluationView(ev, nil, nil), visibility, ev.LatestReviewID != nil))
 	}
 	return out, nil
 }
@@ -447,9 +453,12 @@ func (s *SubmissionService) visibilityFor(ctx context.Context, role SubmissionAc
 	return s.assessmentVisibility.submissionVisibility(ctx, sub)
 }
 
-func visibleEvaluation(ev EvaluationView, v submissionVisibility) EvaluationView {
+func visibleEvaluation(ev EvaluationView, v submissionVisibility, reviewed bool) EvaluationView {
 	if v.level != visibilityFull {
 		ev.Summary = ""
+	}
+	if v.level == visibilityScore && reviewed {
+		ev.AutoNormalizedScore = nil
 	}
 	if v.level == visibilityNone {
 		ev.Verdict = nil
@@ -517,7 +526,7 @@ func (s *SubmissionService) GetEvaluation(ctx context.Context, actor *auth.Princ
 		diagView = s.loadRedactedDiagnosticSummary(ctx, role, ev.ID)
 	}
 
-	return visibleEvaluation(toEvaluationView(ev, report, diagView), visibility), nil
+	return visibleEvaluation(toEvaluationView(ev, report, diagView), visibility, ev.LatestReviewID != nil), nil
 }
 
 // CanDownloadSubmissionArtifact verifies submission access and the same visibility policy as report reads.

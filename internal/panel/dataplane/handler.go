@@ -44,6 +44,8 @@ type Handler struct {
 	submissionAuthz   SubmissionArtifactAuthorizer
 	assessmentUploads AssessmentUploadAuthorizer
 	uploadClock       clock.Clock
+	workUnitDataActive   func(nodeID, workUnitID, leaseID uuid.UUID) bool
+	validationDataActive func(nodeID uuid.UUID, requestID string) bool
 }
 
 // NewHandler constructs a dataplane Handler.
@@ -89,6 +91,11 @@ func (h *Handler) SetSubmissionArtifactAuthorizer(a SubmissionArtifactAuthorizer
 // SetAssessmentUploadAuthorizer wires activity-scoped attachment authorization at startup.
 func (h *Handler) SetAssessmentUploadAuthorizer(a AssessmentUploadAuthorizer, clk clock.Clock) {
 	h.assessmentUploads, h.uploadClock = a, clk
+}
+
+// SetNodeDataAuthorizers wires live control-plane request checks before the HTTP listener starts.
+func (h *Handler) SetNodeDataAuthorizers(workUnit func(uuid.UUID, uuid.UUID, uuid.UUID) bool, validation func(uuid.UUID, string) bool) {
+	h.workUnitDataActive, h.validationDataActive = workUnit, validation
 }
 
 // RegisterRoutes mounts /data/v1/* and /api/v1/admin/blobs/* onto the Panel HTTP ServeMux.
@@ -307,8 +314,8 @@ func (h *Handler) handleDownloadDatasetManifest(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	if humanPrincipal != nil {
-		h.recordDatasetDownloadAudit(r, humanPrincipal, datasetDigest, "")
+	if humanPrincipal != nil && !h.recordDatasetDownloadAudit(w, r, humanPrincipal, datasetDigest, "") {
+		return
 	}
 
 	// Serve the exact immutable canonical manifest blob from BlobStore so sha256(body) == dataset_digest
@@ -344,8 +351,8 @@ func (h *Handler) handleDownloadDatasetBlob(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	if humanPrincipal != nil {
-		h.recordDatasetDownloadAudit(r, humanPrincipal, datasetDigest, blobSHA)
+	if humanPrincipal != nil && !h.recordDatasetDownloadAudit(w, r, humanPrincipal, datasetDigest, blobSHA) {
+		return
 	}
 
 	h.serveBlobWithRange(w, r, blobSHA)
@@ -365,33 +372,26 @@ func (h *Handler) handleNodeStagingCommit(w http.ResponseWriter, r *http.Request
 	var req struct {
 		StagedPath     string `json:"staged_path"`
 		ExpectedSHA256 string `json:"expected_sha256"`
-		ExpectedSize   int64  `json:"expected_size"`
+		ExpectedSize   *int64 `json:"expected_size"`
 		MediaType      string `json:"media_type"`
-		OwnerType      string `json:"owner_type"`
-		OwnerID        string `json:"owner_id"`
-		Visibility     string `json:"visibility"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&req); err != nil || !errors.Is(decoder.Decode(new(json.RawMessage)), io.EOF) {
 		httpapi.WriteError(w, r, http.StatusBadRequest, httpapi.CodeBadRequest, "invalid JSON body", nil)
 		return
 	}
 
-	maxSize := h.effectiveNodeUploadCap(claims, req.OwnerType)
-	var refSpec *blobstore.ReferenceSpec
-	if strings.TrimSpace(req.OwnerType) != "" && strings.TrimSpace(req.OwnerID) != "" {
-		refSpec = &blobstore.ReferenceSpec{
-			OwnerType:  strings.TrimSpace(req.OwnerType),
-			OwnerID:    strings.TrimSpace(req.OwnerID),
-			Visibility: strings.TrimSpace(req.Visibility),
-		}
+	digest, err := blobstore.NormalizeSHA256(req.ExpectedSHA256)
+	if err != nil || req.ExpectedSize != nil && *req.ExpectedSize < 0 {
+		httpapi.WriteError(w, r, http.StatusBadRequest, httpapi.CodeValidationError, "staging commit requires a valid SHA-256 and nonnegative size if supplied", nil)
+		return
 	}
-
-	res, err := h.blobSvc.CommitStagedBlob(r.Context(), nodeID, req.StagedPath, blobstore.PutOptions{
-		ExpectedSHA256: req.ExpectedSHA256,
-		ExpectedSize:   req.ExpectedSize,
-		MaxSize:        maxSize,
-		MediaType:      req.MediaType,
-	}, refSpec)
+	opts := blobstore.PutOptions{ExpectedSHA256: digest, MaxSize: h.effectiveNodeUploadCap(claims), MediaType: req.MediaType}
+	if req.ExpectedSize != nil {
+		opts.ExpectedSize, opts.RequireExactZeroSize = *req.ExpectedSize, true
+	}
+	res, err := h.blobSvc.CommitStagedLeaseArtifact(r.Context(), req.StagedPath, opts, h.leaseUpload(claims))
 	if err != nil {
 		h.writeBlobError(w, r, err)
 		return
@@ -407,7 +407,6 @@ func (h *Handler) handleNodeStagingCommit(w http.ResponseWriter, r *http.Request
 		"media_type":        res.MediaType,
 		"deduplicated":      res.Deduplicated,
 		"fell_back_to_copy": res.FellBackToCopy,
-		"reference_id":      res.ReferenceID,
 	})
 }
 
@@ -444,17 +443,19 @@ func (h *Handler) handleNodeBlobHead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	obj, err := h.blobSvc.CheckBlobStatus(r.Context(), digest)
+	obj, err := h.blobSvc.Store().GetLeaseArtifact(r.Context(), claims.LeaseID, digest, h.blobSvc.Clock().Now())
 	if err != nil {
 		switch {
-		case errors.Is(err, blobstore.ErrNotFound):
+		case errors.Is(err, store.ErrNotFound):
 			w.WriteHeader(http.StatusNotFound)
-		case errors.Is(err, blobstore.ErrBlobDeleting):
-			w.Header().Set("Retry-After", "1")
-			w.WriteHeader(http.StatusConflict)
 		default:
 			w.WriteHeader(http.StatusInternalServerError)
 		}
+		return
+	}
+
+	if obj.Status != store.BlobStatusActive {
+		w.WriteHeader(http.StatusNotFound)
 		return
 	}
 
@@ -486,27 +487,20 @@ func (h *Handler) handleNodeBlobPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ownerType := strings.TrimSpace(r.Header.Get("X-Blob-Owner-Type"))
-	ownerID := strings.TrimSpace(r.Header.Get("X-Blob-Owner-ID"))
-	visibility := strings.TrimSpace(r.Header.Get("X-Blob-Visibility"))
+	if r.Header.Get("X-Blob-Owner-Type") != "" || r.Header.Get("X-Blob-Owner-ID") != "" || r.Header.Get("X-Blob-Visibility") != "" {
+		httpapi.WriteError(w, r, http.StatusBadRequest, httpapi.CodeValidationError, "upload ownership and visibility are assigned by Panel", nil)
+		return
+	}
 
 	opts := blobstore.PutOptions{
-		ExpectedSHA256: digest,
-		ExpectedSize:   expectedSize,
-		MaxSize:        h.effectiveNodeUploadCap(claims, ownerType),
-		MediaType:      r.Header.Get("Content-Type"),
+		ExpectedSHA256:       digest,
+		ExpectedSize:         expectedSize,
+		RequireExactZeroSize: strings.TrimSpace(r.Header.Get("X-Content-Length")) != "",
+		MaxSize:              h.effectiveNodeUploadCap(claims),
+		MediaType:            r.Header.Get("Content-Type"),
 	}
 
-	var res blobstore.StoredBlobResult
-	if ownerType != "" && ownerID != "" {
-		res, err = h.blobSvc.PutBlobWithReference(r.Context(), r.Body, opts, blobstore.ReferenceSpec{
-			OwnerType:  ownerType,
-			OwnerID:    ownerID,
-			Visibility: visibility,
-		})
-	} else {
-		res, err = h.blobSvc.PutBlob(r.Context(), r.Body, opts)
-	}
+	res, err := h.blobSvc.PutLeaseArtifact(r.Context(), r.Body, opts, h.leaseUpload(claims))
 	if err != nil {
 		h.writeBlobError(w, r, err)
 		return
@@ -521,7 +515,6 @@ func (h *Handler) handleNodeBlobPut(w http.ResponseWriter, r *http.Request) {
 		"size_bytes":   res.SizeBytes,
 		"media_type":   res.MediaType,
 		"deduplicated": res.Deduplicated,
-		"reference_id": res.ReferenceID,
 	})
 }
 
@@ -566,9 +559,8 @@ func (h *Handler) authorizeDatasetRead(w http.ResponseWriter, r *http.Request, d
 			return nil, false
 		}
 		if strings.HasPrefix(rawBearer, DataTokenPrefix) {
-			claims, err := h.tokenEngine.Verify(rawBearer)
-			if err != nil {
-				httpapi.WriteError(w, r, http.StatusUnauthorized, httpapi.CodeTokenInvalid, err.Error(), nil)
+			claims, ok := h.authenticateNodeDataToken(w, r)
+			if !ok {
 				return nil, false
 			}
 			if !claims.AllowsDataset(datasetDigest) {
@@ -620,7 +612,24 @@ func (h *Handler) authenticateNodeDataToken(w http.ResponseWriter, r *http.Reque
 		httpapi.WriteError(w, r, http.StatusUnauthorized, httpapi.CodeTokenInvalid, err.Error(), nil)
 		return TokenClaims{}, false
 	}
+	active := false
+	if claims.ValidationRequestID != "" {
+		active = h.validationDataActive != nil && h.validationDataActive(uuid.MustParse(claims.NodeID), claims.ValidationRequestID)
+	} else if h.workUnitDataActive != nil {
+		active = h.leaseUpload(claims).Active()
+	}
+	if !active {
+		httpapi.WriteError(w, r, http.StatusForbidden, httpapi.CodeForbidden, "data token request is no longer active", nil)
+		return TokenClaims{}, false
+	}
 	return claims, true
+}
+
+func (h *Handler) leaseUpload(claims TokenClaims) blobstore.LeaseUpload {
+	node, work, lease := uuid.MustParse(claims.NodeID), uuid.MustParse(claims.WorkUnitID), uuid.MustParse(claims.LeaseID)
+	return blobstore.LeaseUpload{NodeID: node, WorkUnitID: work, LeaseID: lease, Active: func() bool {
+		return h.blobSvc.Clock().Now().Unix() < claims.ExpiresAt && h.workUnitDataActive(node, work, lease)
+	}}
 }
 
 func (h *Handler) serveBlobWithRange(w http.ResponseWriter, r *http.Request, digest string) {
@@ -641,6 +650,8 @@ func (h *Handler) writeBlobError(w http.ResponseWriter, r *http.Request, err err
 	switch {
 	case errors.Is(err, blobstore.ErrNotFound):
 		httpapi.WriteError(w, r, http.StatusNotFound, httpapi.CodeNotFound, "blob or dataset not found", nil)
+	case errors.Is(err, blobstore.ErrInactiveUploadLease):
+		httpapi.WriteError(w, r, http.StatusForbidden, httpapi.CodeForbidden, "upload lease is no longer active", nil)
 	case errors.Is(err, blobstore.ErrBlobDeleting):
 		w.Header().Set("Retry-After", "1")
 		httpapi.WriteError(w, r, http.StatusConflict, httpapi.CodeBlobDeletingRetry, "blob is currently being deleted by GC; please retry", nil)
@@ -659,20 +670,18 @@ func (h *Handler) writeBlobError(w http.ResponseWriter, r *http.Request, err err
 	}
 }
 
-func (h *Handler) effectiveNodeUploadCap(claims TokenClaims, ownerType string) int64 {
+func (h *Handler) effectiveNodeUploadCap(claims TokenClaims) int64 {
 	capBytes := h.blobSvc.Quotas().MaxReportAttachment
-	if ownerType == store.BlobOwnerSubmissionAttachment && h.blobSvc.Quotas().MaxSubmissionAttachment < capBytes {
-		capBytes = h.blobSvc.Quotas().MaxSubmissionAttachment
-	}
 	if claims.MaxUploadBytes > 0 && claims.MaxUploadBytes < capBytes {
 		capBytes = claims.MaxUploadBytes
 	}
 	return capBytes
 }
 
-func (h *Handler) recordDatasetDownloadAudit(r *http.Request, principal *auth.Principal, datasetDigest, blobSHA string) {
+func (h *Handler) recordDatasetDownloadAudit(w http.ResponseWriter, r *http.Request, principal *auth.Principal, datasetDigest, blobSHA string) bool {
 	if h.auditSvc == nil {
-		return
+		httpapi.WriteError(w, r, http.StatusInternalServerError, httpapi.CodeInternalError, "dataset export audit unavailable", nil)
+		return false
 	}
 	actorID, actorType := auth.ActorFromPrincipal(principal)
 	meta := map[string]any{
@@ -681,7 +690,7 @@ func (h *Handler) recordDatasetDownloadAudit(r *http.Request, principal *auth.Pr
 	if blobSHA != "" {
 		meta["blob_sha256"] = blobSHA
 	}
-	_ = h.auditSvc.Record(r.Context(), auth.AuditEntry{
+	if err := h.auditSvc.Record(r.Context(), auth.AuditEntry{
 		ActorUserID: actorID,
 		ActorType:   actorType,
 		Action:      AuditActionDatasetDownloaded,
@@ -689,7 +698,11 @@ func (h *Handler) recordDatasetDownloadAudit(r *http.Request, principal *auth.Pr
 		TargetID:    datasetDigest,
 		Metadata:    meta,
 		IPAddress:   httpapi.ExtractClientIP(r, h.trustedProxies),
-	})
+	}); err != nil {
+		httpapi.WriteError(w, r, http.StatusInternalServerError, httpapi.CodeInternalError, "dataset export audit failed", nil)
+		return false
+	}
+	return true
 }
 
 func extractBearer(r *http.Request) (string, bool) {

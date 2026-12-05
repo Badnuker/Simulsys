@@ -43,8 +43,9 @@ type ValidateProblemResult struct {
 }
 
 type pendingValidation struct {
-	nodeID uuid.UUID
-	ch     chan pendingValidationOutcome
+	session  *nodeSession
+	deadline time.Time
+	ch       chan pendingValidationOutcome
 }
 
 type pendingValidationOutcome struct {
@@ -52,17 +53,8 @@ type pendingValidationOutcome struct {
 	err  error
 }
 
-// DatasetTokenIssuer mints short-lived scoped sim_data_* tokens bound strictly to a node and dataset_digest.
-type DatasetTokenIssuer interface {
-	IssueDatasetReadToken(nodeID, datasetDigest string, ttl time.Duration) (string, error)
-}
-
-// DatasetTokenIssuerFunc adapts a function to DatasetTokenIssuer.
-type DatasetTokenIssuerFunc func(nodeID, datasetDigest string, ttl time.Duration) (string, error)
-
-func (f DatasetTokenIssuerFunc) IssueDatasetReadToken(nodeID, datasetDigest string, ttl time.Duration) (string, error) {
-	return f(nodeID, datasetDigest, ttl)
-}
+// DatasetTokenIssuer mints scoped tokens bound to a specific validation request, node and dataset.
+type DatasetTokenIssuer func(nodeID, validationRequestID, datasetDigest string, ttl time.Duration) (string, error)
 
 // SetDataAccessConfig configures scoped sim_data_* token minting and base URL for ValidateProblem & WorkUnit dispatches.
 func (s *Service) SetDataAccessConfig(issuer DatasetTokenIssuer, dataBaseURLFn func() string) {
@@ -93,7 +85,9 @@ func (s *Service) ValidateProblem(ctx context.Context, in ValidateProblemInput) 
 		return ValidateProblemResult{}, ErrNoEligibleValidationNode
 	}
 
-	reqID := uuidv7.NewAt(s.clk.Now().UTC()).String()
+	started := s.clk.Now().UTC()
+	reqID := uuidv7.NewAt(started).String()
+	deadlineAt := started.Add(deadline)
 
 	// Mint short-lived scoped sim_data_* token restricted strictly to target dataset_digest (no cross-problem browsing).
 	var dataToken, dataBaseURL string
@@ -106,11 +100,8 @@ func (s *Service) ValidateProblem(ctx context.Context, in ValidateProblemInput) 
 		dataBaseURL = urlFn()
 	}
 	if in.DatasetDigest != "" && tokenIssuer != nil {
-		tokTTL := deadline + 30*time.Second
-		if tokTTL < time.Minute {
-			tokTTL = time.Minute
-		}
-		tok, err := tokenIssuer.IssueDatasetReadToken(nodeSnap.NodeID.String(), in.DatasetDigest, tokTTL)
+		// The pending request imposes the deadline. One second allows for token timestamp rounding.
+		tok, err := tokenIssuer(nodeSnap.NodeID.String(), reqID, in.DatasetDigest, deadline+time.Second)
 		if err != nil {
 			return ValidateProblemResult{}, fmt.Errorf("mint scoped data token for ValidateProblem: %w", err)
 		}
@@ -118,22 +109,35 @@ func (s *Service) ValidateProblem(ctx context.Context, in ValidateProblemInput) 
 	}
 
 	pending := &pendingValidation{
-		nodeID: nodeSnap.NodeID,
-		ch:     make(chan pendingValidationOutcome, 1),
+		deadline: deadlineAt,
+		ch:       make(chan pendingValidationOutcome, 1),
 	}
 
 	s.hub.mu.Lock()
-	if s.hub.pendingValidations == nil {
-		s.hub.pendingValidations = make(map[string]*pendingValidation)
+	pending.session = s.hub.sessions[nodeSnap.NodeID]
+	if pending.session == nil || !pending.session.ready || pending.session.ctx.Err() != nil {
+		s.hub.mu.Unlock()
+		return ValidateProblemResult{}, ErrValidationNodeOffline
+	}
+	// Recheck the selected session; its plugin inventory or Credit can change while minting.
+	session := pending.session
+	routing := LiveNodeSnapshot{
+		Draining: session.adminDraining || session.nodeDraining, DiskRedline: session.telemetry.GetDiskRedline(),
+		Plugins: session.plugins, Capabilities: session.capabilities, AvailableCredits: session.availableCredits,
+	}
+	if routing.AvailableCredits.GetLightweightSlots() < 1 ||
+		!routing.EligibleForPlugin(in.PluginID, PluginVersionConstraint(in.PluginVersion), in.RequiredCapabilities) {
+		s.hub.mu.Unlock()
+		return ValidateProblemResult{}, ErrNoEligibleValidationNode
 	}
 	s.hub.pendingValidations[reqID] = pending
 	s.hub.mu.Unlock()
 
-	cleanupPending := func() {
+	defer func() {
 		s.hub.mu.Lock()
 		delete(s.hub.pendingValidations, reqID)
 		s.hub.mu.Unlock()
-	}
+	}()
 
 	dispatchMsg := &simulsysv1.PanelToNodeMessage{
 		Payload: &simulsysv1.PanelToNodeMessage_ValidateReq{
@@ -152,33 +156,29 @@ func (s *Service) ValidateProblem(ctx context.Context, in ValidateProblemInput) 
 
 	// Register the deadline timer BEFORE dispatching over gRPC so deterministic FakeClock
 	// advances triggered upon node receipt always observe this timer!
-	timer := s.clk.NewTimer(deadline)
+	timer := s.clk.NewTimer(deadlineAt.Sub(s.clk.Now()))
 	defer timer.Stop()
 
 	if err := s.SendToNode(nodeSnap.NodeID, dispatchMsg); err != nil {
-		cleanupPending()
 		return ValidateProblemResult{}, fmt.Errorf("%w: %v", ErrValidationNodeOffline, err)
 	}
 
 	select {
 	case outcome := <-pending.ch:
-		cleanupPending()
+		result := ValidateProblemResult{ValidationRequestID: reqID, NodeID: nodeSnap.NodeID}
 		if outcome.err != nil {
-			return ValidateProblemResult{ValidationRequestID: reqID, NodeID: nodeSnap.NodeID}, outcome.err
+			return result, outcome.err
 		}
-		return ValidateProblemResult{
-			ValidationRequestID: reqID,
-			NodeID:              nodeSnap.NodeID,
-			Response:            outcome.resp,
-		}, nil
+		if !s.clk.Now().Before(deadlineAt) {
+			return result, ErrValidationTimeout
+		}
+		result.Response = outcome.resp
+		return result, nil
 
 	case <-timer.C():
-		// Remove pending entry immediately so any late response arriving after deadline is dropped and NEVER publishes!
-		cleanupPending()
 		return ValidateProblemResult{ValidationRequestID: reqID, NodeID: nodeSnap.NodeID}, ErrValidationTimeout
 
 	case <-ctx.Done():
-		cleanupPending()
 		return ValidateProblemResult{ValidationRequestID: reqID, NodeID: nodeSnap.NodeID}, ctx.Err()
 	}
 }
@@ -187,25 +187,13 @@ func (s *Service) ValidateProblem(ctx context.Context, in ValidateProblemInput) 
 // whose enabled plugins satisfy (pluginID, ^major.minor.0) with non-open circuit and all requiredCapabilities.
 func (s *Service) selectValidationNode(pluginID, pluginVersion string, requiredCapabilities []string) (LiveNodeSnapshot, bool) {
 	snaps := s.OnlineNodes()
-	constraint := pluginVersion
-	if caret, err := semver.CaretConstraint(pluginVersion); err == nil {
-		constraint = caret
-	}
+	constraint := PluginVersionConstraint(pluginVersion)
 
 	var best LiveNodeSnapshot
 	found := false
 
 	for _, sn := range snaps {
-		if sn.Draining || sn.DiskRedline {
-			continue
-		}
-		if sn.AvailableCredits == nil || sn.AvailableCredits.GetLightweightSlots() < 1 {
-			continue
-		}
-		if !nodeHasHealthyPlugin(sn.Plugins, pluginID, constraint) {
-			continue
-		}
-		if !nodeSatisfiesAllCapabilities(sn.Capabilities, requiredCapabilities) {
+		if sn.AvailableCredits.GetLightweightSlots() < 1 || !sn.EligibleForPlugin(pluginID, constraint, requiredCapabilities) {
 			continue
 		}
 		if !found || sn.AvailableCredits.GetLightweightSlots() > best.AvailableCredits.GetLightweightSlots() {
@@ -214,6 +202,21 @@ func (s *Service) selectValidationNode(pluginID, pluginVersion string, requiredC
 		}
 	}
 	return best, found
+}
+
+// PluginVersionConstraint uses the dispatch-compatible caret constraint for a frozen version.
+func PluginVersionConstraint(version string) string {
+	version = strings.TrimSpace(version)
+	if caret, err := semver.CaretConstraint(version); err == nil {
+		return caret
+	}
+	return version
+}
+
+// EligibleForPlugin is the hard plugin and capability gate shared by FP-1 and Work Units.
+func (sn LiveNodeSnapshot) EligibleForPlugin(pluginID, constraint string, required []string) bool {
+	return !sn.Draining && !sn.DiskRedline &&
+		nodeHasHealthyPlugin(sn.Plugins, pluginID, constraint) && nodeSatisfiesAllCapabilities(sn.Capabilities, required)
 }
 
 func nodeHasHealthyPlugin(plugins []*simulsysv1.PluginInfo, pluginID, constraint string) bool {
@@ -240,46 +243,37 @@ func nodeSatisfiesAllCapabilities(nodeCaps, required []string) bool {
 	return true
 }
 
-func (s *Service) deliverValidateResponse(nodeID uuid.UUID, resp *simulsysv1.ValidateProblemResponse) {
-	if resp == nil {
-		return
-	}
-	reqID := resp.GetValidationRequestId()
-	if reqID == "" {
-		return
-	}
-	s.hub.mu.Lock()
-	pv, ok := s.hub.pendingValidations[reqID]
-	if ok && pv.nodeID == nodeID {
-		delete(s.hub.pendingValidations, reqID)
-	} else {
-		ok = false
-	}
-	s.hub.mu.Unlock()
-
-	if ok {
-		select {
-		case pv.ch <- pendingValidationOutcome{resp: resp}:
-		default:
-		}
-	}
+// ValidationDataActive is true only while this node's exact validation request is pending.
+func (s *Service) ValidationDataActive(nodeID uuid.UUID, requestID string) bool {
+	s.hub.mu.RLock()
+	defer s.hub.mu.RUnlock()
+	pending := s.hub.pendingValidations[requestID]
+	return pending != nil && pending.session.nodeID == nodeID &&
+		s.hub.sessions[nodeID] == pending.session && pending.session.ctx.Err() == nil &&
+		s.clk.Now().Before(pending.deadline)
 }
 
-func (s *Service) failPendingValidationsForNode(nodeID uuid.UUID) {
+func (s *Service) deliverValidateResponse(sess *nodeSession, resp *simulsysv1.ValidateProblemResponse) {
+	reqID := resp.GetValidationRequestId()
 	s.hub.mu.Lock()
-	var toFail []*pendingValidation
-	for reqID, pv := range s.hub.pendingValidations {
-		if pv.nodeID == nodeID {
-			toFail = append(toFail, pv)
-			delete(s.hub.pendingValidations, reqID)
-		}
+	defer s.hub.mu.Unlock()
+	pending := s.hub.pendingValidations[reqID]
+	if pending == nil || pending.session != sess || sess.ctx.Err() != nil || s.hub.sessions[sess.nodeID] != sess {
+		return
 	}
-	s.hub.mu.Unlock()
+	delete(s.hub.pendingValidations, reqID)
+	if !s.clk.Now().Before(pending.deadline) {
+		pending.ch <- pendingValidationOutcome{err: ErrValidationTimeout}
+		return
+	}
+	pending.ch <- pendingValidationOutcome{resp: resp}
+}
 
-	for _, pv := range toFail {
-		select {
-		case pv.ch <- pendingValidationOutcome{err: ErrValidationNodeOffline}:
-		default:
+func (h *nodeHub) failPendingValidationsLocked(sess *nodeSession) {
+	for reqID, pending := range h.pendingValidations {
+		if pending.session == sess {
+			delete(h.pendingValidations, reqID)
+			pending.ch <- pendingValidationOutcome{err: ErrValidationNodeOffline}
 		}
 	}
 }

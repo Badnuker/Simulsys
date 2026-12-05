@@ -8,11 +8,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	simulsysv1 "simulsys/gen/proto/simulsys/v1"
 	nodeapp "simulsys/internal/node/app"
 	nodeconfig "simulsys/internal/node/config"
 	"simulsys/internal/node/pluginhost"
 	"simulsys/internal/panel/config"
+	"simulsys/internal/panel/service"
 	"simulsys/internal/plugins/objective"
 	"simulsys/internal/testkit"
 )
@@ -27,25 +30,46 @@ func (f *scheduleFixture) user(t *testing.T, username, role string) *testkit.Coo
 }
 
 func TestPanel_Scheduler_PriorityAgingAndPerUserRoundRobin(t *testing.T) {
-	f := newScheduleFixture(t)
+	e := newAssessEnv(t, false)
+	f := scheduleFixtureFor(e.h, e.admin)
 	node := f.node(t, "fair-queue")
-	problem := f.publish(t, f.admin)
-	f.heartbeat(t, node, 0, false)
+	problem := f.publish(t, e.inst1)
+	batchProblem := f.publish(t, e.inst1)
+	_, original := scheduleSubmit(t, e.stuA, batchProblem)
+	initial := scheduleReceive(t, f.dispatches)
+	scheduleReport(t, node, scheduleCompleted(initial))
+	f.expectAck(t, initial.GetLeaseId(), simulsysv1.AckStatus_ACK_STATUS_ACCEPTED)
 
-	// Rejudge producers land in ticket 10. Seed only the priority label of each HTTP-created
-	// Work Unit while Credit is zero, and observe ordering solely on NodeControlService.
-	enqueuePriority := func(priority string) string {
-		t.Helper()
-		id, _ := scheduleSubmit(t, f.admin, problem)
-		if _, err := f.h.DB.Pool.Exec(context.Background(), `UPDATE work_units SET priority = $1 WHERE evaluation_id = $2`, priority, id); err != nil {
-			t.Fatal(err)
-		}
-		return id
+	assessment := e.createAssessment(t, e.inst1, map[string]any{"duration_seconds": 3600})
+	path := "/api/v1/assessments/" + assessment
+	item := e.mountItem(t, e.inst1, assessment, problem, 10, nil)
+	startAssessment(t, e.stuA, path)
+	enqueueInteractive := func() string {
+		return submitAssessment(t, e.stuA, path+"/items/"+item, "4").Evaluation.ID.String()
 	}
-	batch := enqueuePriority("batch_rejudge")
-	single := enqueuePriority("single_rejudge")
-	normal := enqueuePriority("normal_submission")
-	interactive := enqueuePriority("interactive_realtime")
+	enqueueBatch := func() string {
+		t.Helper()
+		batch := startRejudgeBatch(t, e.inst1, map[string]any{"problem_id": batchProblem})
+		waitEventually(t, 2*time.Second, func() bool {
+			return getRejudgeBatch(t, e.inst1, batch.Batch.ID).Batch.Status == "Completed"
+		})
+		var history struct {
+			Evaluations []service.EvaluationView `json:"evaluations"`
+		}
+		responseJSON(t, e.inst1.DoJSON(t, http.MethodGet, "/api/v1/submissions/"+original+"/evaluations", nil), http.StatusOK, &history)
+		for _, ev := range history.Evaluations {
+			if ev.RejudgeBatchID != nil && *ev.RejudgeBatchID == batch.Batch.ID {
+				return ev.ID.String()
+			}
+		}
+		t.Fatal("batch did not create an Evaluation")
+		return ""
+	}
+	f.heartbeat(t, node, 0, false)
+	batch := enqueueBatch()
+	single := rejudgeSubmission(t, e.inst1, uuid.MustParse(original), nil).ID.String()
+	normal, _ := scheduleSubmit(t, f.admin, problem)
+	interactive := enqueueInteractive()
 	expectAndComplete := func(id string) {
 		t.Helper()
 		req := scheduleReceive(t, f.dispatches)
@@ -61,9 +85,9 @@ func TestPanel_Scheduler_PriorityAgingAndPerUserRoundRobin(t *testing.T) {
 	}
 
 	f.heartbeat(t, node, 0, false)
-	aged := enqueuePriority("batch_rejudge")
+	aged := enqueueBatch()
 	f.h.Clock.Advance(3*time.Minute + time.Second)
-	fresh := enqueuePriority("interactive_realtime")
+	fresh := enqueueInteractive()
 	f.heartbeat(t, node, 1, false)
 	expectAndComplete(aged)
 	expectAndComplete(fresh)

@@ -106,9 +106,12 @@ type Scheduler struct {
 
 	mu                  sync.Mutex
 	leases              map[string]workLease
+	pendingEnqueues     map[uuid.UUID]struct{} // committed IDs not yet loaded
 	gradebookProjectors []GradebookProjector
 	wakeCh              chan struct{}
 	dispatchMu          sync.Mutex
+	queue               map[uuid.UUID]*queuedWork // owned by dispatchMu
+	dispatchOrder       []*queuedWork
 	lastServed          [4]uuid.UUID
 	nextPrune           time.Time
 }
@@ -141,6 +144,8 @@ func New(
 		clk:             clk,
 		logger:          logger,
 		leases:             make(map[string]workLease),
+		pendingEnqueues:    make(map[uuid.UUID]struct{}),
+		queue:              make(map[uuid.UUID]*queuedWork),
 		unmatchableTimeout: 10 * time.Minute,
 		wakeCh:          make(chan struct{}, 1),
 	}
@@ -169,8 +174,11 @@ func (s *Scheduler) StreamHooks() controlplane.StreamHooks {
 	}
 }
 
-// Enqueue wakes the scheduler to dispatch newly created Work Unit(s) immediately.
-func (s *Scheduler) Enqueue(_ uuid.UUID) {
+// Enqueue records the ID of a committed Queued Work Unit and wakes dispatch.
+func (s *Scheduler) Enqueue(id uuid.UUID) {
+	s.mu.Lock()
+	s.pendingEnqueues[id] = struct{}{}
+	s.mu.Unlock()
 	s.Wake()
 }
 
@@ -184,7 +192,7 @@ func (s *Scheduler) Wake() {
 
 // Run runs the background dispatch loop until ctx is canceled.
 func (s *Scheduler) Run(ctx context.Context) {
-	// Initial pass for any queued work units already present in DB on startup.
+	// Restore loaded the durable backlog before startup accepted requests.
 	s.DispatchOnce(ctx)
 
 	ticker := s.clk.NewTicker(250 * time.Millisecond)
@@ -202,9 +210,7 @@ func (s *Scheduler) Run(ctx context.Context) {
 	}
 }
 
-// DispatchOnce scans Queued Work Units, runs the two-step hard filter, performs Write-Ahead Lease
-// persistence (work_units -> Dispatched, evaluations -> Running), mints a scoped sim_data_* token,
-// and dispatches DispatchWorkUnit over NodeControlService.
+// DispatchOnce processes changed IDs and the resident queue, writing each lease before sending it.
 func (s *Scheduler) DispatchOnce(ctx context.Context) {
 	s.dispatchMu.Lock()
 	defer s.dispatchMu.Unlock()
@@ -220,27 +226,79 @@ func (s *Scheduler) DispatchOnce(ctx context.Context) {
 			s.nextPrune = now.Add(24 * time.Hour)
 		}
 	}
-	routing := s.routingSnapshot()
-	candidates, err := s.workUnits.ListDispatchCandidates(ctx)
-	if err != nil {
-		if ctx.Err() == nil {
-			s.logger.Error("scheduler list queued work units failed", "err", err)
-		}
+	if !s.loadEnqueued(ctx) || len(s.queue) == 0 || ctx.Err() != nil {
 		return
 	}
-	s.dispatchFairly(ctx, candidates, routing, now)
+	for _, candidate := range s.queue {
+		s.dispatchOrder = append(s.dispatchOrder, candidate)
+	}
+	s.dispatchFairly(ctx, s.dispatchOrder, s.routingSnapshot(), now)
+	clear(s.dispatchOrder)
+	s.dispatchOrder = s.dispatchOrder[:0]
 }
 
-func (s *Scheduler) tryDispatchWorkUnit(ctx context.Context, candidate store.DispatchCandidate, routing *dispatchRouting, now time.Time) (bool, error) {
-	wu := candidate.WorkUnit
-	route, ok := routing.revisions[candidate.RevisionID]
-	if !ok {
-		rev, err := s.problems.GetRevision(ctx, candidate.RevisionID)
+type queuedWork struct {
+	store.DispatchCandidate
+	route *revisionRoute
+}
+
+func (s *Scheduler) loadEnqueued(ctx context.Context) bool {
+	const pageSize = 256
+	s.mu.Lock()
+	if len(s.pendingEnqueues) == 0 {
+		s.mu.Unlock()
+		return true
+	}
+	ids := make([]uuid.UUID, 0, len(s.pendingEnqueues))
+	for id := range s.pendingEnqueues {
+		ids = append(ids, id)
+	}
+	clear(s.pendingEnqueues)
+	s.mu.Unlock()
+	for len(ids) != 0 {
+		n := min(pageSize, len(ids))
+		candidates, err := s.workUnits.GetDispatchCandidates(ctx, ids[:n])
 		if err != nil {
-			return false, fmt.Errorf("load problem revision %s: %w", candidate.RevisionID, err)
+			s.mu.Lock()
+			for _, id := range ids {
+				s.pendingEnqueues[id] = struct{}{}
+			}
+			s.mu.Unlock()
+			if ctx.Err() == nil {
+				s.logger.Error("scheduler load enqueued Work Units", "err", err)
+			}
+			return false
 		}
-		route = revisionRoute{revision: rev, capabilities: s.loadRequiredCapabilities(ctx, rev.PluginID, rev.PluginVersion)}
-		routing.revisions[candidate.RevisionID] = route
+		for _, candidate := range candidates {
+			s.queue[candidate.ID] = &queuedWork{DispatchCandidate: candidate}
+		}
+		ids = ids[n:]
+	}
+	return true
+}
+
+func (s *Scheduler) tryDispatchWorkUnit(ctx context.Context, wu *queuedWork, routing *dispatchRouting, now time.Time) (bool, error) {
+	if wu.Kind != store.WorkUnitKindSingleShot {
+		return false, s.failQueuedWorkUnit(ctx, wu, now, failure{
+			category: "UNSUPPORTED_EXECUTION_MODE", message: "The Work Unit execution mode is not activated.",
+		})
+	}
+	route := wu.route
+	if route == nil {
+		route = routing.revisions[wu.RevisionID]
+		if route == nil {
+			rev, err := s.problems.GetRevision(ctx, wu.RevisionID)
+			if err != nil {
+				return false, fmt.Errorf("load problem revision %s: %w", wu.RevisionID, err)
+			}
+			caps, err := s.loadRequiredCapabilities(ctx, rev.PluginID, rev.PluginVersion)
+			if err != nil {
+				return false, err
+			}
+			route = &revisionRoute{revision: rev, capabilities: caps}
+			routing.revisions[wu.RevisionID] = route
+		}
+		wu.route = route
 	}
 	rev := route.revision
 	execClass := executionClassToProto(wu.ExecutionClass)
@@ -254,11 +312,11 @@ func (s *Scheduler) tryDispatchWorkUnit(ctx context.Context, candidate store.Dis
 	}
 	filterRes := SelectNode(routing.nodes, requirement, routing.reserved)
 	if len(filterRes.CompatibleNodes) == 0 {
-		return false, s.handleUnmatchable(ctx, wu, candidate.SubmissionID, now)
+		return false, s.handleUnmatchable(ctx, wu, now)
 	}
 	if filterRes.SelectedNode == nil {
 		if wu.UnmatchableSince != nil {
-			return false, s.workUnits.SetUnmatchableSince(ctx, wu.ID, nil)
+			return false, s.setUnmatchable(ctx, wu, nil)
 		}
 		return false, nil
 	}
@@ -275,12 +333,16 @@ func (s *Scheduler) tryDispatchWorkUnit(ctx context.Context, candidate store.Dis
 	// Write-Ahead Lease persistence BEFORE sending DispatchWorkUnit!
 	var sub store.Submission
 	err := store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		lockedSub, lockedEval, err := s.lockEvaluation(ctx, tx, candidate.SubmissionID, wu.EvaluationID)
+		lockedSub, lockedEval, err := s.lockEvaluation(ctx, tx, wu.SubmissionID, wu.EvaluationID)
 		if err != nil {
 			return err
 		}
 		if !executionOpen(lockedEval.Status) {
 			return store.ErrConflict
+		}
+		enabled, err := s.plugins.LockDispatchableTx(ctx, tx, rev.PluginID, rev.PluginVersion)
+		if err != nil || !enabled {
+			return err
 		}
 		sub = lockedSub
 		if err := s.workUnits.MarkDispatchedTx(ctx, tx, wu.ID, targetNodeID, attemptNo, leaseID, now); err != nil {
@@ -300,10 +362,15 @@ func (s *Scheduler) tryDispatchWorkUnit(ctx context.Context, candidate store.Dis
 	})
 	if err != nil {
 		if errors.Is(err, store.ErrConflict) {
+			delete(s.queue, wu.ID)
 			return false, nil
 		}
 		return false, fmt.Errorf("write-ahead persist dispatch: %w", err)
 	}
+	if sub.ID == uuid.Nil {
+		return false, nil // frozen plugin disabled since this Work Unit entered the queue
+	}
+	delete(s.queue, wu.ID)
 
 	lease := workLease{
 		workUnitID: wu.ID, evaluationID: wu.EvaluationID, nodeID: targetNodeID,
@@ -326,6 +393,8 @@ func (s *Scheduler) tryDispatchWorkUnit(ctx context.Context, candidate store.Dis
 	if s.dataTokens != nil {
 		tok, tokErr := s.dataTokens.Issue(dataplane.TokenClaims{
 			NodeID:               targetNodeID.String(),
+			WorkUnitID:           wu.ID.String(),
+			LeaseID:              leaseID.String(),
 			AllowedDatasetDigest: datasetDigest,
 			AllowedBlobSHA256s:   attachmentSHAs,
 			AllowStagingCommit:   true,
@@ -347,7 +416,7 @@ func (s *Scheduler) tryDispatchWorkUnit(ctx context.Context, candidate store.Dis
 				SubmissionId:      sub.ID.String(),
 				LeaseId:           leaseID.String(),
 				AttemptNo:         int32(attemptNo),
-				Kind:              workUnitKindToProto(wu.Kind),
+				Kind:              simulsysv1.WorkUnitKind_WORK_UNIT_KIND_SINGLE_SHOT,
 				ExecutionClass:    execClass,
 				PluginId:          rev.PluginID,
 				PluginVersion:     rev.PluginVersion,
@@ -369,6 +438,12 @@ func (s *Scheduler) tryDispatchWorkUnit(ctx context.Context, candidate store.Dis
 	return true, nil
 }
 
+// WorkUnitDataActive checks the exact lease tuple, excluding unreconciled leases and offline nodes.
+func (s *Scheduler) WorkUnitDataActive(nodeID, workUnitID, leaseID uuid.UUID) bool {
+	lease, live := s.liveLease(nodeID, leaseID.String())
+	return live && lease.workUnitID == workUnitID && !lease.reconciling && s.nodeControl.NodeOnline(nodeID)
+}
+
 func (s *Scheduler) runGradebookProjectorsTx(ctx context.Context, tx pgx.Tx, sub store.Submission, eval store.Evaluation) error {
 	s.mu.Lock()
 	projectors := append([]GradebookProjector(nil), s.gradebookProjectors...)
@@ -381,17 +456,17 @@ func (s *Scheduler) runGradebookProjectorsTx(ctx context.Context, tx pgx.Tx, sub
 	return nil
 }
 
-func (s *Scheduler) loadRequiredCapabilities(ctx context.Context, pluginID, version string) []string {
+func (s *Scheduler) loadRequiredCapabilities(ctx context.Context, pluginID, version string) ([]string, error) {
 	rec, err := s.plugins.GetByIDVersion(ctx, pluginID, version)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	var m struct {
 		BaseCapabilities     []string `json:"base_capabilities"`
 		RequiredCapabilities []string `json:"required_capabilities"`
 	}
 	if err := json.Unmarshal(rec.ManifestJSON, &m); err != nil {
-		return nil
+		return nil, err
 	}
 	seen := make(map[string]struct{})
 	var out []string
@@ -407,7 +482,7 @@ func (s *Scheduler) loadRequiredCapabilities(ctx context.Context, pluginID, vers
 			}
 		}
 	}
-	return out
+	return out, nil
 }
 
 func (s *Scheduler) sendAck(nodeID uuid.UUID, leaseID string, seqNo int64, st simulsysv1.AckStatus) {
@@ -441,13 +516,13 @@ type revisionRoute struct {
 type dispatchRouting struct {
 	nodes     []controlplane.LiveNodeSnapshot
 	reserved  map[uuid.UUID]ReservedCredits
-	revisions map[uuid.UUID]revisionRoute
+	revisions map[uuid.UUID]*revisionRoute
 }
 
 func (s *Scheduler) routingSnapshot() dispatchRouting {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	routing := dispatchRouting{nodes: s.nodeControl.OnlineNodes(), revisions: make(map[uuid.UUID]revisionRoute)}
+	routing := dispatchRouting{nodes: s.nodeControl.OnlineNodes(), revisions: make(map[uuid.UUID]*revisionRoute)}
 	for _, lease := range s.leases {
 		if lease.reserved != nil {
 			routing.reserve(lease)
@@ -488,21 +563,6 @@ func executionClassToProto(c string) simulsysv1.ExecutionClass {
 	}
 }
 
-func workUnitKindToProto(k string) simulsysv1.WorkUnitKind {
-	switch k {
-	case store.WorkUnitKindSingleShot:
-		return simulsysv1.WorkUnitKind_WORK_UNIT_KIND_SINGLE_SHOT
-	case store.WorkUnitKindPlan:
-		return simulsysv1.WorkUnitKind_WORK_UNIT_KIND_PLAN
-	case store.WorkUnitKindExecuteUnit:
-		return simulsysv1.WorkUnitKind_WORK_UNIT_KIND_EXECUTE_UNIT
-	case store.WorkUnitKindAggregate:
-		return simulsysv1.WorkUnitKind_WORK_UNIT_KIND_AGGREGATE
-	default:
-		return simulsysv1.WorkUnitKind_WORK_UNIT_KIND_SINGLE_SHOT
-	}
-}
-
 func defaultBudgetForClass(c simulsysv1.ExecutionClass) *simulsysv1.ResourceBudget {
 	switch c {
 	case simulsysv1.ExecutionClass_EXECUTION_CLASS_LIGHTWEIGHT:
@@ -536,8 +596,10 @@ func protoVisibilityToStore(v simulsysv1.Visibility) string {
 		return store.BlobVisibilityPublic
 	case simulsysv1.Visibility_VISIBILITY_AFTER_CLOSE:
 		return store.BlobVisibilityAfterClose
-	default:
+	case simulsysv1.Visibility_VISIBILITY_UNSPECIFIED, simulsysv1.Visibility_VISIBILITY_HIDDEN:
 		return store.BlobVisibilityHidden
+	default:
+		return ""
 	}
 }
 

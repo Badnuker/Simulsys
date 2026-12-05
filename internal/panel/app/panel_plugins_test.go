@@ -75,6 +75,28 @@ func sampleObjectiveManifest(version string) map[string]any {
 	}
 }
 
+func TestPanel_StagedDAGPublicationDoesNotActivateEvaluation(t *testing.T) {
+	h := testkit.NewPanelHarness(t)
+	admin := h.Login(t, h.AdminUsername, h.AdminPassword)
+	manifest := sampleObjectiveManifest("1.0.0")
+	manifest["execution_mode"] = "staged_dag"
+	responseJSON(t, admin.DoJSON(t, http.MethodPost, "/api/v1/admin/plugins", map[string]any{"manifest": manifest}),
+		http.StatusCreated, nil)
+	h.StartFaultInjectingNode(t, testkit.FaultNodeConfig{
+		NodeName: "dag-validation-only", Capabilities: []string{"plugin:builtin.objective@^1.0"},
+		Plugins: []*simulsysv1.PluginInfo{{
+			PluginId: "builtin.objective", Version: "1.0.0", PluginApiVersion: "v1", ExecutionMode: "staged_dag", CircuitState: "closed",
+		}},
+		OnValidateProblem: func(_ context.Context, req *simulsysv1.DispatchValidateProblem) (*simulsysv1.ValidateProblemResponse, bool) {
+			return &simulsysv1.ValidateProblemResponse{ValidationRequestId: req.GetValidationRequestId(), Valid: true}, true
+		},
+	})
+	f := scheduleFixtureFor(h, admin)
+	problem := f.publish(t, admin)
+	responseJSON(t, admin.DoJSON(t, http.MethodPost, "/api/v1/problems/"+problem+"/submissions", assessmentAnswer("4")),
+		http.StatusBadRequest, nil)
+}
+
 func TestPanel_PluginManifestLifecycle_DualSideExplicitEnable_AndRBAC(t *testing.T) {
 	h := testkit.NewPanelHarness(t)
 	admin := h.Login(t, h.AdminUsername, h.AdminPassword)

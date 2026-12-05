@@ -102,6 +102,7 @@ func TestPanel_ValidateProblem_PublishRevision_ScopedDataToken_StudentVisiblePro
 	// Connect FaultInjectingNode over real NodeControlService gRPC; inside ValidateProblem verify scoped sim_data_* token!
 	var tokenCheckErr error
 	var tokenCheckMu sync.Mutex
+	var validationToken string
 	h.StartFaultInjectingNode(t, testkit.FaultNodeConfig{
 		NodeName:     "fp1-validator-node",
 		Capabilities: []string{"plugin:builtin.objective@^1.0"},
@@ -117,6 +118,7 @@ func TestPanel_ValidateProblem_PublishRevision_ScopedDataToken_StudentVisiblePro
 		OnValidateProblem: func(_ context.Context, req *simulsysv1.DispatchValidateProblem) (*simulsysv1.ValidateProblemResponse, bool) {
 			tokenCheckMu.Lock()
 			defer tokenCheckMu.Unlock()
+			validationToken = req.GetDataAccessToken()
 			if req.GetValidationRequestId() == "" || req.GetDeadlineMs() <= 0 {
 				tokenCheckErr = context.DeadlineExceeded
 			}
@@ -162,8 +164,17 @@ func TestPanel_ValidateProblem_PublishRevision_ScopedDataToken_StudentVisiblePro
 	if pub1.StatusCode != http.StatusCreated || pub1Body.Revision.RevisionNo != 1 || pub1Body.Revision.DatasetDigest != digestA || pub1Body.ValidationRequestID == "" {
 		t.Fatalf("unexpected publish #1 response: status=%d body=%+v", pub1.StatusCode, pub1Body)
 	}
-	if tokenCheckErr != nil {
-		t.Fatalf("token check failed: %v", tokenCheckErr)
+	tokenCheckMu.Lock()
+	token, checkErr := validationToken, tokenCheckErr
+	tokenCheckMu.Unlock()
+	if checkErr != nil {
+		t.Fatalf("token check failed: %v", checkErr)
+	}
+	stale := doRawDataReq(t, http.MethodGet, h.BaseURL()+"/data/v1/datasets/"+digestA+"/manifest", nil,
+		map[string]string{"Authorization": "Bearer " + token}, nil)
+	stale.Body.Close()
+	if stale.StatusCode != http.StatusForbidden {
+		t.Fatalf("completed validation token still grants dataset access: %d", stale.StatusCode)
 	}
 	rev1ID := uuid.MustParse(pub1Body.Revision.ID)
 
@@ -521,6 +532,31 @@ func TestPanel_ValidateProblem_FP1_Faults_TimeoutLateResponse_Disconnect_AndConc
 	okPub.Body.Close()
 	if okPub.StatusCode != http.StatusCreated || okBody.Revision.RevisionNo != 1 || okBody.Revision.ProblemConfig.Items[0]["answer_key"] != "5" {
 		t.Fatalf("expected clean publish of Draft B (answer_key='5'), got %d %+v", okPub.StatusCode, okBody)
+	}
+
+	// Revocation must also fail a pending FP-1 immediately, without advancing its deadline.
+	fn.SetValidateHandler(func(context.Context, *simulsysv1.DispatchValidateProblem) (*simulsysv1.ValidateProblemResponse, bool) {
+		return nil, false
+	})
+	revokedResult := make(chan httpResult, 1)
+	go func() {
+		r := admin.DoJSON(t, http.MethodPost, "/api/v1/problems/"+probID+"/publish", map[string]any{"deadline_ms": 30000})
+		defer r.Body.Close()
+		revokedResult <- httpResult{status: r.StatusCode, code: decodeErrCode(t, r)}
+	}()
+	fn.WaitValidateRequest(t, 5*time.Second)
+	revoke := admin.DoJSON(t, http.MethodPost, "/api/v1/admin/nodes/"+fn.NodeID().String()+"/revoke", nil)
+	revoke.Body.Close()
+	if revoke.StatusCode != http.StatusOK {
+		t.Fatalf("revoke node: %d", revoke.StatusCode)
+	}
+	select {
+	case result := <-revokedResult:
+		if result.status != http.StatusServiceUnavailable || result.code != httpapi.CodeTransientInfraError || countRevisions() != 1 {
+			t.Fatalf("pending validation after revocation: %+v", result)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("pending validation did not fail on revocation")
 	}
 }
 
