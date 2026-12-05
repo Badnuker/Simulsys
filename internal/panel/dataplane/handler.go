@@ -447,6 +447,12 @@ func (h *Handler) handleNodeBlobHead(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		switch {
 		case errors.Is(err, store.ErrNotFound):
+			if _, statusErr := h.blobSvc.CheckBlobStatus(r.Context(), digest); errors.Is(statusErr, blobstore.ErrBlobDeleting) {
+				w.Header().Set("Retry-After", "1")
+				w.Header().Set("X-Error-Code", httpapi.CodeBlobDeletingRetry)
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
 			w.WriteHeader(http.StatusNotFound)
 		default:
 			w.WriteHeader(http.StatusInternalServerError)
@@ -454,6 +460,12 @@ func (h *Handler) handleNodeBlobHead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if obj.Status == store.BlobStatusDeleting {
+		w.Header().Set("Retry-After", "1")
+		w.Header().Set("X-Error-Code", httpapi.CodeBlobDeletingRetry)
+		w.WriteHeader(http.StatusConflict)
+		return
+	}
 	if obj.Status != store.BlobStatusActive {
 		w.WriteHeader(http.StatusNotFound)
 		return

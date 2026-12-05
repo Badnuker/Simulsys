@@ -301,6 +301,13 @@ func (s *Scheduler) tryDispatchWorkUnit(ctx context.Context, wu *queuedWork, rou
 		wu.route = route
 	}
 	rev := route.revision
+	enabled, err := s.isPluginEnabled(ctx, routing, rev.PluginID, rev.PluginVersion)
+	if err != nil {
+		return false, err
+	}
+	if !enabled {
+		return false, s.handleUnmatchable(ctx, wu, now)
+	}
 	execClass := executionClassToProto(wu.ExecutionClass)
 	budget := defaultBudgetForClass(execClass)
 	requirement := DispatchRequirement{
@@ -332,7 +339,7 @@ func (s *Scheduler) tryDispatchWorkUnit(ctx context.Context, wu *queuedWork, rou
 
 	// Write-Ahead Lease persistence BEFORE sending DispatchWorkUnit!
 	var sub store.Submission
-	err := store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+	err = store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		lockedSub, lockedEval, err := s.lockEvaluation(ctx, tx, wu.SubmissionID, wu.EvaluationID)
 		if err != nil {
 			return err
@@ -368,7 +375,8 @@ func (s *Scheduler) tryDispatchWorkUnit(ctx context.Context, wu *queuedWork, rou
 		return false, fmt.Errorf("write-ahead persist dispatch: %w", err)
 	}
 	if sub.ID == uuid.Nil {
-		return false, nil // frozen plugin disabled since this Work Unit entered the queue
+		routing.pluginEnabled[pluginKey(rev.PluginID, rev.PluginVersion)] = false
+		return false, s.handleUnmatchable(ctx, wu, now)
 	}
 	delete(s.queue, wu.ID)
 
@@ -514,15 +522,41 @@ type revisionRoute struct {
 }
 
 type dispatchRouting struct {
-	nodes     []controlplane.LiveNodeSnapshot
-	reserved  map[uuid.UUID]ReservedCredits
-	revisions map[uuid.UUID]*revisionRoute
+	nodes         []controlplane.LiveNodeSnapshot
+	reserved      map[uuid.UUID]ReservedCredits
+	revisions     map[uuid.UUID]*revisionRoute
+	pluginEnabled map[string]bool
+}
+
+func pluginKey(pluginID, version string) string {
+	return pluginID + "\x00" + version
+}
+
+func (s *Scheduler) isPluginEnabled(ctx context.Context, routing *dispatchRouting, pluginID, version string) (bool, error) {
+	key := pluginKey(pluginID, version)
+	if enabled, ok := routing.pluginEnabled[key]; ok {
+		return enabled, nil
+	}
+	rec, err := s.plugins.GetByIDVersion(ctx, pluginID, version)
+	if errors.Is(err, store.ErrNotFound) {
+		routing.pluginEnabled[key] = false
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("check plugin %s@%s enabled: %w", pluginID, version, err)
+	}
+	routing.pluginEnabled[key] = rec.Enabled
+	return rec.Enabled, nil
 }
 
 func (s *Scheduler) routingSnapshot() dispatchRouting {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	routing := dispatchRouting{nodes: s.nodeControl.OnlineNodes(), revisions: make(map[uuid.UUID]*revisionRoute)}
+	routing := dispatchRouting{
+		nodes:         s.nodeControl.OnlineNodes(),
+		revisions:     make(map[uuid.UUID]*revisionRoute),
+		pluginEnabled: make(map[string]bool),
+	}
 	for _, lease := range s.leases {
 		if lease.reserved != nil {
 			routing.reserve(lease)

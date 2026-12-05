@@ -57,7 +57,7 @@ func runWithHooks(ctx context.Context, args []string, onStarted func(opsAddr str
 	fs.StringVar(&cfg.TLSKeyFile, "tls-key", cfg.TLSKeyFile, "Optional mTLS client private key PEM file")
 	fs.StringVar(&cfg.TLSServerName, "tls-server-name", cfg.TLSServerName, "Optional TLS server name override")
 	fs.IntVar(&drainTimeoutSec, "drain-timeout-seconds", int(cfg.DrainTimeout.Seconds()), "Graceful SIGTERM drain timeout in seconds")
-	fs.Uint64Var(&cfg.MinFreeDiskBytes, "min-free-disk-bytes", cfg.MinFreeDiskBytes, "Minimum free disk bytes required to advertise Credit and pass /readyz")
+	fs.Uint64Var(&cfg.MinFreeDiskBytes, "min-free-disk-bytes", cfg.MinFreeDiskBytes, "Minimum free disk bytes required for /readyz")
 	fs.IntVar(&lwSlots, "lightweight-slots", int(cfg.PoolCapacity.LightweightSlots), "Lightweight Execution Class concurrency slots")
 	fs.IntVar(&isoSlots, "isolated-slots", int(cfg.PoolCapacity.IsolatedSingleSlots), "Isolated-single Execution Class slots")
 	fs.Int64Var(&isoMemMB, "isolated-memory-mb", cfg.PoolCapacity.IsolatedSingleMemoryMB, "Isolated-single Execution Class memory limit (MB)")

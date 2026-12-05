@@ -341,7 +341,7 @@ func TestDataPlane_AuthIsolation_StreamingVerify_Range_Dedup_Quotas_AndStaging(t
 		t.Fatalf("expected 400 on staging path traversal, got %d", r.StatusCode)
 	}
 
-	// Valid staging commit for node-1.
+	// Valid staging commit for node-1 under default single-node Panel config (zero-copy, no copy fallback).
 	commitBody2, _ := json.Marshal(map[string]any{
 		"staged_path":     "artifact.log",
 		"expected_sha256": stagedSHA,
@@ -352,9 +352,21 @@ func TestDataPlane_AuthIsolation_StreamingVerify_Range_Dedup_Quotas_AndStaging(t
 		"Authorization": "Bearer " + nodeToken,
 		"Content-Type":  "application/json",
 	}, nil)
+	var stageResp struct {
+		SHA256         string `json:"sha256"`
+		SizeBytes      int64  `json:"size_bytes"`
+		FellBackToCopy bool   `json:"fell_back_to_copy"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&stageResp)
 	r.Body.Close()
 	if r.StatusCode != http.StatusCreated {
 		t.Fatalf("expected 201 on valid staging commit, got %d", r.StatusCode)
+	}
+	if stageResp.SHA256 != stagedSHA || stageResp.SizeBytes != int64(len(stagedBytes)) {
+		t.Fatalf("unexpected staging commit response: %+v", stageResp)
+	}
+	if stageResp.FellBackToCopy {
+		t.Fatalf("expected same-volume zero-copy staging by default (fell_back_to_copy=false), got true")
 	}
 
 	// Remote node PUT + HEAD with quota check (MaxReportAttachment = 256 in this test).
@@ -408,6 +420,36 @@ func TestDataPlane_AuthIsolation_StreamingVerify_Range_Dedup_Quotas_AndStaging(t
 			t.Fatalf("canceled lease token stayed authorized: %d", r.StatusCode)
 		}
 	}
+
+	// 7. Token expiration via FakeClock: advancing past sim_data_* TTL causes 401 on /data/v1/ endpoints.
+	_, _ = scheduleSubmit(t, student, problem)
+	dispatch2 := scheduleReceive(t, f.dispatches)
+	expiringToken := dispatch2.GetDataAccessToken()
+
+	r = doRawDataReq(t, http.MethodGet, h.BaseURL()+"/data/v1/datasets/"+dsA.DatasetDigest+"/manifest", nil, map[string]string{
+		"Authorization": "Bearer " + expiringToken,
+	}, nil)
+	r.Body.Close()
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 before data token expiry, got %d", r.StatusCode)
+	}
+
+	h.Clock.Advance(11 * time.Minute)
+	for _, tc := range []struct {
+		method string
+		url    string
+	}{
+		{http.MethodGet, h.BaseURL() + "/data/v1/datasets/" + dsA.DatasetDigest + "/manifest"},
+		{http.MethodHead, nodeURL + "/blobs/" + remoteSHA},
+	} {
+		r = doRawDataReq(t, tc.method, tc.url, nil, map[string]string{
+			"Authorization": "Bearer " + expiringToken,
+		}, nil)
+		r.Body.Close()
+		if r.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("expected 401 after sim_data_* token expiry on %s %s, got %d", tc.method, tc.url, r.StatusCode)
+		}
+	}
 }
 
 func TestDataPlane_GCDeletingRaceOverHTTP_PanelRestartCrashRecovery_AndAdminPrune(t *testing.T) {
@@ -431,11 +473,43 @@ func TestDataPlane_GCDeletingRaceOverHTTP_PanelRestartCrashRecovery_AndAdminPrun
 		t.Fatalf("expected [%s] marked deleting, got marked=%v err=%v", orphanSHA, marked, err)
 	}
 
+	// Obtain a live node lease token to test Node HTTP PUT and HEAD against the deleting blob.
+	admin = h.Login(t, h.AdminUsername, h.AdminPassword)
+	registerRealObjectiveManifest(t, admin)
+	f := scheduleFixtureFor(h, admin)
+	gcNode := f.node(t, "gc-race-node")
+	gcProblem := f.publish(t, admin)
+	_, _ = scheduleSubmit(t, admin, gcProblem)
+	gcDispatch := scheduleReceive(t, f.dispatches)
+	gcNodeToken := gcDispatch.GetDataAccessToken()
+	gcNodeURL := h.BaseURL() + "/data/v1/nodes/" + gcNode.NodeID().String()
+
+	// Node HTTP PUT against a deleting blob MUST return 409 BLOB_DELETING_RETRY.
+	r := doRawDataReq(t, http.MethodPut, gcNodeURL+"/blobs/"+orphanSHA, orphanBytes, map[string]string{
+		"Authorization": "Bearer " + gcNodeToken,
+	}, nil)
+	code := decodeErrCode(t, r)
+	r.Body.Close()
+	if r.StatusCode != http.StatusConflict || code != httpapi.CodeBlobDeletingRetry {
+		t.Fatalf("expected 409 BLOB_DELETING_RETRY on node PUT during deleting, got %d %s", r.StatusCode, code)
+	}
+
+	// Node HTTP HEAD against a deleting blob MUST return 409 BLOB_DELETING_RETRY with Retry-After.
+	r = doRawDataReq(t, http.MethodHead, gcNodeURL+"/blobs/"+orphanSHA, nil, map[string]string{
+		"Authorization": "Bearer " + gcNodeToken,
+	}, nil)
+	headCode := r.Header.Get("X-Error-Code")
+	headRetryAfter := r.Header.Get("Retry-After")
+	r.Body.Close()
+	if r.StatusCode != http.StatusConflict || headCode != httpapi.CodeBlobDeletingRetry || headRetryAfter == "" {
+		t.Fatalf("expected 409 BLOB_DELETING_RETRY with Retry-After on node HEAD during deleting, got status=%d X-Error-Code=%q Retry-After=%q", r.StatusCode, headCode, headRetryAfter)
+	}
+
 	// A human attachment upload of the same digest must not revive a deleting blob.
-	r := doRawDataReq(t, http.MethodPost, h.BaseURL()+"/data/v1/uploads/attachments", orphanBytes, map[string]string{
+	r = doRawDataReq(t, http.MethodPost, h.BaseURL()+"/data/v1/uploads/attachments", orphanBytes, map[string]string{
 		httpapi.CSRFHeaderName: admin.CSRFToken,
 	}, []*http.Cookie{admin.SessionCookie})
-	code := decodeErrCode(t, r)
+	code = decodeErrCode(t, r)
 	r.Body.Close()
 	if r.StatusCode != http.StatusConflict || code != httpapi.CodeBlobDeletingRetry {
 		t.Fatalf("expected 409 BLOB_DELETING_RETRY on concurrent attachment upload, got %d %s", r.StatusCode, code)

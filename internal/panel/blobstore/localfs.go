@@ -27,14 +27,6 @@ func WithRenameFunc(fn func(oldpath, newpath string) error) LocalFSOption {
 	}
 }
 
-// WithSealedLocalStaging permits zero-copy only in a trusted local deployment:
-// its producer closes all writable handles before commit, creates no writable
-// aliases, and leaves the file and its parent directories alone after handoff.
-// The staging mount must never be writable by untrusted executors or users.
-func WithSealedLocalStaging(enabled bool) LocalFSOption {
-	return func(l *LocalFS) { l.sealedStaging = enabled }
-}
-
 // LocalFS implements BlobStore on a local filesystem with layout:
 //
 //	<root>/blobs/<aa>/<bb>/<sha256>
@@ -48,7 +40,6 @@ type LocalFS struct {
 	stagingDir  string
 	tmpDir      string
 	renameFn    func(oldpath, newpath string) error
-	sealedStaging bool
 }
 
 // NewLocalFS initializes the LocalFS directory hierarchy under root.
@@ -297,8 +288,10 @@ func (l *LocalFS) PutStream(ctx context.Context, r io.Reader, opts PutOptions) (
 }
 
 // prepareStagedBlob returns only Panel-owned bytes ready for CAS promotion.
-// Unsealed (and cross-volume) input is hashed while copying to a private file.
-// For sealed input the private rename must happen before the first byte is read.
+// On the same volume, it atomically claims the staged file into Panel-owned tmp/
+// before hashing and verification (zero-copy default). If the claimed file has
+// extra hardlinks (nlink > 1) or the rename crosses devices (EXDEV), it falls
+// back to streaming-copying into a fresh Panel-owned temp file while verifying.
 func (l *LocalFS) prepareStagedBlob(ctx context.Context, nodeID, relPath string, opts PutOptions) (*StagedTemp, bool, func(bool), error) {
 	if _, err := l.NodeStagingDir(nodeID); err != nil {
 		return nil, false, nil, err
@@ -317,28 +310,30 @@ func (l *LocalFS) prepareStagedBlob(ctx context.Context, nodeID, relPath string,
 		return nil, false, nil, err
 	}
 
-	if l.sealedStaging {
-		dir, err := os.MkdirTemp(l.tmpDir, "claim-*")
+	dir, err := os.MkdirTemp(l.tmpDir, "claim-*")
+	if err != nil {
+		parent.Close()
+		return nil, false, nil, err
+	}
+	claimed := filepath.Join(dir, "blob")
+	err = l.renameFn(filepath.Join(parent.Name(), name), claimed)
+	if err == nil {
+		parent.Close()
+		temp, copied, err := l.verifyClaimedFile(ctx, dir, claimed, opts)
 		if err != nil {
-			parent.Close()
+			_ = os.RemoveAll(dir)
 			return nil, false, nil, err
 		}
-		claimed := filepath.Join(dir, "blob")
-		err = l.renameFn(filepath.Join(parent.Name(), name), claimed)
-		if err == nil {
-			parent.Close()
-			temp, err := verifyClaimedFile(ctx, dir, claimed, opts)
-			if err != nil {
-				_ = os.RemoveAll(dir)
-				return nil, false, nil, err
-			}
-			return temp, false, func(bool) { _ = os.RemoveAll(dir) }, nil
+		if copied {
+			_ = os.RemoveAll(dir)
+			return temp, true, func(bool) {}, nil
 		}
-		_ = os.RemoveAll(dir)
-		if !isCrossDeviceError(err) {
-			parent.Close()
-			return nil, false, nil, fmt.Errorf("claim sealed staged file: %w", err)
-		}
+		return temp, false, func(bool) { _ = os.RemoveAll(dir) }, nil
+	}
+	_ = os.RemoveAll(dir)
+	if !isCrossDeviceError(err) {
+		parent.Close()
+		return nil, false, nil, fmt.Errorf("claim staged file: %w", err)
 	}
 
 	f, err := openStagedFile(parent, name, info)
@@ -410,11 +405,6 @@ func openStagedFile(root *os.Root, name string, expected os.FileInfo) (*os.File,
 		f.Close()
 		return nil, stagingPathError(err)
 	}
-	singleLink, err := hasSingleStagingLink(f, info)
-	if err != nil || !singleLink {
-		f.Close()
-		return nil, stagingPathError(err)
-	}
 	return f, nil
 }
 
@@ -425,56 +415,73 @@ func stagingPathError(err error) error {
 	return fmt.Errorf("%w: not a confined staging path: %v", ErrInvalidPath, err)
 }
 
-func verifyClaimedFile(ctx context.Context, dir, claimed string, opts PutOptions) (*StagedTemp, error) {
+func (l *LocalFS) verifyClaimedFile(ctx context.Context, dir, claimed string, opts PutOptions) (*StagedTemp, bool, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer root.Close()
 	name := filepath.Base(claimed)
 	info, err := regularStagedFile(root, name)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	f, err := openStagedFile(root, name, info)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer f.Close()
+	statInfo, err := f.Stat()
+	if err != nil {
+		return nil, false, stagingPathError(err)
+	}
+	singleLink, err := hasSingleStagingLink(f, statInfo)
+	if err != nil {
+		return nil, false, stagingPathError(err)
+	}
+	if !singleLink {
+		// Shared hardlink (nlink > 1): copy into a fresh Panel-owned temp file and re-verify
+		// rather than trusting an inode still linked elsewhere.
+		temp, err := l.StageStream(ctx, f, opts)
+		if err != nil {
+			return nil, false, err
+		}
+		return temp, true, nil
+	}
 	h := sha256.New()
 	var size int64
 	var buf [32 * 1024]byte
 	for {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		n, err := f.Read(buf[:])
 		size += int64(n)
 		if opts.MaxSize > 0 && size > opts.MaxSize {
-			return nil, ErrQuotaExceeded
+			return nil, false, ErrQuotaExceeded
 		}
 		_, _ = h.Write(buf[:n])
 		if err == io.EOF {
 			break
 		}
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
 	digest := hex.EncodeToString(h.Sum(nil))
 	if (opts.ExpectedSize > 0 || opts.RequireExactZeroSize) && size != opts.ExpectedSize {
-		return nil, ErrSizeMismatch
+		return nil, false, ErrSizeMismatch
 	}
 	if strings.TrimSpace(opts.ExpectedSHA256) != "" {
 		want, err := NormalizeSHA256(opts.ExpectedSHA256)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if digest != want {
-			return nil, ErrDigestMismatch
+			return nil, false, ErrDigestMismatch
 		}
 	}
-	return &StagedTemp{SHA256: digest, SizeBytes: size, Path: claimed}, nil
+	return &StagedTemp{SHA256: digest, SizeBytes: size, Path: claimed}, false, nil
 }
 
 // Open opens a stored blob for streaming reads & seeking (HTTP Range compatible).

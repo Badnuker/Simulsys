@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -310,9 +312,9 @@ func TestStagingCommit_SameVolumeAtomicRename_AndCrossVolumeEXDEVFallback(t *tes
 		t.Fatalf("migrations.Run: %v", err)
 	}
 
-	// 1. Same-volume atomic rename.
+	// 1. Same-volume atomic rename (default config, no opt-in toggle required).
 	root1 := t.TempDir()
-	lfs1, err := blobstore.NewLocalFS(root1, blobstore.WithSealedLocalStaging(true))
+	lfs1, err := blobstore.NewLocalFS(root1)
 	if err != nil {
 		t.Fatalf("NewLocalFS: %v", err)
 	}
@@ -349,9 +351,44 @@ func TestStagingCommit_SameVolumeAtomicRename_AndCrossVolumeEXDEVFallback(t *tes
 		t.Fatalf("expected staged source file moved out of staging/")
 	}
 
+	// 1b. Hardlinked staged file (nlink > 1) MUST fall back to verified copy into a fresh Panel-owned file
+	// so mutating the remaining hardlink cannot tamper with CAS bytes.
+	hardlinkData := []byte("staged-artifact-hardlinked-nlink-2")
+	hardlinkAlias := filepath.Join(nodeStagingDir, "alias.bin")
+	hardlinkStaged := filepath.Join(nodeStagingDir, "linked.bin")
+	if err := os.WriteFile(hardlinkAlias, hardlinkData, 0o644); err != nil {
+		t.Fatalf("write hardlink alias: %v", err)
+	}
+	if err := os.Link(hardlinkAlias, hardlinkStaged); err != nil {
+		t.Fatalf("create hardlink: %v", err)
+	}
+	resHard, err := svc1.CommitStagedBlob(ctx, "node-1", "linked.bin", blobstore.PutOptions{
+		ExpectedSHA256: sha256Hex(hardlinkData),
+		ExpectedSize:   int64(len(hardlinkData)),
+		MaxSize:        blobstore.DefaultMaxReportAttach,
+	}, nil)
+	if err != nil {
+		t.Fatalf("CommitStagedBlob hardlinked file: %v", err)
+	}
+	if !resHard.FellBackToCopy {
+		t.Fatalf("expected nlink > 1 hardlinked file to fall back to copy (FellBackToCopy=true)")
+	}
+	if err := os.WriteFile(hardlinkAlias, []byte("TAMPERED-AFTER-COMMIT-XXXXXXXXXXXX"), 0o644); err != nil {
+		t.Fatalf("mutate hardlink alias: %v", err)
+	}
+	rcHard, _, _, err := svc1.OpenBlob(ctx, resHard.SHA256)
+	if err != nil {
+		t.Fatalf("OpenBlob after hardlink mutation: %v", err)
+	}
+	gotHard, _ := io.ReadAll(rcHard)
+	rcHard.Close()
+	if !bytes.Equal(gotHard, hardlinkData) {
+		t.Fatalf("CAS blob was corrupted through hardlink alias: got %q, want %q", string(gotHard), string(hardlinkData))
+	}
+
 	// 2. Simulated cross-volume EXDEV -> automatic verified streaming copy fallback!
 	root2 := t.TempDir()
-	lfs2, err := blobstore.NewLocalFS(root2, blobstore.WithSealedLocalStaging(true), blobstore.WithRenameFunc(func(oldpath, newpath string) error {
+	lfs2, err := blobstore.NewLocalFS(root2, blobstore.WithRenameFunc(func(oldpath, newpath string) error {
 		// Fail the source-to-quarantine move with EXDEV, not Panel's CAS promotion.
 		if filepath.Dir(oldpath) == filepath.Join(root2, "staging", "node-2") {
 			return &os.LinkError{Op: "rename", Old: oldpath, New: newpath, Err: syscall.EXDEV}
@@ -390,5 +427,187 @@ func TestStagingCommit_SameVolumeAtomicRename_AndCrossVolumeEXDEVFallback(t *tes
 	rc.Close()
 	if !bytes.Equal(got2, data2) {
 		t.Fatalf("cross-volume copied content mismatch: got %q", string(got2))
+	}
+}
+
+func TestGC_ReadCommittedConcurrentRegisterReferencePreventsDeletion(t *testing.T) {
+	svc, fc, _, _ := newTestBlobService(t, blobstore.DefaultQuotas())
+	gc := blobstore.NewGC(svc, blobstore.DefaultGCGracePeriod)
+	ctx := context.Background()
+
+	// 1. Deterministic two-connection Read Committed test:
+	// Conn 1 selects the old orphan as a GC candidate BEFORE Conn 2 commits a new reference via RegisterReferenceTx.
+	// Conn 1 then executes the Read Committed lock + recheck phase: it MUST see Conn 2's committed reference
+	// and MUST NOT mark the blob deleting or delete its disk file.
+	orphanPayload := []byte("read-committed-race-protected-blob")
+	orphanRes, err := svc.PutBlob(ctx, bytes.NewReader(orphanPayload), blobstore.PutOptions{})
+	if err != nil {
+		t.Fatalf("PutBlob orphan: %v", err)
+	}
+	fc.Advance(2 * time.Hour)
+	now := fc.Now().UTC()
+	graceCutoff := now.Add(-blobstore.DefaultGCGracePeriod)
+
+	conn1, err := svc.Store().Pool().Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire conn1: %v", err)
+	}
+	defer conn1.Release()
+	conn2, err := svc.Store().Pool().Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire conn2: %v", err)
+	}
+	defer conn2.Release()
+
+	// Conn 1 opens a Read Committed transaction and observes the orphan as an unreferenced candidate.
+	gcTx, err := conn1.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		t.Fatalf("begin gcTx: %v", err)
+	}
+	defer gcTx.Rollback(ctx)
+	var candidateSHA string
+	if err := gcTx.QueryRow(ctx, `
+		SELECT b.sha256
+		FROM blob_objects b
+		WHERE b.sha256 = $1
+		  AND b.status = 'active'
+		  AND b.created_at <= $2
+		  AND NOT EXISTS (
+			SELECT 1 FROM blob_references r
+			WHERE r.blob_sha256 = b.sha256
+			  AND r.pruned_at IS NULL
+			  AND (r.expires_at IS NULL OR r.expires_at > $3)
+		  )
+	`, orphanRes.SHA256, graceCutoff, now).Scan(&candidateSHA); err != nil {
+		t.Fatalf("conn1 candidate pre-selection failed: %v", err)
+	}
+
+	// Conn 2 concurrently acquires FOR UPDATE via RegisterReferenceTx and commits a live reference.
+	refTx, err := conn2.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		t.Fatalf("begin refTx: %v", err)
+	}
+	if _, err := svc.RegisterReferenceTx(ctx, refTx, blobstore.ReferenceSpec{
+		BlobSHA256: orphanRes.SHA256,
+		OwnerType:  store.BlobOwnerSubmissionAttachment,
+		OwnerID:    "sub-concurrent-winner",
+		Visibility: store.BlobVisibilityPublic,
+	}); err != nil {
+		_ = refTx.Rollback(ctx)
+		t.Fatalf("conn2 RegisterReferenceTx: %v", err)
+	}
+	if err := refTx.Commit(ctx); err != nil {
+		t.Fatalf("commit refTx: %v", err)
+	}
+
+	// Conn 1 now attempts the post-lock Read Committed recheck inside the same transaction
+	// (matching MarkGCTargets's second statement after locking the candidate row).
+	var lockedSHA string
+	if err := gcTx.QueryRow(ctx, `SELECT sha256 FROM blob_objects WHERE sha256 = $1 FOR UPDATE`, candidateSHA).Scan(&lockedSHA); err != nil {
+		t.Fatalf("conn1 lock candidate: %v", err)
+	}
+	markedTag, err := gcTx.Exec(ctx, `
+		UPDATE blob_objects b
+		SET status = 'deleting'
+		WHERE b.sha256 = $1
+		  AND b.status = 'active'
+		  AND b.created_at <= $2
+		  AND NOT EXISTS (
+			SELECT 1 FROM blob_references r
+			WHERE r.blob_sha256 = b.sha256
+			  AND r.pruned_at IS NULL
+			  AND (r.expires_at IS NULL OR r.expires_at > $3)
+		  )
+	`, lockedSHA, graceCutoff, now)
+	if err != nil {
+		t.Fatalf("conn1 recheck update: %v", err)
+	}
+	if markedTag.RowsAffected() != 0 {
+		t.Fatalf("Read Committed recheck marked referenced blob deleting: rows=%d", markedTag.RowsAffected())
+	}
+	if err := gcTx.Commit(ctx); err != nil {
+		t.Fatalf("commit gcTx: %v", err)
+	}
+
+	// Full GC sweep must also leave the newly referenced blob active and its disk file intact.
+	stat, err := gc.RunSweep(ctx)
+	if err != nil {
+		t.Fatalf("RunSweep after concurrent reference: %v", err)
+	}
+	if stat.Marked != 0 || stat.DeletedBlobs != 0 {
+		t.Fatalf("expected 0 marked/deleted after concurrent reference commit, got %+v", stat)
+	}
+	if _, err := svc.CheckBlobStatus(ctx, orphanRes.SHA256); err != nil {
+		t.Fatalf("expected blob still active, got %v", err)
+	}
+	rc, _, _, err := svc.OpenBlob(ctx, orphanRes.SHA256)
+	if err != nil {
+		t.Fatalf("expected disk file intact after GC, got %v", err)
+	}
+	got, _ := io.ReadAll(rc)
+	rc.Close()
+	if !bytes.Equal(got, orphanPayload) {
+		t.Fatalf("blob bytes mismatch: got %q", string(got))
+	}
+
+	// 2. Real two-connection concurrent race between gc.RunSweep and RegisterReferenceTx across 20 aged orphans:
+	// Whenever RegisterReferenceTx commits without ErrBlobDeleting, the blob MUST remain active and readable on disk.
+	const rounds = 20
+	for i := range rounds {
+		payload := []byte(fmt.Sprintf("concurrent-gc-vs-ref-blob-%02d", i))
+		res, err := svc.PutBlob(ctx, bytes.NewReader(payload), blobstore.PutOptions{})
+		if err != nil {
+			t.Fatalf("round %d PutBlob: %v", i, err)
+		}
+		fc.Advance(2 * time.Hour)
+
+		start := make(chan struct{})
+		var refErr, gcErr error
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			refErr = store.WithTx(ctx, svc.Store().Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				_, err := svc.RegisterReferenceTx(ctx, tx, blobstore.ReferenceSpec{
+					BlobSHA256: res.SHA256,
+					OwnerType:  store.BlobOwnerSubmissionAttachment,
+					OwnerID:    fmt.Sprintf("sub-race-%02d", i),
+					Visibility: store.BlobVisibilityPublic,
+				})
+				return err
+			})
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			_, gcErr = gc.RunSweep(ctx)
+		}()
+		close(start)
+		wg.Wait()
+
+		if gcErr != nil {
+			t.Fatalf("round %d RunSweep error: %v", i, gcErr)
+		}
+		if refErr == nil {
+			// Reference won: blob MUST NOT be marked deleting or removed from disk even after another GC sweep.
+			if _, err := gc.RunSweep(ctx); err != nil {
+				t.Fatalf("round %d follow-up RunSweep: %v", i, err)
+			}
+			if _, err := svc.CheckBlobStatus(ctx, res.SHA256); err != nil {
+				t.Fatalf("round %d referenced blob lost active status: %v", i, err)
+			}
+			r, _, _, err := svc.OpenBlob(ctx, res.SHA256)
+			if err != nil {
+				t.Fatalf("round %d referenced blob missing from disk: %v", i, err)
+			}
+			b, _ := io.ReadAll(r)
+			r.Close()
+			if !bytes.Equal(b, payload) {
+				t.Fatalf("round %d blob bytes corrupted: got %q", i, string(b))
+			}
+		} else if !errors.Is(refErr, blobstore.ErrBlobDeleting) && !errors.Is(refErr, blobstore.ErrNotFound) {
+			t.Fatalf("round %d unexpected RegisterReferenceTx error: %v", i, refErr)
+		}
 	}
 }

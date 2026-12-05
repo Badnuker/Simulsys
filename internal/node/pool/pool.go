@@ -68,7 +68,6 @@ type Pool struct {
 	usedHeavyM  int64
 	draining    bool
 	diskRedline bool
-	measuredDiskRedline bool
 	leases      map[string]leaseReservation
 	idleCh      chan struct{}
 }
@@ -96,7 +95,7 @@ func (p *Pool) AvailableCredits() *simulsysv1.PoolCredits {
 }
 
 func (p *Pool) availableCreditsLocked() *simulsysv1.PoolCredits {
-	if p.draining || p.diskRedlineLocked() {
+	if p.draining || p.diskRedline {
 		return &simulsysv1.PoolCredits{}
 	}
 	return &simulsysv1.PoolCredits{
@@ -119,7 +118,7 @@ func (p *Pool) Acquire(leaseID string, class simulsysv1.ExecutionClass, budget *
 	if p.draining {
 		return ErrNodeDraining
 	}
-	if p.diskRedlineLocked() {
+	if p.diskRedline {
 		return ErrDiskRedline
 	}
 	if _, exists := p.leases[leaseID]; exists {
@@ -216,36 +215,25 @@ func (p *Pool) IsDraining() bool {
 	return p.draining
 }
 
-// SetDiskRedline applies an explicit disk hard stop independently of free-space sampling.
+// SetDiskRedline toggles disk redline state (immediately drops AvailableCredits to 0 when true).
 func (p *Pool) SetDiskRedline(redline bool) {
 	p.mu.Lock()
 	p.diskRedline = redline
 	p.mu.Unlock()
 }
 
-// SetMeasuredDiskRedline updates the free-space guard without clearing any explicit stop.
-func (p *Pool) SetMeasuredDiskRedline(redline bool) {
-	p.mu.Lock()
-	p.measuredDiskRedline = redline
-	p.mu.Unlock()
-}
-
-func (p *Pool) diskRedlineLocked() bool {
-	return p.diskRedline || p.measuredDiskRedline
-}
-
 // IsDiskRedline reports whether the pool is in disk redline.
 func (p *Pool) IsDiskRedline() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.diskRedlineLocked()
+	return p.diskRedline
 }
 
 // CreditSnapshot captures the credits and lease deductions from the same instant.
 func (p *Pool) CreditSnapshot() (credits *simulsysv1.PoolCredits, leases []string, draining, diskRedline bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.availableCreditsLocked(), p.activeLeaseIDsLocked(), p.draining, p.diskRedlineLocked()
+	return p.availableCreditsLocked(), p.activeLeaseIDsLocked(), p.draining, p.diskRedline
 }
 
 // ActiveLeaseIDs returns a sorted snapshot of currently executing lease IDs.

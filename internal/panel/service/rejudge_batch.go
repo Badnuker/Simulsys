@@ -162,15 +162,18 @@ func (s *SubmissionService) buildRejudgeWave(ctx context.Context) (found, more b
 			return fmt.Errorf("read rejudge batch %s page: %w", b.ID, err)
 		}
 		now := s.clk.Now().UTC()
-		skipped := 0
+		reviewedSkipped := 0
+		skippedCount := 0
 		for i := range candidates {
 			candidate := &candidates[i]
 			b.Cursor = &candidate.ID
 			if candidate.HasReviewRecord && !b.ForceOverrideReviewed {
-				skipped++
+				reviewedSkipped++
+				skippedCount++
 				continue
 			}
 			if !candidate.PluginEnabled || candidate.ExecutionMode != store.ExecutionModeSingleShot {
+				skippedCount++
 				continue
 			}
 			_, workID, err := s.createEvaluationTx(ctx, tx, store.Evaluation{
@@ -187,7 +190,7 @@ func (s *SubmissionService) buildRejudgeWave(ctx context.Context) (found, more b
 		if !more {
 			b.FinishedAt = &now
 		}
-		return s.rejudgeBatches.AdvanceTx(ctx, tx, b.ID, b.Cursor, created, skipped, b.FinishedAt)
+		return s.rejudgeBatches.AdvanceTx(ctx, tx, b.ID, b.Cursor, created, reviewedSkipped, skippedCount, b.FinishedAt)
 	})
 	if err == nil {
 		for _, workID := range workIDs[:created] {

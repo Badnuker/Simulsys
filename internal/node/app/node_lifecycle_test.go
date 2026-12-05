@@ -92,25 +92,26 @@ func TestJudgeNode_OpsProbes_HealthzAndReadyz_ChecksDiskAndDirs(t *testing.T) {
 	if hzLow.StatusCode != http.StatusOK {
 		t.Fatalf("expected /healthz 200 on low disk space, got %d", hzLow.StatusCode)
 	}
-	waitCredits := func(redline bool) {
-		t.Helper()
-		waitCond(t, 2*time.Second, func() bool {
-			h.Clock.Advance(5 * time.Second)
-			node, ok := h.Panel.NodeControl().GetLiveNode(nh.NodeID())
-			if !ok || node.DiskRedline != redline {
-				return false
-			}
-			credits := node.AvailableCredits
-			if !redline {
-				return credits.GetLightweightSlots() > 0
-			}
-			return credits.GetLightweightSlots() == 0 && credits.GetIsolatedSingleSlots() == 0 &&
-				credits.GetIsolatedSingleMemoryMb() == 0 && credits.GetHeavyParallelCpuCores() == 0 && credits.GetHeavyParallelMemoryMb() == 0
-		})
-	}
-	waitCredits(true)
 	fakeFreeBytes.Store(512 * 1024 * 1024)
-	waitCredits(false)
+
+	// 3b. Explicit Pool.SetDiskRedline(true) withdraws Credit in heartbeat without background watermark polling.
+	nh.Node.Pool().SetDiskRedline(true)
+	waitCond(t, 2*time.Second, func() bool {
+		h.Clock.Advance(5 * time.Second)
+		node, ok := h.Panel.NodeControl().GetLiveNode(nh.NodeID())
+		if !ok || !node.DiskRedline {
+			return false
+		}
+		credits := node.AvailableCredits
+		return credits.GetLightweightSlots() == 0 && credits.GetIsolatedSingleSlots() == 0 &&
+			credits.GetIsolatedSingleMemoryMb() == 0 && credits.GetHeavyParallelCpuCores() == 0 && credits.GetHeavyParallelMemoryMb() == 0
+	})
+	nh.Node.Pool().SetDiskRedline(false)
+	waitCond(t, 2*time.Second, func() bool {
+		h.Clock.Advance(5 * time.Second)
+		node, ok := h.Panel.NodeControl().GetLiveNode(nh.NodeID())
+		return ok && !node.DiskRedline && node.AvailableCredits.GetLightweightSlots() > 0
+	})
 
 	// 4. Missing local dir flips /readyz to 503.
 	if err := os.Remove(extraDir); err != nil {

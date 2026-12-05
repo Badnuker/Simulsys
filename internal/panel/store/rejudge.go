@@ -19,6 +19,7 @@ type RejudgeBatch struct {
 	Cursor                *uuid.UUID `json:"cursor"`
 	EvaluationsCreated    int64      `json:"evaluations_created"`
 	ReviewedSkipped       int64      `json:"reviewed_skipped"`
+	SkippedCount          int64      `json:"skipped_count"`
 	CreatedAt             time.Time  `json:"created_at"`
 	FinishedAt            *time.Time `json:"finished_at,omitempty"`
 	UpperSubmissionID     *uuid.UUID `json:"-"`
@@ -50,7 +51,7 @@ func (s *RejudgeBatchStore) CreateTx(ctx context.Context, tx pgx.Tx, batch Rejud
 }
 
 const rejudgeBatchColumns = `id, assessment_id, problem_id, force_override_reviewed, reason, cursor,
-	evaluations_created, reviewed_skipped, created_at, finished_at, upper_submission_id, upper_submission_order`
+	evaluations_created, reviewed_skipped, skipped_count, created_at, finished_at, upper_submission_id, upper_submission_order`
 
 func (s *RejudgeBatchStore) Get(ctx context.Context, id uuid.UUID) (RejudgeBatch, error) {
 	return scanRejudgeBatch(s.pool.QueryRow(ctx, `SELECT `+rejudgeBatchColumns+` FROM rejudge_batches WHERE id=$1`, id))
@@ -63,7 +64,7 @@ func (s *RejudgeBatchStore) NextForUpdateTx(ctx context.Context, tx pgx.Tx) (Rej
 
 func scanRejudgeBatch(row pgx.Row) (b RejudgeBatch, err error) {
 	err = row.Scan(&b.ID, &b.AssessmentID, &b.ProblemID, &b.ForceOverrideReviewed, &b.Reason, &b.Cursor,
-		&b.EvaluationsCreated, &b.ReviewedSkipped, &b.CreatedAt, &b.FinishedAt, &b.UpperSubmissionID, &b.UpperSubmissionOrder)
+		&b.EvaluationsCreated, &b.ReviewedSkipped, &b.SkippedCount, &b.CreatedAt, &b.FinishedAt, &b.UpperSubmissionID, &b.UpperSubmissionOrder)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = ErrNotFound
 	}
@@ -121,8 +122,9 @@ func (s *RejudgeBatchStore) PageForUpdateTx(ctx context.Context, tx pgx.Tx, b Re
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[RejudgeCandidate])
 }
 
-func (s *RejudgeBatchStore) AdvanceTx(ctx context.Context, tx pgx.Tx, id uuid.UUID, cursor *uuid.UUID, created, skipped int, finishedAt *time.Time) error {
+func (s *RejudgeBatchStore) AdvanceTx(ctx context.Context, tx pgx.Tx, id uuid.UUID, cursor *uuid.UUID, created, reviewedSkipped, skippedCount int, finishedAt *time.Time) error {
 	_, err := tx.Exec(ctx, `UPDATE rejudge_batches SET cursor=$2, evaluations_created=evaluations_created+$3,
-		reviewed_skipped=reviewed_skipped+$4, finished_at=$5 WHERE id=$1`, id, cursor, created, skipped, finishedAt)
+		reviewed_skipped=reviewed_skipped+$4, skipped_count=skipped_count+$5, finished_at=$6 WHERE id=$1`,
+		id, cursor, created, reviewedSkipped, skippedCount, finishedAt)
 	return err
 }

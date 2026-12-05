@@ -367,7 +367,7 @@ func (p *Panel) Start(ctx context.Context) error {
 	// 4. Initialize LocalFS BlobStore, audit, PAT, auth, and user-admin services + idempotent first-Admin bootstrap.
 	blobBackend := p.blobBackend
 	if blobBackend == nil {
-		lfs, err := blobstore.NewLocalFS(p.cfg.StorageDir, blobstore.WithSealedLocalStaging(p.cfg.SealedLocalStaging))
+		lfs, err := blobstore.NewLocalFS(p.cfg.StorageDir)
 		if err != nil {
 			cleanupOnError()
 			return fmt.Errorf("init localfs blobstore: %w", err)
@@ -542,7 +542,8 @@ func (p *Panel) Start(ctx context.Context) error {
 		httpapi.ReadyCheckFunc{
 			CheckName: "postgres",
 			Fn: func(ctx context.Context) error {
-				return p.pool.Ping(ctx)
+				var one int
+				return p.pool.QueryRow(ctx, "SELECT 1").Scan(&one)
 			},
 		},
 		httpapi.ReadyCheckFunc{
