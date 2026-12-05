@@ -72,7 +72,7 @@ func (h *ProblemHandler) handleCreateProblem(w http.ResponseWriter, r *http.Requ
 		PluginVersion string          `json:"plugin_version"`
 		DraftConfig   json.RawMessage `json:"draft_config"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, defaultJSONBodyMaxBytes, &req); err != nil {
 		WriteError(w, r, http.StatusBadRequest, CodeBadRequest, "invalid JSON body", nil)
 		return
 	}
@@ -148,7 +148,7 @@ func (h *ProblemHandler) handleUpdateDraft(w http.ResponseWriter, r *http.Reques
 		DraftConfig          json.RawMessage `json:"draft_config"`
 		ExpectedDraftVersion *int64          `json:"expected_draft_version"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, defaultJSONBodyMaxBytes, &req); err != nil {
 		WriteError(w, r, http.StatusBadRequest, CodeBadRequest, "invalid JSON body", nil)
 		return
 	}
@@ -203,7 +203,7 @@ func (h *ProblemHandler) handleGrantMaintainer(w http.ResponseWriter, r *http.Re
 	var req struct {
 		UserID string `json:"user_id"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, smallJSONBodyMaxBytes, &req); err != nil {
 		WriteError(w, r, http.StatusBadRequest, CodeBadRequest, "invalid JSON body", nil)
 		return
 	}
@@ -274,7 +274,7 @@ func (h *ProblemHandler) handleUploadDataset(w http.ResponseWriter, r *http.Requ
 				Mode          string `json:"mode"`
 			} `json:"files"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := decodeJSONBody(w, r, bulkJSONBodyMaxBytes, &req); err != nil {
 			WriteError(w, r, http.StatusBadRequest, CodeBadRequest, "invalid JSON dataset payload", nil)
 			return
 		}
@@ -394,7 +394,7 @@ func (h *ProblemHandler) handlePublish(w http.ResponseWriter, r *http.Request) {
 		DefaultScoring json.RawMessage `json:"default_scoring"`
 		DeadlineMs     int64           `json:"deadline_ms"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+	if err := decodeJSONBody(w, r, defaultJSONBodyMaxBytes, &req); err != nil && !errors.Is(err, io.EOF) {
 		WriteError(w, r, http.StatusBadRequest, CodeBadRequest, "invalid JSON body", nil)
 		return
 	}

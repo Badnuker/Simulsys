@@ -77,7 +77,7 @@ func (h *AdminHandler) handlePatchSettings(w http.ResponseWriter, r *http.Reques
 	var req struct {
 		SelfRegistrationEnabled *bool `json:"self_registration_enabled"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, smallJSONBodyMaxBytes, &req); err != nil {
 		WriteError(w, r, http.StatusBadRequest, CodeBadRequest, "invalid JSON body", nil)
 		return
 	}
@@ -269,7 +269,7 @@ func (h *AdminHandler) handlePatchUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req auth.UserPatchInput
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, smallJSONBodyMaxBytes, &req); err != nil {
 		WriteError(w, r, http.StatusBadRequest, CodeBadRequest, "invalid JSON body", nil)
 		return
 	}

@@ -11,6 +11,12 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+const (
+	AssessmentRoleManager     = "manager"
+	AssessmentRoleGrader      = "grader"
+	AssessmentRoleParticipant = "participant"
+)
+
 type AssessmentPolicy struct {
 	LatePolicy         string          `json:"late_policy"`
 	LateDeadline       *time.Time      `json:"late_deadline"`

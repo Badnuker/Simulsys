@@ -641,24 +641,19 @@ func (s *Service) SetNodeDraining(ctx context.Context, actor *auth.Principal, no
 		if err != nil {
 			return err
 		}
-		if s.auditSvc != nil {
-			if err := s.auditSvc.RecordTx(ctx, tx, auth.AuditEntry{
-				ActorUserID: actorID,
-				ActorType:   actorType,
-				Action:      auth.AuditActionNodeDrainingSet,
-				TargetType:  "judge_node",
-				TargetID:    nodeID.String(),
-				Metadata: map[string]any{
-					"node_name": updated.Name,
-					"draining":  draining,
-					"status":    newStatus,
-				},
-				IPAddress: ip,
-			}); err != nil {
-				return err
-			}
-		}
-		return nil
+		return s.auditSvc.RecordTx(ctx, tx, auth.AuditEntry{
+			ActorUserID: actorID,
+			ActorType:   actorType,
+			Action:      auth.AuditActionNodeDrainingSet,
+			TargetType:  "judge_node",
+			TargetID:    nodeID.String(),
+			Metadata: map[string]any{
+				"node_name": updated.Name,
+				"draining":  draining,
+				"status":    newStatus,
+			},
+			IPAddress: ip,
+		})
 	})
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -697,22 +692,17 @@ func (s *Service) RevokeNode(ctx context.Context, actor *auth.Principal, nodeID 
 		if err != nil {
 			return err
 		}
-		if s.auditSvc != nil {
-			if err := s.auditSvc.RecordTx(ctx, tx, auth.AuditEntry{
-				ActorUserID: actorID,
-				ActorType:   actorType,
-				Action:      auth.AuditActionNodeCredentialRevoked,
-				TargetType:  "judge_node",
-				TargetID:    nodeID.String(),
-				Metadata: map[string]any{
-					"node_name": revoked.Name,
-				},
-				IPAddress: ip,
-			}); err != nil {
-				return err
-			}
-		}
-		return nil
+		return s.auditSvc.RecordTx(ctx, tx, auth.AuditEntry{
+			ActorUserID: actorID,
+			ActorType:   actorType,
+			Action:      auth.AuditActionNodeCredentialRevoked,
+			TargetType:  "judge_node",
+			TargetID:    nodeID.String(),
+			Metadata: map[string]any{
+				"node_name": revoked.Name,
+			},
+			IPAddress: ip,
+		})
 	})
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {

@@ -163,7 +163,7 @@ func (s *AssessmentService) Create(ctx context.Context, actor *auth.Principal, i
 		if err := s.assessments.CreateTx(ctx, tx, a); err != nil {
 			return err
 		}
-		_, err := s.assessments.GrantTx(ctx, tx, a.ID, a.CreatedBy, a.CreatedBy, "manager", a.CreatedAt)
+		_, err := s.assessments.GrantTx(ctx, tx, a.ID, a.CreatedBy, a.CreatedBy, store.AssessmentRoleManager, a.CreatedAt)
 		return err
 	})
 	return a, err
@@ -174,14 +174,14 @@ func (s *AssessmentService) staffRole(ctx context.Context, tx pgx.Tx, actor *aut
 		return "", nil
 	}
 	if actor.User.GlobalRole == rbac.RoleAdmin {
-		return "manager", nil
+		return store.AssessmentRoleManager, nil
 	}
 	manager, grader, _, err := s.assessments.Roles(ctx, tx, id, actor.User.ID)
 	if manager {
-		return "manager", err
+		return store.AssessmentRoleManager, err
 	}
 	if grader {
-		return "grader", err
+		return store.AssessmentRoleGrader, err
 	}
 	return "", err
 }
@@ -207,7 +207,7 @@ func (s *AssessmentService) manage(ctx context.Context, tx pgx.Tx, actor *auth.P
 	if err != nil {
 		return err
 	}
-	if role != "manager" {
+	if role != store.AssessmentRoleManager {
 		return ErrForbidden
 	}
 	return nil
@@ -221,7 +221,7 @@ func (s *AssessmentService) Members(ctx context.Context, actor *auth.Principal, 
 }
 
 func (s *AssessmentService) SetMember(ctx context.Context, actor *auth.Principal, id, user uuid.UUID, role string, grant bool, ip string) error {
-	if role != "manager" && role != "grader" && role != "participant" {
+	if role != store.AssessmentRoleManager && role != store.AssessmentRoleGrader && role != store.AssessmentRoleParticipant {
 		return invalidAssessment("invalid member role")
 	}
 	return assessmentError(store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -239,7 +239,7 @@ func (s *AssessmentService) SetMember(ctx context.Context, actor *auth.Principal
 		} else {
 			changed, err = s.assessments.RevokeTx(ctx, tx, id, user, role)
 			action = auth.AuditActionAssessmentMemberRoleRevoked
-			if err == nil && changed && role == "manager" {
+			if err == nil && changed && role == store.AssessmentRoleManager {
 				n, countErr := s.assessments.ManagerCountTx(ctx, tx, id)
 				if countErr != nil {
 					return countErr
@@ -342,7 +342,7 @@ func (s *AssessmentService) Join(ctx context.Context, actor *auth.Principal, id 
 		if a.ClosedAt != nil || !s.clk.Now().Before(a.EndsAt) {
 			return ErrConflict
 		}
-		_, err = s.assessments.GrantTx(ctx, tx, id, actor.User.ID, actor.User.ID, "participant", s.clk.Now().UTC())
+		_, err = s.assessments.GrantTx(ctx, tx, id, actor.User.ID, actor.User.ID, store.AssessmentRoleParticipant, s.clk.Now().UTC())
 		return err
 	}))
 }
@@ -451,16 +451,24 @@ func (s *AssessmentService) ItemRevision(ctx context.Context, actor *auth.Princi
 	}{public, rev.ProblemConfigJSON}, nil
 }
 
+func assessmentStaffSubmissionRole(role string) SubmissionAccessRole {
+	switch role {
+	case store.AssessmentRoleManager:
+		return SubmissionRoleAssessmentStaff
+	case store.AssessmentRoleGrader:
+		return SubmissionRoleAssessmentGrader
+	default:
+		return SubmissionRoleNone
+	}
+}
+
 func (s *AssessmentService) AuthorizeSubmission(ctx context.Context, actor *auth.Principal, sub store.Submission) (SubmissionAccessRole, error) {
 	role, err := s.StaffRole(ctx, actor, *sub.AssessmentID)
 	if err != nil {
 		return SubmissionRoleNone, err
 	}
-	switch role {
-	case "manager":
-		return SubmissionRoleAssessmentStaff, nil
-	case "grader":
-		return SubmissionRoleAssessmentGrader, nil
+	if access := assessmentStaffSubmissionRole(role); access != SubmissionRoleNone {
+		return access, nil
 	}
 	if sub.UserID == actor.User.ID {
 		return SubmissionRoleOwnerStudent, nil

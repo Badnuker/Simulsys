@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -54,7 +53,7 @@ func (h *NodeHandler) handleIssueEnrollmentToken(w http.ResponseWriter, r *http.
 		Note       string `json:"note"`
 		TTLSeconds int64  `json:"ttl_seconds"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+	if err := decodeJSONBody(w, r, smallJSONBodyMaxBytes, &req); err != nil && !errors.Is(err, io.EOF) {
 		WriteError(w, r, http.StatusBadRequest, CodeBadRequest, "invalid JSON body", nil)
 		return
 	}
@@ -110,7 +109,7 @@ func (h *NodeHandler) handleDrainNode(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Draining *bool `json:"draining"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+	if err := decodeJSONBody(w, r, smallJSONBodyMaxBytes, &req); err != nil && !errors.Is(err, io.EOF) {
 		WriteError(w, r, http.StatusBadRequest, CodeBadRequest, "invalid JSON body", nil)
 		return
 	}

@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -86,7 +85,7 @@ func (h *TokenHandler) handleCreateToken(w http.ResponseWriter, r *http.Request)
 		ExpiresAt        string   `json:"expires_at"`
 		ExpiresInSeconds int64    `json:"expires_in_seconds"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, smallJSONBodyMaxBytes, &req); err != nil {
 		WriteError(w, r, http.StatusBadRequest, CodeBadRequest, "invalid JSON body", nil)
 		return
 	}

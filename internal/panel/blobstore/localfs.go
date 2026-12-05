@@ -315,20 +315,29 @@ func (l *LocalFS) prepareStagedBlob(ctx context.Context, nodeID, relPath string,
 		parent.Close()
 		return nil, false, nil, err
 	}
+	origPath := filepath.Join(parent.Name(), name)
 	claimed := filepath.Join(dir, "blob")
-	err = l.renameFn(filepath.Join(parent.Name(), name), claimed)
+	err = l.renameFn(origPath, claimed)
 	if err == nil {
-		parent.Close()
 		temp, copied, err := l.verifyClaimedFile(ctx, dir, claimed, opts)
 		if err != nil {
+			parent.Close()
 			_ = os.RemoveAll(dir)
 			return nil, false, nil, err
 		}
-		if copied {
+		return temp, copied, func(committed bool) {
+			defer parent.Close()
+			if !committed {
+				if rootInfo, err1 := parent.Stat("."); err1 == nil {
+					if pathInfo, err2 := os.Stat(parent.Name()); err2 == nil && os.SameFile(rootInfo, pathInfo) {
+						if _, statErr := parent.Lstat(name); errors.Is(statErr, os.ErrNotExist) {
+							_ = os.Rename(claimed, origPath)
+						}
+					}
+				}
+			}
 			_ = os.RemoveAll(dir)
-			return temp, true, func(bool) {}, nil
-		}
-		return temp, false, func(bool) { _ = os.RemoveAll(dir) }, nil
+		}, nil
 	}
 	_ = os.RemoveAll(dir)
 	if !isCrossDeviceError(err) {

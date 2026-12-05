@@ -344,24 +344,19 @@ func (s *Service) SetSelfRegistrationEnabled(ctx context.Context, actor *Princip
 		if err := s.settings.SetBoolTx(ctx, tx, store.SettingSelfRegistrationEnabled, enabled, now); err != nil {
 			return err
 		}
-		if s.audit != nil {
-			actorUserID, actorType := ActorFromPrincipal(actor)
-			if err := s.audit.RecordTx(ctx, tx, AuditEntry{
-				ActorUserID: actorUserID,
-				ActorType:   actorType,
-				Action:      AuditActionSettingsUpdated,
-				TargetType:  "system_setting",
-				TargetID:    store.SettingSelfRegistrationEnabled,
-				Metadata: map[string]any{
-					"key":   store.SettingSelfRegistrationEnabled,
-					"value": enabled,
-				},
-				IPAddress: ipAddress,
-			}); err != nil {
-				return err
-			}
-		}
-		return nil
+		actorUserID, actorType := ActorFromPrincipal(actor)
+		return s.audit.RecordTx(ctx, tx, AuditEntry{
+			ActorUserID: actorUserID,
+			ActorType:   actorType,
+			Action:      AuditActionSettingsUpdated,
+			TargetType:  "system_setting",
+			TargetID:    store.SettingSelfRegistrationEnabled,
+			Metadata: map[string]any{
+				"key":   store.SettingSelfRegistrationEnabled,
+				"value": enabled,
+			},
+			IPAddress: ipAddress,
+		})
 	})
 }
 

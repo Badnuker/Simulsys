@@ -553,21 +553,18 @@ func (s *ProblemService) GrantMaintainer(ctx context.Context, actor *auth.Princi
 		if err := s.problems.AddMaintainerTx(ctx, tx, rec); err != nil {
 			return err
 		}
-		if s.auditSvc != nil {
-			return s.auditSvc.RecordTx(ctx, tx, auth.AuditEntry{
-				ActorUserID: actorID,
-				ActorType:   actorType,
-				Action:      auth.AuditActionProblemMaintainerGranted,
-				TargetType:  "problem",
-				TargetID:    problemID.String(),
-				Metadata: map[string]any{
-					"problem_id":     problemID.String(),
-					"target_user_id": targetUserID.String(),
-				},
-				IPAddress: ip,
-			})
-		}
-		return nil
+		return s.auditSvc.RecordTx(ctx, tx, auth.AuditEntry{
+			ActorUserID: actorID,
+			ActorType:   actorType,
+			Action:      auth.AuditActionProblemMaintainerGranted,
+			TargetType:  "problem",
+			TargetID:    problemID.String(),
+			Metadata: map[string]any{
+				"problem_id":     problemID.String(),
+				"target_user_id": targetUserID.String(),
+			},
+			IPAddress: ip,
+		})
 	})
 	if err != nil {
 		return MaintainerView{}, err
@@ -606,21 +603,18 @@ func (s *ProblemService) RevokeMaintainer(ctx context.Context, actor *auth.Princ
 		if !removed {
 			return ErrNotFound
 		}
-		if s.auditSvc != nil {
-			return s.auditSvc.RecordTx(ctx, tx, auth.AuditEntry{
-				ActorUserID: actorID,
-				ActorType:   actorType,
-				Action:      auth.AuditActionProblemMaintainerRevoked,
-				TargetType:  "problem",
-				TargetID:    problemID.String(),
-				Metadata: map[string]any{
-					"problem_id":     problemID.String(),
-					"target_user_id": targetUserID.String(),
-				},
-				IPAddress: ip,
-			})
-		}
-		return nil
+		return s.auditSvc.RecordTx(ctx, tx, auth.AuditEntry{
+			ActorUserID: actorID,
+			ActorType:   actorType,
+			Action:      auth.AuditActionProblemMaintainerRevoked,
+			TargetType:  "problem",
+			TargetID:    problemID.String(),
+			Metadata: map[string]any{
+				"problem_id":     problemID.String(),
+				"target_user_id": targetUserID.String(),
+			},
+			IPAddress: ip,
+		})
 	})
 }
 
@@ -767,7 +761,7 @@ func (s *ProblemService) WriteProblemDatasetTar(ctx context.Context, actor *auth
 	}
 
 	if s.auditSvc == nil {
-		return "", errors.New("dataset export audit unavailable")
+		return "", fmt.Errorf("dataset export: %w", auth.ErrAuditServiceUnavailable)
 	}
 	actorID, actorType := auth.ActorFromPrincipal(actor)
 	meta := map[string]any{
@@ -831,6 +825,9 @@ func (s *ProblemService) WriteProblemDatasetTar(ctx context.Context, actor *auth
 func (s *ProblemService) PublishRevision(ctx context.Context, actor *auth.Principal, problemID uuid.UUID, in PublishRevisionInput, ip string) (PublishRevisionResult, error) {
 	if err := s.authorizeProblemWrite(ctx, actor, problemID); err != nil {
 		return PublishRevisionResult{}, err
+	}
+	if s.auditSvc == nil {
+		return PublishRevisionResult{}, auth.ErrAuditServiceUnavailable
 	}
 
 	// Step 1: Lock immutable draft snapshot in memory BEFORE calling Judge Node (NO DB lock held over RPC!).
@@ -955,31 +952,29 @@ func (s *ProblemService) PublishRevision(ctx context.Context, actor *auth.Princi
 				return err
 			}
 		}
-		if s.auditSvc != nil {
-			meta := map[string]any{
-				"problem_id":            problemID.String(),
-				"revision_id":           rev.ID.String(),
-				"revision_no":           rev.RevisionNo,
-				"draft_version":         snapshot.DraftVersion,
-				"plugin_id":             rev.PluginID,
-				"plugin_version":        rev.PluginVersion,
-				"validation_request_id": valRes.ValidationRequestID,
-				"validated_by_node_id":  valRes.NodeID.String(),
-			}
-			if rev.DatasetDigest != nil {
-				meta["dataset_digest"] = *rev.DatasetDigest
-			}
-			if err := s.auditSvc.RecordTx(ctx, tx, auth.AuditEntry{
-				ActorUserID: actorID,
-				ActorType:   actorType,
-				Action:      auth.AuditActionProblemRevisionPublished,
-				TargetType:  "problem_revision",
-				TargetID:    rev.ID.String(),
-				Metadata:    meta,
-				IPAddress:   ip,
-			}); err != nil {
-				return err
-			}
+		meta := map[string]any{
+			"problem_id":            problemID.String(),
+			"revision_id":           rev.ID.String(),
+			"revision_no":           rev.RevisionNo,
+			"draft_version":         snapshot.DraftVersion,
+			"plugin_id":             rev.PluginID,
+			"plugin_version":        rev.PluginVersion,
+			"validation_request_id": valRes.ValidationRequestID,
+			"validated_by_node_id":  valRes.NodeID.String(),
+		}
+		if rev.DatasetDigest != nil {
+			meta["dataset_digest"] = *rev.DatasetDigest
+		}
+		if err := s.auditSvc.RecordTx(ctx, tx, auth.AuditEntry{
+			ActorUserID: actorID,
+			ActorType:   actorType,
+			Action:      auth.AuditActionProblemRevisionPublished,
+			TargetType:  "problem_revision",
+			TargetID:    rev.ID.String(),
+			Metadata:    meta,
+			IPAddress:   ip,
+		}); err != nil {
+			return err
 		}
 		createdRev = rev
 		return nil
@@ -1096,22 +1091,19 @@ func (s *ProblemService) ArchiveRevision(ctx context.Context, actor *auth.Princi
 		if err != nil {
 			return err
 		}
-		if s.auditSvc != nil {
-			return s.auditSvc.RecordTx(ctx, tx, auth.AuditEntry{
-				ActorUserID: actorID,
-				ActorType:   actorType,
-				Action:      auth.AuditActionProblemRevisionArchived,
-				TargetType:  "problem_revision",
-				TargetID:    revisionID.String(),
-				Metadata: map[string]any{
-					"problem_id":  problemID.String(),
-					"revision_id": revisionID.String(),
-					"revision_no": archived.RevisionNo,
-				},
-				IPAddress: ip,
-			})
-		}
-		return nil
+		return s.auditSvc.RecordTx(ctx, tx, auth.AuditEntry{
+			ActorUserID: actorID,
+			ActorType:   actorType,
+			Action:      auth.AuditActionProblemRevisionArchived,
+			TargetType:  "problem_revision",
+			TargetID:    revisionID.String(),
+			Metadata: map[string]any{
+				"problem_id":  problemID.String(),
+				"revision_id": revisionID.String(),
+				"revision_no": archived.RevisionNo,
+			},
+			IPAddress: ip,
+		})
 	})
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
