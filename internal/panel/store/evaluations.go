@@ -233,6 +233,30 @@ func (s *EvaluationStore) GetPlanTx(ctx context.Context, tx pgx.Tx, evaluationID
 		WHERE evaluation_id = $1`, evaluationID))
 }
 
+// ListPlansForNonTerminal loads all evaluation_plans rows belonging to Pending or Running evaluations
+// for Panel startup DAG reconciliation.
+func (s *EvaluationStore) ListPlansForNonTerminal(ctx context.Context) ([]EvaluationPlan, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT p.evaluation_id, p.plan_json, p.created_at
+		FROM evaluation_plans p
+		JOIN evaluations e ON e.id = p.evaluation_id
+		WHERE e.status IN ('Pending', 'Running')
+		ORDER BY p.created_at ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []EvaluationPlan
+	for rows.Next() {
+		p, err := scanEvaluationPlan(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
 func scanEvaluationPlan(row rowScanner) (EvaluationPlan, error) {
 	var p EvaluationPlan
 	err := row.Scan(&p.EvaluationID, &p.PlanJSON, &p.CreatedAt)

@@ -56,6 +56,7 @@ func (s *Scheduler) CancelEvaluation(ctx context.Context, evaluationID uuid.UUID
 	}); err != nil {
 		return store.Evaluation{}, err
 	}
+	s.liveProgress.Delete(evaluationID)
 	for _, unit := range units {
 		delete(s.queue, unit.ID)
 		s.mu.Lock()

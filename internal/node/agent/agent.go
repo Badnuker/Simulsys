@@ -479,7 +479,20 @@ func (a *Agent) runSingleStream() error {
 					err = sendPending()
 				}
 			case <-a.urgentHBCh:
-				err = stream.Send(a.buildHeartbeatMessage())
+				// Flush queued completions/progress before advertising freed credits so Panel commits
+				// terminal outcomes (e.g., fail_fast_group skips) prior to dispatching queued peers.
+				for err == nil {
+					select {
+					case msg := <-sendCh:
+						err = stream.Send(msg)
+					default:
+						goto sendUrgentHB
+					}
+				}
+			sendUrgentHB:
+				if err == nil {
+					err = stream.Send(a.buildHeartbeatMessage())
+				}
 			}
 		}
 		sendErrCh <- err

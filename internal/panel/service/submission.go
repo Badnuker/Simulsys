@@ -108,8 +108,9 @@ type EvaluationView struct {
 	AutoNormalizedScore      *float64                 `json:"auto_normalized_score"`
 	EffectiveNormalizedScore *float64                 `json:"effective_normalized_score"`
 	Summary                  string                   `json:"summary,omitempty"`
-	Report                   *gradereport.GradeReport `json:"report,omitempty"`
-	DiagnosticSummary        any                      `json:"diagnostic_summary,omitempty"`
+	Report                   *gradereport.GradeReport        `json:"report,omitempty"`
+	LiveProgress             *stageddag.LiveProgressSnapshot `json:"live_progress,omitempty"`
+	DiagnosticSummary        any                             `json:"diagnostic_summary,omitempty"`
 	StartedAt                *time.Time               `json:"started_at,omitempty"`
 	FinishedAt               *time.Time               `json:"finished_at,omitempty"`
 	CreatedAt                time.Time                `json:"created_at"`
@@ -531,7 +532,74 @@ func (s *SubmissionService) GetEvaluation(ctx context.Context, actor *auth.Princ
 		diagView = s.loadRedactedDiagnosticSummary(ctx, role, ev.ID)
 	}
 
-	return visibleEvaluation(toEvaluationView(ev, report, diagView), visibility, ev.LatestReviewID != nil), nil
+	view := visibleEvaluation(toEvaluationView(ev, report, diagView), visibility, ev.LatestReviewID != nil)
+	if (ev.Status == gradereport.StatusPending || ev.Status == gradereport.StatusRunning) && s.execution.canceler != nil {
+		view.LiveProgress = redactLiveProgress(role, visibility, s.execution.canceler.LiveProgress(ev.ID))
+	}
+	return view, nil
+}
+
+func redactLiveProgress(role SubmissionAccessRole, v submissionVisibility, snap *stageddag.LiveProgressSnapshot) *stageddag.LiveProgressSnapshot {
+	if snap == nil {
+		return nil
+	}
+	switch role {
+	case SubmissionRoleAdmin, SubmissionRoleMaintainer, SubmissionRoleAssessmentStaff, SubmissionRoleAssessmentGrader:
+		return snap
+	case SubmissionRoleOwnerStudent:
+		switch v.level {
+		case visibilityNone, visibilityScore:
+			return nil
+		case visibilityCases:
+			out := &stageddag.LiveProgressSnapshot{
+				CompletedCases: snap.CompletedCases,
+				TotalCases:     snap.TotalCases,
+				UpdatedAt:      snap.UpdatedAt,
+			}
+			if len(snap.Stages) > 0 {
+				out.Stages = make([]stageddag.LiveStageProgress, len(snap.Stages))
+				for i, st := range snap.Stages {
+					out.Stages[i] = stageddag.LiveStageProgress{
+						StageID:        st.StageID,
+						CompletedCases: st.CompletedCases,
+						TotalCases:     st.TotalCases,
+					}
+				}
+			}
+			return out
+		case visibilityFull:
+			out := &stageddag.LiveProgressSnapshot{
+				CompletedCases: snap.CompletedCases,
+				TotalCases:     snap.TotalCases,
+				UpdatedAt:      snap.UpdatedAt,
+			}
+			if len(snap.Stages) > 0 {
+				out.Stages = make([]stageddag.LiveStageProgress, len(snap.Stages))
+				for i, st := range snap.Stages {
+					units := make([]stageddag.LiveUnitProgress, len(st.Units))
+					for j, u := range st.Units {
+						units[j] = stageddag.LiveUnitProgress{
+							UnitID:         u.UnitID,
+							CompletedCases: u.CompletedCases,
+							TotalCases:     u.TotalCases,
+							UpdatedAt:      u.UpdatedAt,
+						}
+					}
+					out.Stages[i] = stageddag.LiveStageProgress{
+						StageID:        st.StageID,
+						CompletedCases: st.CompletedCases,
+						TotalCases:     st.TotalCases,
+						Units:          units,
+					}
+				}
+			}
+			return out
+		default:
+			return nil
+		}
+	default:
+		return nil
+	}
 }
 
 // CanDownloadSubmissionArtifact verifies submission access and the same visibility policy as report reads.
@@ -665,24 +733,32 @@ func (s *SubmissionService) loadRedactedDiagnosticSummary(ctx context.Context, r
 		return safe
 	}
 
-	var parsed map[string]any
+	var chosen *store.WorkUnit
 	for i := len(wus) - 1; i >= 0; i-- {
-		wu := wus[i]
-		if len(wu.DiagnosticSummaryJSON) == 0 {
+		if len(wus[i].DiagnosticSummaryJSON) == 0 {
 			continue
 		}
-		if err := json.Unmarshal(wu.DiagnosticSummaryJSON, &parsed); err != nil {
+		if wus[i].Status == store.WorkUnitStatusFailed {
+			chosen = &wus[i]
+			break
+		}
+		if chosen == nil {
+			chosen = &wus[i]
+		}
+	}
+	var parsed map[string]any
+	if chosen != nil {
+		if err := json.Unmarshal(chosen.DiagnosticSummaryJSON, &parsed); err != nil {
 			return safe
 		}
 		cat, _ := parsed["error_category"].(string)
-		if (role == SubmissionRoleAdmin || cat == "PROBLEM_CONFIG_INVALID") && wu.DiagnosticOverflowSHA256 != nil &&
-			s.clk.Now().Before(wu.UpdatedAt.Add(blobstore.DefaultDiagnosticOverflowTTL)) {
+		if (role == SubmissionRoleAdmin || cat == "PROBLEM_CONFIG_INVALID") && chosen.DiagnosticOverflowSHA256 != nil &&
+			s.clk.Now().Before(chosen.UpdatedAt.Add(blobstore.DefaultDiagnosticOverflowTTL)) {
 			var full map[string]any
-			if err := s.decodeInternalJSON(ctx, *wu.DiagnosticOverflowSHA256, &full); err == nil {
+			if err := s.decodeInternalJSON(ctx, *chosen.DiagnosticOverflowSHA256, &full); err == nil {
 				parsed = full
 			}
 		}
-		break
 	}
 	if parsed == nil {
 		return safe

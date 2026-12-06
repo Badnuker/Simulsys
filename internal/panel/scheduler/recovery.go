@@ -22,8 +22,16 @@ const (
 	priorityAgeInterval   = time.Minute
 )
 
-// Restore rebuilds the resident queue and in-flight lease registry before accepting connections.
+// Restore rebuilds staged_dag DAG readiness, the resident queue, and in-flight lease registry
+// (with a 30s startup reconciliation grace window) before accepting connections.
 func (s *Scheduler) Restore(ctx context.Context, blobs *blobstore.Service, unmatchableTimeout time.Duration) error {
+	s.blobService = blobs
+	if unmatchableTimeout > 0 {
+		s.unmatchableTimeout = unmatchableTimeout
+	}
+	if err := s.restoreStagedDAGs(ctx); err != nil {
+		return err
+	}
 	outstanding, err := s.workUnits.ListInFlight(ctx)
 	if err != nil {
 		return err
@@ -35,15 +43,12 @@ func (s *Scheduler) Restore(ctx context.Context, blobs *blobstore.Service, unmat
 	for _, candidate := range queued {
 		s.queue[candidate.ID] = &queuedWork{DispatchCandidate: candidate}
 	}
-	s.blobService = blobs
-	if unmatchableTimeout > 0 {
-		s.unmatchableTimeout = unmatchableTimeout
-	}
 	deadline := s.clk.Now().Add(controlplane.DefaultLeaseTTL)
 	for _, wu := range outstanding {
 		if wu.LeaseID != nil && wu.NodeID != nil {
 			s.leases[wu.LeaseID.String()] = workLease{
 				workUnitID: wu.ID, evaluationID: wu.EvaluationID, nodeID: *wu.NodeID,
+				stageID: wu.StageID, unitID: wu.UnitID, kind: wu.Kind,
 				deadline: deadline, reconciling: true,
 			}
 		}
@@ -166,6 +171,9 @@ func (s *Scheduler) failQueuedWorkUnit(ctx context.Context, wu *queuedWork, now 
 	})
 	if err == nil || errors.Is(err, store.ErrNotFound) {
 		delete(s.queue, wu.ID)
+		if effects.evalTerminal {
+			s.liveProgress.Delete(wu.EvaluationID)
+		}
 		if len(effects.canceledUnits) > 0 {
 			s.applyCanceledUnitsPostCommit(effects.canceledUnits, "evaluation_failed")
 		}
@@ -249,7 +257,19 @@ func (s *Scheduler) fenceProgress(nodeID uuid.UUID, p *simulsysv1.WorkUnitProgre
 	lease, live := s.liveLease(nodeID, p.GetLeaseId())
 	if !live || lease.reconciling {
 		s.rejectStale(nodeID, p.GetLeaseId(), p.GetSeqNo())
+		return
 	}
+	s.liveProgress.Record(
+		lease.evaluationID,
+		lease.stageID,
+		lease.unitID,
+		p.GetLeaseId(),
+		p.GetSeqNo(),
+		p.GetCompletedCases(),
+		p.GetTotalCases(),
+		p.GetLogChunk(),
+		s.clk.Now().UTC(),
+	)
 }
 
 func (s *Scheduler) rejectStale(nodeID uuid.UUID, leaseID string, seqNo int64) {
@@ -338,6 +358,9 @@ func (s *Scheduler) recoverExpired(ctx context.Context, now time.Time) {
 			continue
 		}
 		s.removeLease(id)
+		if effects.evalTerminal {
+			s.liveProgress.Delete(lease.evaluationID)
+		}
 		if len(effects.canceledUnits) > 0 {
 			s.applyCanceledUnitsPostCommit(effects.canceledUnits, "evaluation_failed")
 		}
