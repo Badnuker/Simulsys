@@ -1,5 +1,7 @@
 package rbac
 
+import "simulsys/internal/panel/store"
+
 // SubmissionRole classifies an actor's effective role on a specific Submission,
 // aligned with GLOSSARY.md resource collaboration roles (ADR-0007).
 type SubmissionRole string
@@ -26,9 +28,9 @@ type SubmissionRoleInput struct {
 // to its corresponding SubmissionRole.
 func AssessmentStaffSubmissionRole(staffRole string) SubmissionRole {
 	switch staffRole {
-	case "manager":
+	case store.AssessmentRoleManager:
 		return SubmissionRoleAssessmentManager
-	case "grader":
+	case store.AssessmentRoleGrader:
 		return SubmissionRoleAssessmentGrader
 	default:
 		return SubmissionRoleNone

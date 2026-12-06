@@ -27,6 +27,20 @@ type ReservedCredits struct {
 	HeavyParallelMemoryMB  int64
 }
 
+// Add accumulates the credits reserved by one dispatch.
+func (r *ReservedCredits) Add(class simulsysv1.ExecutionClass, budget *simulsysv1.ResourceBudget) {
+	switch class {
+	case simulsysv1.ExecutionClass_EXECUTION_CLASS_LIGHTWEIGHT:
+		r.LightweightSlots += budget.GetLightweightSlots()
+	case simulsysv1.ExecutionClass_EXECUTION_CLASS_ISOLATED_SINGLE:
+		r.IsolatedSingleSlots++
+		r.IsolatedSingleMemoryMB += budget.GetMemoryMb()
+	case simulsysv1.ExecutionClass_EXECUTION_CLASS_HEAVY_PARALLEL:
+		r.HeavyParallelCPUCores += budget.GetCpuCores()
+		r.HeavyParallelMemoryMB += budget.GetMemoryMb()
+	}
+}
+
 // FilterResult captures both phases of the two-step hard filter (ADR-0003):
 //   - CompatibleNodes (Step A): online, non-Draining, non-redline nodes whose plugins, capabilities,
 //     and static TotalCapacity can execute the request (empty => unmatchable).

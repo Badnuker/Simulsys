@@ -6,7 +6,7 @@ import (
 
 	"github.com/google/uuid"
 
-	simulsysv1 "simulsys/gen/proto/simulsys/v1"
+	"simulsys/internal/panel/controlplane"
 	"simulsys/internal/panel/store"
 )
 
@@ -163,29 +163,19 @@ func (b *leaseBook) Expired(now time.Time) []expiredLease {
 }
 
 // ReservedCredits aggregates optimistic in-flight credit reservations across all active leases.
-func (b *leaseBook) ReservedCredits() map[uuid.UUID]ReservedCredits {
+func (b *leaseBook) ReservedCredits() map[uuid.UUID]controlplane.ReservedCredits {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	var reserved map[uuid.UUID]ReservedCredits
+	var reserved map[uuid.UUID]controlplane.ReservedCredits
 	for _, lease := range b.leases {
 		if lease.reserved == nil {
 			continue
 		}
 		if reserved == nil {
-			reserved = make(map[uuid.UUID]ReservedCredits)
+			reserved = make(map[uuid.UUID]controlplane.ReservedCredits)
 		}
 		cur := reserved[lease.nodeID]
-		budget := lease.reserved
-		switch lease.class {
-		case simulsysv1.ExecutionClass_EXECUTION_CLASS_LIGHTWEIGHT:
-			cur.LightweightSlots += budget.GetLightweightSlots()
-		case simulsysv1.ExecutionClass_EXECUTION_CLASS_ISOLATED_SINGLE:
-			cur.IsolatedSingleSlots++
-			cur.IsolatedSingleMemoryMB += budget.GetMemoryMb()
-		case simulsysv1.ExecutionClass_EXECUTION_CLASS_HEAVY_PARALLEL:
-			cur.HeavyParallelCPUCores += budget.GetCpuCores()
-			cur.HeavyParallelMemoryMB += budget.GetMemoryMb()
-		}
+		cur.Add(lease.class, lease.reserved)
 		reserved[lease.nodeID] = cur
 	}
 	return reserved

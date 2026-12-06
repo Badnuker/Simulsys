@@ -327,14 +327,14 @@ func (s *Scheduler) tryDispatchWorkUnit(ctx context.Context, wu *queuedWork, rou
 		requiredCaps = mergeCapabilities(route.capabilities, stageSpec.RequiredCapabilities, unitSpec.RequiredCapabilities)
 	}
 
-	requirement := DispatchRequirement{
+	requirement := controlplane.DispatchRequirement{
 		PluginID:             rev.PluginID,
 		PluginVersion:        rev.PluginVersion,
 		RequiredCapabilities: requiredCaps,
 		ExecutionClass:       execClass,
 		Budget:               budget,
 	}
-	filterRes := SelectNode(routing.nodes, requirement, routing.reserved)
+	filterRes := controlplane.SelectNode(routing.nodes, requirement, routing.reserved)
 	if len(filterRes.CompatibleNodes) == 0 {
 		return false, s.handleUnmatchable(ctx, wu, now)
 	}
@@ -348,7 +348,7 @@ func (s *Scheduler) tryDispatchWorkUnit(ctx context.Context, wu *queuedWork, rou
 	targetNodeID := filterRes.SelectedNode.NodeID
 	// A pass has stable queue and credit ordering; a newer hard stop must still prevent dispatch.
 	if node, ok := s.nodeControl.GetLiveNode(targetNodeID); !ok ||
-		SelectNode([]controlplane.LiveNodeSnapshot{node}, requirement, routing.reserved).SelectedNode == nil {
+		controlplane.SelectNode([]controlplane.LiveNodeSnapshot{node}, requirement, routing.reserved).SelectedNode == nil {
 		return false, nil
 	}
 	leaseID := uuidv7.NewAt(now)
@@ -562,7 +562,7 @@ type revisionRoute struct {
 
 type dispatchRouting struct {
 	nodes         []controlplane.LiveNodeSnapshot
-	reserved      map[uuid.UUID]ReservedCredits
+	reserved      map[uuid.UUID]controlplane.ReservedCredits
 	revisions     map[uuid.UUID]*revisionRoute
 	pluginEnabled map[string]bool
 	plans         map[uuid.UUID]*stageddag.ExecutionPlan
@@ -601,20 +601,10 @@ func (s *Scheduler) routingSnapshot() dispatchRouting {
 
 func (r *dispatchRouting) reserve(lease workLease) {
 	if r.reserved == nil {
-		r.reserved = make(map[uuid.UUID]ReservedCredits)
+		r.reserved = make(map[uuid.UUID]controlplane.ReservedCredits)
 	}
 	cur := r.reserved[lease.nodeID]
-	budget := lease.reserved
-	switch lease.class {
-	case simulsysv1.ExecutionClass_EXECUTION_CLASS_LIGHTWEIGHT:
-		cur.LightweightSlots += budget.GetLightweightSlots()
-	case simulsysv1.ExecutionClass_EXECUTION_CLASS_ISOLATED_SINGLE:
-		cur.IsolatedSingleSlots++
-		cur.IsolatedSingleMemoryMB += budget.GetMemoryMb()
-	case simulsysv1.ExecutionClass_EXECUTION_CLASS_HEAVY_PARALLEL:
-		cur.HeavyParallelCPUCores += budget.GetCpuCores()
-		cur.HeavyParallelMemoryMB += budget.GetMemoryMb()
-	}
+	cur.Add(lease.class, lease.reserved)
 	r.reserved[lease.nodeID] = cur
 }
 

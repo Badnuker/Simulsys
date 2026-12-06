@@ -220,15 +220,33 @@ func (m *Manager) Export(ctx context.Context, session TaskSession, spec ExportSp
 		vis = simulsysv1.Visibility_VISIBILITY_HIDDEN
 	}
 
+	if session.DataBaseURL == "" || session.DataAccessToken == "" || session.NodeID == "" {
+		return nil, fmt.Errorf("%w: missing data plane endpoint, node_id, or token", ErrTransferFailed)
+	}
+
 	var (
 		digest    string
 		sizeBytes int64
 		err       error
 	)
+	if spec.HasContent {
+		sizeBytes = int64(len(spec.Content))
+		if maxBytes > 0 && sizeBytes > maxBytes {
+			return nil, fmt.Errorf("%w: artifact size %d exceeds limit %d", ErrQuotaExceeded, sizeBytes, maxBytes)
+		}
+		sum := sha256.Sum256(spec.Content)
+		digest = hex.EncodeToString(sum[:])
+		if purpose == simulsysv1.ArtifactPurpose_ARTIFACT_PURPOSE_INTERMEDIATE {
+			if err := m.checkIntermediateQuota(session.EvaluationID, digest, sizeBytes); err != nil {
+				return nil, err
+			}
+		}
+	}
+
 	if m.stagingDir != "" {
-		digest, sizeBytes, err = m.exportViaStaging(ctx, session, spec, sourcePath, mediaType, maxBytes)
+		digest, sizeBytes, err = m.exportViaStaging(ctx, session, spec, sourcePath, mediaType, maxBytes, digest, sizeBytes)
 	} else {
-		digest, sizeBytes, err = m.exportViaHTTP(ctx, session, spec, sourcePath, mediaType, maxBytes)
+		digest, sizeBytes, err = m.exportViaHTTP(ctx, session, spec, sourcePath, mediaType, maxBytes, digest, sizeBytes)
 	}
 	if err != nil {
 		return nil, err
@@ -258,29 +276,9 @@ func (m *Manager) exportViaStaging(
 	sourcePath string,
 	mediaType string,
 	maxBytes int64,
+	digest string,
+	sizeBytes int64,
 ) (string, int64, error) {
-	if session.DataBaseURL == "" || session.DataAccessToken == "" || session.NodeID == "" {
-		return "", 0, fmt.Errorf("%w: missing data plane endpoint, node_id, or token", ErrTransferFailed)
-	}
-
-	var (
-		digest    string
-		sizeBytes int64
-	)
-	if spec.HasContent {
-		sizeBytes = int64(len(spec.Content))
-		if maxBytes > 0 && sizeBytes > maxBytes {
-			return "", 0, fmt.Errorf("%w: artifact size %d exceeds limit %d", ErrQuotaExceeded, sizeBytes, maxBytes)
-		}
-		sum := sha256.Sum256(spec.Content)
-		digest = hex.EncodeToString(sum[:])
-		if spec.Purpose == simulsysv1.ArtifactPurpose_ARTIFACT_PURPOSE_INTERMEDIATE {
-			if err := m.checkIntermediateQuota(session.EvaluationID, digest, sizeBytes); err != nil {
-				return "", 0, err
-			}
-		}
-	}
-
 	nodeStageDir := resolveNodeStagingDir(m.stagingDir, session.NodeID)
 	if err := os.MkdirAll(nodeStageDir, 0o755); err != nil {
 		return "", 0, fmt.Errorf("create node staging dir: %w", err)
@@ -348,25 +346,15 @@ func (m *Manager) exportViaHTTP(
 	sourcePath string,
 	mediaType string,
 	maxBytes int64,
+	digest string,
+	sizeBytes int64,
 ) (string, int64, error) {
-	if session.DataBaseURL == "" || session.DataAccessToken == "" || session.NodeID == "" {
-		return "", 0, fmt.Errorf("%w: missing data plane endpoint, node_id, or token", ErrTransferFailed)
-	}
-
 	var (
-		openBody  func() (io.ReadCloser, error)
-		digest    string
-		sizeBytes int64
-		err       error
+		openBody func() (io.ReadCloser, error)
+		err      error
 	)
 
 	if spec.HasContent {
-		sizeBytes = int64(len(spec.Content))
-		if maxBytes > 0 && sizeBytes > maxBytes {
-			return "", 0, fmt.Errorf("%w: artifact size %d exceeds limit %d", ErrQuotaExceeded, sizeBytes, maxBytes)
-		}
-		sum := sha256.Sum256(spec.Content)
-		digest = hex.EncodeToString(sum[:])
 		content := spec.Content
 		openBody = func() (io.ReadCloser, error) {
 			return io.NopCloser(bytes.NewReader(content)), nil
@@ -413,7 +401,7 @@ func (m *Manager) exportViaHTTP(
 		}
 	}
 
-	if spec.Purpose == simulsysv1.ArtifactPurpose_ARTIFACT_PURPOSE_INTERMEDIATE {
+	if !spec.HasContent && spec.Purpose == simulsysv1.ArtifactPurpose_ARTIFACT_PURPOSE_INTERMEDIATE {
 		if err := m.checkIntermediateQuota(session.EvaluationID, digest, sizeBytes); err != nil {
 			return "", 0, err
 		}
