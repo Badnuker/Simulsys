@@ -26,8 +26,13 @@ type TestDB struct {
 }
 
 // NewTestDB creates a fresh isolated PostgreSQL database for the test and drops it on cleanup.
+// Under `go test -short`, PostgreSQL-backed integration tests are skipped automatically so
+// fast unit-test loops (`.\scripts\check.ps1 -Short`) do not require database round-trips.
 func NewTestDB(t testing.TB) *TestDB {
 	t.Helper()
+	if testing.Short() {
+		t.Skip("skipping PostgreSQL integration test in -short mode")
+	}
 
 	adminDSN := os.Getenv("TEST_DATABASE_URL")
 	if strings.TrimSpace(adminDSN) == "" {
