@@ -14,7 +14,9 @@ import (
 	"time"
 
 	simulsysv1 "simulsys/gen/proto/simulsys/v1"
+	"simulsys/internal/node/agent"
 	"simulsys/internal/node/artifact"
+	"simulsys/internal/node/broker"
 	"simulsys/internal/node/pluginhost"
 	"simulsys/internal/node/pool"
 	"simulsys/internal/shared/clock"
@@ -34,6 +36,8 @@ type Runner struct {
 	urgentHB     func()
 	datasetDirFn func(digest string) string
 	artifactMgr  *artifact.Manager
+	broker       *broker.Broker
+	cpuPool      *broker.CPUSetPool
 	nodeIDFn     func() string
 	workDir      string
 	clk          clock.Clock
@@ -82,6 +86,14 @@ func (r *Runner) SetArtifactManager(mgr *artifact.Manager, nodeIDFn func() strin
 	r.mu.Lock()
 	r.artifactMgr = mgr
 	r.nodeIDFn = nodeIDFn
+	r.mu.Unlock()
+}
+
+// SetHostBroker attaches the Judge Node Host Sandbox Broker and optional exclusive CPUSetPool.
+func (r *Runner) SetHostBroker(b *broker.Broker, cpuPool *broker.CPUSetPool) {
+	r.mu.Lock()
+	r.broker = b
+	r.cpuPool = cpuPool
 	r.mu.Unlock()
 }
 
@@ -285,8 +297,20 @@ func (r *Runner) execute(runCtx context.Context, dispatch *simulsysv1.DispatchWo
 
 	r.mu.Lock()
 	artMgr := r.artifactMgr
+	hostBroker := r.broker
+	cpuPool := r.cpuPool
 	nodeIDFn := r.nodeIDFn
 	r.mu.Unlock()
+
+	var assignedCPU string
+	if dispatch.GetExecutionClass() == simulsysv1.ExecutionClass_EXECUTION_CLASS_ISOLATED_SINGLE && cpuPool != nil && cpuPool.Enabled() {
+		var cpuErr error
+		assignedCPU, cpuErr = cpuPool.Acquire(dispatch.GetLeaseId())
+		if cpuErr != nil {
+			return r.buildFailedCompleted(dispatch, transient, "CPUSET_EXHAUSTED", cpuErr.Error())
+		}
+		defer cpuPool.Release(dispatch.GetLeaseId())
+	}
 
 	var nodeID string
 	if nodeIDFn != nil {
@@ -324,6 +348,40 @@ func (r *Runner) execute(runCtx context.Context, dispatch *simulsysv1.DispatchWo
 	} else {
 		resolvedInputPaths = map[string]string{}
 	}
+
+	coalescer := agent.NewProgressCoalescer(dispatch.GetLeaseId(), r.clk, func(p *simulsysv1.WorkUnitProgress) {
+		if r.sendFn == nil || p == nil {
+			return
+		}
+		_ = r.sendFn(&simulsysv1.NodeToPanelMessage{
+			Payload: &simulsysv1.NodeToPanelMessage_Progress{
+				Progress: p,
+			},
+		})
+	})
+
+	if hostBroker != nil {
+		resolvedList := make([]string, 0, len(resolvedInputPaths))
+		for _, p := range resolvedInputPaths {
+			resolvedList = append(resolvedList, p)
+		}
+		if regErr := hostBroker.RegisterTask(broker.TaskRegistration{
+			TaskToken:          taskToken,
+			LeaseID:            dispatch.GetLeaseId(),
+			EvaluationID:       dispatch.GetEvaluationId(),
+			DatasetDir:         datasetDir,
+			ResolvedInputPaths: resolvedList,
+			TaskWorkDir:        taskWorkDir,
+			CPUSet:             assignedCPU,
+			Context:            pluginCtx,
+			OnProgress:         coalescer.Record,
+		}); regErr != nil {
+			coalescer.Close()
+			return r.buildFailedCompleted(dispatch, transient, "HOST_BROKER_REGISTER_ERROR", regErr.Error())
+		}
+		defer hostBroker.UnregisterTask(taskToken)
+	}
+	defer coalescer.Close()
 
 	type callResult struct {
 		singleResp *simulsysv1.EvaluateSingleShotResponse

@@ -30,6 +30,9 @@ import (
 	"simulsys/internal/shared/clock"
 )
 
+// PrecisionSandboxCapability is dynamically withdrawn whenever the Tier 1 go-judge sidecar is unhealthy.
+const PrecisionSandboxCapability = "sandbox:precision_sandbox"
+
 // Handlers exposes downstream execution seams on Judge Node (Tickets 05, 06, 07).
 type Handlers struct {
 	OnWelcome         func(welcome *simulsysv1.PanelWelcome)
@@ -210,13 +213,17 @@ func (a *Agent) Start(ctx context.Context) error {
 // 2. Waits up to drain_timeout (via injected Clock) for all in-flight Work Units to finish.
 // 3. Cancels any remaining work contexts, closes the Connect stream, and closes the gRPC connection.
 func (a *Agent) Drain(ctx context.Context) error {
+	// Arm the drain timer before exposing draining=true so deterministic clock tests
+	// advancing immediately after observing IsDraining() cannot race timer creation.
+	timer := a.clk.NewTimer(a.cfg.DrainTimeout)
+	defer timer.Stop()
+
 	a.pool.SetDraining(true)
 	a.SendUrgentHeartbeat()
 
 	// Wait for in-flight Work Units to finish within drain_timeout (driven by injected Clock).
 	if a.pool.InflightCount() > 0 {
 		waitCtx, cancelWait := context.WithCancel(ctx)
-		timer := a.clk.NewTimer(a.cfg.DrainTimeout)
 		go func() {
 			select {
 			case <-timer.C():
@@ -225,7 +232,6 @@ func (a *Agent) Drain(ctx context.Context) error {
 			}
 		}()
 		_ = a.pool.WaitIdle(waitCtx)
-		timer.Stop()
 		cancelWait()
 	}
 
@@ -395,7 +401,11 @@ func (a *Agent) runSingleStream() error {
 	if handlers.PluginsProvider != nil {
 		plugins = handlers.PluginsProvider()
 	}
-	caps := mergeCapabilities(a.cfg.Capabilities, handlers.CapabilitiesProvider)
+	sidecarHealthy := true
+	if handlers.SidecarHealthy != nil {
+		sidecarHealthy = handlers.SidecarHealthy()
+	}
+	caps := mergeCapabilities(a.cfg.Capabilities, handlers.CapabilitiesProvider, sidecarHealthy)
 	credits, leases, draining, _ := a.pool.CreditSnapshot()
 	leases = slices.DeleteFunc(leases, func(id string) bool { return strings.HasPrefix(id, "validate:") })
 	hello := &simulsysv1.NodeToPanelMessage{
@@ -557,7 +567,7 @@ func (a *Agent) buildHeartbeatMessage() *simulsysv1.NodeToPanelMessage {
 	if handlers.PluginsProvider != nil {
 		plugins = handlers.PluginsProvider()
 	}
-	caps := mergeCapabilities(a.cfg.Capabilities, handlers.CapabilitiesProvider)
+	caps := mergeCapabilities(a.cfg.Capabilities, handlers.CapabilitiesProvider, sidecarHealthy)
 
 	return &simulsysv1.NodeToPanelMessage{
 		Payload: &simulsysv1.NodeToPanelMessage_Heartbeat{
@@ -612,13 +622,16 @@ func (a *Agent) dispatchInbound(streamCtx context.Context, msg *simulsysv1.Panel
 	}
 }
 
-func mergeCapabilities(staticCaps []string, provider func() []string) []string {
+func mergeCapabilities(staticCaps []string, provider func() []string, sidecarHealthy bool) []string {
 	seen := make(map[string]struct{}, len(staticCaps))
 	var out []string
 	add := func(list []string) {
 		for _, c := range list {
 			c = strings.TrimSpace(c)
 			if c == "" {
+				continue
+			}
+			if !sidecarHealthy && c == PrecisionSandboxCapability {
 				continue
 			}
 			if _, ok := seen[c]; !ok {
