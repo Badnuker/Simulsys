@@ -24,7 +24,6 @@ const (
 // (with a 30s startup reconciliation grace window) before accepting connections.
 func (s *Scheduler) Restore(ctx context.Context, blobs *blobstore.Service, unmatchableTimeout time.Duration) error {
 	s.blobService = blobs
-	s.lifecycle.SetBlobService(blobs)
 	if unmatchableTimeout > 0 {
 		s.unmatchableTimeout = unmatchableTimeout
 	}

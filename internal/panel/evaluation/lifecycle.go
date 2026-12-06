@@ -40,9 +40,9 @@ type Lifecycle struct {
 	submissions *store.SubmissionStore
 	evaluations *store.EvaluationStore
 	workUnits   *store.WorkUnitStore
+	blobs       *blobstore.Service
 
 	mu         sync.Mutex
-	blobs      *blobstore.Service
 	projectors []GradebookProjector
 }
 
@@ -54,13 +54,6 @@ func NewLifecycle(pool *pgxpool.Pool, blobs *blobstore.Service) *Lifecycle {
 		workUnits:   store.NewWorkUnitStore(pool),
 		blobs:       blobs,
 	}
-}
-
-// SetBlobService attaches or updates the BlobStore used to stamp 24h intermediate artifact TTLs.
-func (l *Lifecycle) SetBlobService(blobs *blobstore.Service) {
-	l.mu.Lock()
-	l.blobs = blobs
-	l.mu.Unlock()
 }
 
 // AddGradebookProjector registers a same-transaction gradebook projection hook.
@@ -205,13 +198,10 @@ func (l *Lifecycle) ApplyReviewTx(
 }
 
 func (l *Lifecycle) expireIntermediatesTx(ctx context.Context, tx pgx.Tx, evalID uuid.UUID, now time.Time) error {
-	l.mu.Lock()
-	blobs := l.blobs
-	l.mu.Unlock()
-	if blobs == nil {
+	if l.blobs == nil {
 		return nil
 	}
-	_, err := blobs.ExpireEvaluationIntermediatesTx(ctx, tx, evalID, now)
+	_, err := l.blobs.ExpireEvaluationIntermediatesTx(ctx, tx, evalID, now)
 	return err
 }
 
