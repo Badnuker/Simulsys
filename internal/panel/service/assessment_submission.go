@@ -13,13 +13,10 @@ import (
 	"simulsys/internal/panel/auth"
 	"simulsys/internal/panel/rbac"
 	"simulsys/internal/panel/store"
-	"simulsys/internal/shared/gradereport"
 )
 
-const SubmissionRoleAssessmentGrader SubmissionAccessRole = "assessment_grader"
-
 func (s *SubmissionService) CreateAssessmentSubmission(ctx context.Context, actor *auth.Principal, a *AssessmentService, id, itemID uuid.UUID, attemptID *uuid.UUID, payload AnswerPayload) (result CreateSubmissionResult, err error) {
-	if actor == nil || actor.User.GlobalRole != rbac.RoleStudent || !hasSubmissionWriteScope(actor) {
+	if actor == nil || actor.User.GlobalRole != rbac.RoleStudent || !actor.AllowsScope(rbac.ScopeSubmissionsWrite) {
 		return result, ErrForbidden
 	}
 	var workID uuid.UUID
@@ -59,7 +56,7 @@ func (s *SubmissionService) CreateAssessmentSubmission(ctx context.Context, acto
 
 // ListAssessmentSubmissions lets activity staff discover submissions to review.
 func (s *SubmissionService) ListAssessmentSubmissions(ctx context.Context, actor *auth.Principal, a *AssessmentService, id uuid.UUID, after *uuid.UUID) ([]SubmissionView, *uuid.UUID, error) {
-	if actor == nil || !hasSubmissionReadScope(actor) {
+	if !actor.AllowsScope(rbac.ScopeSubmissionsRead) {
 		return nil, nil, ErrForbidden
 	}
 	role, err := a.StaffRole(ctx, actor, id)
@@ -154,7 +151,7 @@ func (s *AssessmentService) checkSubmissionPolicy(ctx context.Context, tx pgx.Tx
 
 // CanUploadAssessmentAttachment applies the same admission, attempt and time/quota rules as submission creation.
 func (s *AssessmentService) CanUploadAssessmentAttachment(ctx context.Context, actor *auth.Principal, id, itemID uuid.UUID) error {
-	if actor == nil || actor.User.GlobalRole != rbac.RoleStudent || !hasSubmissionWriteScope(actor) {
+	if actor == nil || actor.User.GlobalRole != rbac.RoleStudent || !actor.AllowsScope(rbac.ScopeSubmissionsWrite) {
 		return ErrForbidden
 	}
 	return assessmentError(store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -168,7 +165,7 @@ func (s *AssessmentService) CanUploadAssessmentAttachment(ctx context.Context, a
 }
 
 func (s *AssessmentService) Gradebook(ctx context.Context, actor *auth.Principal, id uuid.UUID) ([]store.AssessmentItemScore, error) {
-	if err := s.manage(ctx, nil, actor, id); err != nil {
+	if err := s.manage(ctx, nil, actor, id, rbac.ScopeAssessmentsRead); err != nil {
 		return nil, err
 	}
 	if _, err := s.assessments.Get(ctx, id); err != nil {
@@ -182,7 +179,7 @@ func (s *AssessmentService) RebuildGradebook(ctx context.Context, actor *auth.Pr
 		if _, err := s.assessments.LockTx(ctx, tx, id); err != nil {
 			return err
 		}
-		if err := s.manage(ctx, tx, actor, id); err != nil {
+		if err := s.manage(ctx, tx, actor, id, rbac.ScopeAssessmentsWrite); err != nil {
 			return err
 		}
 		return s.assessments.ProjectScoresTx(ctx, tx, id, nil, nil)
@@ -199,103 +196,19 @@ func (s *AssessmentService) OnEvaluationFinalizedTx(ctx context.Context, tx pgx.
 	return s.assessments.ProjectScoresTx(ctx, tx, *sub.AssessmentID, &sub.UserID, sub.AssessmentItemID)
 }
 
-type submissionVisibility struct {
-	level      string
-	afterClose bool
-}
-
-func (s *AssessmentService) submissionVisibility(ctx context.Context, sub store.Submission) (submissionVisibility, error) {
+func (s *AssessmentService) submissionVisibility(ctx context.Context, role rbac.SubmissionRole, sub store.Submission) (rbac.VisibilityPolicy, error) {
 	a, err := s.assessments.Get(ctx, *sub.AssessmentID)
 	if err != nil {
-		return submissionVisibility{}, err
+		return rbac.VisibilityPolicy{}, err
 	}
 	item, err := s.assessments.GetItem(ctx, nil, *sub.AssessmentID, *sub.AssessmentItemID)
 	if err != nil {
-		return submissionVisibility{}, err
+		return rbac.VisibilityPolicy{}, err
 	}
 	p, err := itemPolicy(a, item.PolicyOverrides)
 	if err != nil {
-		return submissionVisibility{}, err
+		return rbac.VisibilityPolicy{}, err
 	}
-	if a.ClosedAt != nil || !s.clk.Now().Before(a.EndsAt) {
-		return submissionVisibility{p.AfterAssessment, true}, nil
-	}
-	return submissionVisibility{p.DuringAssessment, false}, nil
-}
-
-func (v submissionVisibility) allowsTag(tag string) bool {
-	switch gradereport.NormalizeVisibility(tag) {
-	case gradereport.VisibilityPublic:
-		return true
-	case gradereport.VisibilityAfterClose:
-		return v.afterClose
-	default:
-		return false
-	}
-}
-
-func (v submissionVisibility) redactReport(report *gradereport.GradeReport) *gradereport.GradeReport {
-	if report == nil || v.level == visibilityNone {
-		return nil
-	}
-	if v.level == visibilityScore {
-		return &gradereport.GradeReport{Verdict: report.Verdict, NormalizedScore: report.NormalizedScore}
-	}
-	casesOnly := v.level == visibilityCases
-	for i := range report.Stages {
-		stage := &report.Stages[i]
-		cases := stage.CaseRuns[:0]
-		for _, c := range stage.CaseRuns {
-			if !v.allowsTag(c.Visibility) {
-				continue
-			}
-			if casesOnly {
-				c.Note = ""
-				c.Metrics = nil
-				c.DispatchAttempt = 0
-			}
-			cases = append(cases, c)
-		}
-		if len(cases) != len(stage.CaseRuns) {
-			stage.Verdict = ""
-		}
-		if casesOnly {
-			stage.MaxAttemptNo = 0
-		}
-		stage.CaseRuns = cases
-	}
-	stages := report.Stages[:0]
-	for _, stage := range report.Stages {
-		if len(stage.CaseRuns) > 0 {
-			stages = append(stages, stage)
-		}
-	}
-	report.Stages = stages
-	items := report.ScoreItems[:0]
-	for _, item := range report.ScoreItems {
-		if !v.allowsTag(item.Visibility) {
-			continue
-		}
-		if casesOnly {
-			item.Comment = ""
-		}
-		items = append(items, item)
-	}
-	report.ScoreItems = items
-	if casesOnly {
-		report.Artifacts = nil
-		report.RawMaxScore = nil
-		report.RawScore = nil
-		report.Metrics = nil
-		report.Summary = ""
-	} else {
-		artifacts := report.Artifacts[:0]
-		for _, artifact := range report.Artifacts {
-			if v.allowsTag(artifact.Visibility) {
-				artifacts = append(artifacts, artifact)
-			}
-		}
-		report.Artifacts = artifacts
-	}
-	return report
+	afterClose := a.ClosedAt != nil || !s.clk.Now().Before(a.EndsAt)
+	return rbac.ResolveVisibility(role, true, p.DuringAssessment, p.AfterAssessment, afterClose), nil
 }

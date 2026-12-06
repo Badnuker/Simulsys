@@ -35,16 +35,23 @@ type ReviewScoreInput struct {
 
 // evaluationStaff resolves authority in the Submission's context, never through ownership
 // of a Problem merely referenced by an Assessment.
-func (s *SubmissionService) evaluationStaff(ctx context.Context, tx pgx.Tx, actor *auth.Principal, assessmentID *uuid.UUID, problemID uuid.UUID) (SubmissionAccessRole, error) {
+func (s *SubmissionService) evaluationStaff(ctx context.Context, tx pgx.Tx, actor *auth.Principal, assessmentID *uuid.UUID, problemID uuid.UUID) (rbac.SubmissionRole, error) {
+	if actor == nil {
+		return rbac.SubmissionRoleNone, nil
+	}
 	if actor.User.GlobalRole == rbac.RoleAdmin {
-		return SubmissionRoleAdmin, nil
+		return rbac.SubmissionRoleAdmin, nil
 	}
 	if assessmentID != nil {
 		role, err := s.assessmentVisibility.staffRole(ctx, tx, actor, *assessmentID)
 		if err != nil {
-			return SubmissionRoleNone, err
+			return rbac.SubmissionRoleNone, err
 		}
-		return assessmentStaffSubmissionRole(role), nil
+		return rbac.ResolveSubmissionRole(rbac.SubmissionRoleInput{
+			GlobalRole:          actor.User.GlobalRole,
+			InAssessment:        true,
+			AssessmentStaffRole: role,
+		}), nil
 	}
 	var maintainer bool
 	var err error
@@ -53,14 +60,18 @@ func (s *SubmissionService) evaluationStaff(ctx context.Context, tx pgx.Tx, acto
 	} else {
 		maintainer, err = s.problems.IsMaintainerTx(ctx, tx, problemID, actor.User.ID)
 	}
-	if maintainer {
-		return SubmissionRoleMaintainer, err
+	if err != nil {
+		return rbac.SubmissionRoleNone, err
 	}
-	return SubmissionRoleNone, err
+	return rbac.ResolveSubmissionRole(rbac.SubmissionRoleInput{
+		GlobalRole:          actor.User.GlobalRole,
+		InAssessment:        false,
+		IsProblemMaintainer: maintainer,
+	}), nil
 }
 
 func (s *SubmissionService) CreateReview(ctx context.Context, actor *auth.Principal, evaluationID uuid.UUID, input ReviewInput, ip string) (store.ReviewRecord, error) {
-	if actor == nil || !hasSubmissionWriteScope(actor) {
+	if !actor.AllowsScope(rbac.ScopeReviewsWrite) {
 		return store.ReviewRecord{}, ErrForbidden
 	}
 	meta, err := s.evaluations.GetByID(ctx, evaluationID)
@@ -87,8 +98,7 @@ func (s *SubmissionService) CreateReview(ctx context.Context, actor *auth.Princi
 			return err
 		}
 		self := actor.User.ID == sub.UserID
-		canWaiveLate := role == SubmissionRoleAdmin || role == SubmissionRoleAssessmentStaff
-		if role == SubmissionRoleNone || (role == SubmissionRoleAssessmentGrader && self) || (input.WaiveLatePenalty && !canWaiveLate) {
+		if !role.CanCreateReview(self, input.WaiveLatePenalty) {
 			return ErrForbidden
 		}
 		switch input.Kind {
@@ -161,7 +171,7 @@ func (s *SubmissionService) CreateReview(ctx context.Context, actor *auth.Princi
 }
 
 func (s *SubmissionService) ListReviews(ctx context.Context, actor *auth.Principal, evaluationID uuid.UUID) ([]store.ReviewRecord, error) {
-	if actor == nil || !hasSubmissionReadScope(actor) {
+	if !actor.AllowsAnyScope(rbac.ScopeSubmissionsRead, rbac.ScopeReviewsWrite) {
 		return nil, ErrForbidden
 	}
 	ev, err := s.evaluations.GetByID(ctx, evaluationID)
@@ -179,7 +189,7 @@ func (s *SubmissionService) ListReviews(ctx context.Context, actor *auth.Princip
 	if err != nil {
 		return nil, err
 	}
-	if role == SubmissionRoleNone || (role == SubmissionRoleAssessmentGrader && actor.User.ID == sub.UserID) {
+	if !role.CanListReviews(actor.User.ID == sub.UserID) {
 		return nil, ErrForbidden
 	}
 	return s.evaluations.ListReviews(ctx, evaluationID)

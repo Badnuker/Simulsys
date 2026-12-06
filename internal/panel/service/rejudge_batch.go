@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"simulsys/internal/panel/auth"
+	"simulsys/internal/panel/rbac"
 	"simulsys/internal/panel/store"
 	"simulsys/internal/shared/gradereport"
 	"simulsys/internal/shared/uuidv7"
@@ -53,7 +54,7 @@ func (s *SubmissionService) authorizeRejudgeBatch(ctx context.Context, tx pgx.Tx
 // CreateRejudgeBatch records a request for all submissions in one Assessment or all
 // free-practice submissions for one Problem. No Evaluation is created in the request transaction.
 func (s *SubmissionService) CreateRejudgeBatch(ctx context.Context, actor *auth.Principal, in RejudgeBatchInput, ip string) (RejudgeBatchView, error) {
-	if actor == nil || !hasSubmissionWriteScope(actor) {
+	if !actor.AllowsScope(rbac.ScopeSubmissionsWrite) {
 		return RejudgeBatchView{}, ErrForbidden
 	}
 	if (in.AssessmentID == nil) == (in.ProblemID == nil) {
@@ -102,7 +103,7 @@ func (s *SubmissionService) CreateRejudgeBatch(ctx context.Context, actor *auth.
 }
 
 func (s *SubmissionService) GetRejudgeBatch(ctx context.Context, actor *auth.Principal, id uuid.UUID) (RejudgeBatchView, error) {
-	if actor == nil || !hasSubmissionReadScope(actor) {
+	if !actor.AllowsScope(rbac.ScopeSubmissionsRead) {
 		return RejudgeBatchView{}, ErrForbidden
 	}
 	b, err := s.rejudgeBatches.Get(ctx, id)

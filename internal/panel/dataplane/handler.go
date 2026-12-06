@@ -125,7 +125,7 @@ func (h *Handler) handleUploadAttachment(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	if principal.Type == auth.PrincipalPersonalAPIToken && !rbac.HasScope(principal.TokenScopes, rbac.ScopeSubmissionsWrite) && !rbac.HasScope(principal.TokenScopes, rbac.ScopeAdmin) {
+	if !principal.AllowsScope(rbac.ScopeSubmissionsWrite) {
 		httpapi.WriteError(w, r, http.StatusForbidden, httpapi.CodeForbidden, "API token scope does not permit uploading attachments", map[string]string{
 			"required_scope": rbac.ScopeSubmissionsWrite,
 		})
@@ -223,7 +223,7 @@ func (h *Handler) handleDownloadUpload(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if principal.Type == auth.PrincipalPersonalAPIToken && !rbac.HasScope(principal.TokenScopes, rbac.ScopeSubmissionsRead) && !rbac.HasScope(principal.TokenScopes, rbac.ScopeAdmin) {
+	if !principal.AllowsScope(rbac.ScopeSubmissionsRead) {
 		httpapi.WriteError(w, r, http.StatusForbidden, httpapi.CodeForbidden, "API token scope does not permit reading attachments", nil)
 		return
 	}

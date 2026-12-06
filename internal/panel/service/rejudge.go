@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"simulsys/internal/panel/auth"
+	"simulsys/internal/panel/rbac"
 	"simulsys/internal/panel/store"
 )
 
@@ -34,7 +35,7 @@ func (s *SubmissionService) authorizeRejudge(ctx context.Context, tx pgx.Tx, act
 	if err != nil {
 		return err
 	}
-	if role != SubmissionRoleAdmin && role != SubmissionRoleAssessmentStaff && role != SubmissionRoleMaintainer {
+	if !role.CanManageEvaluation() {
 		return ErrForbidden
 	}
 	return nil
@@ -50,7 +51,7 @@ func rejudgeAuditMetadata(force bool, reason *string) map[string]any {
 
 // Rejudge creates an independent Evaluation using the Submission's frozen Problem Revision.
 func (s *SubmissionService) Rejudge(ctx context.Context, actor *auth.Principal, id uuid.UUID, in RejudgeInput, ip string) (EvaluationView, error) {
-	if actor == nil || !hasSubmissionWriteScope(actor) {
+	if !actor.AllowsScope(rbac.ScopeSubmissionsWrite) {
 		return EvaluationView{}, ErrForbidden
 	}
 	var ev store.Evaluation

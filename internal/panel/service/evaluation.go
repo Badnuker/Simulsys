@@ -10,6 +10,7 @@ import (
 
 	"simulsys/internal/panel/auth"
 	"simulsys/internal/panel/blobstore"
+	"simulsys/internal/panel/rbac"
 	"simulsys/internal/panel/store"
 	"simulsys/internal/shared/gradereport"
 	"simulsys/internal/shared/stageddag"
@@ -35,7 +36,7 @@ const failedEvaluationMessage = "An internal evaluation error occurred."
 
 // CancelEvaluation permits Admins, Assessment Managers, and free-practice Problem Maintainers to stop an open Evaluation.
 func (s *SubmissionService) CancelEvaluation(ctx context.Context, actor *auth.Principal, evaluationID uuid.UUID, ip string) (EvaluationView, error) {
-	if actor == nil || !hasSubmissionWriteScope(actor) {
+	if !actor.AllowsScope(rbac.ScopeSubmissionsWrite) {
 		return EvaluationView{}, ErrForbidden
 	}
 	ev, err := s.evaluations.GetByID(ctx, evaluationID)
@@ -53,7 +54,7 @@ func (s *SubmissionService) CancelEvaluation(ctx context.Context, actor *auth.Pr
 	if err != nil {
 		return EvaluationView{}, err
 	}
-	if role != SubmissionRoleAdmin && role != SubmissionRoleAssessmentStaff && role != SubmissionRoleMaintainer {
+	if !role.CanManageEvaluation() {
 		return EvaluationView{}, ErrForbidden
 	}
 	actorID, actorType := auth.ActorFromPrincipal(actor)

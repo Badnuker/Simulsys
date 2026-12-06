@@ -31,21 +31,10 @@ type WorkUnitEnqueuer interface {
 	Enqueue(workUnitID uuid.UUID)
 }
 
-// SubmissionAccessRole classifies an actor's effective viewing role on a specific Submission.
-type SubmissionAccessRole string
-
-const (
-	SubmissionRoleNone            SubmissionAccessRole = ""
-	SubmissionRoleAdmin           SubmissionAccessRole = "admin"
-	SubmissionRoleMaintainer      SubmissionAccessRole = "problem_maintainer"
-	SubmissionRoleAssessmentStaff SubmissionAccessRole = "assessment_staff"
-	SubmissionRoleOwnerStudent    SubmissionAccessRole = "owner_student"
-)
-
 // AssessmentSubmissionAuthorizer is the Ticket 08 extension seam for authorizing access to
 // assessment-scoped submissions (Assessment Manager / Assessment Grader / Participant).
 type AssessmentSubmissionAuthorizer interface {
-	AuthorizeSubmission(ctx context.Context, actor *auth.Principal, sub store.Submission) (SubmissionAccessRole, error)
+	AuthorizeSubmission(ctx context.Context, actor *auth.Principal, sub store.Submission) (rbac.SubmissionRole, error)
 }
 
 // AnswerAttachment is a single attachment entry inside Answer Payload.
@@ -202,7 +191,7 @@ func (s *SubmissionService) CreateFreePracticeSubmission(
 	problemID uuid.UUID,
 	in CreateFreePracticeSubmissionInput,
 ) (CreateSubmissionResult, error) {
-	if actor == nil || !hasSubmissionWriteScope(actor) {
+	if !actor.AllowsScope(rbac.ScopeSubmissionsWrite) {
 		return CreateSubmissionResult{}, ErrForbidden
 	}
 
@@ -382,7 +371,7 @@ func (s *SubmissionService) referenceAttachmentsTx(ctx context.Context, tx pgx.T
 // GetSubmission returns a single Submission if actor is authorized (owner, Admin, free-practice Problem Maintainer,
 // or Assessment staff via Ticket 08 hook; other Students get 403 FORBIDDEN).
 func (s *SubmissionService) GetSubmission(ctx context.Context, actor *auth.Principal, submissionID uuid.UUID) (SubmissionView, error) {
-	if actor == nil || !hasSubmissionReadScope(actor) {
+	if !actor.AllowsScope(rbac.ScopeSubmissionsRead) {
 		return SubmissionView{}, ErrForbidden
 	}
 	sub, err := s.submissions.GetByID(ctx, submissionID)
@@ -396,7 +385,7 @@ func (s *SubmissionService) GetSubmission(ctx context.Context, actor *auth.Princ
 	if err != nil {
 		return SubmissionView{}, err
 	}
-	if role == SubmissionRoleNone {
+	if !role.CanReadSubmission() {
 		return SubmissionView{}, ErrForbidden
 	}
 	view := toSubmissionView(sub)
@@ -404,7 +393,7 @@ func (s *SubmissionService) GetSubmission(ctx context.Context, actor *auth.Princ
 	if err != nil {
 		return SubmissionView{}, err
 	}
-	if visibility.level == visibilityNone {
+	if visibility.Level == rbac.VisibilityNone {
 		view.EffectiveVerdict = nil
 		view.EffectiveNormalizedScore = nil
 		view.EffectivePoints = nil
@@ -416,7 +405,7 @@ func (s *SubmissionService) GetSubmission(ctx context.Context, actor *auth.Princ
 
 // ListSubmissionEvaluations lists all Evaluations for submissionID ordered by eval_seq DESC.
 func (s *SubmissionService) ListSubmissionEvaluations(ctx context.Context, actor *auth.Principal, submissionID uuid.UUID) ([]EvaluationView, error) {
-	if actor == nil || !hasSubmissionReadScope(actor) {
+	if !actor.AllowsScope(rbac.ScopeSubmissionsRead) {
 		return nil, ErrForbidden
 	}
 	sub, err := s.submissions.GetByID(ctx, submissionID)
@@ -430,7 +419,7 @@ func (s *SubmissionService) ListSubmissionEvaluations(ctx context.Context, actor
 	if err != nil {
 		return nil, err
 	}
-	if role == SubmissionRoleNone {
+	if !role.CanReadSubmission() {
 		return nil, ErrForbidden
 	}
 
@@ -444,41 +433,41 @@ func (s *SubmissionService) ListSubmissionEvaluations(ctx context.Context, actor
 	}
 	out := make([]EvaluationView, 0, len(evals))
 	for _, ev := range evals {
-		out = append(out, visibleEvaluation(toEvaluationView(ev, nil, nil), visibility, ev.LatestReviewID != nil))
+		out = append(out, redactEvaluationView(toEvaluationView(ev, nil, nil), visibility, ev.LatestReviewID != nil))
 	}
 	return out, nil
 }
 
-func (s *SubmissionService) visibilityFor(ctx context.Context, role SubmissionAccessRole, sub store.Submission) (submissionVisibility, error) {
-	if role != SubmissionRoleOwnerStudent || sub.AssessmentID == nil {
-		return submissionVisibility{level: visibilityFull}, nil
+func (s *SubmissionService) visibilityFor(ctx context.Context, role rbac.SubmissionRole, sub store.Submission) (rbac.VisibilityPolicy, error) {
+	if role != rbac.SubmissionRoleOwnerStudent || sub.AssessmentID == nil {
+		return rbac.FullVisibility(), nil
 	}
 	if s.assessmentVisibility == nil {
-		return submissionVisibility{level: visibilityNone}, nil
+		return rbac.HiddenVisibility(), nil
 	}
-	return s.assessmentVisibility.submissionVisibility(ctx, sub)
+	return s.assessmentVisibility.submissionVisibility(ctx, role, sub)
 }
 
-func visibleEvaluation(ev EvaluationView, v submissionVisibility, reviewed bool) EvaluationView {
-	if v.level != visibilityFull {
-		ev.Summary = ""
-	}
-	if v.level == visibilityScore && reviewed {
-		ev.AutoNormalizedScore = nil
-	}
-	if v.level == visibilityNone {
-		ev.Verdict = nil
-		ev.AutoNormalizedScore = nil
-		ev.EffectiveNormalizedScore = nil
-		ev.DiagnosticSummary = nil
-	}
+func redactEvaluationView(ev EvaluationView, v rbac.VisibilityPolicy, reviewed bool) EvaluationView {
+	redacted := v.RedactEvaluationFields(rbac.EvaluationSummaryFields{
+		Summary:                  ev.Summary,
+		Verdict:                  ev.Verdict,
+		AutoNormalizedScore:      ev.AutoNormalizedScore,
+		EffectiveNormalizedScore: ev.EffectiveNormalizedScore,
+		DiagnosticSummary:        ev.DiagnosticSummary,
+	}, reviewed)
+	ev.Summary = redacted.Summary
+	ev.Verdict = redacted.Verdict
+	ev.AutoNormalizedScore = redacted.AutoNormalizedScore
+	ev.EffectiveNormalizedScore = redacted.EffectiveNormalizedScore
+	ev.DiagnosticSummary = redacted.DiagnosticSummary
 	return ev
 }
 
 // GetEvaluation returns an Evaluation along with its role- and visibility-redacted Grade Report
 // and 3-tier redacted DiagnosticSummary.
 func (s *SubmissionService) GetEvaluation(ctx context.Context, actor *auth.Principal, evaluationID uuid.UUID) (EvaluationView, error) {
-	if actor == nil || !hasSubmissionReadScope(actor) {
+	if !actor.AllowsScope(rbac.ScopeSubmissionsRead) {
 		return EvaluationView{}, ErrForbidden
 	}
 	ev, err := s.evaluations.GetByID(ctx, evaluationID)
@@ -499,7 +488,7 @@ func (s *SubmissionService) GetEvaluation(ctx context.Context, actor *auth.Princ
 	if err != nil {
 		return EvaluationView{}, err
 	}
-	if role == SubmissionRoleNone {
+	if !role.CanReadSubmission() {
 		return EvaluationView{}, ErrForbidden
 	}
 	visibility, err := s.visibilityFor(ctx, role, sub)
@@ -508,7 +497,7 @@ func (s *SubmissionService) GetEvaluation(ctx context.Context, actor *auth.Princ
 	}
 
 	var report *gradereport.GradeReport
-	if visibility.level != visibilityNone {
+	if visibility.AllowsReportLoad() {
 		report, err = s.loadGradeReport(ctx, ev.ID)
 		if err != nil {
 			return EvaluationView{}, err
@@ -516,95 +505,29 @@ func (s *SubmissionService) GetEvaluation(ctx context.Context, actor *auth.Princ
 
 		// Apply overlays before visibility so derived review feedback receives the same filtering.
 		if report != nil {
-			report.InternalFullReportRef = nil
 			if err := s.applyReviewReport(ctx, ev, sub, report); err != nil {
 				return EvaluationView{}, err
 			}
 		}
-		if role == SubmissionRoleOwnerStudent {
-			report = visibility.redactReport(report)
-		}
+		report = visibility.RedactGradeReport(role, report)
 	}
 
 	// Load and 3-tier redact DiagnosticSummary when Evaluation failed.
 	var diagView any
-	if ev.Status == gradereport.StatusFailed && visibility.level != visibilityNone {
+	if ev.Status == gradereport.StatusFailed && visibility.AllowsDiagnosticLoad() {
 		diagView = s.loadRedactedDiagnosticSummary(ctx, role, ev.ID)
 	}
 
-	view := visibleEvaluation(toEvaluationView(ev, report, diagView), visibility, ev.LatestReviewID != nil)
+	view := redactEvaluationView(toEvaluationView(ev, report, diagView), visibility, ev.LatestReviewID != nil)
 	if (ev.Status == gradereport.StatusPending || ev.Status == gradereport.StatusRunning) && s.execution.canceler != nil {
-		view.LiveProgress = redactLiveProgress(role, visibility, s.execution.canceler.LiveProgress(ev.ID))
+		view.LiveProgress = visibility.RedactLiveProgress(role, s.execution.canceler.LiveProgress(ev.ID))
 	}
 	return view, nil
 }
 
-func redactLiveProgress(role SubmissionAccessRole, v submissionVisibility, snap *stageddag.LiveProgressSnapshot) *stageddag.LiveProgressSnapshot {
-	if snap == nil {
-		return nil
-	}
-	switch role {
-	case SubmissionRoleAdmin, SubmissionRoleMaintainer, SubmissionRoleAssessmentStaff, SubmissionRoleAssessmentGrader:
-		return snap
-	case SubmissionRoleOwnerStudent:
-		switch v.level {
-		case visibilityNone, visibilityScore:
-			return nil
-		case visibilityCases:
-			out := &stageddag.LiveProgressSnapshot{
-				CompletedCases: snap.CompletedCases,
-				TotalCases:     snap.TotalCases,
-				UpdatedAt:      snap.UpdatedAt,
-			}
-			if len(snap.Stages) > 0 {
-				out.Stages = make([]stageddag.LiveStageProgress, len(snap.Stages))
-				for i, st := range snap.Stages {
-					out.Stages[i] = stageddag.LiveStageProgress{
-						StageID:        st.StageID,
-						CompletedCases: st.CompletedCases,
-						TotalCases:     st.TotalCases,
-					}
-				}
-			}
-			return out
-		case visibilityFull:
-			out := &stageddag.LiveProgressSnapshot{
-				CompletedCases: snap.CompletedCases,
-				TotalCases:     snap.TotalCases,
-				UpdatedAt:      snap.UpdatedAt,
-			}
-			if len(snap.Stages) > 0 {
-				out.Stages = make([]stageddag.LiveStageProgress, len(snap.Stages))
-				for i, st := range snap.Stages {
-					units := make([]stageddag.LiveUnitProgress, len(st.Units))
-					for j, u := range st.Units {
-						units[j] = stageddag.LiveUnitProgress{
-							UnitID:         u.UnitID,
-							CompletedCases: u.CompletedCases,
-							TotalCases:     u.TotalCases,
-							UpdatedAt:      u.UpdatedAt,
-						}
-					}
-					out.Stages[i] = stageddag.LiveStageProgress{
-						StageID:        st.StageID,
-						CompletedCases: st.CompletedCases,
-						TotalCases:     st.TotalCases,
-						Units:          units,
-					}
-				}
-			}
-			return out
-		default:
-			return nil
-		}
-	default:
-		return nil
-	}
-}
-
 // CanDownloadSubmissionArtifact verifies submission access and the same visibility policy as report reads.
 func (s *SubmissionService) CanDownloadSubmissionArtifact(ctx context.Context, principal *auth.Principal, submissionID, sha256 string) (bool, error) {
-	if principal == nil || !hasSubmissionReadScope(principal) {
+	if !principal.AllowsScope(rbac.ScopeSubmissionsRead) {
 		return false, nil
 	}
 	subUUID, err := uuid.Parse(submissionID)
@@ -624,7 +547,7 @@ func (s *SubmissionService) CanDownloadSubmissionArtifact(ctx context.Context, p
 	if err != nil {
 		return false, err
 	}
-	if role == SubmissionRoleNone {
+	if !role.CanReadSubmission() {
 		return false, nil
 	}
 	visibility, err := s.visibilityFor(ctx, role, sub)
@@ -632,10 +555,10 @@ func (s *SubmissionService) CanDownloadSubmissionArtifact(ctx context.Context, p
 		return false, err
 	}
 
-	if role == SubmissionRoleOwnerStudent && visibility.level != visibilityFull {
+	if !visibility.AllowsSubmissionArtifactDownload(role) {
 		return false, nil
 	}
-	return s.blobs.HasVisibleSubmissionArtifact(ctx, sub.ID, sha256, s.clk.Now(), role != SubmissionRoleOwnerStudent, visibility.afterClose)
+	return s.blobs.HasVisibleSubmissionArtifact(ctx, sub.ID, sha256, s.clk.Now(), role.IsStaffViewer(), visibility.AfterClose)
 }
 
 // ValidateAndCanonicalizeAnswerPayload validates the Answer Payload envelope
@@ -688,12 +611,12 @@ func ValidateAndCanonicalizeAnswerPayload(manifest PluginManifest, payload Answe
 	return raw, attachments, nil
 }
 
-func (s *SubmissionService) authorizeSubmissionRead(ctx context.Context, actor *auth.Principal, sub store.Submission) (SubmissionAccessRole, error) {
+func (s *SubmissionService) authorizeSubmissionRead(ctx context.Context, actor *auth.Principal, sub store.Submission) (rbac.SubmissionRole, error) {
 	if actor == nil {
-		return SubmissionRoleNone, nil
+		return rbac.SubmissionRoleNone, nil
 	}
 	if actor.User.GlobalRole == rbac.RoleAdmin {
-		return SubmissionRoleAdmin, nil
+		return rbac.SubmissionRoleAdmin, nil
 	}
 	if sub.AssessmentID != nil {
 		s.mu.RLock()
@@ -702,35 +625,32 @@ func (s *SubmissionService) authorizeSubmissionRead(ctx context.Context, actor *
 		if authz != nil {
 			return authz.AuthorizeSubmission(ctx, actor, sub)
 		}
-	} else {
-		// Free practice: Problem Maintainer has full read access.
-		isMaint, err := s.problems.IsMaintainer(ctx, sub.ProblemID, actor.User.ID)
-		if err != nil {
-			return SubmissionRoleNone, err
-		}
-		if isMaint {
-			return SubmissionRoleMaintainer, nil
-		}
+		return rbac.ResolveSubmissionRole(rbac.SubmissionRoleInput{
+			GlobalRole:   actor.User.GlobalRole,
+			InAssessment: true,
+			IsOwner:      sub.UserID == actor.User.ID,
+		}), nil
 	}
-	if sub.UserID == actor.User.ID {
-		return SubmissionRoleOwnerStudent, nil
+	isMaint, err := s.problems.IsMaintainer(ctx, sub.ProblemID, actor.User.ID)
+	if err != nil {
+		return rbac.SubmissionRoleNone, err
 	}
-	return SubmissionRoleNone, nil
+	return rbac.ResolveSubmissionRole(rbac.SubmissionRoleInput{
+		GlobalRole:          actor.User.GlobalRole,
+		InAssessment:        false,
+		IsProblemMaintainer: isMaint,
+		IsOwner:             sub.UserID == actor.User.ID,
+	}), nil
 }
 
-func (s *SubmissionService) loadRedactedDiagnosticSummary(ctx context.Context, role SubmissionAccessRole, evaluationID uuid.UUID) any {
-	safe := map[string]any{
-		"evaluation_id": evaluationID.String(),
-		"verdict":       gradereport.VerdictSystemError,
-		"message":       failedEvaluationMessage,
-	}
-	if role != SubmissionRoleAdmin && role != SubmissionRoleMaintainer && role != SubmissionRoleAssessmentStaff {
-		return safe
+func (s *SubmissionService) loadRedactedDiagnosticSummary(ctx context.Context, role rbac.SubmissionRole, evaluationID uuid.UUID) any {
+	if !role.IsDiagnosticStaff() {
+		return rbac.RedactDiagnosticSummary(role, evaluationID.String(), nil, failedEvaluationMessage)
 	}
 
 	wus, err := s.workUnits.ListByEvaluation(ctx, evaluationID)
 	if err != nil {
-		return safe
+		return rbac.RedactDiagnosticSummary(role, evaluationID.String(), nil, failedEvaluationMessage)
 	}
 
 	var chosen *store.WorkUnit
@@ -749,10 +669,10 @@ func (s *SubmissionService) loadRedactedDiagnosticSummary(ctx context.Context, r
 	var parsed map[string]any
 	if chosen != nil {
 		if err := json.Unmarshal(chosen.DiagnosticSummaryJSON, &parsed); err != nil {
-			return safe
+			return rbac.RedactDiagnosticSummary(role, evaluationID.String(), nil, failedEvaluationMessage)
 		}
 		cat, _ := parsed["error_category"].(string)
-		if (role == SubmissionRoleAdmin || cat == "PROBLEM_CONFIG_INVALID") && chosen.DiagnosticOverflowSHA256 != nil &&
+		if role.CanReadDiagnosticOverflow(cat) && chosen.DiagnosticOverflowSHA256 != nil &&
 			s.clk.Now().Before(chosen.UpdatedAt.Add(blobstore.DefaultDiagnosticOverflowTTL)) {
 			var full map[string]any
 			if err := s.decodeInternalJSON(ctx, *chosen.DiagnosticOverflowSHA256, &full); err == nil {
@@ -760,29 +680,7 @@ func (s *SubmissionService) loadRedactedDiagnosticSummary(ctx context.Context, r
 			}
 		}
 	}
-	if parsed == nil {
-		return safe
-	}
-
-	if role == SubmissionRoleAdmin {
-		return parsed
-	}
-
-	// Tier 2 (Problem Maintainer / Assessment Manager): full details ONLY for PROBLEM_CONFIG_INVALID;
-	// otherwise sanitized error_category + evaluation_id only.
-	cat, _ := parsed["error_category"].(string)
-	if cat == "PROBLEM_CONFIG_INVALID" {
-		return map[string]any{
-			"evaluation_id":  evaluationID.String(),
-			"error_category": cat,
-			"message":        parsed["message"],
-			"details":        parsed["details"],
-		}
-	}
-	return map[string]any{
-		"evaluation_id":  evaluationID.String(),
-		"error_category": cat,
-	}
+	return rbac.RedactDiagnosticSummary(role, evaluationID.String(), parsed, failedEvaluationMessage)
 }
 
 func (s *SubmissionService) isAdminOrProblemMaintainer(ctx context.Context, actor *auth.Principal, problemID uuid.UUID) (bool, error) {
@@ -793,23 +691,6 @@ func (s *SubmissionService) isAdminOrProblemMaintainer(ctx context.Context, acto
 		return true, nil
 	}
 	return s.problems.IsMaintainer(ctx, problemID, actor.User.ID)
-}
-
-func hasSubmissionReadScope(actor *auth.Principal) bool {
-	if actor.Type != auth.PrincipalPersonalAPIToken {
-		return true
-	}
-	return rbac.HasScope(actor.TokenScopes, rbac.ScopeAdmin) ||
-		rbac.HasScope(actor.TokenScopes, rbac.ScopeSubmissionsRead) ||
-		rbac.HasScope(actor.TokenScopes, rbac.ScopeSubmissionsWrite)
-}
-
-func hasSubmissionWriteScope(actor *auth.Principal) bool {
-	if actor.Type != auth.PrincipalPersonalAPIToken {
-		return true
-	}
-	return rbac.HasScope(actor.TokenScopes, rbac.ScopeAdmin) ||
-		rbac.HasScope(actor.TokenScopes, rbac.ScopeSubmissionsWrite)
 }
 
 func toSubmissionView(sub store.Submission) SubmissionView {

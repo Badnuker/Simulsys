@@ -12,7 +12,7 @@
 ## 3. 控制面安全边界
 - **强制审计 Fail-Closed**：高危控制面写操作与原始数据包导出必须要求 `AuditService` 非空，且审计落库失败时立即中止或回滚事务。
 - **服务端推导归属与可见性**：节点侧上传、暂存提交与评测完成产物必须由当前存活的已认证租约或评测上下文推导归属与可见性；人类提交附件上传必须由已认证用户主体推导归属并由服务端固定可见性，绝不信任调用方传入的 owner 字段。
-- **领域常量统一**：分支判定权限或写入审计事件时，统一使用共享常量（`store.AssessmentRole*`、`service.SubmissionAccessRole` 类型的 `service.SubmissionRole*`、`auth.AuditAction*`）。
+- **领域常量统一**：分支判定权限或写入审计事件时，统一使用共享常量（`store.AssessmentRole*`、`rbac.SubmissionRole` 类型的 `rbac.SubmissionRole*`、`auth.AuditAction*`）。
 - **系统级故障不伪装为普通 `CaseRun`**：外置或内置插件遭遇不可恢复基础设施/系统异常（如交互器非用户早退所致意外崩溃）时，须返回 `StructuredError` 中止当前单元以驱动 `Evaluation` 进入 `Failed (SystemError)`，不得将其作为正常 `CaseRun` 流入 `Aggregate`。
 
 ## 4. 已接受例外与延期清单

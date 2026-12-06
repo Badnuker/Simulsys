@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"simulsys/internal/panel/app"
 	"simulsys/internal/panel/httpapi"
 	"simulsys/internal/panel/rbac"
@@ -251,5 +253,113 @@ func TestPanel_PAT_Lifecycle_ScopeNarrowing_RoleUpperBound_ClockExpiry_AndRevoca
 	afterRevoke.Body.Close()
 	if afterRevoke.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("expected 401 immediately after PAT revocation, got %d", afterRevoke.StatusCode)
+	}
+}
+
+func TestPanel_PAT_UnifiedScopeImplications_DataplaneAndReviewsWrite(t *testing.T) {
+	var harnessPanel *app.Panel
+	h := testkit.NewPanelHarness(t, testkit.WithPanelOptions(
+		app.WithRouteRegistrar(func(mux *http.ServeMux) {
+			mux.Handle("GET /api/v1/_test/problems-read", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				harnessPanel.AuthMiddleware().RequireAuth(
+					harnessPanel.AuthMiddleware().RequireScope(rbac.ScopeProblemsRead)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						httpapi.WriteJSON(w, http.StatusOK, map[string]string{"ok": "read"})
+					})),
+				).ServeHTTP(w, r)
+			}))
+		}),
+	))
+	harnessPanel = h.Panel
+
+	admin := h.Login(t, h.AdminUsername, h.AdminPassword)
+	mintPAT := func(name string, scopes ...string) (string, *testkit.BearerClient) {
+		t.Helper()
+		resp := admin.DoJSON(t, http.MethodPost, "/api/v1/tokens", map[string]any{
+			"name":               name,
+			"scopes":             scopes,
+			"expires_in_seconds": 3600,
+		})
+		var body struct {
+			Token string `json:"token"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+			resp.Body.Close()
+			t.Fatalf("decode PAT %s: %v", name, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("mint PAT %s: status=%d", name, resp.StatusCode)
+		}
+		return body.Token, h.PATClient(body.Token)
+	}
+
+	// 1. Admin scope & problems:write both satisfy RequireScope(problems:read).
+	for _, tc := range []struct {
+		name  string
+		scope string
+	}{
+		{"admin-implied", rbac.ScopeAdmin},
+		{"write-implied", rbac.ScopeProblemsWrite},
+	} {
+		_, pat := mintPAT(tc.name, tc.scope)
+		resp := pat.DoJSON(t, http.MethodGet, "/api/v1/_test/problems-read", nil)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("expected 200 for %s PAT on RequireScope(problems:read), got %d", tc.scope, resp.StatusCode)
+		}
+	}
+
+	// 2. submissions:write PAT can upload AND read back its own attachment on /data/v1/uploads/attachments/{sha256},
+	//    but is DENIED CreateReview (which strictly requires reviews:write or admin).
+	subWriteTok, subWritePAT := mintPAT("sub-write", rbac.ScopeSubmissionsWrite)
+	payload := []byte("pat-attachment-bytes")
+	upReq, err := http.NewRequest(http.MethodPost, h.BaseURL()+"/data/v1/uploads/attachments", bytes.NewReader(payload))
+	if err != nil {
+		t.Fatalf("new upload req: %v", err)
+	}
+	upReq.Header.Set("Authorization", "Bearer "+subWriteTok)
+	upReq.Header.Set("Content-Type", "application/octet-stream")
+	upResp, err := http.DefaultClient.Do(upReq)
+	if err != nil {
+		t.Fatalf("upload attachment: %v", err)
+	}
+	var upBody struct {
+		SHA256 string `json:"sha256"`
+	}
+	_ = json.NewDecoder(upResp.Body).Decode(&upBody)
+	upResp.Body.Close()
+	if upResp.StatusCode != http.StatusCreated || upBody.SHA256 == "" {
+		t.Fatalf("expected 201 uploading with submissions:write PAT, got status=%d sha=%q", upResp.StatusCode, upBody.SHA256)
+	}
+	dlResp := subWritePAT.DoJSON(t, http.MethodGet, "/data/v1/uploads/attachments/"+upBody.SHA256, nil)
+	dlResp.Body.Close()
+	if dlResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 downloading own upload with submissions:write PAT, got %d", dlResp.StatusCode)
+	}
+
+	missingEval := uuid.NewString()
+	denyRev := subWritePAT.DoJSON(t, http.MethodPost, "/api/v1/evaluations/"+missingEval+"/reviews", map[string]any{
+		"kind":             "initial",
+		"normalized_score": 1.0,
+	})
+	denyRev.Body.Close()
+	if denyRev.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for submissions:write PAT on CreateReview, got %d", denyRev.StatusCode)
+	}
+
+	// 3. reviews:write PAT passes scope gate on both CreateReview and ListReviews (reaches 404 NotFound, not 403 Forbidden).
+	_, revWritePAT := mintPAT("rev-write", rbac.ScopeReviewsWrite)
+	allowCreate := revWritePAT.DoJSON(t, http.MethodPost, "/api/v1/evaluations/"+missingEval+"/reviews", map[string]any{
+		"kind":             "initial",
+		"normalized_score": 1.0,
+	})
+	allowCreate.Body.Close()
+	if allowCreate.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 (scope allowed) for reviews:write PAT on CreateReview, got %d", allowCreate.StatusCode)
+	}
+	allowList := revWritePAT.DoJSON(t, http.MethodGet, "/api/v1/evaluations/"+missingEval+"/reviews", nil)
+	allowList.Body.Close()
+	if allowList.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 (scope allowed) for reviews:write PAT on ListReviews, got %d", allowList.StatusCode)
 	}
 }
