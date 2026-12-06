@@ -321,6 +321,30 @@ func (s *WorkUnitStore) CancelOpenForEvaluationTx(ctx context.Context, tx pgx.Tx
 	return scanWorkUnits(rows)
 }
 
+// SkipOpenByIDsTx marks open (Queued or Dispatched) Work Units matching ids as Skipped and returns
+// the updated rows (preserving node_id/lease_id for any previously Dispatched units so Panel can
+// broadcast CancelWorkUnit post-commit).
+func (s *WorkUnitStore) SkipOpenByIDsTx(ctx context.Context, tx pgx.Tx, evaluationID uuid.UUID, ids []uuid.UUID, now time.Time) ([]WorkUnit, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := tx.Query(ctx, `
+		UPDATE work_units AS w
+		SET status = 'Skipped',
+		    unmatchable_since = NULL,
+		    finished_at = $3,
+		    updated_at = $3
+		WHERE evaluation_id = $1
+		  AND id = ANY($2::uuid[])
+		  AND status IN ('Queued', 'Dispatched')
+		RETURNING `+workUnitCols, evaluationID, ids, now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanWorkUnits(rows)
+}
+
 func (s *WorkUnitStore) PruneFinishedBefore(ctx context.Context, before time.Time) error {
 	_, err := s.pool.Exec(ctx, `
 		DELETE FROM work_units w USING evaluations e

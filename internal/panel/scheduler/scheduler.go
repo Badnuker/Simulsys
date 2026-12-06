@@ -79,11 +79,14 @@ type DiagnosticAttempt struct {
 type workLease struct {
 	workUnitID   uuid.UUID
 	evaluationID uuid.UUID
-	nodeID uuid.UUID
+	nodeID       uuid.UUID
+	stageID      string
+	unitID       string
+	kind         string
 	deadline     time.Time
 	reconciling  bool
 	expiryCause  string
-	class  simulsysv1.ExecutionClass
+	class        simulsysv1.ExecutionClass
 	reserved     *simulsysv1.ResourceBudget
 }
 
@@ -109,6 +112,7 @@ type Scheduler struct {
 	leases              map[string]workLease
 	pendingEnqueues     map[uuid.UUID]struct{} // committed IDs not yet loaded
 	gradebookProjectors []GradebookProjector
+	liveProgress        *liveProgressTracker
 	wakeCh              chan struct{}
 	dispatchMu          sync.Mutex
 	queue               map[uuid.UUID]*queuedWork // owned by dispatchMu
@@ -146,6 +150,7 @@ func New(
 		logger:          logger,
 		leases:             make(map[string]workLease),
 		pendingEnqueues:    make(map[uuid.UUID]struct{}),
+		liveProgress:       newLiveProgressTracker(),
 		queue:              make(map[uuid.UUID]*queuedWork),
 		unmatchableTimeout: 10 * time.Minute,
 		wakeCh:          make(chan struct{}, 1),
@@ -422,6 +427,7 @@ func (s *Scheduler) tryDispatchWorkUnit(ctx context.Context, wu *queuedWork, rou
 
 	lease := workLease{
 		workUnitID: wu.ID, evaluationID: wu.EvaluationID, nodeID: targetNodeID,
+		stageID: wu.StageID, unitID: wu.UnitID, kind: wu.Kind,
 		deadline: s.clk.Now().Add(controlplane.DefaultLeaseTTL), class: execClass, reserved: budget,
 	}
 	s.mu.Lock()
@@ -495,6 +501,15 @@ func (s *Scheduler) tryDispatchWorkUnit(ctx context.Context, wu *queuedWork, rou
 func (s *Scheduler) WorkUnitDataActive(nodeID, workUnitID, leaseID uuid.UUID) bool {
 	lease, live := s.liveLease(nodeID, leaseID.String())
 	return live && lease.workUnitID == workUnitID && !lease.reconciling && s.nodeControl.NodeOnline(nodeID)
+}
+
+// LiveProgress returns a deep copy of the zero-DB-write in-memory progress snapshot for an active Evaluation,
+// or nil if no live progress has been reported or the Evaluation has already reached a terminal state.
+func (s *Scheduler) LiveProgress(evaluationID uuid.UUID) *stageddag.LiveProgressSnapshot {
+	if s == nil || s.liveProgress == nil {
+		return nil
+	}
+	return s.liveProgress.Snapshot(evaluationID)
 }
 
 func (s *Scheduler) runGradebookProjectorsTx(ctx context.Context, tx pgx.Tx, sub store.Submission, eval store.Evaluation) error {

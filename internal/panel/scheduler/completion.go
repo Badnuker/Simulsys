@@ -41,7 +41,7 @@ func (s *Scheduler) HandleWorkUnitCompleted(streamCtx context.Context, nodeID uu
 	ctx, cancel := context.WithTimeout(streamCtx, 15*time.Second)
 	defer cancel()
 	var accepted, finished, retried bool
-	var finishedWork uuid.UUID
+	var finishedWork, evalID uuid.UUID
 	var effects commitEffects
 	err = store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		committed, err := s.workUnits.HasReportReceiptTx(ctx, tx, nodeID, leaseID, seq)
@@ -70,6 +70,7 @@ func (s *Scheduler) HandleWorkUnitCompleted(streamCtx context.Context, nodeID uu
 		}
 		accepted, finished = true, true
 		finishedWork = wu.ID
+		evalID = eval.ID
 		retried = !completed.GetSucceeded() && wu.AttemptNo < wu.MaxAttempts &&
 			completed.GetError().GetCode() == simulsysv1.PluginErrorCode_PLUGIN_ERROR_CODE_TRANSIENT_INFRA_ERROR
 		effects, err = s.commitReportTx(ctx, tx, sub, eval, wu, completed, s.clk.Now().UTC())
@@ -85,8 +86,15 @@ func (s *Scheduler) HandleWorkUnitCompleted(streamCtx context.Context, nodeID uu
 	}
 	if finished {
 		s.removeLease(id)
+		if effects.evalTerminal && evalID != uuid.Nil {
+			s.liveProgress.Delete(evalID)
+		}
 		if len(effects.canceledUnits) > 0 {
-			s.applyCanceledUnitsPostCommit(effects.canceledUnits, "evaluation_failed")
+			reason := effects.cancelReason
+			if reason == "" {
+				reason = "evaluation_failed"
+			}
+			s.applyCanceledUnitsPostCommit(effects.canceledUnits, reason)
 		}
 		if retried {
 			s.Enqueue(finishedWork)
@@ -200,7 +208,7 @@ func (s *Scheduler) commitGradeReportTx(ctx context.Context, tx pgx.Tx, sub stor
 	if completed.GetCompletionMode() == simulsysv1.CompletionMode_COMPLETION_MODE_AWAITING_REVIEW {
 		status = gradereport.StatusAwaitingReview
 	}
-	return commitEffects{}, s.finalizeTx(ctx, tx, sub, eval, status, report.Verdict, report.NormalizedScore, inlineSummary, now)
+	return commitEffects{evalTerminal: true}, s.finalizeTx(ctx, tx, sub, eval, status, report.Verdict, report.NormalizedScore, inlineSummary, now)
 }
 
 func (s *Scheduler) finalizeTx(ctx context.Context, tx pgx.Tx, sub store.Submission, eval store.Evaluation, status string, verdict *string, score *float64, summary string, now time.Time) error {
@@ -419,7 +427,7 @@ func (s *Scheduler) failAttemptTx(ctx context.Context, tx pgx.Tx, sub store.Subm
 		return commitEffects{}, err
 	}
 	verdict := gradereport.VerdictSystemError
-	return commitEffects{canceledUnits: canceledUnits}, s.finalizeTx(ctx, tx, sub, eval, gradereport.StatusFailed, &verdict, nil, safeFailureMessage, now)
+	return commitEffects{canceledUnits: canceledUnits, cancelReason: "evaluation_failed", evalTerminal: true}, s.finalizeTx(ctx, tx, sub, eval, gradereport.StatusFailed, &verdict, nil, safeFailureMessage, now)
 }
 
 func truncateUTF8(s string, limit int) string {

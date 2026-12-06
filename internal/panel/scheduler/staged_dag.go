@@ -25,6 +25,8 @@ import (
 type commitEffects struct {
 	enqueueIDs    []uuid.UUID
 	canceledUnits []store.WorkUnit
+	cancelReason  string
+	evalTerminal  bool
 }
 
 func workUnitKindToProto(kind string) simulsysv1.WorkUnitKind {
@@ -358,6 +360,52 @@ func (s *Scheduler) advanceDAGTx(ctx context.Context, tx pgx.Tx, evalID uuid.UUI
 	}
 
 	var effects commitEffects
+
+	// Enforce fail_fast_group early stop in the same transaction: any open peer (Queued or Dispatched)
+	// in a group whose member already returned Succeeded + FAILED transitions to Skipped, and previously
+	// Dispatched peers are returned for post-commit lease removal and Credit-free CancelWorkUnit broadcast.
+	failedGroups := make(map[string]bool)
+	groupByKey := make(map[unitKey]string)
+	for _, st := range plan.Stages {
+		for _, u := range st.Units {
+			if u.FailFastGroup == "" {
+				continue
+			}
+			k := unitKey{st.StageID, u.UnitID}
+			groupByKey[k] = u.FailFastGroup
+			if row, exists := unitByKey[k]; exists &&
+				row.Status == store.WorkUnitStatusSucceeded &&
+				row.UnitOutcome != nil && *row.UnitOutcome == store.UnitOutcomeFailed {
+				failedGroups[u.FailFastGroup] = true
+			}
+		}
+	}
+	if len(failedGroups) > 0 {
+		var toSkip []uuid.UUID
+		for k, row := range unitByKey {
+			if row.Kind != store.WorkUnitKindExecuteUnit {
+				continue
+			}
+			if row.Status != store.WorkUnitStatusQueued && row.Status != store.WorkUnitStatusDispatched {
+				continue
+			}
+			if grp := groupByKey[k]; grp != "" && failedGroups[grp] {
+				toSkip = append(toSkip, row.ID)
+			}
+		}
+		if len(toSkip) > 0 {
+			skipped, err := s.workUnits.SkipOpenByIDsTx(ctx, tx, evalID, toSkip, now)
+			if err != nil {
+				return commitEffects{}, err
+			}
+			for _, sk := range skipped {
+				unitByKey[unitKey{sk.StageID, sk.UnitID}] = sk
+			}
+			effects.canceledUnits = append(effects.canceledUnits, skipped...)
+			effects.cancelReason = "fail_fast_group"
+		}
+	}
+
 	// Iterate until fixed point so cascading Skipped stages settle in one transaction.
 	for {
 		progressed := false
@@ -422,7 +470,8 @@ func (s *Scheduler) advanceDAGTx(ctx context.Context, tx pgx.Tx, evalID uuid.UUI
 					CreatedAt:       now,
 					UpdatedAt:       now,
 				}
-				if !gateSatisfied {
+				skipUnit := !gateSatisfied || (u.FailFastGroup != "" && failedGroups[u.FailFastGroup])
+				if skipUnit {
 					row.Status = store.WorkUnitStatusSkipped
 					row.FinishedAt = &now
 				}
@@ -432,7 +481,7 @@ func (s *Scheduler) advanceDAGTx(ctx context.Context, tx pgx.Tx, evalID uuid.UUI
 				}
 				if created {
 					unitByKey[unitKey{st.StageID, u.UnitID}] = row
-					if gateSatisfied {
+					if !skipUnit {
 						effects.enqueueIDs = append(effects.enqueueIDs, newID)
 					}
 				}
@@ -659,6 +708,49 @@ func isValidWorkUnitKind(kind string) bool {
 	default:
 		return false
 	}
+}
+
+// restoreStagedDAGs loads evaluation_plans and all work_units (including completed upstream units)
+// for every non-terminal staged_dag Evaluation on Panel startup, idempotently rebuilding DAG
+// readiness (missing root/downstream stages, cascading Skipped stages, and implicit Aggregate)
+// without duplicating existing Work Units.
+func (s *Scheduler) restoreStagedDAGs(ctx context.Context) error {
+	plans, err := s.evaluations.ListPlansForNonTerminal(ctx)
+	if err != nil {
+		return err
+	}
+	now := s.clk.Now().UTC()
+	for _, p := range plans {
+		meta, err := s.evaluations.GetByID(ctx, p.EvaluationID)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !executionOpen(meta.Status) {
+			continue
+		}
+		if err := store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+			_, eval, err := s.lockEvaluation(ctx, tx, meta.SubmissionID, meta.ID)
+			if err != nil || !executionOpen(eval.Status) {
+				return err
+			}
+			units, err := s.workUnits.ListByEvaluationTx(ctx, tx, eval.ID)
+			if err != nil {
+				return err
+			}
+			priority := store.WorkUnitPriorityNormalSubmission
+			if len(units) > 0 && units[0].Priority != "" {
+				priority = units[0].Priority
+			}
+			_, err = s.advanceDAGTx(ctx, tx, eval.ID, priority, now)
+			return err
+		}); err != nil {
+			return fmt.Errorf("restore staged_dag evaluation %s: %w", p.EvaluationID, err)
+		}
+	}
+	return nil
 }
 
 // ErrPlanNotFound is returned when an execute_unit or aggregate cannot locate its persisted evaluation_plans row.

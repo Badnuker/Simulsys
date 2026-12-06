@@ -208,11 +208,11 @@ func (r *Runner) runDispatch(runCtx context.Context, dispatch *simulsysv1.Dispat
 		r.unacked[leaseID] = comp
 	}
 	r.mu.Unlock()
-	if r.urgentHB != nil {
-		r.urgentHB()
-	}
 	if comp != nil {
 		r.sendCompleted(comp)
+	}
+	if r.urgentHB != nil {
+		r.urgentHB()
 	}
 }
 
