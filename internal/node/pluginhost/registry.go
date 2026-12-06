@@ -23,9 +23,16 @@ const (
 )
 
 // ErrPluginProcessCrashed is returned by an external plugin RPC wrapper when the backing
-// subprocess exits unexpectedly mid-call. The supervisor already records the crash once
-// per process generation so callers should return TRANSIENT_INFRA_ERROR without double-counting.
+// subprocess exits unexpectedly mid-call. Crash accounting is deduplicated per process
+// generation inside Registry so callers can report all RPC errors uniformly via RecordRPCError.
 var ErrPluginProcessCrashed = errors.New("external plugin process exited unexpectedly")
+
+type processCrashedError struct {
+	genID uint64
+}
+
+func (e processCrashedError) Error() string { return ErrPluginProcessCrashed.Error() }
+func (e processCrashedError) Unwrap() error { return ErrPluginProcessCrashed }
 
 // BuiltinPlugin defines the standard ProblemPluginService contract plus declarative metadata
 // for Problem Plugins hosted by Judge Node (both statically built-in and supervised external plugins).
@@ -51,6 +58,8 @@ type pluginEntry struct {
 	lastErrorCode         string
 	openedAt              time.Time
 	halfOpenProbeInFlight bool
+	lastCrashGenID        uint64
+	onCircuitOpen         func()
 }
 
 // ExecutionHandle tracks an admitted plugin call, enforcing single-probe admission during half_open
@@ -110,20 +119,32 @@ func (h *ExecutionHandle) RecordInfraFailure(errCode string) {
 	h.reg.RecordInfraFailure(h.pluginID, h.version, errCode)
 }
 
-// RecordExternalCrash marks the handle completed for a crash already recorded by the supervisor.
-// If this was a half_open probe, it ensures the breaker transitions back to open.
-func (h *ExecutionHandle) RecordExternalCrash(errCode string) {
+// RecordRPCError records an infrastructure RPC failure returned by a plugin call and returns
+// the canonical error category ("PLUGIN_CRASH" or "PLUGIN_ERROR"). External process crashes
+// are deduplicated per process generation inside Registry while still re-opening a half_open probe.
+func (h *ExecutionHandle) RecordRPCError(err error) string {
+	var crashErr processCrashedError
+	isCrash := errors.As(err, &crashErr) || errors.Is(err, ErrPluginProcessCrashed)
+	category := "PLUGIN_ERROR"
+	if isCrash {
+		category = "PLUGIN_CRASH"
+	}
+
 	h.mu.Lock()
 	if h.completed {
 		h.mu.Unlock()
-		return
+		return category
 	}
 	h.completed = true
 	wasHalfOpen := h.halfOpen
 	h.mu.Unlock()
-	if wasHalfOpen {
-		h.reg.RecordInfraFailure(h.pluginID, h.version, errCode)
+
+	if isCrash {
+		h.reg.recordProcessCrash(h.pluginID, h.version, crashErr.genID, category, wasHalfOpen)
+		return category
 	}
+	h.reg.RecordInfraFailure(h.pluginID, h.version, category)
+	return category
 }
 
 // Release releases any reserved half_open probe slot if the call ended without recording an outcome
@@ -255,19 +276,20 @@ func (r *Registry) RegisterAvailable(p BuiltinPlugin) {
 	}
 }
 
-func (r *Registry) registerExternalEntry(p BuiltinPlugin, ready bool) {
+func (r *Registry) registerExternalEntry(p BuiltinPlugin, ready bool, onCircuitOpen func()) {
 	r.mu.Lock()
 	sv, err := semver.Parse(p.Version())
 	key := p.PluginID() + "@" + p.Version()
 	r.entries[key] = &pluginEntry{
-		plugin:       p,
-		semVer:       sv,
-		hasSemVer:    err == nil,
-		enabled:      true,
-		ready:        ready,
-		processAlive: ready,
-		isExternal:   true,
-		circuitState: CircuitStateClosed,
+		plugin:        p,
+		semVer:        sv,
+		hasSemVer:     err == nil,
+		enabled:       true,
+		ready:         ready,
+		processAlive:  ready,
+		isExternal:    true,
+		circuitState:  CircuitStateClosed,
+		onCircuitOpen: onCircuitOpen,
 	}
 	r.mu.Unlock()
 	if ready {
@@ -449,6 +471,51 @@ func (r *Registry) RecordInfraFailure(pluginID, version, errCode string) {
 		r.mu.Unlock()
 		return
 	}
+	openedNow, changed := r.recordInfraFailureLocked(e, errCode)
+	onOpen := e.onCircuitOpen
+	r.mu.Unlock()
+
+	if openedNow && onOpen != nil {
+		onOpen()
+	}
+	if changed {
+		r.notifyStateChange()
+	}
+}
+
+// recordProcessCrash records an external process crash at most once per process generation ID,
+// preventing double-counting across superviseLoop exit handling and concurrent in-flight RPCs.
+// If fromHalfOpenProbe is true and the breaker is still half_open, it guarantees re-opening.
+func (r *Registry) recordProcessCrash(pluginID, version string, genID uint64, errCode string, fromHalfOpenProbe bool) {
+	r.mu.Lock()
+	e, ok := r.entries[pluginID+"@"+version]
+	if !ok {
+		r.mu.Unlock()
+		return
+	}
+	var openedNow, changed bool
+	if genID > 0 && genID <= e.lastCrashGenID {
+		if fromHalfOpenProbe && e.circuitState == CircuitStateHalfOpen {
+			openedNow, changed = r.recordInfraFailureLocked(e, errCode)
+		}
+	} else {
+		if genID > 0 {
+			e.lastCrashGenID = genID
+		}
+		openedNow, changed = r.recordInfraFailureLocked(e, errCode)
+	}
+	onOpen := e.onCircuitOpen
+	r.mu.Unlock()
+
+	if openedNow && onOpen != nil {
+		onOpen()
+	}
+	if changed {
+		r.notifyStateChange()
+	}
+}
+
+func (r *Registry) recordInfraFailureLocked(e *pluginEntry, errCode string) (openedNow bool, changed bool) {
 	prevState := e.circuitState
 	e.lastErrorCode = errCode
 
@@ -457,19 +524,16 @@ func (r *Registry) RecordInfraFailure(pluginID, version, errCode string) {
 		e.openedAt = r.clk.Now()
 		e.halfOpenProbeInFlight = false
 		e.consecutiveInfraErrs = max(e.consecutiveInfraErrs+1, r.circuitThreshold)
-	} else {
-		e.consecutiveInfraErrs++
-		if e.consecutiveInfraErrs >= r.circuitThreshold && e.circuitState != CircuitStateOpen {
-			e.circuitState = CircuitStateOpen
-			e.openedAt = r.clk.Now()
-		}
+		return true, true
 	}
-	changed := e.circuitState != prevState
-	r.mu.Unlock()
 
-	if changed {
-		r.notifyStateChange()
+	e.consecutiveInfraErrs++
+	if e.consecutiveInfraErrs >= r.circuitThreshold && e.circuitState != CircuitStateOpen {
+		e.circuitState = CircuitStateOpen
+		e.openedAt = r.clk.Now()
+		openedNow = true
 	}
+	return openedNow, e.circuitState != prevState
 }
 
 // RecordSuccess resets consecutive infra failures and transitions half_open -> closed.
@@ -533,6 +597,20 @@ func (r *Registry) CircuitCooldown() time.Duration {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return r.circuitCooldown
+}
+
+func (r *Registry) circuitOpenDeadline(pluginID, version string) (openedAt time.Time, remaining time.Duration, isOpen bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	e, ok := r.entries[pluginID+"@"+version]
+	if !ok || e.circuitState != CircuitStateOpen {
+		return time.Time{}, 0, false
+	}
+	rem := r.circuitCooldown - r.clk.Since(e.openedAt)
+	if rem < 0 {
+		rem = 0
+	}
+	return e.openedAt, rem, true
 }
 
 // ExternalSupervisorFor returns the active ExternalSupervisor for (pluginID, version), if any.

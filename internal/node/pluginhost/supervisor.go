@@ -5,23 +5,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/status"
 
 	simulsysv1 "simulsys/gen/proto/simulsys/v1"
 	"simulsys/internal/shared/clock"
 	"simulsys/internal/shared/semver"
-	"simulsys/sdk/go/pluginsdk"
 )
 
 const (
@@ -43,34 +40,28 @@ type ExternalStartConfig struct {
 	GracefulStopTimeout time.Duration
 	LogBurst            int
 	LogRefillPerSec     float64
+	Launcher            ProcessLauncher // optional seam; nil uses production osProcessLauncher
 }
 
 type liveProcess struct {
-	genID        uint64
-	pid          int
-	startedAt    time.Time
-	cmd          *exec.Cmd
-	handle       *procHandle
-	sockPath     string
-	conn         *grpc.ClientConn
-	pluginClient simulsysv1.ProblemPluginServiceClient
-	healthClient grpc_health_v1.HealthClient
-	procCtx      context.Context
-	procCancel   context.CancelFunc
-	waitDone     chan error
-	pumpWG       *sync.WaitGroup
+	genID      uint64
+	startedAt  time.Time
+	proc       *LaunchedProcess
+	procCtx    context.Context
+	procCancel context.CancelFunc
 }
 
 // ExternalSupervisor manages a single resident out-of-process Problem Plugin lifecycle:
-// process-group isolation, GetManifest() verification, 5s Health probing, exponential backoff
-// restarts (1s..30s), 3-state circuit-breaker coordination, governed log pumping, and graceful shutdown.
+// GetManifest() verification, 5s Health probing, exponential backoff restarts (1s..30s),
+// 3-state circuit-breaker coordination with immediate cooldown arming, and graceful shutdown.
 type ExternalSupervisor struct {
 	pkg             PluginPackage
 	reg             *Registry
 	clk             clock.Clock
 	logger          *slog.Logger
+	launcher        ProcessLauncher
+	ownsLauncher    bool
 	workDir         string
-	sockDir         string
 	hostServiceAddr string
 	healthInterval  time.Duration
 	graceTimeout    time.Duration
@@ -80,9 +71,10 @@ type ExternalSupervisor struct {
 	genSeq       atomic.Uint64
 	restartCount atomic.Int32
 
-	supCtx    context.Context
-	supCancel context.CancelFunc
-	loopWG    sync.WaitGroup
+	supCtx          context.Context
+	supCancel       context.CancelFunc
+	circuitOpenedCh chan struct{}
+	loopWG          sync.WaitGroup
 
 	mu          sync.RWMutex
 	current     *liveProcess
@@ -97,7 +89,6 @@ type ExternalSupervisor struct {
 func (r *Registry) StartExternalPlugins(ctx context.Context, cfg ExternalStartConfig) error {
 	r.mu.RLock()
 	selectors := append([]string(nil), r.enabledSelectors...)
-	clk := r.clk
 	logger := r.logger
 	r.mu.RUnlock()
 
@@ -113,16 +104,7 @@ func (r *Registry) StartExternalPlugins(ctx context.Context, cfg ExternalStartCo
 	}
 
 	for _, pkg := range disc.Selected {
-		sup, err := newExternalSupervisor(pkg, r, clk, logger, cfg)
-		if err != nil {
-			logger.Error("failed to prepare external plugin supervisor",
-				"plugin_id", pkg.Manifest.PluginID,
-				"version", pkg.Manifest.Version,
-				"err", err,
-			)
-			continue
-		}
-		if err := sup.Start(ctx); err != nil {
+		if _, err := r.StartSupervisedPackage(ctx, pkg, cfg); err != nil {
 			logger.Error("external plugin failed startup verification and will not be advertised",
 				"plugin_id", pkg.Manifest.PluginID,
 				"version", pkg.Manifest.Version,
@@ -130,11 +112,29 @@ func (r *Registry) StartExternalPlugins(ctx context.Context, cfg ExternalStartCo
 			)
 			continue
 		}
-		r.mu.Lock()
-		r.supervisors = append(r.supervisors, sup)
-		r.mu.Unlock()
 	}
 	return nil
+}
+
+// StartSupervisedPackage starts and registers an ExternalSupervisor for a single PluginPackage.
+// Useful both for discovered packages and for deterministic state-machine tests using a custom ProcessLauncher.
+func (r *Registry) StartSupervisedPackage(ctx context.Context, pkg PluginPackage, cfg ExternalStartConfig) (*ExternalSupervisor, error) {
+	r.mu.RLock()
+	clk := r.clk
+	logger := r.logger
+	r.mu.RUnlock()
+
+	sup, err := newExternalSupervisor(pkg, r, clk, logger, cfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := sup.Start(ctx); err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	r.supervisors = append(r.supervisors, sup)
+	r.mu.Unlock()
+	return sup, nil
 }
 
 // Shutdown gracefully terminates all supervised external plugin processes (SIGTERM + 5s grace -> SIGKILL/TerminateJobObject).
@@ -175,17 +175,15 @@ func newExternalSupervisor(
 		grace = DefaultGracefulStopTimeout
 	}
 
-	var sockDir string
-	if runtime.GOOS != "windows" {
-		dir, err := os.MkdirTemp("", "ssplg-")
+	launcher := cfg.Launcher
+	ownsLauncher := false
+	if launcher == nil {
+		osLauncher, err := newOSProcessLauncher()
 		if err != nil {
-			return nil, fmt.Errorf("create unix socket dir: %w", err)
+			return nil, err
 		}
-		if err := os.Chmod(dir, 0o700); err != nil {
-			_ = os.RemoveAll(dir)
-			return nil, fmt.Errorf("chmod 0700 socket dir: %w", err)
-		}
-		sockDir = dir
+		launcher = osLauncher
+		ownsLauncher = true
 	}
 
 	supCtx, supCancel := context.WithCancel(context.Background())
@@ -194,8 +192,9 @@ func newExternalSupervisor(
 		reg:             reg,
 		clk:             clk,
 		logger:          logger,
+		launcher:        launcher,
+		ownsLauncher:    ownsLauncher,
 		workDir:         cfg.WorkDir,
-		sockDir:         sockDir,
 		hostServiceAddr: strings.TrimSpace(cfg.HostServiceAddr),
 		healthInterval:  healthInt,
 		graceTimeout:    grace,
@@ -203,6 +202,7 @@ func newExternalSupervisor(
 		logRefillPerSec: cfg.LogRefillPerSec,
 		supCtx:          supCtx,
 		supCancel:       supCancel,
+		circuitOpenedCh: make(chan struct{}, 1),
 		backoff:         InitialRestartBackoff,
 	}, nil
 }
@@ -212,7 +212,7 @@ func newExternalSupervisor(
 func (s *ExternalSupervisor) Start(ctx context.Context) error {
 	lp, err := s.spawnAndVerify(ctx)
 	if err != nil {
-		s.cleanupSockDir()
+		s.closeLauncher()
 		if errors.Is(err, ErrManifestMismatch) {
 			s.mu.Lock()
 			s.quarantined = true
@@ -225,11 +225,18 @@ func (s *ExternalSupervisor) Start(ctx context.Context) error {
 	s.current = lp
 	s.mu.Unlock()
 
-	s.reg.registerExternalEntry(&externalPluginProxy{sup: s}, true)
+	s.reg.registerExternalEntry(&externalPluginProxy{sup: s}, true, s.notifyCircuitOpen)
 
 	s.loopWG.Add(1)
 	go s.superviseLoop(lp)
 	return nil
+}
+
+func (s *ExternalSupervisor) notifyCircuitOpen() {
+	select {
+	case s.circuitOpenedCh <- struct{}{}:
+	default:
+	}
 }
 
 // Stop gracefully shuts down the supervised plugin process group and waits for cleanup.
@@ -258,13 +265,13 @@ func (s *ExternalSupervisor) Stop(ctx context.Context) error {
 		cur := s.current
 		s.mu.RUnlock()
 		if cur != nil {
-			cur.handle.forceKill()
+			cur.proc.forceKill()
 		}
 		<-done
 	}
 
 	s.reg.removeExternalEntry(s.pkg.Manifest.PluginID, s.pkg.Manifest.Version)
-	s.cleanupSockDir()
+	s.closeLauncher()
 	return nil
 }
 
@@ -272,10 +279,10 @@ func (s *ExternalSupervisor) Stop(ctx context.Context) error {
 func (s *ExternalSupervisor) CurrentPID() int {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if s.current == nil {
+	if s.current == nil || s.current.proc == nil {
 		return 0
 	}
-	return s.current.pid
+	return s.current.proc.PID
 }
 
 // RestartCount returns how many times the supervisor has restarted the external process after initial boot.
@@ -290,9 +297,24 @@ func (s *ExternalSupervisor) Backoff() time.Duration {
 	return s.backoff
 }
 
-func (s *ExternalSupervisor) cleanupSockDir() {
-	if s.sockDir != "" {
-		_ = os.RemoveAll(s.sockDir)
+// Quarantined reports whether the supervisor permanently quarantined this package after a manifest mismatch.
+func (s *ExternalSupervisor) Quarantined() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.quarantined
+}
+
+func (s *ExternalSupervisor) resetBackoff() {
+	s.mu.Lock()
+	s.backoff = InitialRestartBackoff
+	s.mu.Unlock()
+}
+
+func (s *ExternalSupervisor) closeLauncher() {
+	if s.ownsLauncher {
+		if closer, ok := s.launcher.(io.Closer); ok {
+			_ = closer.Close()
+		}
 	}
 }
 
@@ -308,6 +330,7 @@ func (s *ExternalSupervisor) superviseLoop(initial *liveProcess) {
 		restartCh     <-chan time.Time
 		cooldownTimer clock.Timer
 		cooldownCh    <-chan time.Time
+		armedOpenedAt time.Time
 	)
 
 	stopTimer := func(t *clock.Timer, ch *<-chan time.Time) {
@@ -322,12 +345,22 @@ func (s *ExternalSupervisor) superviseLoop(initial *liveProcess) {
 		stopTimer(&cooldownTimer, &cooldownCh)
 	}()
 
-	armCooldownIfOpen := func() {
-		st, _ := s.reg.CircuitStats(s.pkg.Manifest.PluginID, s.pkg.Manifest.Version)
-		if st == CircuitStateOpen && cooldownTimer == nil {
-			cooldownTimer = s.clk.NewTimer(s.reg.CircuitCooldown())
-			cooldownCh = cooldownTimer.C()
+	// syncCooldownTimer arms (or re-arms) cooldownTimer whenever Registry reports CircuitStateOpen
+	// for a new openedAt timestamp — covering crashes, health failures, AND RPC-triggered openings.
+	syncCooldownTimer := func() {
+		openedAt, remaining, isOpen := s.reg.circuitOpenDeadline(s.pkg.Manifest.PluginID, s.pkg.Manifest.Version)
+		if !isOpen {
+			stopTimer(&cooldownTimer, &cooldownCh)
+			armedOpenedAt = time.Time{}
+			return
 		}
+		if cooldownTimer != nil && armedOpenedAt.Equal(openedAt) {
+			return
+		}
+		stopTimer(&cooldownTimer, &cooldownCh)
+		cooldownTimer = s.clk.NewTimer(remaining)
+		cooldownCh = cooldownTimer.C()
+		armedOpenedAt = openedAt
 	}
 
 	scheduleRestart := func() {
@@ -350,23 +383,22 @@ func (s *ExternalSupervisor) superviseLoop(initial *liveProcess) {
 			return
 		}
 		probeCtx, cancelProbe := context.WithTimeout(cur.procCtx, 2*time.Second)
-		resp, err := cur.healthClient.Check(probeCtx, &grpc_health_v1.HealthCheckRequest{Service: ""})
+		resp, err := cur.proc.HealthClient.Check(probeCtx, &grpc_health_v1.HealthCheckRequest{Service: ""})
 		cancelProbe()
 
 		if err == nil && resp.GetStatus() == grpc_health_v1.HealthCheckResponse_SERVING {
 			if s.clk.Since(cur.startedAt) >= s.healthInterval {
-				s.mu.Lock()
-				s.backoff = InitialRestartBackoff
-				s.mu.Unlock()
+				s.resetBackoff()
 			}
 			if s.reg.TryEnterHalfOpen(s.pkg.Manifest.PluginID, s.pkg.Manifest.Version, true) {
 				stopTimer(&cooldownTimer, &cooldownCh)
+				armedOpenedAt = time.Time{}
 			}
 			return
 		}
 
-		// If process already exited, waitDone will record the single crash failure; avoid double-counting.
-		if cur.procCtx.Err() != nil {
+		// If process already exited, waitDone will record the generation crash once.
+		if cur.procCtx.Err() != nil || cur.proc.hasExited() {
 			return
 		}
 		s.logger.Warn("external plugin health probe failed",
@@ -375,13 +407,13 @@ func (s *ExternalSupervisor) superviseLoop(initial *liveProcess) {
 			"err", err,
 		)
 		s.reg.RecordInfraFailure(s.pkg.Manifest.PluginID, s.pkg.Manifest.Version, "HEALTH_CHECK_FAILED")
-		armCooldownIfOpen()
+		syncCooldownTimer()
 	}
 
 	for {
 		var procWaitCh <-chan error
 		if cur != nil {
-			procWaitCh = cur.waitDone
+			procWaitCh = cur.proc.WaitDone
 		}
 
 		select {
@@ -398,16 +430,15 @@ func (s *ExternalSupervisor) superviseLoop(initial *liveProcess) {
 
 		case exitErr := <-procWaitCh:
 			// Unexpected subprocess exit:
-			// 1. Mark process down & record crash before aborting in-flight RPCs so urgent heartbeat
-			//    withdraws capability before retried Work Units arrive.
+			// 1. Mark process down & record generation-deduplicated crash before aborting in-flight RPCs.
 			// 2. Arm cooldown & restart timers on clk BEFORE clearing s.current = nil so callers/tests
 			//    observing CurrentPID()==0 and advancing FakeClock always hit the armed timers.
 			s.reg.setExternalProcessAlive(s.pkg.Manifest.PluginID, s.pkg.Manifest.Version, false)
-			s.reg.RecordInfraFailure(s.pkg.Manifest.PluginID, s.pkg.Manifest.Version, "PLUGIN_CRASH")
-			armCooldownIfOpen()
+			s.reg.recordProcessCrash(s.pkg.Manifest.PluginID, s.pkg.Manifest.Version, cur.genID, "PLUGIN_CRASH", false)
+			syncCooldownTimer()
 			scheduleRestart()
 			cur.procCancel()
-			s.cleanupExitedProcess(cur)
+			cur.proc.cleanup()
 			s.mu.Lock()
 			if s.current == cur {
 				s.current = nil
@@ -420,6 +451,9 @@ func (s *ExternalSupervisor) superviseLoop(initial *liveProcess) {
 				"version", s.pkg.Manifest.Version,
 				"err", exitErr,
 			)
+
+		case <-s.circuitOpenedCh:
+			syncCooldownTimer()
 
 		case <-restartCh:
 			stopTimer(&restartTimer, &restartCh)
@@ -449,7 +483,7 @@ func (s *ExternalSupervisor) superviseLoop(initial *liveProcess) {
 					"err", err,
 				)
 				s.reg.RecordInfraFailure(s.pkg.Manifest.PluginID, s.pkg.Manifest.Version, "PLUGIN_START_FAILED")
-				armCooldownIfOpen()
+				syncCooldownTimer()
 				scheduleRestart()
 				continue
 			}
@@ -464,10 +498,12 @@ func (s *ExternalSupervisor) superviseLoop(initial *liveProcess) {
 			// Spawn already verified Health == SERVING; if open cooldown already elapsed, enter half_open immediately.
 			if s.reg.TryEnterHalfOpen(s.pkg.Manifest.PluginID, s.pkg.Manifest.Version, true) {
 				stopTimer(&cooldownTimer, &cooldownCh)
+				armedOpenedAt = time.Time{}
 			}
 
 		case <-cooldownCh:
 			stopTimer(&cooldownTimer, &cooldownCh)
+			armedOpenedAt = time.Time{}
 			probeHealth()
 
 		case <-healthTicker.C():
@@ -478,94 +514,30 @@ func (s *ExternalSupervisor) superviseLoop(initial *liveProcess) {
 
 func (s *ExternalSupervisor) spawnAndVerify(ctx context.Context) (*liveProcess, error) {
 	genID := s.genSeq.Add(1)
-	listenAddr, sockPath, err := allocateListenAddr(s.sockDir, genID)
+	launched, err := s.launcher.Launch(ctx, LaunchSpec{
+		GenID:           genID,
+		Package:         s.pkg,
+		WorkDir:         s.workDir,
+		HostServiceAddr: s.hostServiceAddr,
+		Logger:          s.logger,
+		Clock:           s.clk,
+		LogBurst:        s.logBurst,
+		LogRefillPerSec: s.logRefillPerSec,
+	})
 	if err != nil {
 		return nil, err
 	}
 
-	cmdDir := s.pkg.Dir
-	if s.pkg.Runtime.WorkingDirPolicy == WorkingDirPolicyWorkDir && strings.TrimSpace(s.workDir) != "" {
-		cmdDir = filepath.Join(s.workDir, "plugins", s.pkg.Manifest.PluginID, s.pkg.Manifest.Version)
-		if err := os.MkdirAll(cmdDir, 0o750); err != nil {
-			return nil, fmt.Errorf("create plugin work_dir: %w", err)
+	abortBoot := func(cause error, exited bool) (*liveProcess, error) {
+		if !exited {
+			launched.forceKill()
+			if launched.WaitDone != nil {
+				<-launched.WaitDone
+			}
 		}
-	}
-
-	cmd := exec.Command(s.pkg.ResolvedExec, s.pkg.Runtime.Args...)
-	cmd.Dir = cmdDir
-	cmd.Env = buildPluginEnv(s.pkg.Runtime.EnvAllowlist, listenAddr, s.hostServiceAddr)
-
-	pHandle, err := configureProcessGroup(cmd)
-	if err != nil {
-		return nil, err
-	}
-
-	stdoutPipe, err := cmd.StdoutPipe()
-	if err != nil {
-		pHandle.close()
-		return nil, fmt.Errorf("create plugin stdout pipe: %w", err)
-	}
-	stderrPipe, err := cmd.StderrPipe()
-	if err != nil {
-		pHandle.close()
-		return nil, fmt.Errorf("create plugin stderr pipe: %w", err)
-	}
-
-	if err := cmd.Start(); err != nil {
-		pHandle.close()
-		return nil, fmt.Errorf("start external plugin %s@%s: %w", s.pkg.Manifest.PluginID, s.pkg.Manifest.Version, err)
-	}
-	_ = pHandle.postStart(cmd)
-
-	var pumpWG sync.WaitGroup
-	stdoutPump := NewLogPump(s.logger, s.clk, LogPumpConfig{
-		PluginID:      s.pkg.Manifest.PluginID,
-		PluginVersion: s.pkg.Manifest.Version,
-		Stream:        "stdout",
-		MaxLineBytes:  MaxPluginLogLineBytes,
-		Burst:         s.logBurst,
-		RefillPerSec:  s.logRefillPerSec,
-	})
-	stderrPump := NewLogPump(s.logger, s.clk, LogPumpConfig{
-		PluginID:      s.pkg.Manifest.PluginID,
-		PluginVersion: s.pkg.Manifest.Version,
-		Stream:        "stderr",
-		MaxLineBytes:  MaxPluginLogLineBytes,
-		Burst:         s.logBurst,
-		RefillPerSec:  s.logRefillPerSec,
-	})
-	pumpWG.Add(2)
-	go func() {
-		defer pumpWG.Done()
-		stdoutPump.Pump(stdoutPipe)
-	}()
-	go func() {
-		defer pumpWG.Done()
-		stderrPump.Pump(stderrPipe)
-	}()
-
-	waitDone := make(chan error, 1)
-	go func() {
-		waitDone <- cmd.Wait()
-	}()
-
-	abortBoot := func(cause error) (*liveProcess, error) {
-		pHandle.forceKill()
-		<-waitDone
-		pumpWG.Wait()
-		pHandle.close()
-		if sockPath != "" {
-			_ = os.Remove(sockPath)
-		}
+		launched.cleanup()
 		return nil, cause
 	}
-
-	conn, err := pluginsdk.DialLocalGRPC(listenAddr)
-	if err != nil {
-		return abortBoot(fmt.Errorf("dial plugin %s: %w", listenAddr, err))
-	}
-	pluginClient := simulsysv1.NewProblemPluginServiceClient(conn)
-	healthClient := grpc_health_v1.NewHealthClient(conn)
 
 	// Handshake uses real wall clock bounded by startup_timeout_ms so frozen FakeClock never stalls boot.
 	startupTimeout := s.pkg.Runtime.EffectiveStartupTimeout()
@@ -574,66 +546,58 @@ func (s *ExternalSupervisor) spawnAndVerify(ctx context.Context) (*liveProcess, 
 	var lastErr error
 	for {
 		if ctx.Err() != nil {
-			_ = conn.Close()
-			return abortBoot(ctx.Err())
+			return abortBoot(ctx.Err(), false)
 		}
 		select {
-		case exitErr := <-waitDone:
-			_ = conn.Close()
-			pumpWG.Wait()
-			pHandle.forceKill()
-			pHandle.close()
-			if sockPath != "" {
-				_ = os.Remove(sockPath)
-			}
-			return nil, fmt.Errorf("plugin exited during startup handshake: %v", exitErr)
+		case exitErr := <-launched.WaitDone:
+			return abortBoot(fmt.Errorf("plugin exited during startup handshake: %v", exitErr), true)
 		default:
 		}
 
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
-			_ = conn.Close()
-			return abortBoot(fmt.Errorf("startup handshake timed out after %v: %v", startupTimeout, lastErr))
+			return abortBoot(fmt.Errorf("startup handshake timed out after %v: %v", startupTimeout, lastErr), false)
 		}
 
 		callTimeout := min(remaining, 1*time.Second)
 		callCtx, cancelCall := context.WithTimeout(ctx, callTimeout)
-		mResp, mErr := pluginClient.GetManifest(callCtx, &simulsysv1.GetManifestRequest{})
+		mResp, mErr := launched.PluginClient.GetManifest(callCtx, &simulsysv1.GetManifestRequest{})
 		cancelCall()
 
 		if mErr != nil {
 			lastErr = mErr
 			select {
 			case <-ctx.Done():
-				_ = conn.Close()
-				return abortBoot(ctx.Err())
+				return abortBoot(ctx.Err(), false)
+			case exitErr := <-launched.WaitDone:
+				return abortBoot(fmt.Errorf("plugin exited during startup handshake: %v", exitErr), true)
 			case <-time.After(25 * time.Millisecond):
 			}
 			continue
 		}
 
-		// Verify UDS 0600 permissions on Unix.
-		if permErr := verifySocketPermissions(sockPath); permErr != nil {
-			_ = conn.Close()
-			return abortBoot(permErr)
+		if launched.VerifyConn != nil {
+			if permErr := launched.VerifyConn(); permErr != nil {
+				return abortBoot(permErr, false)
+			}
 		}
 
 		// Strictly verify GetManifest() against disk manifest.json!
 		if verifyErr := verifyLiveManifest(s.pkg.Manifest, mResp.GetManifestJson()); verifyErr != nil {
-			_ = conn.Close()
-			return abortBoot(verifyErr)
+			return abortBoot(verifyErr, false)
 		}
 
 		// Verify Health reports SERVING.
 		hCtx, cancelH := context.WithTimeout(ctx, min(time.Until(deadline), 1*time.Second))
-		hResp, hErr := healthClient.Check(hCtx, &grpc_health_v1.HealthCheckRequest{Service: ""})
+		hResp, hErr := launched.HealthClient.Check(hCtx, &grpc_health_v1.HealthCheckRequest{Service: ""})
 		cancelH()
 		if hErr != nil || hResp.GetStatus() != grpc_health_v1.HealthCheckResponse_SERVING {
 			lastErr = fmt.Errorf("health not serving yet: err=%v status=%v", hErr, hResp.GetStatus())
 			select {
 			case <-ctx.Done():
-				_ = conn.Close()
-				return abortBoot(ctx.Err())
+				return abortBoot(ctx.Err(), false)
+			case exitErr := <-launched.WaitDone:
+				return abortBoot(fmt.Errorf("plugin exited during startup handshake: %v", exitErr), true)
 			case <-time.After(25 * time.Millisecond):
 			}
 			continue
@@ -641,97 +605,33 @@ func (s *ExternalSupervisor) spawnAndVerify(ctx context.Context) (*liveProcess, 
 
 		procCtx, procCancel := context.WithCancel(s.supCtx)
 		return &liveProcess{
-			genID:        genID,
-			pid:          cmd.Process.Pid,
-			startedAt:    s.clk.Now(),
-			cmd:          cmd,
-			handle:       pHandle,
-			sockPath:     sockPath,
-			conn:         conn,
-			pluginClient: pluginClient,
-			healthClient: healthClient,
-			procCtx:      procCtx,
-			procCancel:   procCancel,
-			waitDone:     waitDone,
-			pumpWG:       &pumpWG,
+			genID:      genID,
+			startedAt:  s.clk.Now(),
+			proc:       launched,
+			procCtx:    procCtx,
+			procCancel: procCancel,
 		}, nil
 	}
 }
 
 func (s *ExternalSupervisor) gracefulStopProcess(lp *liveProcess) {
-	if lp == nil {
+	if lp == nil || lp.proc == nil {
 		return
 	}
 	lp.procCancel()
-	if lp.conn != nil {
-		_ = lp.conn.Close()
-	}
-	lp.handle.requestGracefulStop()
+	lp.proc.requestStop()
 
-	timer := time.NewTimer(s.graceTimeout)
-	defer timer.Stop()
-	select {
-	case <-lp.waitDone:
-	case <-timer.C:
-		lp.handle.forceKill()
-		<-lp.waitDone
-	}
-	// Ensure any lingering grandchildren in the process group / job object are terminated too.
-	lp.handle.forceKill()
-	lp.pumpWG.Wait()
-	lp.handle.close()
-	if lp.sockPath != "" {
-		_ = os.Remove(lp.sockPath)
-	}
-}
-
-func (s *ExternalSupervisor) cleanupExitedProcess(lp *liveProcess) {
-	if lp == nil {
-		return
-	}
-	if lp.conn != nil {
-		_ = lp.conn.Close()
-	}
-	// Clean up any grandchildren left behind by the crashed process.
-	lp.handle.forceKill()
-	lp.pumpWG.Wait()
-	lp.handle.close()
-	if lp.sockPath != "" {
-		_ = os.Remove(lp.sockPath)
-	}
-}
-
-func buildPluginEnv(allowlist []string, listenAddr, hostServiceAddr string) []string {
-	seen := make(map[string]struct{}, len(allowlist)+4)
-	env := make([]string, 0, len(allowlist)+4)
-	addEnv := func(k, v string) {
-		if _, dup := seen[k]; dup {
-			return
-		}
-		seen[k] = struct{}{}
-		env = append(env, k+"="+v)
-	}
-
-	for _, rawKey := range allowlist {
-		k := strings.TrimSpace(rawKey)
-		if k == "" || k == pluginsdk.EnvListenAddr || k == pluginsdk.EnvHostServiceAddr || k == pluginsdk.EnvStdinShutdown {
-			continue
-		}
-		if val, ok := os.LookupEnv(k); ok {
-			addEnv(k, val)
+	if lp.proc.WaitDone != nil {
+		timer := time.NewTimer(s.graceTimeout)
+		defer timer.Stop()
+		select {
+		case <-lp.proc.WaitDone:
+		case <-timer.C:
+			lp.proc.forceKill()
+			<-lp.proc.WaitDone
 		}
 	}
-	if runtime.GOOS == "windows" {
-		if sysRoot, ok := os.LookupEnv("SYSTEMROOT"); ok {
-			addEnv("SYSTEMROOT", sysRoot)
-		}
-		addEnv(pluginsdk.EnvStdinShutdown, "1")
-	}
-	addEnv(pluginsdk.EnvListenAddr, listenAddr)
-	if hostServiceAddr != "" {
-		addEnv(pluginsdk.EnvHostServiceAddr, hostServiceAddr)
-	}
-	return env
+	lp.proc.cleanup()
 }
 
 func verifyLiveManifest(disk PackageManifest, liveRaw []byte) error {
@@ -777,8 +677,12 @@ func (p *externalPluginProxy) currentProcess() (*liveProcess, error) {
 	p.sup.mu.RLock()
 	lp := p.sup.current
 	p.sup.mu.RUnlock()
-	if lp == nil || lp.procCtx.Err() != nil {
-		return nil, ErrPluginProcessCrashed
+	if lp == nil || lp.proc == nil || lp.procCtx.Err() != nil || lp.proc.hasExited() {
+		genID := p.sup.genSeq.Load()
+		if lp != nil {
+			genID = lp.genID
+		}
+		return nil, processCrashedError{genID: genID}
 	}
 	return lp, nil
 }
@@ -801,28 +705,19 @@ func invokeExternalRPC[Req any, Resp any](
 	stopWatch := context.AfterFunc(lp.procCtx, cancel)
 	defer stopWatch()
 
-	resp, err := call(callCtx, lp.pluginClient, req)
+	resp, err := call(callCtx, lp.proc.PluginClient, req)
 	if err != nil {
-		// If the process generation exited (rather than caller canceling), surface ErrPluginProcessCrashed
-		// so Runner/ValidateProblem immediately return TRANSIENT_INFRA_ERROR without double-counting.
-		if lp.procCtx.Err() != nil && ctx.Err() == nil {
-			return zero, ErrPluginProcessCrashed
-		}
-		// Give a tiny moment if the transport failed because the child just exited and cmd.Wait is racing.
-		select {
-		case <-lp.procCtx.Done():
-			if ctx.Err() == nil {
-				return zero, ErrPluginProcessCrashed
-			}
-		case <-time.After(15 * time.Millisecond):
+		// If this generation exited (rather than caller canceling), surface processCrashedError
+		// with its genID so Registry deduplicates crash accounting without double-counting.
+		if ctx.Err() == nil && (lp.procCtx.Err() != nil || lp.proc.hasExited() ||
+			(status.Code(err) == codes.Unavailable && lp.proc.confirmExited(ctx))) {
+			return zero, processCrashedError{genID: lp.genID}
 		}
 		return zero, err
 	}
 
 	// Healthy RPC resets exponential restart backoff.
-	p.sup.mu.Lock()
-	p.sup.backoff = InitialRestartBackoff
-	p.sup.mu.Unlock()
+	p.sup.resetBackoff()
 	return resp, nil
 }
 
