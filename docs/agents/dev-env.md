@@ -5,11 +5,15 @@
   ```powershell
   .\scripts\check.ps1 -Fast
   ```
-- **完整验证**（快速检查 + 全量构建 + 连接 PostgreSQL 16+ 的全量 `-race` 集成测试）：
+- **完整验证**（快速检查 + Python SDK `pytest`（本机有合格 Python 3.10+ 环境时自动运行，否则跳过提示）+ 全量构建 + 连接 PostgreSQL 16+ 的全量 `-race` 集成测试含跨语言 Python 外置插件 E2E）：
   ```powershell
   .\scripts\check.ps1
   ```
-- **Protobuf 漂移检查**（要求 `PATH` 存在 `buf`，重新生成 `gen/` 并在 `git status --porcelain -- gen/` 存在变更时失败）：
+- **严格 Python 校验**（强制要求本机具备 Python 3.10+ 与 `grpcio`/`grpcio-health-checking`/`protobuf`/`pytest`，置 `SIMULSYS_STRICT_PYTHON=1`，缺失时直接失败；适用于严格本地验证与 CI 强门禁）：
+  ```powershell
+  .\scripts\check.ps1 -StrictPython
+  ```
+- **Protobuf 漂移检查**（要求 `PATH` 存在 `buf`，重新生成 `gen/` 与 `sdk/python/src/simulsys/` 并在 `git status --porcelain` 存在变更时失败）：
   ```powershell
   .\scripts\check.ps1 -Fast -ProtoCheck
   ```
