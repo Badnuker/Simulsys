@@ -757,6 +757,13 @@ func (p *Plugin) executeCaseBatch(ctx context.Context, req *simulsysv1.ExecuteUn
 	var exportedArtifacts []*simulsysv1.ArtifactRef
 	var reportArtifacts []gradereport.ArtifactRefReport
 
+	rc := caseRunContext{
+		taskToken:    req.GetTaskToken(),
+		cfg:          cfg,
+		langProf:     langProf,
+		solHandle:    solHandle,
+		extraHandles: extraHandles,
+	}
 	allPassed := true
 	shortCircuited := false
 
@@ -793,18 +800,16 @@ func (p *Plugin) executeCaseBatch(ctx context.Context, req *simulsysv1.ExecuteUn
 			return nil, fmt.Errorf("create case dir: %w", err)
 		}
 
+		ci := caseInput{tc: tc, effVis: effVis, inAbsPath: inAbsPath, ansAbsPath: ansAbsPath, caseDir: caseDir}
+
 		var (
 			verdict string
-			score   float64
 			note    string
 			metrics map[string]any
 		)
 
 		if cfg.JudgeMode == JudgeModeInteractive {
-			cr, artProto, artRep, errResp, err := p.runInteractiveCase(
-				ctx, req.GetTaskToken(), cfg, langProf, solHandle, extraHandles, interactorHandle,
-				tc, effVis, inAbsPath, ansAbsPath, caseDir,
-			)
+			cr, artProto, artRep, errResp, err := p.runInteractiveCase(ctx, rc, interactorHandle, ci)
 			if err != nil {
 				return nil, err
 			}
@@ -814,18 +819,12 @@ func (p *Plugin) executeCaseBatch(ctx context.Context, req *simulsysv1.ExecuteUn
 			verdict = cr.Verdict
 			note = cr.Note
 			metrics = cr.Metrics
-			if s, ok := metrics["score"].(float64); ok {
-				score = s
-			}
 			if artProto != nil {
 				exportedArtifacts = append(exportedArtifacts, artProto)
 				reportArtifacts = append(reportArtifacts, artRep)
 			}
 		} else {
-			cr, errResp, err := p.runStandardCase(
-				ctx, req.GetTaskToken(), cfg, langProf, solHandle, extraHandles, checkerHandle,
-				tc, effVis, inAbsPath, ansAbsPath, caseDir,
-			)
+			cr, errResp, err := p.runStandardCase(ctx, rc, checkerHandle, ci)
 			if err != nil {
 				return nil, err
 			}
@@ -835,9 +834,6 @@ func (p *Plugin) executeCaseBatch(ctx context.Context, req *simulsysv1.ExecuteUn
 			verdict = cr.Verdict
 			note = cr.Note
 			metrics = cr.Metrics
-			if s, ok := metrics["score"].(float64); ok {
-				score = s
-			}
 		}
 
 		caseRuns = append(caseRuns, gradereport.CaseRunReport{
@@ -852,7 +848,10 @@ func (p *Plugin) executeCaseBatch(ctx context.Context, req *simulsysv1.ExecuteUn
 
 		if verdict != pluginsdk.VerdictAccepted {
 			allPassed = false
-			if batch.FailFast && score == 0 {
+			// Any non-full-score case (including Partial) fails the unit, so under
+			// fail_fast the remaining cases are short-circuited consistently with
+			// the group-level cancel of sibling batches.
+			if batch.FailFast {
 				shortCircuited = true
 			}
 		}
@@ -880,18 +879,32 @@ func (p *Plugin) executeCaseBatch(ctx context.Context, req *simulsysv1.ExecuteUn
 	}, nil
 }
 
+// caseRunContext holds the per-unit state shared by every case in a batch.
+type caseRunContext struct {
+	taskToken    string
+	cfg          ProblemConfig
+	langProf     LanguageProfile
+	solHandle    string
+	extraHandles map[string]string
+}
+
+// caseInput holds the per-case inputs and host paths.
+type caseInput struct {
+	tc         pluginsdk.CaseItem
+	effVis     string
+	inAbsPath  string
+	ansAbsPath string
+	caseDir    string
+}
+
 func (p *Plugin) runStandardCase(
 	ctx context.Context,
-	taskToken string,
-	cfg ProblemConfig,
-	langProf LanguageProfile,
-	solHandle string,
-	extraHandles map[string]string,
+	rc caseRunContext,
 	checkerHandle string,
-	tc pluginsdk.CaseItem,
-	effVis string,
-	inAbsPath, ansAbsPath, caseDir string,
+	ci caseInput,
 ) (gradereport.CaseRunReport, *simulsysv1.ExecuteUnitResponse, error) {
+	taskToken, cfg, langProf, solHandle, extraHandles := rc.taskToken, rc.cfg, rc.langProf, rc.solHandle, rc.extraHandles
+	tc, effVis, inAbsPath, ansAbsPath, caseDir := ci.tc, ci.effVis, ci.inAbsPath, ci.ansAbsPath, ci.caseDir
 	copyIn := map[string]*simulsysv1.CopyInSource{
 		langProf.ArtifactName: {Source: &simulsysv1.CopyInSource_FileHandle{FileHandle: solHandle}},
 	}
@@ -978,16 +991,12 @@ func (p *Plugin) runStandardCase(
 
 func (p *Plugin) runInteractiveCase(
 	ctx context.Context,
-	taskToken string,
-	cfg ProblemConfig,
-	langProf LanguageProfile,
-	solHandle string,
-	extraHandles map[string]string,
+	rc caseRunContext,
 	interactorHandle string,
-	tc pluginsdk.CaseItem,
-	effVis string,
-	inAbsPath, ansAbsPath, caseDir string,
+	ci caseInput,
 ) (gradereport.CaseRunReport, *simulsysv1.ArtifactRef, gradereport.ArtifactRefReport, *simulsysv1.ExecuteUnitResponse, error) {
+	taskToken, cfg, langProf, solHandle, extraHandles := rc.taskToken, rc.cfg, rc.langProf, rc.solHandle, rc.extraHandles
+	tc, effVis, inAbsPath, ansAbsPath, caseDir := ci.tc, ci.effVis, ci.inAbsPath, ci.ansAbsPath, ci.caseDir
 	userCopyIn := map[string]*simulsysv1.CopyInSource{
 		langProf.ArtifactName: {Source: &simulsysv1.CopyInSource_FileHandle{FileHandle: solHandle}},
 	}
@@ -1073,6 +1082,11 @@ func (p *Plugin) runInteractiveCase(
 	}
 	if outcome.ProblemConfigInvalid {
 		return gradereport.CaseRunReport{}, nil, gradereport.ArtifactRefReport{}, problemConfigInvalidExecResp(fmt.Sprintf("case %s interactor error: %s", tc.CaseID, outcome.Note)), nil
+	}
+	if outcome.InteractorCrashed {
+		// Interactor crash not caused by user early exit is a platform/problem-author
+		// fault: end the Evaluation as Failed (SystemError) with no Aggregate.
+		return gradereport.CaseRunReport{}, nil, gradereport.ArtifactRefReport{}, interactorCrashedExecResp(fmt.Sprintf("case %s: %s", tc.CaseID, outcome.Note)), nil
 	}
 
 	metrics := map[string]any{
@@ -1507,6 +1521,19 @@ func problemConfigInvalidExecResp(msg string) *simulsysv1.ExecuteUnitResponse {
 		Error: &simulsysv1.StructuredError{
 			Code:     simulsysv1.PluginErrorCode_PLUGIN_ERROR_CODE_PROBLEM_CONFIG_INVALID,
 			Category: "PROBLEM_CONFIG_INVALID",
+			Message:  msg,
+		},
+	}
+}
+
+// interactorCrashedExecResp reports a non-config, non-transient system error so the
+// scheduler fails the Evaluation as SystemError without retry or Aggregate.
+func interactorCrashedExecResp(msg string) *simulsysv1.ExecuteUnitResponse {
+	return &simulsysv1.ExecuteUnitResponse{
+		UnitOutcome: simulsysv1.UnitOutcome_UNIT_OUTCOME_FAILED,
+		Error: &simulsysv1.StructuredError{
+			Code:     simulsysv1.PluginErrorCode_PLUGIN_ERROR_CODE_UNSPECIFIED,
+			Category: "INTERACTOR_CRASHED",
 			Message:  msg,
 		},
 	}
