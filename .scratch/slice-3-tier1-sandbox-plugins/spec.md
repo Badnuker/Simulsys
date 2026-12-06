@@ -1,6 +1,6 @@
 # Slice 3 可测实现规格：Tier 1 沙箱、外置插件运行时、`staged_dag` 编排与 OI 编程/交互题落地
 
-Status: ready-for-agent
+Status: resolved
 
 > **来源基线**：本规格从总架构规格（`.scratch/universal-assessment-platform/spec.md` v1.0）切分并细化 **Slice 3（Tier 1 沙箱与外置插件运行时）**，衔接已完成并合入的 Slice 1 + Slice 2 核心闭环，用于直接拆票编码与自动化验收。  
 > **权威词汇表**：`GLOSSARY.md`（全文严格遵循既定术语）  
