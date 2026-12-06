@@ -14,11 +14,11 @@ import (
 	"github.com/google/uuid"
 
 	simulsysv1 "simulsys/gen/proto/simulsys/v1"
-	"simulsys/internal/node/agent"
 	nodeapp "simulsys/internal/node/app"
 	nodeconfig "simulsys/internal/node/config"
 	"simulsys/internal/node/pluginhost"
 	"simulsys/internal/node/pool"
+	"simulsys/internal/node/runner"
 	"simulsys/internal/panel/config"
 	"simulsys/internal/panel/store"
 	"simulsys/internal/shared/gradereport"
@@ -1076,7 +1076,7 @@ func TestPanel_StagedDAG_LiveProgress_InMemoryVisibilityAndCleanup(t *testing.T)
 		t.Fatalf("query work_unit updated_at: %v", err)
 	}
 
-	coalescer := agent.NewProgressCoalescer(dispNone.req.GetLeaseId(), e.h.Clock, func(p *simulsysv1.WorkUnitProgress) {
+	coalescer := runner.NewProgressCoalescer(dispNone.req.GetLeaseId(), e.h.Clock, func(p *simulsysv1.WorkUnitProgress) {
 		_ = node.Send(&simulsysv1.NodeToPanelMessage{Payload: &simulsysv1.NodeToPanelMessage_Progress{Progress: p}})
 	})
 	coalescer.Record(1, 5, []byte("case 1 ok\n"))
@@ -1122,7 +1122,7 @@ func TestPanel_StagedDAG_LiveProgress_InMemoryVisibilityAndCleanup(t *testing.T)
 		if !strings.HasPrefix(logTail, "case 1 ok\ncase 2 ok\n") {
 			t.Fatalf("expected log_tail prefix, got len=%d prefix=%q", len(logTail), logTail[:min(40, len(logTail))])
 		}
-		if len(logTail) > agent.MaxWorkUnitLogBytes {
+		if len(logTail) > runner.MaxWorkUnitLogBytes {
 			t.Fatalf("log_tail exceeded 64KB cap: %d", len(logTail))
 		}
 	}
@@ -1226,11 +1226,13 @@ type twoNodeStagedPlugin struct {
 	forbiddenHit atomic.Bool
 }
 
-func (p *twoNodeStagedPlugin) PluginID() string           { return probeStagedPluginID }
-func (p *twoNodeStagedPlugin) Version() string            { return "1.0.0" }
-func (p *twoNodeStagedPlugin) PluginAPIVersion() string   { return "v1" }
-func (p *twoNodeStagedPlugin) ExecutionMode() string      { return "staged_dag" }
-func (p *twoNodeStagedPlugin) BaseCapabilities() []string { return []string{"plugin:" + probeStagedPluginID + "@^1.0"} }
+func (p *twoNodeStagedPlugin) PluginID() string         { return probeStagedPluginID }
+func (p *twoNodeStagedPlugin) Version() string          { return "1.0.0" }
+func (p *twoNodeStagedPlugin) PluginAPIVersion() string { return "v1" }
+func (p *twoNodeStagedPlugin) ExecutionMode() string    { return "staged_dag" }
+func (p *twoNodeStagedPlugin) BaseCapabilities() []string {
+	return []string{"plugin:" + probeStagedPluginID + "@^1.0"}
+}
 
 func (p *twoNodeStagedPlugin) ValidateProblem(_ context.Context, _ *simulsysv1.ValidateProblemRequest) (*simulsysv1.PluginValidateProblemResponse, error) {
 	return &simulsysv1.PluginValidateProblemResponse{Valid: true}, nil

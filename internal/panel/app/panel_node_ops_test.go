@@ -11,9 +11,6 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
-	simulsysv1 "simulsys/gen/proto/simulsys/v1"
-	nodeapp "simulsys/internal/node/app"
-	"simulsys/internal/node/agent"
 	nodeconfig "simulsys/internal/node/config"
 	"simulsys/internal/panel/httpapi"
 	"simulsys/internal/testkit"
@@ -51,20 +48,9 @@ func TestPanel_AdminNodeOps_Drain_RevokeInstantDisconnect_RedFlags_AndAuditLog(t
 
 	nh := h.StartJudgeNode(t, func(cfg *nodeconfig.NodeConfig) {
 		cfg.NodeName = "node-ops-1"
-		cfg.Capabilities = []string{"plugin:builtin.objective@^1.0", "sandbox:tier0"}
-	}, nodeapp.WithHandlers(agent.Handlers{
-		PluginsProvider: func() []*simulsysv1.PluginInfo {
-			return []*simulsysv1.PluginInfo{
-				{
-					PluginId:         "builtin.objective",
-					Version:          "1.0.0",
-					PluginApiVersion: "v1",
-					ExecutionMode:    "single_shot",
-					CircuitState:     "closed",
-				},
-			}
-		},
-	}))
+		cfg.Capabilities = []string{"sandbox:tier0"}
+		cfg.EnabledPlugins = []string{"builtin.objective"}
+	})
 
 	// 1. Capabilities summary: Instructor & Admin allowed (200), Student forbidden (403);
 	//    Admin node management endpoints reject Instructor (403).

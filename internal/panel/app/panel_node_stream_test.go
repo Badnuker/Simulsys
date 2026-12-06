@@ -105,10 +105,10 @@ func TestPanel_ConnectHandshake_ThreePools_And5sZeroDBWriteHeartbeats(t *testing
 	}
 
 	// Occupy 3 lightweight slots + 1 isolated_single slot in the Judge Node pool so heartbeat reports updated credits.
-	if err := nh.Node.Pool().Acquire("lease-lw-1", simulsysv1.ExecutionClass_EXECUTION_CLASS_LIGHTWEIGHT, &simulsysv1.ResourceBudget{LightweightSlots: 3}); err != nil {
+	if _, err := nh.Node.Pool().Acquire("lease-lw-1", simulsysv1.ExecutionClass_EXECUTION_CLASS_LIGHTWEIGHT, &simulsysv1.ResourceBudget{LightweightSlots: 3}); err != nil {
 		t.Fatalf("acquire lightweight: %v", err)
 	}
-	if err := nh.Node.Pool().Acquire("lease-iso-1", simulsysv1.ExecutionClass_EXECUTION_CLASS_ISOLATED_SINGLE, &simulsysv1.ResourceBudget{MemoryMb: 512}); err != nil {
+	if _, err := nh.Node.Pool().Acquire("lease-iso-1", simulsysv1.ExecutionClass_EXECUTION_CLASS_ISOLATED_SINGLE, &simulsysv1.ResourceBudget{MemoryMb: 512}); err != nil {
 		t.Fatalf("acquire isolated_single: %v", err)
 	}
 

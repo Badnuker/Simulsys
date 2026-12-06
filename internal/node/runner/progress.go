@@ -1,4 +1,4 @@
-package agent
+package runner
 
 import (
 	"sync"
@@ -39,13 +39,12 @@ func NewProgressCoalescer(leaseID string, clk clock.Clock, emit func(*simulsysv1
 	if clk == nil {
 		clk = clock.NewReal()
 	}
-	c := &ProgressCoalescer{
+	return &ProgressCoalescer{
 		leaseID: leaseID,
 		clk:     clk,
 		emit:    emit,
 		stopCh:  make(chan struct{}),
 	}
-	return c
 }
 
 // Record buffers a progress update and appends logChunk up to the 64KB cumulative cap.

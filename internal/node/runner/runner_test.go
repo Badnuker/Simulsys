@@ -4,11 +4,16 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	simulsysv1 "simulsys/gen/proto/simulsys/v1"
+	"simulsys/internal/node/broker"
 	"simulsys/internal/node/pluginhost"
 	"simulsys/internal/node/pool"
 	"simulsys/internal/node/runner"
@@ -25,10 +30,10 @@ type badOutputPlugin struct {
 	mode       simulsysv1.CompletionMode
 }
 
-func (b *badOutputPlugin) PluginID() string          { return b.id }
-func (b *badOutputPlugin) Version() string           { return b.version }
-func (b *badOutputPlugin) PluginAPIVersion() string  { return "v1" }
-func (b *badOutputPlugin) ExecutionMode() string     { return "single_shot" }
+func (b *badOutputPlugin) PluginID() string           { return b.id }
+func (b *badOutputPlugin) Version() string            { return b.version }
+func (b *badOutputPlugin) PluginAPIVersion() string   { return "v1" }
+func (b *badOutputPlugin) ExecutionMode() string      { return "single_shot" }
 func (b *badOutputPlugin) BaseCapabilities() []string { return []string{"plugin:" + b.id + "@^1.0"} }
 func (b *badOutputPlugin) EvaluateSingleShot(_ context.Context, _ *simulsysv1.EvaluateSingleShotRequest) (*simulsysv1.EvaluateSingleShotResponse, error) {
 	return &simulsysv1.EvaluateSingleShotResponse{
@@ -52,7 +57,12 @@ func TestRunner_ExecuteObjective_RetransmitCache_AckAndSlotRelease(t *testing.T)
 		return nil
 	}
 
-	r := runner.New(p, reg, sendFn, nil, nil, clk)
+	r := runner.New(runner.Config{
+		Pool:     p,
+		Registry: reg,
+		Send:     sendFn,
+		Clock:    clk,
+	})
 
 	dispatch := &simulsysv1.DispatchWorkUnit{
 		WorkUnitId:        "wu-1",
@@ -129,10 +139,15 @@ func TestRunner_NodeSideOutputInvariantValidation_AndStaleLeaseAck(t *testing.T)
 	})
 
 	var sent []*simulsysv1.NodeToPanelMessage
-	r := runner.New(p, reg, func(msg *simulsysv1.NodeToPanelMessage) error {
-		sent = append(sent, msg)
-		return nil
-	}, nil, nil, clk)
+	r := runner.New(runner.Config{
+		Pool:     p,
+		Registry: reg,
+		Send: func(msg *simulsysv1.NodeToPanelMessage) error {
+			sent = append(sent, msg)
+			return nil
+		},
+		Clock: clk,
+	})
 
 	r.HandleDispatchWork(context.Background(), &simulsysv1.DispatchWorkUnit{
 		WorkUnitId:     "wu-bad",
@@ -176,10 +191,14 @@ func TestRunner_DisabledPluginRefused(t *testing.T) {
 	reg.RegisterAvailable(objective.New())
 
 	var sent []*simulsysv1.NodeToPanelMessage
-	r := runner.New(p, reg, func(msg *simulsysv1.NodeToPanelMessage) error {
-		sent = append(sent, msg)
-		return nil
-	}, nil, nil, nil)
+	r := runner.New(runner.Config{
+		Pool:     p,
+		Registry: reg,
+		Send: func(msg *simulsysv1.NodeToPanelMessage) error {
+			sent = append(sent, msg)
+			return nil
+		},
+	})
 
 	r.HandleDispatchWork(context.Background(), &simulsysv1.DispatchWorkUnit{
 		WorkUnitId:     "wu-dis",
@@ -205,6 +224,7 @@ type stagedTestPlugin struct {
 	id      string
 	version string
 
+	valFn  func(context.Context, *simulsysv1.ValidateProblemRequest) (*simulsysv1.PluginValidateProblemResponse, error)
 	planFn func(context.Context, *simulsysv1.PlanRequest) (*simulsysv1.PlanResponse, error)
 	execFn func(context.Context, *simulsysv1.ExecuteUnitRequest) (*simulsysv1.ExecuteUnitResponse, error)
 	aggFn  func(context.Context, *simulsysv1.AggregateRequest) (*simulsysv1.AggregateResponse, error)
@@ -215,6 +235,9 @@ func (p *stagedTestPlugin) Version() string            { return p.version }
 func (p *stagedTestPlugin) PluginAPIVersion() string   { return "v1" }
 func (p *stagedTestPlugin) ExecutionMode() string      { return "staged_dag" }
 func (p *stagedTestPlugin) BaseCapabilities() []string { return []string{"plugin:" + p.id + "@^1.0"} }
+func (p *stagedTestPlugin) ValidateProblem(ctx context.Context, req *simulsysv1.ValidateProblemRequest) (*simulsysv1.PluginValidateProblemResponse, error) {
+	return p.valFn(ctx, req)
+}
 func (p *stagedTestPlugin) Plan(ctx context.Context, req *simulsysv1.PlanRequest) (*simulsysv1.PlanResponse, error) {
 	return p.planFn(ctx, req)
 }
@@ -291,15 +314,20 @@ func TestRunner_StagedDAG_PlanExecuteAggregate_AndTaskWorkDirCleanup(t *testing.
 
 	var mu sync.Mutex
 	var sent []*simulsysv1.WorkUnitCompleted
-	r := runner.New(p, reg, func(msg *simulsysv1.NodeToPanelMessage) error {
-		mu.Lock()
-		if comp := msg.GetCompleted(); comp != nil {
-			sent = append(sent, comp)
-		}
-		mu.Unlock()
-		return nil
-	}, nil, nil, clk)
-	r.SetWorkDir(workRoot)
+	r := runner.New(runner.Config{
+		Pool:     p,
+		Registry: reg,
+		Send: func(msg *simulsysv1.NodeToPanelMessage) error {
+			mu.Lock()
+			if comp := msg.GetCompleted(); comp != nil {
+				sent = append(sent, comp)
+			}
+			mu.Unlock()
+			return nil
+		},
+		WorkDir: workRoot,
+		Clock:   clk,
+	})
 
 	// 1. PLAN
 	r.HandleDispatchWork(context.Background(), &simulsysv1.DispatchWorkUnit{
@@ -365,7 +393,7 @@ func TestRunner_StagedDAG_PlanExecuteAggregate_AndTaskWorkDirCleanup(t *testing.
 	}
 	// Task tokens must be opaque and never expose raw sim_data_* tokens.
 	for i, tok := range seenTokens {
-		if tok == "" || tok == "sim_data_secret_1" || tok == "sim_data_secret_2" {
+		if tok == "" || strings.HasPrefix(tok, "sim_data_") {
 			t.Fatalf("expected opaque task_token[%d], got %q", i, tok)
 		}
 	}
@@ -397,15 +425,20 @@ func TestRunner_StagedDAG_CancelCleansTaskWorkDir_AndInvalidPlanRejected(t *test
 
 	var mu sync.Mutex
 	var sent []*simulsysv1.WorkUnitCompleted
-	r := runner.New(p, reg, func(msg *simulsysv1.NodeToPanelMessage) error {
-		mu.Lock()
-		if comp := msg.GetCompleted(); comp != nil {
-			sent = append(sent, comp)
-		}
-		mu.Unlock()
-		return nil
-	}, nil, nil, clk)
-	r.SetWorkDir(workRoot)
+	r := runner.New(runner.Config{
+		Pool:     p,
+		Registry: reg,
+		Send: func(msg *simulsysv1.NodeToPanelMessage) error {
+			mu.Lock()
+			if comp := msg.GetCompleted(); comp != nil {
+				sent = append(sent, comp)
+			}
+			mu.Unlock()
+			return nil
+		},
+		WorkDir: workRoot,
+		Clock:   clk,
+	})
 
 	// Invalid plan rejected with INVALID_PLUGIN_OUTPUT.
 	r.HandleDispatchWork(context.Background(), &simulsysv1.DispatchWorkUnit{
@@ -443,4 +476,174 @@ func TestRunner_StagedDAG_CancelCleansTaskWorkDir_AndInvalidPlanRejected(t *test
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("expected task_work_dir %s removed after cancel", dir)
+}
+
+func TestRunner_ValidateProblem_OpaqueToken_FailClosedBroker_SlotIsolation_AndFaults(t *testing.T) {
+	clk := clock.NewFake(time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
+	p := pool.New(pool.Capacity{LightweightSlots: 2})
+	hb, err := broker.New(broker.Config{
+		WorkDir: t.TempDir(),
+		Clock:   clk,
+	})
+	if err != nil {
+		t.Fatalf("broker.New: %v", err)
+	}
+
+	var modeMu sync.Mutex
+	mode := "ok"
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var seenToken, seenWorkDir string
+
+	plug := &stagedTestPlugin{
+		id:      "test.validate",
+		version: "1.0.0",
+		valFn: func(ctx context.Context, req *simulsysv1.ValidateProblemRequest) (*simulsysv1.PluginValidateProblemResponse, error) {
+			modeMu.Lock()
+			cur := mode
+			modeMu.Unlock()
+			seenToken = req.GetTaskToken()
+			seenWorkDir = req.GetTaskWorkDir()
+			switch cur {
+			case "ok":
+				started <- struct{}{}
+				<-release
+				// Any HostService callback using the validation token MUST fail closed with Unauthenticated.
+				_, hostErr := hb.ReportProgress(ctx, &simulsysv1.ReportProgressRequest{TaskToken: req.GetTaskToken()})
+				if status.Code(hostErr) != codes.Unauthenticated {
+					t.Errorf("expected fail-closed Unauthenticated on HostService during ValidateProblem, got %v", hostErr)
+				}
+				return &simulsysv1.PluginValidateProblemResponse{Valid: true, DerivedSummaryJson: []byte(`{"cases":2}`)}, nil
+			case "config_invalid":
+				return &simulsysv1.PluginValidateProblemResponse{
+					Valid: false,
+					Error: &simulsysv1.StructuredError{
+						Code:     simulsysv1.PluginErrorCode_PLUGIN_ERROR_CODE_PROBLEM_CONFIG_INVALID,
+						Category: "BAD_CONFIG",
+						Message:  "missing test cases",
+					},
+				}, nil
+			case "timeout":
+				started <- struct{}{}
+				<-ctx.Done()
+				return nil, ctx.Err()
+			case "panic":
+				panic("boom validate")
+			default:
+				return nil, nil
+			}
+		},
+	}
+
+	reg := pluginhost.NewRegistry([]string{"test.validate"})
+	reg.RegisterAvailable(plug)
+
+	var mu sync.Mutex
+	var resps []*simulsysv1.ValidateProblemResponse
+	r := runner.New(runner.Config{
+		Pool:       p,
+		Registry:   reg,
+		HostBroker: hb,
+		Send: func(msg *simulsysv1.NodeToPanelMessage) error {
+			mu.Lock()
+			if vr := msg.GetValidateResp(); vr != nil {
+				resps = append(resps, vr)
+			}
+			mu.Unlock()
+			return nil
+		},
+		Clock: clk,
+	})
+
+	// 1. In-flight ValidateProblem: deducts lightweight slot, NEVER appears in ActiveLeaseIDs,
+	//    never leaks raw DataAccessToken, and has empty task_work_dir.
+	done := make(chan struct{})
+	go func() {
+		r.HandleValidateProblem(context.Background(), &simulsysv1.DispatchValidateProblem{
+			ValidationRequestId: "val-1",
+			PluginId:            "test.validate",
+			PluginVersion:       "1.0.0",
+			DataAccessToken:     "sim_data_top_secret",
+			DeadlineMs:          5000,
+		})
+		close(done)
+	}()
+	<-started
+	if p.AvailableCredits().GetLightweightSlots() != 1 || p.InflightCount() != 1 {
+		t.Fatalf("expected 1 lightweight credit reserved while validating, avail=%d inflight=%d",
+			p.AvailableCredits().GetLightweightSlots(), p.InflightCount())
+	}
+	if leases := p.ActiveLeaseIDs(); len(leases) != 0 {
+		t.Fatalf("ValidateProblem must NEVER leak into ActiveLeaseIDs, got %v", leases)
+	}
+	close(release)
+	<-done
+
+	if seenToken == "" || seenToken == "sim_data_top_secret" || strings.HasPrefix(seenToken, "sim_data_") {
+		t.Fatalf("expected opaque UUIDv7 task_token for ValidateProblem, got %q", seenToken)
+	}
+	if seenWorkDir != "" {
+		t.Fatalf("expected empty task_work_dir for lightweight ValidateProblem, got %q", seenWorkDir)
+	}
+	if p.AvailableCredits().GetLightweightSlots() != 2 || p.InflightCount() != 0 {
+		t.Fatalf("expected validation slot released after completion")
+	}
+
+	// 2. PROBLEM_CONFIG_INVALID must NOT count toward circuit breaker.
+	modeMu.Lock()
+	mode = "config_invalid"
+	modeMu.Unlock()
+	r.HandleValidateProblem(context.Background(), &simulsysv1.DispatchValidateProblem{
+		ValidationRequestId: "val-2", PluginId: "test.validate", PluginVersion: "1.0.0", DeadlineMs: 5000,
+	})
+	if _, fails := reg.CircuitStats("test.validate", "1.0.0"); fails != 0 {
+		t.Fatalf("PROBLEM_CONFIG_INVALID must not increment circuit failures, got %d", fails)
+	}
+
+	// 3. Deadline timeout driven deterministically by FakeClock increments infra failure and releases slot.
+	modeMu.Lock()
+	mode = "timeout"
+	modeMu.Unlock()
+	doneTimeout := make(chan struct{})
+	go func() {
+		r.HandleValidateProblem(context.Background(), &simulsysv1.DispatchValidateProblem{
+			ValidationRequestId: "val-3", PluginId: "test.validate", PluginVersion: "1.0.0", DeadlineMs: 1000,
+		})
+		close(doneTimeout)
+	}()
+	<-started
+	clk.Advance(1000 * time.Millisecond)
+	<-doneTimeout
+	if _, fails := reg.CircuitStats("test.validate", "1.0.0"); fails != 1 {
+		t.Fatalf("expected 1 circuit failure after ValidateProblem timeout, got %d", fails)
+	}
+
+	// 4. Panic is trapped as PLUGIN_CRASH and increments infra failure without crashing Judge Node.
+	modeMu.Lock()
+	mode = "panic"
+	modeMu.Unlock()
+	r.HandleValidateProblem(context.Background(), &simulsysv1.DispatchValidateProblem{
+		ValidationRequestId: "val-4", PluginId: "test.validate", PluginVersion: "1.0.0", DeadlineMs: 5000,
+	})
+	if _, fails := reg.CircuitStats("test.validate", "1.0.0"); fails != 2 {
+		t.Fatalf("expected 2 circuit failures after panic, got %d", fails)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(resps) != 4 {
+		t.Fatalf("expected 4 ValidateProblemResponse messages, got %d", len(resps))
+	}
+	if !resps[0].GetValid() {
+		t.Fatalf("expected val-1 valid, got %+v", resps[0])
+	}
+	if resps[1].GetValid() || resps[1].GetError().GetCode() != simulsysv1.PluginErrorCode_PLUGIN_ERROR_CODE_PROBLEM_CONFIG_INVALID {
+		t.Fatalf("unexpected val-2 response: %+v", resps[1])
+	}
+	if resps[2].GetError().GetCategory() != "PLUGIN_TIMEOUT" {
+		t.Fatalf("expected PLUGIN_TIMEOUT for val-3, got %+v", resps[2].GetError())
+	}
+	if resps[3].GetError().GetCategory() != "PLUGIN_CRASH" {
+		t.Fatalf("expected PLUGIN_CRASH for val-4, got %+v", resps[3].GetError())
+	}
 }

@@ -697,7 +697,7 @@ func TestJudgeNode_PluginHost_ValidateProblem_CreditReturn_ContextCancel_CrashCi
 	})
 
 	// 4a. Verify Panel strictly honors lightweight Credit=0 (occupy the single slot & send urgent heartbeat -> 503 TRANSIENT_INFRA_ERROR).
-	if err := nh.Node.Pool().Acquire("hold-lw-slot", simulsysv1.ExecutionClass_EXECUTION_CLASS_LIGHTWEIGHT, &simulsysv1.ResourceBudget{LightweightSlots: 1}); err != nil {
+	if _, err := nh.Node.Pool().Acquire("hold-lw-slot", simulsysv1.ExecutionClass_EXECUTION_CLASS_LIGHTWEIGHT, &simulsysv1.ResourceBudget{LightweightSlots: 1}); err != nil {
 		t.Fatalf("acquire lightweight slot: %v", err)
 	}
 	nh.Node.Agent().SendUrgentHeartbeat()

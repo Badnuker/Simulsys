@@ -134,7 +134,7 @@ func TestJudgeNode_GracefulDrain_ZeroCredits_WaitsForInflight_AndDrainTimeout(t 
 		cfg.DrainTimeout = 30 * time.Second
 	})
 
-	if err := nh1.Node.Pool().Acquire("inflight-lease-1", simulsysv1.ExecutionClass_EXECUTION_CLASS_LIGHTWEIGHT, &simulsysv1.ResourceBudget{LightweightSlots: 1}); err != nil {
+	if _, err := nh1.Node.Pool().Acquire("inflight-lease-1", simulsysv1.ExecutionClass_EXECUTION_CLASS_LIGHTWEIGHT, &simulsysv1.ResourceBudget{LightweightSlots: 1}); err != nil {
 		t.Fatalf("acquire inflight lease: %v", err)
 	}
 
@@ -196,7 +196,7 @@ func TestJudgeNode_GracefulDrain_ZeroCredits_WaitsForInflight_AndDrainTimeout(t 
 		cfg.NodeName = "drain-node-2"
 		cfg.DrainTimeout = 10 * time.Second
 	})
-	if err := nh2.Node.Pool().Acquire("hung-lease-1", simulsysv1.ExecutionClass_EXECUTION_CLASS_LIGHTWEIGHT, &simulsysv1.ResourceBudget{LightweightSlots: 1}); err != nil {
+	if _, err := nh2.Node.Pool().Acquire("hung-lease-1", simulsysv1.ExecutionClass_EXECUTION_CLASS_LIGHTWEIGHT, &simulsysv1.ResourceBudget{LightweightSlots: 1}); err != nil {
 		t.Fatalf("acquire hung lease: %v", err)
 	}
 
