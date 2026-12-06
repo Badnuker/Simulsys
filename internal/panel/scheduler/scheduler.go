@@ -15,12 +15,13 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	simulsysv1 "simulsys/gen/proto/simulsys/v1"
+	"simulsys/internal/panel/auth"
 	"simulsys/internal/panel/blobstore"
 	"simulsys/internal/panel/controlplane"
 	"simulsys/internal/panel/dataplane"
+	"simulsys/internal/panel/evaluation"
 	"simulsys/internal/panel/store"
 	"simulsys/internal/shared/clock"
-	"simulsys/internal/shared/gradereport"
 	"simulsys/internal/shared/stageddag"
 	"simulsys/internal/shared/uuidv7"
 )
@@ -37,20 +38,6 @@ const (
 	// MaxReportArtifactUploadBytes is the upper bound for node artifact uploads per Work Unit.
 	MaxReportArtifactUploadBytes = 64 * 1024 * 1024
 )
-
-// GradebookProjector is the Ticket 08 extension seam invoked inside the exact same PostgreSQL
-// transaction as Evaluation finalization and Submission effective score projection, strictly
-// BEFORE Panel sends WorkUnitAck(ACCEPTED).
-type GradebookProjector interface {
-	OnEvaluationFinalizedTx(ctx context.Context, tx pgx.Tx, sub store.Submission, eval store.Evaluation) error
-}
-
-// GradebookProjectorFunc adapts a plain function to GradebookProjector.
-type GradebookProjectorFunc func(ctx context.Context, tx pgx.Tx, sub store.Submission, eval store.Evaluation) error
-
-func (f GradebookProjectorFunc) OnEvaluationFinalizedTx(ctx context.Context, tx pgx.Tx, sub store.Submission, eval store.Evaluation) error {
-	return f(ctx, tx, sub, eval)
-}
 
 // DiagnosticSummary is the structured sanitized failure summary persisted on work_units (<= 16KB).
 type DiagnosticSummary struct {
@@ -94,36 +81,38 @@ type workLease struct {
 // scoped sim_data_* token minting, dual-side output invariant validation, and Commit-Before-ACK
 // terminal persistence over NodeControlService.
 type Scheduler struct {
-	pool          *pgxpool.Pool
-	nodeControl   *controlplane.Service
-	dataTokens    *dataplane.TokenEngine
-	dataBaseURLFn func() string
+	pool               *pgxpool.Pool
+	lifecycle          *evaluation.Lifecycle
+	audit              *auth.AuditService
+	nodeControl        *controlplane.Service
+	dataTokens         *dataplane.TokenEngine
+	dataBaseURLFn      func() string
 	blobService        *blobstore.Service
 	unmatchableTimeout time.Duration
-	submissions   *store.SubmissionStore
-	evaluations   *store.EvaluationStore
-	workUnits     *store.WorkUnitStore
-	problems      *store.ProblemStore
-	plugins       *store.PluginStore
-	clk           clock.Clock
-	logger        *slog.Logger
+	evaluations        *store.EvaluationStore
+	workUnits          *store.WorkUnitStore
+	problems           *store.ProblemStore
+	plugins            *store.PluginStore
+	clk                clock.Clock
+	logger             *slog.Logger
 
-	mu                  sync.Mutex
-	leases              map[string]workLease
-	pendingEnqueues     map[uuid.UUID]struct{} // committed IDs not yet loaded
-	gradebookProjectors []GradebookProjector
-	liveProgress        *liveProgressTracker
-	wakeCh              chan struct{}
-	dispatchMu          sync.Mutex
-	queue               map[uuid.UUID]*queuedWork // owned by dispatchMu
-	dispatchOrder       []*queuedWork
-	lastServed          [4]uuid.UUID
-	nextPrune           time.Time
+	mu              sync.Mutex
+	leases          *leaseBook
+	pendingEnqueues map[uuid.UUID]struct{} // committed IDs not yet loaded
+	liveProgress    *liveProgressTracker
+	wakeCh          chan struct{}
+	dispatchMu      sync.Mutex
+	queue           map[uuid.UUID]*queuedWork // owned by dispatchMu
+	dispatchOrder   []*queuedWork
+	fairness        FairnessCursor
+	nextPrune       time.Time
 }
 
 // New constructs a core Panel Scheduler.
 func New(
 	pool *pgxpool.Pool,
+	lifecycle *evaluation.Lifecycle,
+	audit *auth.AuditService,
 	nodeControl *controlplane.Service,
 	dataTokens *dataplane.TokenEngine,
 	dataBaseURLFn func() string,
@@ -136,35 +125,29 @@ func New(
 	if logger == nil {
 		logger = slog.Default()
 	}
+	if lifecycle == nil {
+		lifecycle = evaluation.NewLifecycle(pool, nil)
+	}
 	return &Scheduler{
-		pool:            pool,
-		nodeControl:     nodeControl,
-		dataTokens:      dataTokens,
-		dataBaseURLFn:   dataBaseURLFn,
-		submissions:     store.NewSubmissionStore(pool),
-		evaluations:     store.NewEvaluationStore(pool),
-		workUnits:       store.NewWorkUnitStore(pool),
-		problems:        store.NewProblemStore(pool),
-		plugins:         store.NewPluginStore(pool),
-		clk:             clk,
-		logger:          logger,
-		leases:             make(map[string]workLease),
+		pool:               pool,
+		lifecycle:          lifecycle,
+		audit:              audit,
+		nodeControl:        nodeControl,
+		dataTokens:         dataTokens,
+		dataBaseURLFn:      dataBaseURLFn,
+		evaluations:        store.NewEvaluationStore(pool),
+		workUnits:          store.NewWorkUnitStore(pool),
+		problems:           store.NewProblemStore(pool),
+		plugins:            store.NewPluginStore(pool),
+		clk:                clk,
+		logger:             logger,
+		leases:             newLeaseBook(),
 		pendingEnqueues:    make(map[uuid.UUID]struct{}),
 		liveProgress:       newLiveProgressTracker(),
 		queue:              make(map[uuid.UUID]*queuedWork),
 		unmatchableTimeout: 10 * time.Minute,
-		wakeCh:          make(chan struct{}, 1),
+		wakeCh:             make(chan struct{}, 1),
 	}
-}
-
-// AddGradebookProjector registers a same-transaction gradebook projection hook (Ticket 08 seam).
-func (s *Scheduler) AddGradebookProjector(p GradebookProjector) {
-	if p == nil {
-		return
-	}
-	s.mu.Lock()
-	s.gradebookProjectors = append(s.gradebookProjectors, p)
-	s.mu.Unlock()
 }
 
 // StreamHooks returns controlplane.StreamHooks wiring node connect, heartbeat, completion, and disconnect
@@ -385,11 +368,11 @@ func (s *Scheduler) tryDispatchWorkUnit(ctx context.Context, wu *queuedWork, rou
 	// Write-Ahead Lease persistence BEFORE sending DispatchWorkUnit!
 	var sub store.Submission
 	err = store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		lockedSub, lockedEval, err := s.lockEvaluation(ctx, tx, wu.SubmissionID, wu.EvaluationID)
+		lockedSub, lockedEval, err := s.lifecycle.LockTx(ctx, tx, wu.SubmissionID, wu.EvaluationID)
 		if err != nil {
 			return err
 		}
-		if !executionOpen(lockedEval.Status) {
+		if !evaluation.ExecutionOpen(lockedEval.Status) {
 			return store.ErrConflict
 		}
 		enabled, err := s.plugins.LockDispatchableTx(ctx, tx, rev.PluginID, rev.PluginVersion)
@@ -400,17 +383,7 @@ func (s *Scheduler) tryDispatchWorkUnit(ctx context.Context, wu *queuedWork, rou
 		if err := s.workUnits.MarkDispatchedTx(ctx, tx, wu.ID, targetNodeID, attemptNo, leaseID, now); err != nil {
 			return err
 		}
-		if lockedEval.Status == gradereport.StatusPending {
-			if err := s.evaluations.MarkRunningTx(ctx, tx, lockedEval.ID, now); err != nil {
-				return err
-			}
-		}
-		if lockedSub.ActiveEvaluationID != nil && *lockedSub.ActiveEvaluationID == lockedEval.ID && lockedSub.EffectiveStatus == gradereport.StatusPending {
-			if err := s.submissions.UpdateEffectiveProjectionTx(ctx, tx, lockedSub.ID, gradereport.StatusRunning, nil, nil, nil); err != nil {
-				return err
-			}
-		}
-		return nil
+		return s.lifecycle.MarkRunningTx(ctx, tx, lockedSub, lockedEval, now)
 	})
 	if err != nil {
 		if errors.Is(err, store.ErrConflict) {
@@ -430,9 +403,7 @@ func (s *Scheduler) tryDispatchWorkUnit(ctx context.Context, wu *queuedWork, rou
 		stageID: wu.StageID, unitID: wu.UnitID, kind: wu.Kind,
 		deadline: s.clk.Now().Add(controlplane.DefaultLeaseTTL), class: execClass, reserved: budget,
 	}
-	s.mu.Lock()
-	s.leases[leaseID.String()] = lease
-	s.mu.Unlock()
+	s.leases.Register(leaseID.String(), lease)
 	routing.reserve(lease)
 	// Mint short-lived scoped sim_data_* token strictly bound to this node, dataset_digest, and unit attachments/inputs.
 	var datasetDigest string
@@ -523,18 +494,6 @@ func (s *Scheduler) LiveProgress(evaluationID uuid.UUID) *stageddag.LiveProgress
 	return s.liveProgress.Snapshot(evaluationID)
 }
 
-func (s *Scheduler) runGradebookProjectorsTx(ctx context.Context, tx pgx.Tx, sub store.Submission, eval store.Evaluation) error {
-	s.mu.Lock()
-	projectors := append([]GradebookProjector(nil), s.gradebookProjectors...)
-	s.mu.Unlock()
-	for _, proj := range projectors {
-		if err := proj.OnEvaluationFinalizedTx(ctx, tx, sub, eval); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func (s *Scheduler) loadRequiredCapabilities(ctx context.Context, pluginID, version string) ([]string, error) {
 	rec, err := s.plugins.GetByIDVersion(ctx, pluginID, version)
 	if err != nil {
@@ -622,20 +581,13 @@ func (s *Scheduler) isPluginEnabled(ctx context.Context, routing *dispatchRoutin
 }
 
 func (s *Scheduler) routingSnapshot() dispatchRouting {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	routing := dispatchRouting{
+	return dispatchRouting{
 		nodes:         s.nodeControl.OnlineNodes(),
+		reserved:      s.leases.ReservedCredits(),
 		revisions:     make(map[uuid.UUID]*revisionRoute),
 		pluginEnabled: make(map[string]bool),
 		plans:         make(map[uuid.UUID]*stageddag.ExecutionPlan),
 	}
-	for _, lease := range s.leases {
-		if lease.reserved != nil {
-			routing.reserve(lease)
-		}
-	}
-	return routing
 }
 
 func (r *dispatchRouting) reserve(lease workLease) {

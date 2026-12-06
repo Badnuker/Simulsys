@@ -10,13 +10,13 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	simulsysv1 "simulsys/gen/proto/simulsys/v1"
 	"simulsys/internal/panel/blobstore"
+	"simulsys/internal/panel/evaluation"
 	"simulsys/internal/panel/store"
 	"simulsys/internal/shared/gradereport"
 	"simulsys/internal/shared/redact"
@@ -57,8 +57,8 @@ func (s *Scheduler) HandleWorkUnitCompleted(streamCtx context.Context, nodeID uu
 		if err != nil {
 			return err
 		}
-		sub, eval, err := s.lockEvaluation(ctx, tx, meta.SubmissionID, meta.ID)
-		if err != nil || !executionOpen(eval.Status) {
+		sub, eval, err := s.lifecycle.LockTx(ctx, tx, meta.SubmissionID, meta.ID)
+		if err != nil || !evaluation.ExecutionOpen(eval.Status) {
 			return err
 		}
 		wu, err := s.workUnits.GetForUpdateTx(ctx, tx, lease.workUnitID)
@@ -145,9 +145,11 @@ func (s *Scheduler) commitGradeReportTx(ctx context.Context, tx pgx.Tx, sub stor
 	report.InternalFullReportRef = nil
 	report.ScoreOverriddenBy = nil
 	if wu.Kind == store.WorkUnitKindAggregate {
-		if err := s.applyStagedAttemptAttributionTx(ctx, tx, eval.ID, report); err != nil {
+		units, err := s.workUnits.ListByEvaluationTx(ctx, tx, eval.ID)
+		if err != nil {
 			return commitEffects{}, err
 		}
+		ApplyStagedAttemptAttribution(units, report)
 	} else {
 		for i := range report.Stages {
 			for j := range report.Stages[i].CaseRuns {
@@ -208,47 +210,7 @@ func (s *Scheduler) commitGradeReportTx(ctx context.Context, tx pgx.Tx, sub stor
 	if completed.GetCompletionMode() == simulsysv1.CompletionMode_COMPLETION_MODE_AWAITING_REVIEW {
 		status = gradereport.StatusAwaitingReview
 	}
-	return commitEffects{evalTerminal: true}, s.finalizeTx(ctx, tx, sub, eval, status, report.Verdict, report.NormalizedScore, inlineSummary, now)
-}
-
-func (s *Scheduler) finalizeTx(ctx context.Context, tx pgx.Tx, sub store.Submission, eval store.Evaluation, status string, verdict *string, score *float64, summary string, now time.Time) error {
-	if err := s.evaluations.CompleteAutoTx(ctx, tx, eval.ID, status, verdict, score, summary, now); err != nil {
-		return err
-	}
-	if s.blobService != nil {
-		expiresAt := now.UTC().Add(blobstore.DefaultIntermediateArtifactTTL)
-		if _, err := s.blobService.Store().SetIntermediateArtifactExpiryTx(ctx, tx, eval.ID.String(), expiresAt); err != nil {
-			return err
-		}
-	}
-	eval.Status, eval.Verdict, eval.Summary = status, verdict, summary
-	eval.AutoNormalizedScore, eval.EffectiveNormalizedScore = score, score
-	eval.UpdatedAt, eval.FinishedAt = now, &now
-	if sub.ActiveEvaluationID != nil && *sub.ActiveEvaluationID != eval.ID &&
-		(status == gradereport.StatusCompleted || status == gradereport.StatusAwaitingReview) &&
-		(!sub.HasReviewRecord || eval.ForceOverrideReviewed) {
-		switched, err := s.submissions.ActivateReadyRejudgeTx(ctx, tx, sub, eval)
-		if err != nil {
-			return err
-		}
-		if switched {
-			sub.ActiveEvaluationID = &eval.ID
-			sub.LateWaived = false
-		}
-	}
-	return s.projectTx(ctx, tx, sub, eval)
-}
-
-func (s *Scheduler) projectTx(ctx context.Context, tx pgx.Tx, sub store.Submission, eval store.Evaluation) error {
-	if sub.ActiveEvaluationID == nil || *sub.ActiveEvaluationID != eval.ID {
-		return nil
-	}
-	if err := s.submissions.UpdateEffectiveProjectionTx(ctx, tx, sub.ID, eval.Status, eval.Verdict, eval.EffectiveNormalizedScore, nil); err != nil {
-		return err
-	}
-	sub.EffectiveStatus, sub.EffectiveVerdict, sub.EffectiveNormalizedScore = eval.Status, eval.Verdict, eval.EffectiveNormalizedScore
-	sub.EffectivePoints = nil
-	return s.runGradebookProjectorsTx(ctx, tx, sub, eval)
+	return commitEffects{evalTerminal: true}, s.lifecycle.FinalizeAutoTx(ctx, tx, sub, eval, status, report.Verdict, report.NormalizedScore, inlineSummary, now)
 }
 
 var errInvalidArtifact = errors.New("invalid exported artifact")
@@ -538,48 +500,16 @@ func pluginFailure(e *simulsysv1.StructuredError) (failure, bool) {
 }
 
 func (s *Scheduler) failAttemptTx(ctx context.Context, tx pgx.Tx, sub store.Submission, eval store.Evaluation, wu store.WorkUnit, seq *int64, fail failure, retry bool, now time.Time) (commitEffects, error) {
-	var previous DiagnosticSummary
-	if len(wu.DiagnosticSummaryJSON) > 0 {
-		if err := json.Unmarshal(wu.DiagnosticSummaryJSON, &previous); err != nil {
-			return commitEffects{}, err
-		}
-	}
-	diag := DiagnosticSummary{
-		EvaluationID: eval.ID.String(), ErrorCategory: fail.category,
-		Message: fail.message, Details: fail.details, StderrTail: fail.stderr,
-		AttemptNo: wu.AttemptNo, Attempts: previous.Attempts,
-	}
-	if wu.NodeID != nil && wu.LeaseID != nil {
-		diag.NodeID, diag.LeaseID = wu.NodeID.String(), wu.LeaseID.String()
-		diag.Attempts = append(diag.Attempts, DiagnosticAttempt{
-			AttemptNo: wu.AttemptNo, NodeID: diag.NodeID, LeaseID: diag.LeaseID,
-			ErrorCategory: fail.category, Message: truncateUTF8(fail.message, 512), RecordedAt: now,
-		})
-	}
-	raw, err := json.Marshal(diag)
+	diagRes, err := BuildDiagnosticSummary(wu.DiagnosticSummaryJSON, eval.ID, wu.NodeID, wu.LeaseID, wu.AttemptNo, fail, now)
 	if err != nil {
 		return commitEffects{}, err
 	}
-	if len(raw) > MaxDiagnosticSummaryBytes {
-		object, err := s.putInternalJSON(ctx, tx, raw, store.BlobOwnerDiagnosticOverflow, wu.ID)
+	if diagRes.Overflowed {
+		object, err := s.putInternalJSON(ctx, tx, diagRes.FullJSON, store.BlobOwnerDiagnosticOverflow, wu.ID)
 		if err != nil {
 			return commitEffects{}, err
 		}
 		if err := s.workUnits.SetDiagnosticOverflowTx(ctx, tx, wu.ID, &object.SHA256); err != nil {
-			return commitEffects{}, err
-		}
-		diag.Overflow = true
-		diag.Details, diag.StderrTail = nil, ""
-		diag.Message = truncateUTF8(diag.Message, 1024)
-		// Unusually large configured attempt budgets can overflow the history as well.
-		if len(diag.Attempts) > 3 {
-			diag.Attempts = diag.Attempts[len(diag.Attempts)-3:]
-		}
-		for i := range diag.Attempts {
-			diag.Attempts[i].Message = truncateUTF8(diag.Attempts[i].Message, 128)
-		}
-		raw, err = json.Marshal(diag)
-		if err != nil {
 			return commitEffects{}, err
 		}
 	} else if wu.DiagnosticOverflowSHA256 != nil {
@@ -587,6 +517,7 @@ func (s *Scheduler) failAttemptTx(ctx context.Context, tx pgx.Tx, sub store.Subm
 			return commitEffects{}, err
 		}
 	}
+	raw := diagRes.InlineJSON
 
 	if retry && wu.AttemptNo < wu.MaxAttempts {
 		return commitEffects{}, s.workUnits.RetryTx(ctx, tx, wu, seq, raw, now)
@@ -606,16 +537,5 @@ func (s *Scheduler) failAttemptTx(ctx context.Context, tx pgx.Tx, sub store.Subm
 		return commitEffects{}, err
 	}
 	verdict := gradereport.VerdictSystemError
-	return commitEffects{canceledUnits: canceledUnits, cancelReason: "evaluation_failed", evalTerminal: true}, s.finalizeTx(ctx, tx, sub, eval, gradereport.StatusFailed, &verdict, nil, safeFailureMessage, now)
-}
-
-func truncateUTF8(s string, limit int) string {
-	if len(s) <= limit {
-		return s
-	}
-	end := limit - len("…")
-	for end > 0 && !utf8.RuneStart(s[end]) {
-		end--
-	}
-	return s[:end] + "…"
+	return commitEffects{canceledUnits: canceledUnits, cancelReason: "evaluation_failed", evalTerminal: true}, s.lifecycle.FinalizeAutoTx(ctx, tx, sub, eval, gradereport.StatusFailed, &verdict, nil, safeFailureMessage, now)
 }

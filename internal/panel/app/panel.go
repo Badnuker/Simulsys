@@ -22,6 +22,7 @@ import (
 	"simulsys/internal/panel/config"
 	"simulsys/internal/panel/controlplane"
 	"simulsys/internal/panel/dataplane"
+	"simulsys/internal/panel/evaluation"
 	"simulsys/internal/panel/httpapi"
 	"simulsys/internal/panel/migrations"
 	"simulsys/internal/panel/scheduler"
@@ -174,7 +175,7 @@ func WithRevisionReferenceChecker(c service.RevisionReferenceChecker) Option {
 }
 
 // WithGradebookProjector plugs in a same-transaction gradebook projection hook (Ticket 08 seam).
-func WithGradebookProjector(gp scheduler.GradebookProjector) Option {
+func WithGradebookProjector(gp evaluation.GradebookProjector) Option {
 	return func(p *Panel) {
 		if gp != nil {
 			p.gradebookProjectors = append(p.gradebookProjectors, gp)
@@ -204,7 +205,8 @@ type Panel struct {
 	extraRouteRegistrars []httpapi.RouteRegistrar
 	grpcRegistrars       []GRPCRegistrar
 	revisionRefCheckers  []service.RevisionReferenceChecker
-	gradebookProjectors  []scheduler.GradebookProjector
+	gradebookProjectors []evaluation.GradebookProjector
+	evalLifecycle       *evaluation.Lifecycle
 
 	mu            sync.Mutex
 	started       bool
@@ -411,10 +413,11 @@ func (p *Panel) Start(ctx context.Context) error {
 		},
 		dataBaseURLFn,
 	)
-	p.scheduler = scheduler.New(pool, p.nodeControl, p.dataTokens, dataBaseURLFn, p.clk, p.logger)
+	p.evalLifecycle = evaluation.NewLifecycle(pool, p.blobSvc)
 	for _, gp := range p.gradebookProjectors {
-		p.scheduler.AddGradebookProjector(gp)
+		p.evalLifecycle.AddGradebookProjector(gp)
 	}
+	p.scheduler = scheduler.New(pool, p.evalLifecycle, p.auditSvc, p.nodeControl, p.dataTokens, dataBaseURLFn, p.clk, p.logger)
 	var workUnitsReady, rejudgeBatchesReady, blobGCReady bool
 	if err := p.pool.QueryRow(ctx, `SELECT to_regclass('public.work_units') IS NOT NULL,
 		to_regclass('public.rejudge_batches') IS NOT NULL,
@@ -450,7 +453,7 @@ func (p *Panel) Start(ctx context.Context) error {
 	p.submissionSvc = service.NewSubmissionService(pool, p.pluginSvc, p.scheduler, p.clk)
 	p.assessmentSvc = service.NewAssessmentService(pool, p.problemSvc, p.auditSvc, p.clk)
 	p.submissionSvc.SetAssessmentPolicy(p.assessmentSvc, p.blobSvc.Quotas().MaxSubmissionAttachment)
-	p.scheduler.AddGradebookProjector(p.assessmentSvc)
+	p.evalLifecycle.AddGradebookProjector(p.assessmentSvc)
 	p.problemSvc.AddRevisionReferenceChecker(p.submissionSvc.SubmissionStore())
 	for _, rc := range p.revisionRefCheckers {
 		p.problemSvc.AddRevisionReferenceChecker(rc)
@@ -477,7 +480,7 @@ func (p *Panel) Start(ctx context.Context) error {
 	} else {
 		p.dataHandler.SetSubmissionArtifactAuthorizer(p.submissionSvc)
 	}
-	p.submissionSvc.SetEvaluationSupport(p.scheduler, p.blobSvc, p.auditSvc)
+	p.submissionSvc.SetEvaluationSupport(p.evalLifecycle, p.scheduler, p.blobSvc, p.auditSvc)
 
 	// 5. Bind the three physically separated listeners.
 	httpLn, err := net.Listen("tcp", p.cfg.HTTPAddr)
