@@ -575,6 +575,18 @@ def run_interactive(
     else:
         pipes = list(pipe_mappings)
 
+    # Piped FDs 0/1 must not coexist with stdin_path/stdout_path (Broker rejects otherwise).
+    for spec in (sol, inter):
+        for pm in pipes:
+            if pm.from_process == spec.name and pm.from_fd == 1:
+                spec.stdout_path = ""
+            if pm.to_process == spec.name and pm.to_fd == 0:
+                spec.stdin_path = ""
+            if pm.from_process == spec.name and pm.from_fd == 0:
+                spec.stdin_path = ""
+            if pm.to_process == spec.name and pm.to_fd == 1:
+                spec.stdout_path = ""
+
     req = host_service_pb2.RunProcessGroupRequest(
         task_token=task_token,
         processes=[sol, inter],
@@ -619,12 +631,25 @@ def run_interactive(
             checker_result=inter_res,
         )
 
-    # 3. User TLE (including mutual deadlock hitting clock_limit_ms).
+    # 3. User TLE, or mutual deadlock where only the interactor is reported TLE
+    #    while the user ran up to clock_limit_ms.
     if user_res.status == host_service_pb2.PROCESS_STATUS_TIME_LIMIT_EXCEEDED:
         return JudgeOutcome(
             verdict=common_pb2.VERDICT_TIME_LIMIT_EXCEEDED,
             score_ratio=0.0,
             message=user_res.error_message or "time limit exceeded",
+            user_result=user_res,
+            checker_result=inter_res,
+        )
+    if (
+        inter_res.status == host_service_pb2.PROCESS_STATUS_TIME_LIMIT_EXCEEDED
+        and clock_limit_ms > 0
+        and user_res.clock_time_ms >= clock_limit_ms
+    ):
+        return JudgeOutcome(
+            verdict=common_pb2.VERDICT_TIME_LIMIT_EXCEEDED,
+            score_ratio=0.0,
+            message="interactive clock limit exceeded (deadlock)",
             user_result=user_res,
             checker_result=inter_res,
         )
@@ -670,9 +695,49 @@ def run_interactive(
                 checker_result=inter_res,
             )
 
-    # 6. Interactor testlib verdict (0=AC, 1/2=WA, 7=Partial, 3/crash=PROBLEM_CONFIG_INVALID).
+    # 5b. User exited 0 early before the interactor finished, so the interactor hit
+    #     SIGPIPE -> WrongAnswer (never SystemError).
+    user_exited_first_ok = (
+        user_res.status == host_service_pb2.PROCESS_STATUS_OK
+        and not _is_abnormal_user_exit(user_res)
+        and user_res.exit_order > 0
+        and (inter_res.exit_order == 0 or user_res.exit_order < inter_res.exit_order)
+    )
+    inter_sigpipe = (
+        inter_res.status == host_service_pb2.PROCESS_STATUS_SIGNALED and _is_sigpipe(inter_res)
+    )
+    if user_exited_first_ok and inter_sigpipe:
+        return JudgeOutcome(
+            verdict=common_pb2.VERDICT_WRONG_ANSWER,
+            score_ratio=0.0,
+            message="solution exited prematurely before completing interaction protocol",
+            user_result=user_res,
+            checker_result=inter_res,
+        )
+
+    # 6. Interactor testlib verdict (0=AC, 1/2=WA, 7=Partial, 3=PROBLEM_CONFIG_INVALID);
+    #    unexpected interactor crash -> SystemError (non-config, non-transient), mirroring Go SDK.
     stderr_path = interactor_stderr_path or inter.stderr_path
     msg = _read_optional_text(stderr_path, inter_res.error_message)
+    if (
+        inter_res.status
+        not in (
+            host_service_pb2.PROCESS_STATUS_OK,
+            host_service_pb2.PROCESS_STATUS_NONZERO_EXIT,
+        )
+        or inter_res.signal != 0
+    ):
+        crash = (
+            f"interactor crashed unexpectedly (status={inter_res.status}, signal={inter_res.signal})"
+        )
+        return JudgeOutcome(
+            verdict=common_pb2.VERDICT_SYSTEM_ERROR,
+            score_ratio=0.0,
+            message=f"{crash}: {msg}" if msg else crash,
+            error_code=common_pb2.PLUGIN_ERROR_CODE_UNSPECIFIED,
+            user_result=user_res,
+            checker_result=inter_res,
+        )
     return parse_testlib_result(
         inter_res,
         msg,

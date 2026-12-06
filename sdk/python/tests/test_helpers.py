@@ -308,14 +308,32 @@ def test_run_with_checker_custom_testlib(
             0.0,
             common_pb2.PLUGIN_ERROR_CODE_PROBLEM_CONFIG_INVALID,
         ),
-        # Interactor crashes unexpectedly with SIGSEGV while user exited cleanly -> PROBLEM_CONFIG_INVALID
+        # Interactor crashes unexpectedly with SIGSEGV while user exited cleanly -> non-config SystemError
         (
             host_service_pb2.ProcessResult(name="solution", status=host_service_pb2.PROCESS_STATUS_OK, exit_code=0, exit_order=2),
             host_service_pb2.ProcessResult(name="interactor", status=host_service_pb2.PROCESS_STATUS_SIGNALED, signal=11, exit_order=1),
             "",
             common_pb2.VERDICT_SYSTEM_ERROR,
             0.0,
-            common_pb2.PLUGIN_ERROR_CODE_PROBLEM_CONFIG_INVALID,
+            common_pb2.PLUGIN_ERROR_CODE_UNSPECIFIED,
+        ),
+        # User exits 0 early, interactor gets SIGPIPE -> WA (NEVER SystemError)
+        (
+            host_service_pb2.ProcessResult(name="solution", status=host_service_pb2.PROCESS_STATUS_OK, exit_code=0, exit_order=1),
+            host_service_pb2.ProcessResult(name="interactor", status=host_service_pb2.PROCESS_STATUS_SIGNALED, signal=13, exit_order=2),
+            "",
+            common_pb2.VERDICT_WRONG_ANSWER,
+            0.0,
+            common_pb2.PLUGIN_ERROR_CODE_UNSPECIFIED,
+        ),
+        # Only interactor reports TLE while user ran to clock_limit -> deadlock TLE
+        (
+            host_service_pb2.ProcessResult(name="solution", status=host_service_pb2.PROCESS_STATUS_OK, exit_code=0, clock_time_ms=5000, exit_order=1),
+            host_service_pb2.ProcessResult(name="interactor", status=host_service_pb2.PROCESS_STATUS_TIME_LIMIT_EXCEEDED, exit_order=2),
+            "",
+            common_pb2.VERDICT_TIME_LIMIT_EXCEEDED,
+            0.0,
+            common_pb2.PLUGIN_ERROR_CODE_UNSPECIFIED,
         ),
         # Sidecar internal error -> TRANSIENT_INFRA_ERROR
         (
@@ -458,4 +476,29 @@ def test_run_interactive_user_ole_and_interactor_only_tle() -> None:
         clock_limit_ms=5000,
     )
     assert inter_tle.verdict == common_pb2.VERDICT_SYSTEM_ERROR
-    assert inter_tle.error_code == common_pb2.PLUGIN_ERROR_CODE_PROBLEM_CONFIG_INVALID
+    assert inter_tle.error_code == common_pb2.PLUGIN_ERROR_CODE_UNSPECIFIED
+
+
+def test_run_interactive_clears_stdio_paths_for_piped_fds() -> None:
+    fake = FakeHostService()
+    seen: dict[str, host_service_pb2.RunProcessGroupRequest] = {}
+
+    def _run_group(_tok: str, req: host_service_pb2.RunProcessGroupRequest):
+        seen["req"] = req
+        return host_service_pb2.RunProcessGroupResponse(
+            results=[
+                host_service_pb2.ProcessResult(name="solution", status=host_service_pb2.PROCESS_STATUS_OK, exit_order=1),
+                host_service_pb2.ProcessResult(name="interactor", status=host_service_pb2.PROCESS_STATUS_OK, exit_order=2),
+            ]
+        )
+
+    fake.on_run_process_group = _run_group
+    sol = host_service_pb2.ProcessSpec(name="solution", argv=["./sol"], stdin_path="/x/in", stdout_path="/x/out")
+    inter = host_service_pb2.ProcessSpec(name="interactor", argv=["./i"], stdin_path="/x/in2", stdout_path="/x/out2")
+    outcome = run_interactive(fake, "tok", sol, inter, clock_limit_ms=5000)
+    assert outcome.verdict == common_pb2.VERDICT_ACCEPTED
+    for p in seen["req"].processes:
+        assert p.stdin_path == ""
+        assert p.stdout_path == ""
+    # Caller specs are not mutated.
+    assert sol.stdin_path == "/x/in"
