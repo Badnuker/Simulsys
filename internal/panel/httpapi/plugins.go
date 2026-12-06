@@ -81,9 +81,7 @@ func (h *PluginHandler) handleList(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, http.StatusUnauthorized, CodeUnauthorized, "authentication required", nil)
 		return
 	}
-	if p.Type == auth.PrincipalPersonalAPIToken &&
-		!rbac.HasScope(p.TokenScopes, rbac.ScopeAdmin) &&
-		!rbac.HasScope(p.TokenScopes, rbac.ScopeProblemsRead) {
+	if !p.AllowsScope(rbac.ScopeProblemsRead) {
 		WriteError(w, r, http.StatusForbidden, CodeForbidden, "API token scope does not permit listing plugins", map[string]string{
 			"required_scope": rbac.ScopeProblemsRead,
 		})

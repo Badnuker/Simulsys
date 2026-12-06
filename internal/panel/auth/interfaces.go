@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"simulsys/internal/panel/rbac"
 	"simulsys/internal/panel/store"
 	"simulsys/internal/shared/clock"
 )
@@ -31,6 +32,37 @@ type Principal struct {
 	TokenScopes []string  // populated for PersonalAPIToken
 	NodeID      uuid.UUID // populated for NodePrincipal
 	NodeName    string    // populated for NodePrincipal
+}
+
+// AllowsScope enforces coarse PAT scope narrowing via the canonical rbac implication matrix.
+// HumanSession principals pass; NodePrincipal and unknown principal classes fail closed.
+func (p *Principal) AllowsScope(required string) bool {
+	if p == nil {
+		return false
+	}
+	switch p.Type {
+	case PrincipalHumanSession:
+		return true
+	case PrincipalPersonalAPIToken:
+		return rbac.AllowsScope(p.TokenScopes, required)
+	default:
+		return false
+	}
+}
+
+// AllowsAnyScope reports whether p satisfies at least one required PAT scope (HumanSession always passes).
+func (p *Principal) AllowsAnyScope(required ...string) bool {
+	if p == nil {
+		return false
+	}
+	switch p.Type {
+	case PrincipalHumanSession:
+		return true
+	case PrincipalPersonalAPIToken:
+		return rbac.AllowsAnyScope(p.TokenScopes, required...)
+	default:
+		return false
+	}
 }
 
 type principalKey struct{}

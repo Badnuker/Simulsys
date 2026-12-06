@@ -31,7 +31,7 @@ func (DefaultDatasetAuthorizer) CanDownloadDataset(_ context.Context, principal 
 	if principal.User.GlobalRole != rbac.RoleAdmin {
 		return false, nil
 	}
-	if principal.Type == auth.PrincipalPersonalAPIToken && !rbac.HasScope(principal.TokenScopes, rbac.ScopeAdmin) && !rbac.HasScope(principal.TokenScopes, rbac.ScopeProblemsRead) {
+	if !principal.AllowsScope(rbac.ScopeProblemsRead) {
 		return false, nil
 	}
 	return true, nil

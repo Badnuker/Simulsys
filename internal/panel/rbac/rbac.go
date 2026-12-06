@@ -32,6 +32,13 @@ var allValidScopes = []string{
 	ScopeAdmin,
 }
 
+// impliedBy maps a read scope to the narrower write scope that also satisfies it.
+var impliedBy = map[string]string{
+	ScopeProblemsRead:    ScopeProblemsWrite,
+	ScopeAssessmentsRead: ScopeAssessmentsWrite,
+	ScopeSubmissionsRead: ScopeSubmissionsWrite,
+}
+
 // IsValidGlobalRole reports whether role is one of admin, instructor, student.
 func IsValidGlobalRole(role string) bool {
 	switch role {
@@ -47,9 +54,34 @@ func IsValidScope(scope string) bool {
 	return slices.Contains(allValidScopes, scope)
 }
 
-// HasScope reports whether scopes contains required.
+// HasScope reports whether scopes literally contains required.
 func HasScope(scopes []string, required string) bool {
 	return slices.Contains(scopes, required)
+}
+
+// AllowsScope reports whether a Personal API Token carrying scopes satisfies required.
+// ScopeAdmin satisfies every recognized scope; each *:write scope implies its matching *:read scope.
+func AllowsScope(scopes []string, required string) bool {
+	if !IsValidScope(required) {
+		return false
+	}
+	if slices.Contains(scopes, ScopeAdmin) || slices.Contains(scopes, required) {
+		return true
+	}
+	if writer, ok := impliedBy[required]; ok && slices.Contains(scopes, writer) {
+		return true
+	}
+	return false
+}
+
+// AllowsAnyScope reports whether scopes satisfies at least one scope in required.
+func AllowsAnyScope(scopes []string, required ...string) bool {
+	for _, req := range required {
+		if AllowsScope(scopes, req) {
+			return true
+		}
+	}
+	return false
 }
 
 // CanManageUsers reports whether the global role is permitted to manage users and settings.

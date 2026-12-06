@@ -93,7 +93,7 @@ func (m *AuthMiddleware) RequireScope(scope string) func(http.Handler) http.Hand
 				}
 				r = r.WithContext(auth.ContextWithPrincipal(r.Context(), p))
 			}
-			if p.Type == auth.PrincipalPersonalAPIToken && !rbac.HasScope(p.TokenScopes, scope) {
+			if !p.AllowsScope(scope) {
 				WriteError(w, r, http.StatusForbidden, CodeForbidden, "API token scope does not permit this operation", map[string]string{
 					"required_scope": scope,
 				})

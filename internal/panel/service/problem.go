@@ -243,9 +243,7 @@ func (s *ProblemService) CanDownloadDataset(ctx context.Context, principal *auth
 	if principal == nil {
 		return false, nil
 	}
-	if principal.Type == auth.PrincipalPersonalAPIToken &&
-		!rbac.HasScope(principal.TokenScopes, rbac.ScopeAdmin) &&
-		!rbac.HasScope(principal.TokenScopes, rbac.ScopeProblemsRead) {
+	if !principal.AllowsScope(rbac.ScopeProblemsRead) {
 		return false, nil
 	}
 	if principal.User.GlobalRole == rbac.RoleAdmin {
@@ -264,7 +262,7 @@ func (s *ProblemService) CreateProblem(ctx context.Context, actor *auth.Principa
 	if actor == nil || !rbac.CanCreateProblemOrAssessment(actor.User.GlobalRole) {
 		return ProblemAuthoringView{}, ErrForbidden
 	}
-	if !hasProblemWriteScope(actor) {
+	if !actor.AllowsScope(rbac.ScopeProblemsWrite) {
 		return ProblemAuthoringView{}, ErrForbidden
 	}
 
@@ -341,7 +339,7 @@ func (s *ProblemService) ListProblems(ctx context.Context, actor *auth.Principal
 	if actor == nil {
 		return nil, ErrForbidden
 	}
-	if !hasProblemReadScope(actor) {
+	if !actor.AllowsScope(rbac.ScopeProblemsRead) {
 		return nil, ErrForbidden
 	}
 
@@ -372,7 +370,7 @@ func (s *ProblemService) ListProblems(ctx context.Context, actor *auth.Principal
 // GetProblem returns the authoring view for Admin/Problem Maintainer, or the strictly projected
 // x-student-visible public view for non-maintainers on public Problems (403 on private Problems).
 func (s *ProblemService) GetProblem(ctx context.Context, actor *auth.Principal, problemID uuid.UUID) (any, error) {
-	if actor == nil || !hasProblemReadScope(actor) {
+	if actor == nil || !actor.AllowsScope(rbac.ScopeProblemsRead) {
 		return nil, ErrForbidden
 	}
 	prob, err := s.problems.GetProblem(ctx, problemID)
@@ -423,7 +421,7 @@ func (s *ProblemService) GetProblem(ctx context.Context, actor *auth.Principal, 
 // UpdateProblemDraft mutates a Problem draft (Admin or Problem Maintainer only), enforces
 // Draft 2020-12 problem_config_schema validation, and atomically increments draft_version.
 func (s *ProblemService) UpdateProblemDraft(ctx context.Context, actor *auth.Principal, problemID uuid.UUID, in UpdateProblemDraftInput) (ProblemAuthoringView, error) {
-	if actor == nil || !hasProblemWriteScope(actor) {
+	if actor == nil || !actor.AllowsScope(rbac.ScopeProblemsWrite) {
 		return ProblemAuthoringView{}, ErrForbidden
 	}
 	if ok, err := s.isAdminOrMaintainer(ctx, actor, problemID); err != nil {
@@ -519,7 +517,7 @@ func (s *ProblemService) UpdateProblemDraft(ctx context.Context, actor *auth.Pri
 
 // GrantMaintainer adds a user as Problem Maintainer on problemID and appends an Audit Log entry.
 func (s *ProblemService) GrantMaintainer(ctx context.Context, actor *auth.Principal, problemID, targetUserID uuid.UUID, ip string) (MaintainerView, error) {
-	if actor == nil || !hasProblemWriteScope(actor) {
+	if actor == nil || !actor.AllowsScope(rbac.ScopeProblemsWrite) {
 		return MaintainerView{}, ErrForbidden
 	}
 	if _, err := s.problems.GetProblem(ctx, problemID); err != nil {
@@ -579,7 +577,7 @@ func (s *ProblemService) GrantMaintainer(ctx context.Context, actor *auth.Princi
 
 // RevokeMaintainer removes targetUserID as Problem Maintainer on problemID and appends an Audit Log entry.
 func (s *ProblemService) RevokeMaintainer(ctx context.Context, actor *auth.Principal, problemID, targetUserID uuid.UUID, ip string) error {
-	if actor == nil || !hasProblemWriteScope(actor) {
+	if actor == nil || !actor.AllowsScope(rbac.ScopeProblemsWrite) {
 		return ErrForbidden
 	}
 	if _, err := s.problems.GetProblem(ctx, problemID); err != nil {
@@ -620,7 +618,7 @@ func (s *ProblemService) RevokeMaintainer(ctx context.Context, actor *auth.Princ
 
 // ListMaintainers returns maintainers of problemID (Admin or Problem Maintainer only).
 func (s *ProblemService) ListMaintainers(ctx context.Context, actor *auth.Principal, problemID uuid.UUID) ([]MaintainerView, error) {
-	if actor == nil || !hasProblemReadScope(actor) {
+	if actor == nil || !actor.AllowsScope(rbac.ScopeProblemsRead) {
 		return nil, ErrForbidden
 	}
 	if ok, err := s.isAdminOrMaintainer(ctx, actor, problemID); err != nil {
@@ -712,7 +710,7 @@ func (s *ProblemService) bindDraftDatasetDigest(ctx context.Context, problemID u
 // WriteProblemDatasetTar authorizes Admin/Problem Maintainer in authoring context, appends a mandatory
 // problem.dataset_downloaded Audit Log entry, and streams the bound dataset as a tar archive.
 func (s *ProblemService) WriteProblemDatasetTar(ctx context.Context, actor *auth.Principal, problemID uuid.UUID, revisionID *uuid.UUID, w io.Writer, ip string) (string, error) {
-	if actor == nil || !hasProblemReadScope(actor) {
+	if actor == nil || !actor.AllowsScope(rbac.ScopeProblemsRead) {
 		return "", ErrForbidden
 	}
 	prob, err := s.problems.GetProblem(ctx, problemID)
@@ -1000,7 +998,7 @@ func (s *ProblemService) PublishRevision(ctx context.Context, actor *auth.Princi
 // ListRevisions returns full immutable revisions to Admin/Problem Maintainer, or non-archived
 // x-student-visible projected revisions to students/non-maintainers on public Problems.
 func (s *ProblemService) ListRevisions(ctx context.Context, actor *auth.Principal, problemID uuid.UUID) ([]any, error) {
-	if actor == nil || !hasProblemReadScope(actor) {
+	if actor == nil || !actor.AllowsScope(rbac.ScopeProblemsRead) {
 		return nil, ErrForbidden
 	}
 	prob, err := s.problems.GetProblem(ctx, problemID)
@@ -1039,7 +1037,7 @@ func (s *ProblemService) ListRevisions(ctx context.Context, actor *auth.Principa
 
 // GetRevision returns a single Problem Revision with authoring vs x-student-visible projection.
 func (s *ProblemService) GetRevision(ctx context.Context, actor *auth.Principal, problemID, revisionID uuid.UUID) (any, error) {
-	if actor == nil || !hasProblemReadScope(actor) {
+	if actor == nil || !actor.AllowsScope(rbac.ScopeProblemsRead) {
 		return nil, ErrForbidden
 	}
 	prob, err := s.problems.GetProblem(ctx, problemID)
@@ -1211,7 +1209,7 @@ func (s *ProblemService) requireEnabledPlugin(ctx context.Context, pluginID, plu
 }
 
 func (s *ProblemService) authorizeProblemWrite(ctx context.Context, actor *auth.Principal, problemID uuid.UUID) error {
-	if actor == nil || !hasProblemWriteScope(actor) {
+	if actor == nil || !actor.AllowsScope(rbac.ScopeProblemsWrite) {
 		return ErrForbidden
 	}
 	if _, err := s.problems.GetProblem(ctx, problemID); err != nil {
@@ -1238,23 +1236,6 @@ func (s *ProblemService) isAdminOrMaintainer(ctx context.Context, actor *auth.Pr
 		return true, nil
 	}
 	return s.problems.IsMaintainer(ctx, problemID, actor.User.ID)
-}
-
-func hasProblemReadScope(actor *auth.Principal) bool {
-	if actor.Type != auth.PrincipalPersonalAPIToken {
-		return true
-	}
-	return rbac.HasScope(actor.TokenScopes, rbac.ScopeAdmin) ||
-		rbac.HasScope(actor.TokenScopes, rbac.ScopeProblemsRead) ||
-		rbac.HasScope(actor.TokenScopes, rbac.ScopeProblemsWrite)
-}
-
-func hasProblemWriteScope(actor *auth.Principal) bool {
-	if actor.Type != auth.PrincipalPersonalAPIToken {
-		return true
-	}
-	return rbac.HasScope(actor.TokenScopes, rbac.ScopeAdmin) ||
-		rbac.HasScope(actor.TokenScopes, rbac.ScopeProblemsWrite)
 }
 
 func validateConfigAgainstManifest(manifest PluginManifest, configJSON []byte) error {

@@ -21,13 +21,6 @@ import (
 	"simulsys/internal/shared/uuidv7"
 )
 
-const (
-	visibilityNone  = "none"
-	visibilityScore = "score_and_verdict_only"
-	visibilityCases = "case_summary"
-	visibilityFull  = "full_feedback"
-)
-
 type AssessmentService struct {
 	pool        *pgxpool.Pool
 	assessments *store.AssessmentStore
@@ -79,9 +72,7 @@ func validatePolicy(p store.AssessmentPolicy, starts time.Time) error {
 		return invalidAssessment("invalid scoring_aggregation")
 	}
 	for _, v := range []string{p.DuringAssessment, p.AfterAssessment} {
-		switch v {
-		case visibilityNone, visibilityScore, visibilityCases, visibilityFull:
-		default:
+		if !rbac.IsValidVisibilityLevel(v) {
 			return invalidAssessment("invalid visibility policy")
 		}
 	}
@@ -117,7 +108,7 @@ func itemPolicy(a store.Assessment, override json.RawMessage) (store.AssessmentP
 }
 
 func (s *AssessmentService) Create(ctx context.Context, actor *auth.Principal, in CreateAssessmentInput) (store.Assessment, error) {
-	if !assessmentScope(actor, rbac.ScopeAssessmentsWrite) || !rbac.CanCreateProblemOrAssessment(actor.User.GlobalRole) {
+	if !actor.AllowsScope(rbac.ScopeAssessmentsWrite) || !rbac.CanCreateProblemOrAssessment(actor.User.GlobalRole) {
 		return store.Assessment{}, ErrForbidden
 	}
 	a := in.Assessment
@@ -147,10 +138,10 @@ func (s *AssessmentService) Create(ctx context.Context, actor *auth.Principal, i
 		a.ScoringAggregation = "best_score"
 	}
 	if a.DuringAssessment == "" {
-		a.DuringAssessment = visibilityScore
+		a.DuringAssessment = rbac.VisibilityScoreAndVerdictOnly
 	}
 	if a.AfterAssessment == "" {
-		a.AfterAssessment = visibilityFull
+		a.AfterAssessment = rbac.VisibilityFullFeedback
 	}
 	if err := validatePolicy(a.AssessmentPolicy, a.StartsAt); err != nil {
 		return a, err
@@ -190,17 +181,8 @@ func (s *AssessmentService) StaffRole(ctx context.Context, actor *auth.Principal
 	return s.staffRole(ctx, nil, actor, id)
 }
 
-func assessmentScope(actor *auth.Principal, scope string) bool {
-	return actor != nil && (actor.Type == auth.PrincipalHumanSession ||
-		actor.Type == auth.PrincipalPersonalAPIToken && (rbac.HasScope(actor.TokenScopes, scope) || rbac.HasScope(actor.TokenScopes, rbac.ScopeAdmin)))
-}
-
-func (s *AssessmentService) manage(ctx context.Context, tx pgx.Tx, actor *auth.Principal, id uuid.UUID) error {
-	scope := rbac.ScopeAssessmentsRead
-	if tx != nil {
-		scope = rbac.ScopeAssessmentsWrite
-	}
-	if !assessmentScope(actor, scope) {
+func (s *AssessmentService) manage(ctx context.Context, tx pgx.Tx, actor *auth.Principal, id uuid.UUID, requiredScope string) error {
+	if !actor.AllowsScope(requiredScope) {
 		return ErrForbidden
 	}
 	role, err := s.staffRole(ctx, tx, actor, id)
@@ -214,7 +196,7 @@ func (s *AssessmentService) manage(ctx context.Context, tx pgx.Tx, actor *auth.P
 }
 
 func (s *AssessmentService) Members(ctx context.Context, actor *auth.Principal, id uuid.UUID) ([]store.AssessmentMember, error) {
-	if err := s.manage(ctx, nil, actor, id); err != nil {
+	if err := s.manage(ctx, nil, actor, id, rbac.ScopeAssessmentsRead); err != nil {
 		return nil, err
 	}
 	return s.assessments.Members(ctx, id)
@@ -228,7 +210,7 @@ func (s *AssessmentService) SetMember(ctx context.Context, actor *auth.Principal
 		if _, err := s.assessments.LockTx(ctx, tx, id); err != nil {
 			return err
 		}
-		if err := s.manage(ctx, tx, actor, id); err != nil {
+		if err := s.manage(ctx, tx, actor, id, rbac.ScopeAssessmentsWrite); err != nil {
 			return err
 		}
 		var changed bool
@@ -263,7 +245,7 @@ func (s *AssessmentService) AddItem(ctx context.Context, actor *auth.Principal, 
 		if err != nil {
 			return err
 		}
-		if err := s.manage(ctx, tx, actor, id); err != nil {
+		if err := s.manage(ctx, tx, actor, id, rbac.ScopeAssessmentsWrite); err != nil {
 			return err
 		}
 		if !(in.MaxPoints > 0) || math.IsInf(in.MaxPoints, 0) || in.Ordinal < 0 || in.Ordinal > math.MaxInt32 {
@@ -323,7 +305,7 @@ func (s *AssessmentService) admitted(ctx context.Context, tx pgx.Tx, actor *auth
 }
 
 func (s *AssessmentService) Join(ctx context.Context, actor *auth.Principal, id uuid.UUID, code string) error {
-	if !assessmentScope(actor, rbac.ScopeAssessmentsWrite) || actor.User.GlobalRole != rbac.RoleStudent {
+	if !actor.AllowsScope(rbac.ScopeAssessmentsWrite) || actor.User.GlobalRole != rbac.RoleStudent {
 		return ErrForbidden
 	}
 	return assessmentError(store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -348,7 +330,7 @@ func (s *AssessmentService) Join(ctx context.Context, actor *auth.Principal, id 
 }
 
 func (s *AssessmentService) Start(ctx context.Context, actor *auth.Principal, id uuid.UUID) (attempt store.AssessmentAttempt, err error) {
-	if !assessmentScope(actor, rbac.ScopeAssessmentsWrite) || actor.User.GlobalRole != rbac.RoleStudent {
+	if !actor.AllowsScope(rbac.ScopeAssessmentsWrite) || actor.User.GlobalRole != rbac.RoleStudent {
 		return attempt, ErrForbidden
 	}
 	err = assessmentError(store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -384,7 +366,7 @@ func (s *AssessmentService) Close(ctx context.Context, actor *auth.Principal, id
 		if _, err := s.assessments.LockTx(ctx, tx, id); err != nil {
 			return err
 		}
-		if err := s.manage(ctx, tx, actor, id); err != nil {
+		if err := s.manage(ctx, tx, actor, id, rbac.ScopeAssessmentsWrite); err != nil {
 			return err
 		}
 		return s.assessments.CloseTx(ctx, tx, id, s.clk.Now().UTC())
@@ -392,7 +374,7 @@ func (s *AssessmentService) Close(ctx context.Context, actor *auth.Principal, id
 }
 
 func (s *AssessmentService) viewAccess(ctx context.Context, actor *auth.Principal, id uuid.UUID) (store.Assessment, string, error) {
-	if !assessmentScope(actor, rbac.ScopeAssessmentsRead) {
+	if !actor.AllowsScope(rbac.ScopeAssessmentsRead) {
 		return store.Assessment{}, "", ErrForbidden
 	}
 	a, err := s.assessments.Get(ctx, id)
@@ -451,27 +433,18 @@ func (s *AssessmentService) ItemRevision(ctx context.Context, actor *auth.Princi
 	}{public, rev.ProblemConfigJSON}, nil
 }
 
-func assessmentStaffSubmissionRole(role string) SubmissionAccessRole {
-	switch role {
-	case store.AssessmentRoleManager:
-		return SubmissionRoleAssessmentStaff
-	case store.AssessmentRoleGrader:
-		return SubmissionRoleAssessmentGrader
-	default:
-		return SubmissionRoleNone
+func (s *AssessmentService) AuthorizeSubmission(ctx context.Context, actor *auth.Principal, sub store.Submission) (rbac.SubmissionRole, error) {
+	if actor == nil {
+		return rbac.SubmissionRoleNone, nil
 	}
-}
-
-func (s *AssessmentService) AuthorizeSubmission(ctx context.Context, actor *auth.Principal, sub store.Submission) (SubmissionAccessRole, error) {
 	role, err := s.StaffRole(ctx, actor, *sub.AssessmentID)
 	if err != nil {
-		return SubmissionRoleNone, err
+		return rbac.SubmissionRoleNone, err
 	}
-	if access := assessmentStaffSubmissionRole(role); access != SubmissionRoleNone {
-		return access, nil
-	}
-	if sub.UserID == actor.User.ID {
-		return SubmissionRoleOwnerStudent, nil
-	}
-	return SubmissionRoleNone, nil
+	return rbac.ResolveSubmissionRole(rbac.SubmissionRoleInput{
+		GlobalRole:          actor.User.GlobalRole,
+		InAssessment:        true,
+		AssessmentStaffRole: role,
+		IsOwner:             sub.UserID == actor.User.ID,
+	}), nil
 }
