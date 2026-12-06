@@ -14,8 +14,6 @@ import (
 	"strings"
 
 	simulsysv1 "simulsys/gen/proto/simulsys/v1"
-	"simulsys/internal/shared/gradereport"
-	"simulsys/internal/shared/stageddag"
 	"simulsys/sdk/go/pluginsdk"
 )
 
@@ -94,8 +92,8 @@ type unitResultPayload struct {
 	SubtaskID      string                          `json:"subtask_id,omitempty"`
 	Verdict        string                          `json:"verdict,omitempty"`
 	CompileMessage string                          `json:"compile_message,omitempty"`
-	CaseRuns       []gradereport.CaseRunReport     `json:"case_runs,omitempty"`
-	Artifacts      []gradereport.ArtifactRefReport `json:"artifacts,omitempty"`
+	CaseRuns       []pluginsdk.CaseRunReport     `json:"case_runs,omitempty"`
+	Artifacts      []pluginsdk.ArtifactRefReport `json:"artifacts,omitempty"`
 }
 
 // ValidateProblem validates language whitelist, resource limits, acyclic subtasks, total points > 0,
@@ -215,18 +213,18 @@ func (p *Plugin) Plan(_ context.Context, req *simulsysv1.PlanRequest) (*simulsys
 		compileTimeoutMs += cfg.EffectiveCompileTimeLimitMs() * 2
 	}
 
-	stages := []stageddag.StageSpec{
+	stages := []pluginsdk.StageSpec{
 		{
 			StageID:              "build",
 			Kind:                 "compile",
-			GatePolicy:           stageddag.GatePolicyAllUnitsPassed,
+			GatePolicy:           pluginsdk.GatePolicyAllUnitsPassed,
 			RequiredCapabilities: buildCaps,
 			OutputSlots:          buildOutputSlots,
-			Units: []stageddag.StageUnitSpec{
+			Units: []pluginsdk.StageUnitSpec{
 				{
 					UnitID:         "compile",
-					ExecutionClass: stageddag.ExecutionClassIsolatedSingle,
-					ResourceBudget: &stageddag.ResourceBudgetSpec{
+					ExecutionClass: pluginsdk.ExecutionClassIsolatedSingle,
+					ResourceBudget: &pluginsdk.ResourceBudgetSpec{
 						CPUCores:  1,
 						MemoryMB:  cfg.EffectiveCompileMemoryLimitMB(),
 						TimeoutMS: compileTimeoutMs,
@@ -272,7 +270,7 @@ func (p *Plugin) Plan(_ context.Context, req *simulsysv1.PlanRequest) (*simulsys
 			FailFast:   st.FailFast,
 		})
 
-		units := make([]stageddag.StageUnitSpec, 0, len(batches))
+		units := make([]pluginsdk.StageUnitSpec, 0, len(batches))
 		for _, b := range batches {
 			bCopy := b
 			payloadRaw, err := json.Marshal(unitPayload{
@@ -286,14 +284,14 @@ func (p *Plugin) Plan(_ context.Context, req *simulsysv1.PlanRequest) (*simulsys
 				return nil, err
 			}
 
-			inputArts := map[string]stageddag.ArtifactInputSpec{
+			inputArts := map[string]pluginsdk.ArtifactInputSpec{
 				"solution_bin": {FromStage: "build", FromUnit: "compile", OutputName: "solution_bin"},
 			}
 			if compileChecker {
-				inputArts["checker_bin"] = stageddag.ArtifactInputSpec{FromStage: "build", FromUnit: "compile", OutputName: "checker_bin"}
+				inputArts["checker_bin"] = pluginsdk.ArtifactInputSpec{FromStage: "build", FromUnit: "compile", OutputName: "checker_bin"}
 			}
 			if compileInteractor {
-				inputArts["interactor_bin"] = stageddag.ArtifactInputSpec{FromStage: "build", FromUnit: "compile", OutputName: "interactor_bin"}
+				inputArts["interactor_bin"] = pluginsdk.ArtifactInputSpec{FromStage: "build", FromUnit: "compile", OutputName: "interactor_bin"}
 			}
 
 			perCaseBudgetMs := cfg.TimeLimitMs*2 + 5_000
@@ -302,10 +300,10 @@ func (p *Plugin) Plan(_ context.Context, req *simulsysv1.PlanRequest) (*simulsys
 			}
 			batchTimeoutMs := int64(len(b.Cases))*perCaseBudgetMs + 10_000
 
-			units = append(units, stageddag.StageUnitSpec{
+			units = append(units, pluginsdk.StageUnitSpec{
 				UnitID:         b.UnitID,
-				ExecutionClass: stageddag.ExecutionClassIsolatedSingle,
-				ResourceBudget: &stageddag.ResourceBudgetSpec{
+				ExecutionClass: pluginsdk.ExecutionClassIsolatedSingle,
+				ResourceBudget: &pluginsdk.ResourceBudgetSpec{
 					CPUCores:  1,
 					MemoryMB:  runMemMB,
 					TimeoutMS: batchTimeoutMs,
@@ -317,17 +315,17 @@ func (p *Plugin) Plan(_ context.Context, req *simulsysv1.PlanRequest) (*simulsys
 			})
 		}
 
-		stages = append(stages, stageddag.StageSpec{
+		stages = append(stages, pluginsdk.StageSpec{
 			StageID:              stageID,
 			Kind:                 "run",
 			DependsOn:            deps,
-			GatePolicy:           stageddag.GatePolicyAllUnitsPassed,
+			GatePolicy:           pluginsdk.GatePolicyAllUnitsPassed,
 			RequiredCapabilities: runCaps,
 			Units:                units,
 		})
 	}
 
-	planJSON, err := json.Marshal(stageddag.ExecutionPlan{Stages: stages})
+	planJSON, err := json.Marshal(pluginsdk.ExecutionPlan{Stages: stages})
 	if err != nil {
 		return nil, err
 	}
@@ -549,11 +547,11 @@ func (p *Plugin) executeBuild(ctx context.Context, req *simulsysv1.ExecuteUnitRe
 		StageKind:      "build",
 		Verdict:        pluginsdk.VerdictAccepted,
 		CompileMessage: warnings,
-		CaseRuns: []gradereport.CaseRunReport{
+		CaseRuns: []pluginsdk.CaseRunReport{
 			{
 				CaseID:     "compile",
 				Verdict:    pluginsdk.VerdictAccepted,
-				Visibility: gradereport.VisibilityPublic,
+				Visibility: pluginsdk.VisibilityPublic,
 				Note:       warnings,
 				Metrics: map[string]any{
 					"cpu_time_ms":    compileRes.GetCpuTimeMs(),
@@ -753,9 +751,9 @@ func (p *Plugin) executeCaseBatch(ctx context.Context, req *simulsysv1.ExecuteUn
 
 	batch := payload.Batch
 	totalCases := int32(len(batch.Cases))
-	caseRuns := make([]gradereport.CaseRunReport, 0, len(batch.Cases))
+	caseRuns := make([]pluginsdk.CaseRunReport, 0, len(batch.Cases))
 	var exportedArtifacts []*simulsysv1.ArtifactRef
-	var reportArtifacts []gradereport.ArtifactRefReport
+	var reportArtifacts []pluginsdk.ArtifactRefReport
 
 	rc := caseRunContext{
 		taskToken:    req.GetTaskToken(),
@@ -770,7 +768,7 @@ func (p *Plugin) executeCaseBatch(ctx context.Context, req *simulsysv1.ExecuteUn
 	for idx, tc := range batch.Cases {
 		effVis := effectiveCaseVisibility(tc.Visibility, payload.SubtaskVisibility)
 		if shortCircuited {
-			caseRuns = append(caseRuns, gradereport.CaseRunReport{
+			caseRuns = append(caseRuns, pluginsdk.CaseRunReport{
 				CaseID:     tc.CaseID,
 				Verdict:    pluginsdk.VerdictSkipped,
 				Visibility: effVis,
@@ -836,7 +834,7 @@ func (p *Plugin) executeCaseBatch(ctx context.Context, req *simulsysv1.ExecuteUn
 			metrics = cr.Metrics
 		}
 
-		caseRuns = append(caseRuns, gradereport.CaseRunReport{
+		caseRuns = append(caseRuns, pluginsdk.CaseRunReport{
 			CaseID:     tc.CaseID,
 			Verdict:    verdict,
 			Visibility: effVis,
@@ -902,7 +900,7 @@ func (p *Plugin) runStandardCase(
 	rc caseRunContext,
 	checkerHandle string,
 	ci caseInput,
-) (gradereport.CaseRunReport, *simulsysv1.ExecuteUnitResponse, error) {
+) (pluginsdk.CaseRunReport, *simulsysv1.ExecuteUnitResponse, error) {
 	taskToken, cfg, langProf, solHandle, extraHandles := rc.taskToken, rc.cfg, rc.langProf, rc.solHandle, rc.extraHandles
 	tc, effVis, inAbsPath, ansAbsPath, caseDir := ci.tc, ci.effVis, ci.inAbsPath, ci.ansAbsPath, ci.caseDir
 	copyIn := map[string]*simulsysv1.CopyInSource{
@@ -963,10 +961,10 @@ func (p *Plugin) runStandardCase(
 		Checker:           chkCfg,
 	})
 	if err != nil {
-		return gradereport.CaseRunReport{}, nil, err
+		return pluginsdk.CaseRunReport{}, nil, err
 	}
 	if outcome.ProblemConfigInvalid {
-		return gradereport.CaseRunReport{}, problemConfigInvalidExecResp(fmt.Sprintf("case %s checker error: %s", tc.CaseID, outcome.Note)), nil
+		return pluginsdk.CaseRunReport{}, problemConfigInvalidExecResp(fmt.Sprintf("case %s checker error: %s", tc.CaseID, outcome.Note)), nil
 	}
 
 	metrics := map[string]any{
@@ -980,7 +978,7 @@ func (p *Plugin) runStandardCase(
 		metrics["signal"] = ur.GetSignal()
 	}
 
-	return gradereport.CaseRunReport{
+	return pluginsdk.CaseRunReport{
 		CaseID:     tc.CaseID,
 		Verdict:    outcome.Verdict,
 		Visibility: effVis,
@@ -994,7 +992,7 @@ func (p *Plugin) runInteractiveCase(
 	rc caseRunContext,
 	interactorHandle string,
 	ci caseInput,
-) (gradereport.CaseRunReport, *simulsysv1.ArtifactRef, gradereport.ArtifactRefReport, *simulsysv1.ExecuteUnitResponse, error) {
+) (pluginsdk.CaseRunReport, *simulsysv1.ArtifactRef, pluginsdk.ArtifactRefReport, *simulsysv1.ExecuteUnitResponse, error) {
 	taskToken, cfg, langProf, solHandle, extraHandles := rc.taskToken, rc.cfg, rc.langProf, rc.solHandle, rc.extraHandles
 	tc, effVis, inAbsPath, ansAbsPath, caseDir := ci.tc, ci.effVis, ci.inAbsPath, ci.ansAbsPath, ci.caseDir
 	userCopyIn := map[string]*simulsysv1.CopyInSource{
@@ -1078,15 +1076,15 @@ func (p *Plugin) runInteractiveCase(
 		GracePeriodMs:     graceMs,
 	})
 	if err != nil {
-		return gradereport.CaseRunReport{}, nil, gradereport.ArtifactRefReport{}, nil, err
+		return pluginsdk.CaseRunReport{}, nil, pluginsdk.ArtifactRefReport{}, nil, err
 	}
 	if outcome.ProblemConfigInvalid {
-		return gradereport.CaseRunReport{}, nil, gradereport.ArtifactRefReport{}, problemConfigInvalidExecResp(fmt.Sprintf("case %s interactor error: %s", tc.CaseID, outcome.Note)), nil
+		return pluginsdk.CaseRunReport{}, nil, pluginsdk.ArtifactRefReport{}, problemConfigInvalidExecResp(fmt.Sprintf("case %s interactor error: %s", tc.CaseID, outcome.Note)), nil
 	}
 	if outcome.InteractorCrashed {
 		// Interactor crash not caused by user early exit is a platform/problem-author
 		// fault: end the Evaluation as Failed (SystemError) with no Aggregate.
-		return gradereport.CaseRunReport{}, nil, gradereport.ArtifactRefReport{}, interactorCrashedExecResp(fmt.Sprintf("case %s: %s", tc.CaseID, outcome.Note)), nil
+		return pluginsdk.CaseRunReport{}, nil, pluginsdk.ArtifactRefReport{}, interactorCrashedExecResp(fmt.Sprintf("case %s: %s", tc.CaseID, outcome.Note)), nil
 	}
 
 	metrics := map[string]any{
@@ -1107,7 +1105,7 @@ func (p *Plugin) runInteractiveCase(
 	}
 
 	var artProto *simulsysv1.ArtifactRef
-	var artRep gradereport.ArtifactRefReport
+	var artRep pluginsdk.ArtifactRefReport
 	if cfg.Interactor != nil && cfg.Interactor.ExportLog {
 		maxBytes := cfg.Interactor.MaxLogBytes
 		if maxBytes <= 0 {
@@ -1117,7 +1115,7 @@ func (p *Plugin) runInteractiveCase(
 		logContent := buildBoundedInteractiveLog(tc.CaseID, outcome, toutBytes, maxBytes)
 		logHostPath := filepath.Join(caseDir, "interactive_log.txt")
 		if err := os.WriteFile(logHostPath, logContent, 0o600); err != nil {
-			return gradereport.CaseRunReport{}, nil, gradereport.ArtifactRefReport{}, nil, fmt.Errorf("write interactive log: %w", err)
+			return pluginsdk.CaseRunReport{}, nil, pluginsdk.ArtifactRefReport{}, nil, fmt.Errorf("write interactive log: %w", err)
 		}
 		logVis := strings.TrimSpace(cfg.Interactor.LogVisibility)
 		if logVis == "" {
@@ -1134,23 +1132,23 @@ func (p *Plugin) runInteractiveCase(
 			Label:      "Interactive Log (" + tc.CaseID + ")",
 		})
 		if err != nil {
-			return gradereport.CaseRunReport{}, nil, gradereport.ArtifactRefReport{}, nil, err
+			return pluginsdk.CaseRunReport{}, nil, pluginsdk.ArtifactRefReport{}, nil, err
 		}
 		artProto = exportedRef
-		artRep = gradereport.ArtifactRefReport{
+		artRep = pluginsdk.ArtifactRefReport{
 			ArtifactID: exportedRef.GetArtifactId(),
 			Name:       exportedRef.GetName(),
 			SHA256:     exportedRef.GetSha256(),
 			SizeBytes:  exportedRef.GetSizeBytes(),
 			Kind:       "blob",
 			Purpose:    "report_attachment",
-			Visibility: gradereport.NormalizeVisibility(logVis),
+			Visibility: pluginsdk.NormalizeVisibility(logVis),
 			MediaType:  "text/plain",
 			Label:      exportedRef.GetLabel(),
 		}
 	}
 
-	return gradereport.CaseRunReport{
+	return pluginsdk.CaseRunReport{
 		CaseID:     tc.CaseID,
 		Verdict:    outcome.Verdict,
 		Visibility: effVis,
@@ -1173,7 +1171,7 @@ func (p *Plugin) Aggregate(_ context.Context, req *simulsysv1.AggregateRequest) 
 		}, nil
 	}
 
-	var stageResults stageddag.StageResultsPayload
+	var stageResults pluginsdk.StageResultsPayload
 	if err := json.Unmarshal(req.GetStageResultsJson(), &stageResults); err != nil {
 		return &simulsysv1.AggregateResponse{
 			Error: &simulsysv1.StructuredError{
@@ -1184,7 +1182,7 @@ func (p *Plugin) Aggregate(_ context.Context, req *simulsysv1.AggregateRequest) 
 		}, nil
 	}
 
-	stageByID := make(map[string]stageddag.StageResultSummary, len(stageResults.Stages))
+	stageByID := make(map[string]pluginsdk.StageResultSummary, len(stageResults.Stages))
 	for _, st := range stageResults.Stages {
 		stageByID[st.StageID] = st
 	}
@@ -1196,11 +1194,11 @@ func (p *Plugin) Aggregate(_ context.Context, req *simulsysv1.AggregateRequest) 
 	}
 
 	// Check build stage first.
-	var buildStageRep gradereport.StageReport
+	var buildStageRep pluginsdk.StageReport
 	buildFailed := false
 	compileMsg := ""
 	if buildSummary, ok := stageByID["build"]; ok {
-		buildStageRep = gradereport.StageReport{
+		buildStageRep = pluginsdk.StageReport{
 			StageID:      "build",
 			Kind:         "compile",
 			Verdict:      pluginsdk.VerdictAccepted,
@@ -1221,39 +1219,39 @@ func (p *Plugin) Aggregate(_ context.Context, req *simulsysv1.AggregateRequest) 
 	}
 
 	if buildFailed {
-		verdict := gradereport.VerdictCompileError
+		verdict := pluginsdk.VerdictCompileError
 		norm := 0.0
 		raw := 0.0
-		stages := []gradereport.StageReport{buildStageRep}
-		scoreItems := make([]gradereport.ScoreItemReport, 0, len(subtasks))
+		stages := []pluginsdk.StageReport{buildStageRep}
+		scoreItems := make([]pluginsdk.ScoreItemReport, 0, len(subtasks))
 		for _, st := range subtasks {
-			skippedCases := make([]gradereport.CaseRunReport, 0, len(st.Cases))
+			skippedCases := make([]pluginsdk.CaseRunReport, 0, len(st.Cases))
 			for _, tc := range st.Cases {
-				skippedCases = append(skippedCases, gradereport.CaseRunReport{
+				skippedCases = append(skippedCases, pluginsdk.CaseRunReport{
 					CaseID:     tc.ID,
-					Verdict:    gradereport.VerdictSkipped,
+					Verdict:    pluginsdk.VerdictSkipped,
 					Visibility: effectiveCaseVisibility(tc.Visibility, st.Visibility),
 					Note:       "skipped due to compile error",
 				})
 			}
-			stages = append(stages, gradereport.StageReport{
+			stages = append(stages, pluginsdk.StageReport{
 				StageID:  subtaskStageID(st.ID),
 				Kind:     "run",
-				Verdict:  gradereport.VerdictSkipped,
+				Verdict:  pluginsdk.VerdictSkipped,
 				CaseRuns: skippedCases,
 			})
 			zero := 0.0
-			v := gradereport.VerdictCompileError
-			scoreItems = append(scoreItems, gradereport.ScoreItemReport{
+			v := pluginsdk.VerdictCompileError
+			scoreItems = append(scoreItems, pluginsdk.ScoreItemReport{
 				ID:         st.ID,
 				Label:      st.Label,
 				Score:      &zero,
 				MaxScore:   st.Points,
 				Verdict:    &v,
-				Visibility: gradereport.NormalizeVisibility(st.Visibility),
+				Visibility: pluginsdk.NormalizeVisibility(st.Visibility),
 			})
 		}
-		rep := gradereport.GradeReport{
+		rep := pluginsdk.GradeReport{
 			Verdict:         &verdict,
 			NormalizedScore: &norm,
 			RawScore:        &raw,
@@ -1273,12 +1271,12 @@ func (p *Plugin) Aggregate(_ context.Context, req *simulsysv1.AggregateRequest) 
 	}
 
 	// Build succeeded -> aggregate all subtask stages in config order.
-	stages := make([]gradereport.StageReport, 0, 1+len(subtasks))
+	stages := make([]pluginsdk.StageReport, 0, 1+len(subtasks))
 	if buildStageRep.StageID != "" {
 		stages = append(stages, buildStageRep)
 	}
-	scoreItems := make([]gradereport.ScoreItemReport, 0, len(subtasks))
-	var artifacts []gradereport.ArtifactRefReport
+	scoreItems := make([]pluginsdk.ScoreItemReport, 0, len(subtasks))
+	var artifacts []pluginsdk.ArtifactRefReport
 	seenArt := make(map[string]struct{})
 
 	var (
@@ -1297,7 +1295,7 @@ func (p *Plugin) Aggregate(_ context.Context, req *simulsysv1.AggregateRequest) 
 		stageID := subtaskStageID(st.ID)
 		summary, hasSummary := stageByID[stageID]
 
-		byCaseID := make(map[string]gradereport.CaseRunReport, len(st.Cases))
+		byCaseID := make(map[string]pluginsdk.CaseRunReport, len(st.Cases))
 		if hasSummary {
 			for _, u := range summary.Units {
 				if len(u.UnitResult) == 0 {
@@ -1320,7 +1318,7 @@ func (p *Plugin) Aggregate(_ context.Context, req *simulsysv1.AggregateRequest) 
 			}
 		}
 
-		orderedRuns := make([]gradereport.CaseRunReport, 0, len(st.Cases))
+		orderedRuns := make([]pluginsdk.CaseRunReport, 0, len(st.Cases))
 		caseScores := make([]float64, 0, len(st.Cases))
 		subtaskAllSkipped := true
 		subtaskAllAccepted := true
@@ -1330,9 +1328,9 @@ func (p *Plugin) Aggregate(_ context.Context, req *simulsysv1.AggregateRequest) 
 			totalCases++
 			cr, found := byCaseID[tc.ID]
 			if !found {
-				cr = gradereport.CaseRunReport{
+				cr = pluginsdk.CaseRunReport{
 					CaseID:     tc.ID,
-					Verdict:    gradereport.VerdictSkipped,
+					Verdict:    pluginsdk.VerdictSkipped,
 					Visibility: effectiveCaseVisibility(tc.Visibility, st.Visibility),
 					Note:       "skipped",
 				}
@@ -1344,18 +1342,18 @@ func (p *Plugin) Aggregate(_ context.Context, req *simulsysv1.AggregateRequest) 
 			caseScores = append(caseScores, cScore)
 			orderedRuns = append(orderedRuns, cr)
 
-			if cr.Verdict != gradereport.VerdictSkipped {
+			if cr.Verdict != pluginsdk.VerdictSkipped {
 				subtaskAllSkipped = false
 			}
-			if cr.Verdict == gradereport.VerdictAccepted {
+			if cr.Verdict == pluginsdk.VerdictAccepted {
 				passedCases++
 			} else {
 				subtaskAllAccepted = false
 				allCasesAccepted = false
-				if cr.Verdict == gradereport.VerdictSystemError {
+				if cr.Verdict == pluginsdk.VerdictSystemError {
 					hasSystemError = true
 				}
-				if cr.Verdict != gradereport.VerdictSkipped {
+				if cr.Verdict != pluginsdk.VerdictSkipped {
 					if subtaskFirstFail == "" {
 						subtaskFirstFail = cr.Verdict
 					}
@@ -1410,22 +1408,22 @@ func (p *Plugin) Aggregate(_ context.Context, req *simulsysv1.AggregateRequest) 
 		var subtaskVerdict string
 		switch {
 		case subtaskAllSkipped:
-			subtaskVerdict = gradereport.VerdictSkipped
+			subtaskVerdict = pluginsdk.VerdictSkipped
 		case subtaskAllAccepted:
-			subtaskVerdict = gradereport.VerdictAccepted
+			subtaskVerdict = pluginsdk.VerdictAccepted
 		case subtaskRaw > 0:
-			subtaskVerdict = gradereport.VerdictPartial
+			subtaskVerdict = pluginsdk.VerdictPartial
 		case subtaskFirstFail != "":
 			subtaskVerdict = subtaskFirstFail
 		default:
-			subtaskVerdict = gradereport.VerdictWrongAnswer
+			subtaskVerdict = pluginsdk.VerdictWrongAnswer
 		}
 
 		var maxAttempt int32
 		if hasSummary {
 			maxAttempt = summary.MaxAttemptNo
 		}
-		stages = append(stages, gradereport.StageReport{
+		stages = append(stages, pluginsdk.StageReport{
 			StageID:      stageID,
 			Kind:         "run",
 			Verdict:      subtaskVerdict,
@@ -1435,13 +1433,13 @@ func (p *Plugin) Aggregate(_ context.Context, req *simulsysv1.AggregateRequest) 
 
 		subScore := subtaskRaw
 		subV := subtaskVerdict
-		scoreItems = append(scoreItems, gradereport.ScoreItemReport{
+		scoreItems = append(scoreItems, pluginsdk.ScoreItemReport{
 			ID:         st.ID,
 			Label:      st.Label,
 			Score:      &subScore,
 			MaxScore:   st.Points,
 			Verdict:    &subV,
-			Visibility: gradereport.NormalizeVisibility(st.Visibility),
+			Visibility: pluginsdk.NormalizeVisibility(st.Visibility),
 		})
 	}
 
@@ -1459,19 +1457,19 @@ func (p *Plugin) Aggregate(_ context.Context, req *simulsysv1.AggregateRequest) 
 	var topVerdict string
 	switch {
 	case hasSystemError:
-		topVerdict = gradereport.VerdictSystemError
+		topVerdict = pluginsdk.VerdictSystemError
 	case allCasesAccepted && totalCases > 0 && math.Abs(totalRawScore-rawMaxScore) <= 1e-6:
-		topVerdict = gradereport.VerdictAccepted
+		topVerdict = pluginsdk.VerdictAccepted
 	case totalRawScore > 0:
-		topVerdict = gradereport.VerdictPartial
+		topVerdict = pluginsdk.VerdictPartial
 	case firstFailVerdict != "":
 		topVerdict = firstFailVerdict
 	default:
-		topVerdict = gradereport.VerdictWrongAnswer
+		topVerdict = pluginsdk.VerdictWrongAnswer
 	}
 
 	summaryText := fmt.Sprintf("%s: %.2f / %.2f (%d/%d cases passed)", topVerdict, totalRawScore, rawMaxScore, passedCases, totalCases)
-	rep := gradereport.GradeReport{
+	rep := pluginsdk.GradeReport{
 		Verdict:         &topVerdict,
 		NormalizedScore: &normScore,
 		RawScore:        &totalRawScore,
@@ -1512,7 +1510,7 @@ func effectiveCaseVisibility(caseVis, subtaskVis string) string {
 	if strings.TrimSpace(subtaskVis) != "" {
 		return strings.TrimSpace(subtaskVis)
 	}
-	return gradereport.VisibilityPublic
+	return pluginsdk.VisibilityPublic
 }
 
 func problemConfigInvalidExecResp(msg string) *simulsysv1.ExecuteUnitResponse {
@@ -1544,11 +1542,11 @@ func compileErrorExecResp(diag string) *simulsysv1.ExecuteUnitResponse {
 		StageKind:      "build",
 		Verdict:        pluginsdk.VerdictCompileError,
 		CompileMessage: diag,
-		CaseRuns: []gradereport.CaseRunReport{
+		CaseRuns: []pluginsdk.CaseRunReport{
 			{
 				CaseID:     "compile",
 				Verdict:    pluginsdk.VerdictCompileError,
-				Visibility: gradereport.VisibilityPublic,
+				Visibility: pluginsdk.VisibilityPublic,
 				Note:       diag,
 			},
 		},
@@ -1582,11 +1580,11 @@ func isRegularFile(p string) bool {
 	return err == nil && !info.IsDir()
 }
 
-func extractCaseScore(cr gradereport.CaseRunReport) float64 {
-	if cr.Verdict == gradereport.VerdictAccepted {
+func extractCaseScore(cr pluginsdk.CaseRunReport) float64 {
+	if cr.Verdict == pluginsdk.VerdictAccepted {
 		return 1.0
 	}
-	if cr.Verdict == gradereport.VerdictPartial && cr.Metrics != nil {
+	if cr.Verdict == pluginsdk.VerdictPartial && cr.Metrics != nil {
 		if raw, ok := cr.Metrics["score"]; ok {
 			switch v := raw.(type) {
 			case float64:
@@ -1669,9 +1667,9 @@ func sanitizeArtifactName(s string) string {
 
 func stringToProtoVisibility(vis string) simulsysv1.Visibility {
 	switch strings.TrimSpace(vis) {
-	case gradereport.VisibilityPublic:
+	case pluginsdk.VisibilityPublic:
 		return simulsysv1.Visibility_VISIBILITY_PUBLIC
-	case gradereport.VisibilityAfterClose:
+	case pluginsdk.VisibilityAfterClose:
 		return simulsysv1.Visibility_VISIBILITY_AFTER_CLOSE
 	default:
 		return simulsysv1.Visibility_VISIBILITY_HIDDEN

@@ -14,7 +14,6 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 
 	simulsysv1 "simulsys/gen/proto/simulsys/v1"
@@ -22,6 +21,7 @@ import (
 	"simulsys/internal/node/fsguard"
 	"simulsys/internal/shared/clock"
 	"simulsys/internal/shared/uuidv7"
+	"simulsys/sdk/go/pluginsdk"
 )
 
 const (
@@ -292,31 +292,14 @@ func (b *Broker) LookupArtifactSession(taskToken string) (artifact.TaskSession, 
 	return st.reg.ArtifactSession, true
 }
 
-// DialHostService dials a local HostService gRPC server (supports unix:// and loopback TCP).
+// DialHostService dials a local HostService gRPC server (supports unix:// and loopback TCP)
+// using the unified 64 MiB local gRPC transport helper in pluginsdk.
 func DialHostService(addr string) (*grpc.ClientConn, simulsysv1.HostServiceClient, error) {
 	trimmed := strings.TrimSpace(addr)
 	if trimmed == "" {
 		return nil, nil, errors.New("host service address is required")
 	}
-	dialOpts := []grpc.DialOption{
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
-		grpc.WithDefaultCallOptions(
-			grpc.MaxCallRecvMsgSize(defaultMaxGRPCMessageBytes),
-			grpc.MaxCallSendMsgSize(defaultMaxGRPCMessageBytes),
-		),
-	}
-	var target string
-	if strings.HasPrefix(trimmed, "unix://") {
-		sockPath := strings.TrimPrefix(trimmed, "unix://")
-		target = "passthrough:///unix"
-		dialOpts = append(dialOpts, grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
-			var d net.Dialer
-			return d.DialContext(ctx, "unix", sockPath)
-		}))
-	} else {
-		target = strings.TrimPrefix(trimmed, "tcp://")
-	}
-	conn, err := grpc.NewClient(target, dialOpts...)
+	conn, err := pluginsdk.DialLocalGRPC(trimmed)
 	if err != nil {
 		return nil, nil, fmt.Errorf("dial host service %q: %w", trimmed, err)
 	}

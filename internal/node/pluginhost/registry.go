@@ -599,18 +599,14 @@ func (r *Registry) CircuitCooldown() time.Duration {
 	return r.circuitCooldown
 }
 
-func (r *Registry) circuitOpenDeadline(pluginID, version string) (openedAt time.Time, remaining time.Duration, isOpen bool) {
+func (r *Registry) circuitOpenWindow(pluginID, version string) (openedAt time.Time, cooldown time.Duration, isOpen bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	e, ok := r.entries[pluginID+"@"+version]
 	if !ok || e.circuitState != CircuitStateOpen {
 		return time.Time{}, 0, false
 	}
-	rem := r.circuitCooldown - r.clk.Since(e.openedAt)
-	if rem < 0 {
-		rem = 0
-	}
-	return e.openedAt, rem, true
+	return e.openedAt, r.circuitCooldown, true
 }
 
 // ExternalSupervisorFor returns the active ExternalSupervisor for (pluginID, version), if any.

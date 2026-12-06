@@ -195,7 +195,7 @@ def compare_float_tolerance(
         if not math.isfinite(a_val) or not math.isfinite(e_val):
             return False
         diff = abs(a_val - e_val)
-        limit = max(abs_tol, rel_tol * max(abs(a_val), abs(e_val)))
+        limit = max(abs_tol, rel_tol * abs(e_val))
         if diff > limit:
             return False
     return True
@@ -369,7 +369,8 @@ def parse_testlib_result(
                 checker_result=result,
             )
         raw_points = float(match.group(1))
-        if not math.isfinite(raw_points) or raw_points < 0.0:
+        denom = max_points if max_points > 0 else 1.0
+        if not math.isfinite(raw_points) or raw_points < 0.0 or raw_points > denom:
             return JudgeOutcome(
                 verdict=common_pb2.VERDICT_SYSTEM_ERROR,
                 score_ratio=0.0,
@@ -378,8 +379,7 @@ def parse_testlib_result(
                 user_result=user_result,
                 checker_result=result,
             )
-        denom = max_points if max_points > 0 else 1.0
-        ratio = min(max(raw_points / denom, 0.0), 1.0)
+        ratio = raw_points / denom
         return JudgeOutcome(
             verdict=common_pb2.VERDICT_PARTIAL,
             score_ratio=ratio,
@@ -631,7 +631,17 @@ def run_interactive(
             checker_result=inter_res,
         )
 
-    # 3. User TLE, or mutual deadlock where only the interactor is reported TLE
+    # 3. User OLE (takes precedence over TLE, matching Go SDK).
+    if user_res.ole or user_res.status == host_service_pb2.PROCESS_STATUS_OUTPUT_LIMIT_EXCEEDED:
+        return JudgeOutcome(
+            verdict=common_pb2.VERDICT_OUTPUT_LIMIT_EXCEEDED,
+            score_ratio=0.0,
+            message=user_res.error_message or "output limit exceeded",
+            user_result=user_res,
+            checker_result=inter_res,
+        )
+
+    # 4. User TLE, or mutual deadlock where only the interactor is reported TLE
     #    while the user ran up to clock_limit_ms.
     if user_res.status == host_service_pb2.PROCESS_STATUS_TIME_LIMIT_EXCEEDED:
         return JudgeOutcome(
@@ -650,16 +660,6 @@ def run_interactive(
             verdict=common_pb2.VERDICT_TIME_LIMIT_EXCEEDED,
             score_ratio=0.0,
             message="interactive clock limit exceeded (deadlock)",
-            user_result=user_res,
-            checker_result=inter_res,
-        )
-
-    # 4. User OLE.
-    if user_res.ole or user_res.status == host_service_pb2.PROCESS_STATUS_OUTPUT_LIMIT_EXCEEDED:
-        return JudgeOutcome(
-            verdict=common_pb2.VERDICT_OUTPUT_LIMIT_EXCEEDED,
-            score_ratio=0.0,
-            message=user_res.error_message or "output limit exceeded",
             user_result=user_res,
             checker_result=inter_res,
         )

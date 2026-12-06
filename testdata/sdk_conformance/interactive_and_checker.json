@@ -63,6 +63,15 @@
       "actual": "NaN",
       "expected": "1.0",
       "expected_verdict": "WrongAnswer"
+    },
+    {
+      "name": "float_tolerance_large_actual_does_not_inflate_rel_tol",
+      "mode": "float_tolerance",
+      "abs_tol": 1e-6,
+      "rel_tol": 0.5,
+      "actual": "2.0",
+      "expected": "1.0",
+      "expected_verdict": "WrongAnswer"
     }
   ],
   "interactive_cases": [
@@ -175,6 +184,36 @@
       "expected_verdict": "SystemError",
       "expected_score": 0.0,
       "expected_problem_config_invalid": false
+    },
+    {
+      "name": "user_internal_error_with_interactor_ok_is_system_error",
+      "clock_limit_ms": 5000,
+      "user": { "status": "INTERNAL_ERROR", "exit_order": 1, "clock_time_ms": 10 },
+      "interactor": { "status": "OK", "exit_code": 0, "exit_order": 2, "clock_time_ms": 15 },
+      "interactor_stderr": "ok",
+      "expected_verdict": "SystemError",
+      "expected_score": 0.0,
+      "expected_problem_config_invalid": false
+    },
+    {
+      "name": "user_ole_precedes_tle",
+      "clock_limit_ms": 5000,
+      "user": { "status": "TIME_LIMIT_EXCEEDED", "ole": true, "exit_order": 1, "clock_time_ms": 5000 },
+      "interactor": { "status": "OK", "exit_code": 0, "exit_order": 2, "clock_time_ms": 5000 },
+      "interactor_stderr": "",
+      "expected_verdict": "OutputLimitExceeded",
+      "expected_score": 0.0,
+      "expected_problem_config_invalid": false
+    },
+    {
+      "name": "partial_score_exit_7_out_of_range_is_config_invalid",
+      "clock_limit_ms": 5000,
+      "user": { "status": "OK", "exit_code": 0, "exit_order": 2, "clock_time_ms": 30 },
+      "interactor": { "status": "NONZERO_EXIT", "exit_code": 7, "exit_order": 1, "clock_time_ms": 25 },
+      "interactor_stderr": "points 1.5 overflow",
+      "expected_verdict": "SystemError",
+      "expected_score": 0.0,
+      "expected_problem_config_invalid": true
     }
   ]
 }

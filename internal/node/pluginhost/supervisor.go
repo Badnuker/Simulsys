@@ -347,8 +347,9 @@ func (s *ExternalSupervisor) superviseLoop(initial *liveProcess) {
 
 	// syncCooldownTimer arms (or re-arms) cooldownTimer whenever Registry reports CircuitStateOpen
 	// for a new openedAt timestamp — covering crashes, health failures, AND RPC-triggered openings.
+	var probeHealth func()
 	syncCooldownTimer := func() {
-		openedAt, remaining, isOpen := s.reg.circuitOpenDeadline(s.pkg.Manifest.PluginID, s.pkg.Manifest.Version)
+		openedAt, cooldown, isOpen := s.reg.circuitOpenWindow(s.pkg.Manifest.PluginID, s.pkg.Manifest.Version)
 		if !isOpen {
 			stopTimer(&cooldownTimer, &cooldownCh)
 			armedOpenedAt = time.Time{}
@@ -357,10 +358,23 @@ func (s *ExternalSupervisor) superviseLoop(initial *liveProcess) {
 		if cooldownTimer != nil && armedOpenedAt.Equal(openedAt) {
 			return
 		}
+		deadline := openedAt.Add(cooldown)
 		stopTimer(&cooldownTimer, &cooldownCh)
+		remaining := deadline.Sub(s.clk.Now())
+		if remaining <= 0 {
+			armedOpenedAt = time.Time{}
+			probeHealth()
+			return
+		}
 		cooldownTimer = s.clk.NewTimer(remaining)
 		cooldownCh = cooldownTimer.C()
 		armedOpenedAt = openedAt
+		// Recheck after arming so a concurrent clock advance between Now() and NewTimer() can never strand the timer.
+		if !s.clk.Now().Before(deadline) {
+			stopTimer(&cooldownTimer, &cooldownCh)
+			armedOpenedAt = time.Time{}
+			probeHealth()
+		}
 	}
 
 	scheduleRestart := func() {
@@ -378,7 +392,7 @@ func (s *ExternalSupervisor) superviseLoop(initial *liveProcess) {
 		restartCh = restartTimer.C()
 	}
 
-	probeHealth := func() {
+	probeHealth = func() {
 		if cur == nil {
 			return
 		}

@@ -240,3 +240,35 @@ func TestBlobStore_SingleOwnerOfCASStore(t *testing.T) {
 		t.Fatalf("walk %s: %v", panelRoot, err)
 	}
 }
+
+// TestPublicSDKAndPlugins_NeverImportInternal ensures that public Go SDK packages and
+// out-of-process Problem Plugins never import simulsys/internal/... so third-party authors
+// can build plugins solely against public SDK contracts.
+func TestPublicSDKAndPlugins_NeverImportInternal(t *testing.T) {
+	root := repoRoot(t)
+	cmd := exec.Command("go", "list", "-buildvcs=false", "-f", `{{.ImportPath}}|{{join .Deps " "}}`, "./sdk/go/...", "./plugins/...")
+	cmd.Dir = root
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("go list failed: %v\n%s", err, stderr.String())
+	}
+
+	for _, line := range strings.Split(strings.TrimSpace(stdout.String()), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		parts := strings.SplitN(line, "|", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		pkg, deps := parts[0], strings.Fields(parts[1])
+		for _, dep := range deps {
+			if dep == "simulsys/internal" || strings.HasPrefix(dep, "simulsys/internal/") {
+				t.Errorf("public SDK/plugin package %s transitively imports private package %s", pkg, dep)
+			}
+		}
+	}
+}
