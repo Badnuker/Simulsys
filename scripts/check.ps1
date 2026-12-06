@@ -1,11 +1,85 @@
 param(
     [switch]$Fast,
-    [switch]$ProtoCheck
+    [switch]$ProtoCheck,
+    [switch]$StrictPython
 )
 
 $ErrorActionPreference = "Stop"
 $RepoRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
 Push-Location $RepoRoot
+
+function Resolve-SimulsysPython {
+    param([string]$Root)
+
+    $sdkSrc = Join-Path $Root "sdk\python\src"
+    $candidates = New-Object System.Collections.Generic.List[string]
+    if ($env:SIMULSYS_PYTHON_BIN) {
+        $candidates.Add($env:SIMULSYS_PYTHON_BIN)
+    }
+    $venvWin = Join-Path $Root "sdk\python\.venv\Scripts\python.exe"
+    $venvUnix = Join-Path $Root "sdk\python\.venv\bin\python"
+    if (Test-Path $venvWin) { $candidates.Add($venvWin) }
+    if (Test-Path $venvUnix) { $candidates.Add($venvUnix) }
+    foreach ($cmdName in @("python3", "python")) {
+        $found = Get-Command $cmdName -ErrorAction SilentlyContinue
+        if ($found -and $found.Source) {
+            $candidates.Add($found.Source)
+        }
+    }
+
+    $probe = "import sys, grpc, grpc_health.v1.health, google.protobuf, pytest; " +
+             "from simulsys.v1 import problem_plugin_pb2_grpc, host_service_pb2_grpc; " +
+             "import simulsys_sdk; assert sys.version_info >= (3, 10)"
+
+    $prevPyPath = $env:PYTHONPATH
+    try {
+        if ($prevPyPath) {
+            $env:PYTHONPATH = "$sdkSrc$([IO.Path]::PathSeparator)$prevPyPath"
+        } else {
+            $env:PYTHONPATH = $sdkSrc
+        }
+
+        $seen = @{}
+        foreach ($cand in $candidates) {
+            if (-not $cand -or $seen.ContainsKey($cand)) { continue }
+            $seen[$cand] = $true
+            if (-not (Test-Path $cand)) { continue }
+            & $cand -c $probe 2>$null | Out-Null
+            if ($LASTEXITCODE -eq 0) {
+                return $cand
+            }
+        }
+    } finally {
+        $env:PYTHONPATH = $prevPyPath
+    }
+    return $null
+}
+
+function Invoke-PythonSDKTests {
+    param(
+        [string]$Root,
+        [string]$PythonBin
+    )
+
+    $sdkSrc = Join-Path $Root "sdk\python\src"
+    $testsDir = Join-Path $Root "sdk\python\tests"
+    $prevPyPath = $env:PYTHONPATH
+    try {
+        if ($prevPyPath) {
+            $env:PYTHONPATH = "$sdkSrc$([IO.Path]::PathSeparator)$prevPyPath"
+        } else {
+            $env:PYTHONPATH = $sdkSrc
+        }
+        Write-Host "==> pytest sdk/python/tests ($PythonBin)"
+        & $PythonBin -m pytest $testsDir
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    } finally {
+        $env:PYTHONPATH = $prevPyPath
+    }
+}
+
+$prevStrictPython = $env:SIMULSYS_STRICT_PYTHON
+$prevPythonBin = $env:SIMULSYS_PYTHON_BIN
 
 try {
     Write-Host "==> go vet ./..."
@@ -25,10 +99,10 @@ try {
             Write-Host "==> buf generate (drift check)"
             buf generate
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            $protoChanges = git status --porcelain -- gen/
+            $protoChanges = git status --porcelain -- gen/ sdk/python/src/simulsys/
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             if ($protoChanges) {
-                Write-Error "Generated protobuf files under gen/ are out of date:`n$protoChanges"
+                Write-Error "Generated protobuf files under gen/ or sdk/python/src/simulsys/ are out of date:`n$protoChanges"
                 exit 1
             }
         }
@@ -40,8 +114,32 @@ try {
     }
 
     if ($Fast) {
+        if ($StrictPython) {
+            $pyBin = Resolve-SimulsysPython -Root $RepoRoot
+            if (-not $pyBin) {
+                Write-Error "Python 3.10+ with grpcio, grpcio-health-checking, protobuf, and pytest is required when -StrictPython is set. Create sdk/python/.venv and run: pip install -e sdk/python[dev]"
+                exit 1
+            }
+            Invoke-PythonSDKTests -Root $RepoRoot -PythonBin $pyBin
+        }
         Write-Host "==> Fast checks passed."
         exit 0
+    }
+
+    $pyBin = Resolve-SimulsysPython -Root $RepoRoot
+    if ($StrictPython) {
+        $env:SIMULSYS_STRICT_PYTHON = "1"
+        if (-not $pyBin) {
+            Write-Error "Python 3.10+ with grpcio, grpcio-health-checking, protobuf, and pytest is required when -StrictPython is set. Create sdk/python/.venv and run: pip install -e sdk/python[dev]"
+            exit 1
+        }
+    }
+
+    if ($pyBin) {
+        $env:SIMULSYS_PYTHON_BIN = $pyBin
+        Invoke-PythonSDKTests -Root $RepoRoot -PythonBin $pyBin
+    } else {
+        Write-Warning "Python 3.10+ with grpcio/protobuf/pytest not found; skipping sdk/python pytest and cross-language Python E2E (pass -StrictPython to fail instead of skipping)."
     }
 
     if (-not $env:TEST_DATABASE_URL) {
@@ -58,5 +156,7 @@ try {
 
     Write-Host "==> All checks passed."
 } finally {
+    $env:SIMULSYS_STRICT_PYTHON = $prevStrictPython
+    $env:SIMULSYS_PYTHON_BIN = $prevPythonBin
     Pop-Location
 }

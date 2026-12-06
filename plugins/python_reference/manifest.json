@@ -1,0 +1,55 @@
+{
+  "plugin_id": "plugin.python_reference",
+  "version": "1.0.0",
+  "plugin_api_version": "v1",
+  "execution_mode": "staged_dag",
+  "display_name": "Python Reference Problem Plugin",
+  "description": "Lightweight reference out-of-process Problem Plugin implemented with the official Simulsys Python SDK.",
+  "base_capabilities": [
+    "plugin:plugin.python_reference@^1.0"
+  ],
+  "required_capabilities": [
+    "sandbox:precision_sandbox"
+  ],
+  "problem_config_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "checker_mode": {
+        "type": "string",
+        "enum": ["token_ignore_ws", "strict_bytes", "float_tolerance"],
+        "x-student-visible": true
+      },
+      "batch_size": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "fail_fast": {
+        "type": "boolean",
+        "x-student-visible": true
+      },
+      "cases": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["id", "input", "expected"],
+          "properties": {
+            "id": { "type": "string" },
+            "input": { "type": "string" },
+            "expected": { "type": "string" },
+            "points": { "type": "number" },
+            "visibility": { "type": "string" }
+          }
+        }
+      }
+    }
+  },
+  "answer_payload_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "code": { "type": "string" },
+      "answer": { "type": "string" }
+    }
+  }
+}

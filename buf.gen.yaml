@@ -8,3 +8,7 @@ plugins:
     out: gen/proto
     opt:
       - paths=source_relative
+  - remote: buf.build/protocolbuffers/python:v36.2
+    out: sdk/python/src
+  - remote: buf.build/grpc/python:v1.86.0
+    out: sdk/python/src

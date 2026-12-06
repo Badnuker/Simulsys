@@ -1,0 +1,15 @@
+{
+  "command": "python3",
+  "args": ["plugin.py"],
+  "env_allowlist": [
+    "PATH",
+    "PYTHONPATH",
+    "VIRTUAL_ENV",
+    "TEMP",
+    "TMP",
+    "SYSTEMROOT",
+    "WINDIR"
+  ],
+  "working_dir_policy": "package_dir",
+  "startup_timeout_ms": 15000
+}

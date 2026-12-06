@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "simulsys-sdk"
+version = "0.1.0"
+description = "Official Python Problem Plugin SDK and offline FakeHostService for Simulsys"
+requires-python = ">=3.10"
+dependencies = [
+    "grpcio>=1.68.0",
+    "grpcio-health-checking>=1.68.0",
+    "protobuf>=7.36.2",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["simulsys_sdk*", "simulsys*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
