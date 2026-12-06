@@ -38,6 +38,12 @@ type NodeConfig struct {
 	DataDir                     string
 	BlobsDir                    string
 	StagingDir                  string
+	GoJudgeAddr                 string
+	HostServiceAddr             string
+	IsolatedCPUs                string
+	PipeProxyCPU                string
+	SidecarProbeInterval        time.Duration
+	MaxProcessGroupClockLimitMs int64
 	NodeName                    string
 	EnrollmentToken             string
 	NodeID                      string
@@ -91,6 +97,18 @@ func LoadNodeConfigFromEnv() NodeConfig {
 	}
 	if v := strings.TrimSpace(os.Getenv("SIMULSYS_NODE_STAGING_DIR")); v != "" {
 		cfg.StagingDir = v
+	}
+	if v := strings.TrimSpace(os.Getenv("SIMULSYS_GO_JUDGE_ADDR")); v != "" {
+		cfg.GoJudgeAddr = v
+	}
+	if v := strings.TrimSpace(os.Getenv("SIMULSYS_HOST_SERVICE_ADDR")); v != "" {
+		cfg.HostServiceAddr = v
+	}
+	if v := strings.TrimSpace(os.Getenv("SIMULSYS_ISOLATED_CPUS")); v != "" {
+		cfg.IsolatedCPUs = v
+	}
+	if v := strings.TrimSpace(os.Getenv("SIMULSYS_PIPE_PROXY_CPU")); v != "" {
+		cfg.PipeProxyCPU = v
 	}
 	if v := strings.TrimSpace(os.Getenv("SIMULSYS_NODE_NAME")); v != "" {
 		cfg.NodeName = v
