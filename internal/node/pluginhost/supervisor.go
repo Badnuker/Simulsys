@@ -397,17 +397,22 @@ func (s *ExternalSupervisor) superviseLoop(initial *liveProcess) {
 			return
 
 		case exitErr := <-procWaitCh:
-			// Unexpected subprocess exit: mark process down & record crash before aborting in-flight RPCs
-			// so urgent heartbeat withdraws capability before retried Work Units arrive.
+			// Unexpected subprocess exit:
+			// 1. Mark process down & record crash before aborting in-flight RPCs so urgent heartbeat
+			//    withdraws capability before retried Work Units arrive.
+			// 2. Arm cooldown & restart timers on clk BEFORE clearing s.current = nil so callers/tests
+			//    observing CurrentPID()==0 and advancing FakeClock always hit the armed timers.
+			s.reg.setExternalProcessAlive(s.pkg.Manifest.PluginID, s.pkg.Manifest.Version, false)
+			s.reg.RecordInfraFailure(s.pkg.Manifest.PluginID, s.pkg.Manifest.Version, "PLUGIN_CRASH")
+			armCooldownIfOpen()
+			scheduleRestart()
+			cur.procCancel()
+			s.cleanupExitedProcess(cur)
 			s.mu.Lock()
 			if s.current == cur {
 				s.current = nil
 			}
 			s.mu.Unlock()
-			s.reg.setExternalProcessAlive(s.pkg.Manifest.PluginID, s.pkg.Manifest.Version, false)
-			s.reg.RecordInfraFailure(s.pkg.Manifest.PluginID, s.pkg.Manifest.Version, "PLUGIN_CRASH")
-			cur.procCancel()
-			s.cleanupExitedProcess(cur)
 			cur = nil
 
 			s.logger.Warn("external plugin process exited unexpectedly",
@@ -415,8 +420,6 @@ func (s *ExternalSupervisor) superviseLoop(initial *liveProcess) {
 				"version", s.pkg.Manifest.Version,
 				"err", exitErr,
 			)
-			armCooldownIfOpen()
-			scheduleRestart()
 
 		case <-restartCh:
 			stopTimer(&restartTimer, &restartCh)
