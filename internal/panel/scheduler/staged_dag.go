@@ -317,16 +317,24 @@ func (s *Scheduler) commitExecuteUnitTx(ctx context.Context, tx pgx.Tx, sub stor
 		unitMetaJSON = rawMeta
 	}
 
-	var namedOutputsJSON []byte
-	if len(completed.GetNamedOutputs()) > 0 {
-		outMap := make(map[string]gradereport.ArtifactRefReport, len(completed.GetNamedOutputs()))
-		for slot, ref := range completed.GetNamedOutputs() {
-			if strings.TrimSpace(slot) == "" || ref == nil {
-				return s.failAttemptTx(ctx, tx, sub, eval, wu, &seq, failure{category: "INVALID_ARTIFACT_REF", message: "empty named_output slot or ref"}, false, now)
-			}
-			outMap[slot] = protoArtifactToReport(ref)
+	exports, canonicalNamed, err := s.verifyWorkUnitArtifactsTx(ctx, tx, eval.ID, *wu.LeaseID, completed.GetExportedArtifacts(), completed.GetNamedOutputs(), now)
+	if errors.Is(err, errInvalidArtifact) {
+		return s.failAttemptTx(ctx, tx, sub, eval, wu, &seq, failure{category: "INVALID_ARTIFACT_REF", message: err.Error()}, false, now)
+	}
+	if err != nil {
+		return commitEffects{}, err
+	}
+
+	if err := s.registerWorkUnitArtifactsTx(ctx, tx, eval.ID, exports); err != nil {
+		if errors.Is(err, errInvalidArtifact) {
+			return s.failAttemptTx(ctx, tx, sub, eval, wu, &seq, failure{category: "INVALID_ARTIFACT_REF", message: err.Error()}, false, now)
 		}
-		namedOutputsJSON, err = json.Marshal(outMap)
+		return commitEffects{}, err
+	}
+
+	var namedOutputsJSON []byte
+	if len(canonicalNamed) > 0 {
+		namedOutputsJSON, err = json.Marshal(canonicalNamed)
 		if err != nil {
 			return commitEffects{}, err
 		}

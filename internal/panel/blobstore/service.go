@@ -36,19 +36,23 @@ func (l LeaseUpload) reference(now time.Time) ReferenceSpec {
 
 // Quotas defines enforced storage size and file count limits.
 type Quotas struct {
-	MaxDatasetFiles         int
-	MaxDatasetTotalBytes    int64
-	MaxSubmissionAttachment int64
-	MaxReportAttachment     int64
+	MaxDatasetFiles                int
+	MaxDatasetTotalBytes           int64
+	MaxSubmissionAttachment        int64
+	MaxReportAttachment            int64
+	MaxIntermediateArtifact        int64
+	MaxEvaluationIntermediateTotal int64
 }
 
 // DefaultQuotas returns the standard Ticket 03 / ADR-0006 quotas.
 func DefaultQuotas() Quotas {
 	return Quotas{
-		MaxDatasetFiles:         DefaultMaxDatasetFiles,
-		MaxDatasetTotalBytes:    DefaultMaxDatasetTotalBytes,
-		MaxSubmissionAttachment: DefaultMaxSubmissionAttach,
-		MaxReportAttachment:     DefaultMaxReportAttach,
+		MaxDatasetFiles:                DefaultMaxDatasetFiles,
+		MaxDatasetTotalBytes:           DefaultMaxDatasetTotalBytes,
+		MaxSubmissionAttachment:        DefaultMaxSubmissionAttach,
+		MaxReportAttachment:            DefaultMaxReportAttach,
+		MaxIntermediateArtifact:        DefaultMaxIntermediateArtifact,
+		MaxEvaluationIntermediateTotal: DefaultMaxEvaluationIntermediateTotal,
 	}
 }
 
@@ -122,6 +126,12 @@ func NewService(pool *pgxpool.Pool, backend BlobStore, clk clock.Clock, quotas Q
 	}
 	if quotas.MaxReportAttachment <= 0 {
 		quotas.MaxReportAttachment = DefaultMaxReportAttach
+	}
+	if quotas.MaxIntermediateArtifact <= 0 {
+		quotas.MaxIntermediateArtifact = DefaultMaxIntermediateArtifact
+	}
+	if quotas.MaxEvaluationIntermediateTotal <= 0 {
+		quotas.MaxEvaluationIntermediateTotal = DefaultMaxEvaluationIntermediateTotal
 	}
 	lfs, _ := backend.(*LocalFS)
 	return &Service{

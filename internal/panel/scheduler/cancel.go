@@ -6,6 +6,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"simulsys/internal/panel/blobstore"
 	"simulsys/internal/panel/store"
 	"simulsys/internal/shared/gradereport"
 )
@@ -33,6 +34,12 @@ func (s *Scheduler) CancelEvaluation(ctx context.Context, evaluationID uuid.UUID
 		}
 		if err := s.evaluations.CancelTx(ctx, tx, locked.ID, now); err != nil {
 			return err
+		}
+		if s.blobService != nil {
+			expiresAt := now.UTC().Add(blobstore.DefaultIntermediateArtifactTTL)
+			if _, err := s.blobService.Store().SetIntermediateArtifactExpiryTx(ctx, tx, locked.ID.String(), expiresAt); err != nil {
+				return err
+			}
 		}
 		units, err = s.workUnits.CancelOpenForEvaluationTx(ctx, tx, locked.ID, now)
 		if err != nil {
