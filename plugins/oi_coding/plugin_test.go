@@ -522,11 +522,27 @@ func TestExecuteUnit_Build_PragmaReject_ExtraFiles_TestlibAutoInject_AndFileHand
 		return &simulsysv1.ProcessResult{Name: spec.GetName(), Status: simulsysv1.ProcessStatus_PROCESS_STATUS_OK}, nil
 	}
 
+	// Re-plan without fail_fast: a Partial case under fail_fast now short-circuits the rest of the
+	// batch, while this step verifies FileHandle reuse across both cases.
+	cfgNoFF := []byte(strings.Replace(string(cfgJSON), `"fail_fast": true`, `"fail_fast": false`, 1))
+	planNoFF, err := p.Plan(context.Background(), &simulsysv1.PlanRequest{
+		ProblemConfigJson: cfgNoFF,
+		DatasetDir:        ds,
+		AnswerPayloadJson: []byte(`{"schema_version":"v1","content":{"language":"cpp","source_code":"int main(){return 0;}"}}`),
+	})
+	if err != nil || planNoFF.GetError() != nil {
+		t.Fatalf("Plan(no fail_fast) failed: err=%v plugErr=%+v", err, planNoFF.GetError())
+	}
+	planNF, err := stageddag.ValidateExecutionPlan(planNoFF.GetExecutionPlanJson())
+	if err != nil {
+		t.Fatalf("ValidateExecutionPlan(no fail_fast): %v", err)
+	}
+
 	batchResp, err := p.ExecuteUnit(context.Background(), &simulsysv1.ExecuteUnitRequest{
 		StageId:           "subtask_st1",
-		UnitId:            plan.Stages[1].Units[0].UnitID,
-		ProblemConfigJson: cfgJSON,
-		UnitPayloadJson:   plan.Stages[1].Units[0].UnitPayload,
+		UnitId:            planNF.Stages[1].Units[0].UnitID,
+		ProblemConfigJson: cfgNoFF,
+		UnitPayloadJson:   planNF.Stages[1].Units[0].UnitPayload,
 		DatasetDir:        ds,
 		TaskToken:         "tok-batch",
 		TaskWorkDir:       t.TempDir(),

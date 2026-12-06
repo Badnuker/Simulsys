@@ -91,6 +91,15 @@ func WithSidecarClient(c broker.SidecarClient) Option {
 	}
 }
 
+// WithLanguageProbe overrides the lang:* capability probe used when Tier 1 is configured
+// (default: ProbeLanguageCapabilities over exec.LookPath). Pass a func returning nil to disable.
+func WithLanguageProbe(fn func() []string) Option {
+	return func(n *JudgeNode) {
+		n.langProbe = fn
+		n.langProbeSet = true
+	}
+}
+
 // JudgeNode coordinates the non-privileged Judge Node runtime:
 // 3-class Execution Class capacity pool, gRPC NodeControlService agent, and 127.0.0.1:2080 ops probes.
 type JudgeNode struct {
@@ -110,6 +119,9 @@ type JudgeNode struct {
 	ownsSidecar bool
 	sidecarMon  *broker.SidecarMonitor
 	hostBroker  *broker.Broker
+
+	langProbe    func() []string
+	langProbeSet bool
 
 	mu          sync.Mutex
 	started     bool
@@ -236,8 +248,17 @@ func NewJudgeNode(cfg nodeconfig.NodeConfig, opts ...Option) (*JudgeNode, error)
 		h.SidecarHealthy = n.sidecarMon.Healthy
 	}
 	if h.CapabilitiesProvider == nil {
+		// lang:* probing runs once, only when a Tier 1 sidecar address is configured, and only
+		// adds capabilities (manual SIMULSYS_NODE_CAPABILITIES entries are merged by the agent).
+		var langCaps []string
+		switch {
+		case n.langProbeSet && n.langProbe != nil:
+			langCaps = n.langProbe()
+		case !n.langProbeSet && strings.TrimSpace(cfg.GoJudgeAddr) != "":
+			langCaps = ProbeLanguageCapabilities(nil, nil)
+		}
 		h.CapabilitiesProvider = func() []string {
-			caps := n.pluginReg.EnabledCapabilities()
+			caps := append(n.pluginReg.EnabledCapabilities(), langCaps...)
 			if n.sidecarMon != nil && n.sidecarMon.Healthy() {
 				caps = append(caps, agent.PrecisionSandboxCapability)
 			}

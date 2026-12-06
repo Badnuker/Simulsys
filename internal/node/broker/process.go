@@ -197,6 +197,12 @@ func (b *Broker) runProcessGroup(ctx context.Context, req *simulsysv1.RunProcess
 	callCtx, cancelTimeout := context.WithTimeout(mergedCtx, time.Duration(effectiveClockMs+graceMs+1000)*time.Millisecond)
 	defer cancelTimeout()
 
+	// NOTE (best-effort only): the real go-judge sidecar ignores these custom gRPC
+	// metadata keys, so grace_period_ms and SIMULSYS_PIPE_PROXY_CPU are validated and
+	// clamped here but are NOT enforced by the real sidecar yet (only the fake sidecar
+	// used in tests observes them). Hard limits remain enforced by go-judge itself:
+	// the per-process clock_limit and cgroup.kill cleanup. The overall RPC deadline
+	// (clock limit + grace + 1s) is enforced locally via callCtx above.
 	mdPairs := []string{"x-simulsys-grace-period-ms", strconv.FormatInt(graceMs, 10)}
 	if b.cfg.PipeProxyCPU != "" {
 		mdPairs = append(mdPairs, "x-simulsys-pipe-proxy-cpu", b.cfg.PipeProxyCPU)
@@ -246,6 +252,14 @@ func (b *Broker) prepareProcess(
 	if spec.GetCpuLimitMs() < 0 || spec.GetClockLimitMs() < 0 || spec.GetMemoryLimitMb() < 0 ||
 		spec.GetPidsLimit() < 0 || spec.GetMaxOutputBytes() < 0 || spec.GetCopyOutMaxBytes() < 0 {
 		return preparedProcess{}, status.Error(codes.InvalidArgument, "resource limits must be non-negative")
+	}
+
+	// Tier 2 (custom toolchain images / non-precision profiles) is contract-only until Slice 5.
+	if p := strings.TrimSpace(spec.GetSandboxProfile()); p != "" && p != "precision_sandbox" {
+		return preparedProcess{}, status.Errorf(codes.InvalidArgument, "unsupported sandbox_profile %q (only precision_sandbox is supported on Tier 1)", p)
+	}
+	if strings.TrimSpace(spec.GetToolchainImage()) != "" {
+		return preparedProcess{}, status.Error(codes.InvalidArgument, "toolchain_image is not supported on Tier 1 (Tier 2 arrives in a later slice)")
 	}
 
 	// 1. Validate & build Files array (fd 0=stdin, fd 1=stdout, fd 2=stderr, plus any higher piped FDs).

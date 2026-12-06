@@ -52,6 +52,9 @@ Remove-Item Env:SIMULSYS_GO_JUDGE_ADDR, Env:SIMULSYS_GO_JUDGE_CONTAINER, Env:SIM
 docker rm -f simulsys-go-judge-e2e
 ```
 
+### 边车能力边界（尽力而为项）
+`RunProcessGroup` 的 `grace_period_ms` 与 `SIMULSYS_PIPE_PROXY_CPU` 通过自定义 gRPC 元数据传给边车，真实 `go-judge` 会忽略它们，目前仅进程内假边车可观察到，**不会被真实边车强制执行**；真实边车上仍然生效的是每进程 `clock_limit` 与 `cgroup.kill` 进程树清理。`sandbox_profile` 仅接受空值或 `precision_sandbox`，`toolchain_image` 必须为空（Tier 2 属后续切片）。
+
 ## 工具链说明
 - **Protobuf**：使用 `buf generate` 生成 Go 桩代码；`PATH` 中需具备 `buf`、`protoc-gen-go` 与 `protoc-gen-go-grpc`（`buf.gen.yaml` 不要求本机另装 `protoc`）。
 - **持久化**：统一采用手写 SQL-first 强类型 `pgx/v5` 仓储（按 `ADR-0009`，`sqlc` 为可选）。

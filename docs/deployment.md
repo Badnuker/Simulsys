@@ -129,13 +129,21 @@ curl -s -X POST http://127.0.0.1:2077/api/v1/admin/nodes/enrollment-tokens \
 | `--ops-addr` | `SIMULSYS_NODE_OPS_ADDR` | `127.0.0.1:2080` | 节点本机运维探针监听地址 |
 | `--work-dir` | `SIMULSYS_NODE_WORK_DIR` | `./node-work` | 节点本地工作目录 |
 | `--data-dir` | `SIMULSYS_NODE_DATA_DIR` | — | 可选只读数据集目录（同机部署指向面板 `storage/datasets`） |
+| `--plugins-dir` | `SIMULSYS_PLUGINS_DIR` | — | 可选外部 Plugin Package 根目录（节点启动时从中发现并监督外部插件进程） |
+| — | `SIMULSYS_NODE_BLOBS_DIR` | — | 可选只读 Blob 目录（同机部署指向面板 `storage/blobs`）：存在对应摘要的 Blob 时节点直接本地读取，免去 HTTP 下载；同时纳入 `/readyz` 目录可访问性校验（仅环境变量，无命令行参数） |
 | `--staging-dir` | `SIMULSYS_NODE_STAGING_DIR` | — | 可选暂存目录（当前内置节点用于 `/readyz` 目录可访问性校验；面板同时提供 `/data/v1/nodes/{node_id}/staging/commit` 原子提交接口） |
 | `--node-name` | `SIMULSYS_NODE_NAME` | 本机主机名 | 节点显示名称 |
 | `--enrollment-token` | `SIMULSYS_ENROLLMENT_TOKEN` | — | 首次注册用一次性引导令牌 |
 | `--credential-file` | `SIMULSYS_NODE_CREDENTIAL_FILE` | `<work-dir>/node_credential.json` | 持久化节点凭证文件路径 |
 | — | `SIMULSYS_NODE_ID` / `SIMULSYS_NODE_CREDENTIAL` | — | 可选：直接通过环境变量注入既有节点身份与凭证 |
 | `--enabled-plugins` | `SIMULSYS_ENABLED_PLUGINS` | — | 显式启用的内置插件列表，逗号分隔（如 `builtin.objective,builtin.short_answer`） |
-| `--capabilities` | `SIMULSYS_NODE_CAPABILITIES` | — | 节点声明的额外能力标签（逗号分隔） |
+| `--capabilities` | `SIMULSYS_NODE_CAPABILITIES` | — | 节点声明的额外能力标签（逗号分隔）；与自动探测到的 `lang:*` 及插件能力合并，不会被探测结果覆盖或移除 |
+| — | `SIMULSYS_GO_JUDGE_ADDR` | — | Tier 1 `criyle/go-judge` 边车 gRPC 地址（如 `127.0.0.1:5051`）；设置后节点启用 `RunProcess`/`RunProcessGroup` 沙箱执行、周期探活并上报 `sandbox:precision_sandbox`（仅环境变量） |
+| — | `SIMULSYS_HOST_SERVICE_ADDR` | Linux：`<work-dir>/host.sock`（UDS）；Windows：`127.0.0.1:0` | 节点本机 HostService（插件调用沙箱的 gRPC 入口）监听地址，支持 `unix:///path` 或 `tcp://host:port`（仅环境变量） |
+| — | `SIMULSYS_ISOLATED_CPUS` | — | 逗号/区间格式的独占物理核列表（如 `0,2,4-7`），为每个 `isolated_single` 任务独占分配 1 核；核数不得少于 `--isolated-slots`，否则节点拒绝启动；为空则不设 `cpuSetLimit`（仅环境变量） |
+| — | `SIMULSYS_PIPE_PROXY_CPU` | — | 交互题双进程管道代理使用的 CPU 核（格式同上）。**尽力而为**：真实 go-judge 当前不识别该自定义元数据，暂不强制生效（见下文 5.4） |
+| — | `SIMULSYS_OI_GCC_BIN` / `SIMULSYS_OI_GPP_BIN` / `SIMULSYS_OI_PYTHON3_BIN` | `gcc` / `g++` / `python3` | `plugin.oi_coding` 节点本地编译器与解释器可执行名（例如将 Python 指向 `pypy3`）；同时作为 `lang:*` 自动探测的查找目标 |
+| — | `SIMULSYS_OI_LANGUAGES_CONFIG` / `SIMULSYS_OI_LANGUAGES_JSON` | — | `plugin.oi_coding` 节点本地语言配置：前者为 JSON 文件路径，后者为内联 JSON，二者按语言 ID 合并覆盖/扩展默认的 `c`/`cpp`/`python3` 档案（需 `source_filename`、`artifact_name`、`run_argv`；能力标签默认 `lang:<id>`） |
 | `--local-insecure-transport` | `SIMULSYS_LOCAL_INSECURE_TRANSPORT` | `false` | 允许连接本地回环/UDS 面板时不使用 TLS |
 | `--tls-ca` | `SIMULSYS_TLS_CA_FILE` | — | 面板控制面 TLS CA 证书路径 |
 | `--tls-cert` / `--tls-key` | `SIMULSYS_TLS_CERT_FILE` / `SIMULSYS_TLS_KEY_FILE` | — | 可选 mTLS 客户端证书与私钥 |
@@ -145,6 +153,13 @@ curl -s -X POST http://127.0.0.1:2077/api/v1/admin/nodes/enrollment-tokens \
 | `--lightweight-slots` | `SIMULSYS_POOL_LIGHTWEIGHT_SLOTS` | `8` | 轻量任务并发槽位（客观题、主观预检、发布校验） |
 | `--isolated-slots` / `--isolated-memory-mb` | `SIMULSYS_POOL_ISOLATED_SLOTS` / `SIMULSYS_POOL_ISOLATED_MEMORY_MB` | `1` / `1024` | 独占核执行池槽位与内存上限（MB） |
 | `--heavy-cpu-cores` / `--heavy-memory-mb` | `SIMULSYS_POOL_HEAVY_CPU_CORES` / `SIMULSYS_POOL_HEAVY_MEMORY_MB` | `2` / `4096` | 重型并行执行池 CPU 核数与内存上限（MB） |
+
+### 5.4 Tier 1 沙箱边车：能力探测与尽力而为项
+
+- **`lang:*` 自动探测**：仅当设置了 `SIMULSYS_GO_JUDGE_ADDR` 时，节点在启动时一次性在本机 `PATH` 中查找 `gcc`、`g++`、`python3`（或 `pypy3`；若设置了 `SIMULSYS_OI_GCC_BIN` / `SIMULSYS_OI_GPP_BIN` / `SIMULSYS_OI_PYTHON3_BIN` 则查找其指定的可执行名），将找到的对应 `lang:c` / `lang:cpp` / `lang:python3` 并入上报能力。探测只增不减：手工配置的 `SIMULSYS_NODE_CAPABILITIES` 始终保留。
+- **探测的局限**：这是基于节点本机 `PATH` 的启发式判断，不读取 `SIMULSYS_OI_LANGUAGES_CONFIG` / `SIMULSYS_OI_LANGUAGES_JSON` 声明的额外语言，也无法保证边车容器内同样装有工具链；自定义语言（如 `java`）或工具链仅存在于边车容器内时，请用 `SIMULSYS_NODE_CAPABILITIES` 手工声明。
+- **`grace_period_ms` 与 `SIMULSYS_PIPE_PROXY_CPU` 尽力而为**：节点会校验并钳制 `RunProcessGroup` 的宽限期，并通过自定义 gRPC 元数据（`x-simulsys-grace-period-ms`、`x-simulsys-pipe-proxy-cpu`）传给边车；真实 `go-judge` 目前会忽略这些元数据，因此二者**尚未被真实边车强制执行**。硬性保障仍然生效：每个进程的 `clock_limit` 由 `go-judge` 强制，超时后由 cgroup（`cgroup.kill`）清理进程树。
+- **Tier 2 未开放**：`ProcessSpec.sandbox_profile` 目前只接受空值或 `precision_sandbox`，`toolchain_image` 必须为空；否则 HostService 以 `InvalidArgument` 拒绝（Tier 2 属后续切片）。
 
 ---
 
@@ -156,6 +171,8 @@ curl -s -X POST http://127.0.0.1:2077/api/v1/admin/nodes/enrollment-tokens \
 - **`GET /readyz`**：业务就绪探针，异常时返回 `503 Service Unavailable` 并列出具体失败项：
   - `simulsys-panel`（默认 `127.0.0.1:2079`）：检查数据库连接、单活锁状态与存储目录可读写；
   - `simulsys-node`（默认 `127.0.0.1:2080`）：检查与面板的控制流连接、是否处于 `Draining` 状态、本地工作/数据目录可访问性以及磁盘剩余空间。
+
+- **Tier 1 边车就绪**：配置 `SIMULSYS_GO_JUDGE_ADDR` 后，节点每 5 秒探测一次边车（`Executor.FileList`），`simulsys-node` 的 `/readyz` 会多出 `sidecar` 检查项；边车不可用时返回 `503`，并从心跳中撤回 `sandbox:precision_sandbox` 能力，恢复后自动补回。
 
 > 注：Prometheus `/metrics` 指标导出计划在后续版本提供。
 

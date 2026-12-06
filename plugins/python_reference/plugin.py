@@ -265,6 +265,7 @@ class PythonReferencePlugin(BasePlugin):
 
             user_spec = host_service_pb2.ProcessSpec(
                 name=f"case-{case_id}",
+                sandbox_profile="precision_sandbox",
                 argv=["./sol", case_id],
                 stdin_path=str(in_path),
                 stdout_path=str(out_path),
