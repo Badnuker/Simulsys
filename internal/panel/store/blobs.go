@@ -400,6 +400,73 @@ func scanLeaseArtifact(row pgx.Row) (BlobObject, error) {
 	return obj, err
 }
 
+// ListIntermediateArtifactSizesTx returns distinct active intermediate_artifact blobs (sha256 -> size_bytes)
+// currently registered for evaluationID inside an active transaction.
+func (s *BlobStore) ListIntermediateArtifactSizesTx(ctx context.Context, tx pgx.Tx, evaluationID string) (map[string]int64, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT DISTINCT r.blob_sha256, b.size_bytes
+		FROM blob_references r
+		JOIN blob_objects b ON b.sha256 = r.blob_sha256
+		WHERE r.owner_type = 'intermediate_artifact'
+		  AND r.owner_id = $1
+		  AND r.pruned_at IS NULL
+	`, evaluationID)
+	if err != nil {
+		return nil, fmt.Errorf("list intermediate artifact sizes: %w", err)
+	}
+	defer rows.Close()
+
+	out := make(map[string]int64)
+	for rows.Next() {
+		var sha string
+		var sz int64
+		if err := rows.Scan(&sha, &sz); err != nil {
+			return nil, fmt.Errorf("scan intermediate artifact size: %w", err)
+		}
+		out[sha] = sz
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate intermediate artifact sizes: %w", err)
+	}
+	return out, nil
+}
+
+// SetIntermediateArtifactExpiryTx stamps expires_at onto all non-pruned intermediate_artifact
+// references belonging to evaluationID when the Evaluation transitions to any terminal state.
+func (s *BlobStore) SetIntermediateArtifactExpiryTx(ctx context.Context, tx pgx.Tx, evaluationID string, expiresAt time.Time) (int64, error) {
+	tag, err := tx.Exec(ctx, `
+		UPDATE blob_references
+		SET expires_at = $2
+		WHERE owner_type = 'intermediate_artifact'
+		  AND owner_id = $1
+		  AND pruned_at IS NULL
+	`, evaluationID, expiresAt.UTC())
+	if err != nil {
+		return 0, fmt.Errorf("set intermediate artifact expiry: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}
+
+// GetEvaluationReportAttachmentTx verifies that evaluationID already owns an active report_attachment
+// reference for digest with the requested visibility (e.g. exported by an upstream ExecuteUnit and
+// later cited in Aggregate's Grade Report).
+func (s *BlobStore) GetEvaluationReportAttachmentTx(ctx context.Context, tx pgx.Tx, evaluationID, digest, visibility string) (BlobObject, error) {
+	return scanLeaseArtifact(tx.QueryRow(ctx, `
+		SELECT b.sha256, b.size_bytes, b.media_type, b.storage_backend, b.status, b.created_at
+		FROM blob_objects b
+		WHERE b.sha256 = $1
+		  AND b.status = 'active'
+		  AND EXISTS (
+			SELECT 1 FROM blob_references r
+			WHERE r.blob_sha256 = b.sha256
+			  AND r.owner_type = 'report_attachment'
+			  AND r.owner_id = $2
+			  AND r.visibility = $3
+			  AND r.pruned_at IS NULL
+		  )
+	`, digest, evaluationID, visibility))
+}
+
 // ListDeletingObjects returns blob_objects currently in status='deleting' (for GC Phase 2 & crash recovery).
 func (s *BlobStore) ListDeletingObjects(ctx context.Context, limit int) ([]string, error) {
 	if limit <= 0 {
