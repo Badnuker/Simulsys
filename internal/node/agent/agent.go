@@ -213,13 +213,17 @@ func (a *Agent) Start(ctx context.Context) error {
 // 2. Waits up to drain_timeout (via injected Clock) for all in-flight Work Units to finish.
 // 3. Cancels any remaining work contexts, closes the Connect stream, and closes the gRPC connection.
 func (a *Agent) Drain(ctx context.Context) error {
+	// Arm the drain timer before exposing draining=true so deterministic clock tests
+	// advancing immediately after observing IsDraining() cannot race timer creation.
+	timer := a.clk.NewTimer(a.cfg.DrainTimeout)
+	defer timer.Stop()
+
 	a.pool.SetDraining(true)
 	a.SendUrgentHeartbeat()
 
 	// Wait for in-flight Work Units to finish within drain_timeout (driven by injected Clock).
 	if a.pool.InflightCount() > 0 {
 		waitCtx, cancelWait := context.WithCancel(ctx)
-		timer := a.clk.NewTimer(a.cfg.DrainTimeout)
 		go func() {
 			select {
 			case <-timer.C():
@@ -228,7 +232,6 @@ func (a *Agent) Drain(ctx context.Context) error {
 			}
 		}()
 		_ = a.pool.WaitIdle(waitCtx)
-		timer.Stop()
 		cancelWait()
 	}
 
