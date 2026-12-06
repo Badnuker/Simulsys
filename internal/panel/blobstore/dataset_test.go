@@ -131,7 +131,7 @@ func TestDatasetManifest_CanonicalOrder_Dedup_HardlinkZeroCopy_AndRebuild(t *tes
 	}
 
 	// Verify draft dataset registered 7-day expiring references while published dataset registered permanent references.
-	refs, err := svc.Store().ListReferencesByOwner(ctx, store.BlobOwnerDatasetManifest, res1.DatasetDigest)
+	refs, err := svc.ListReferencesByOwner(ctx, store.BlobOwnerDatasetManifest, res1.DatasetDigest)
 	if err != nil {
 		t.Fatalf("ListReferencesByOwner published: %v", err)
 	}
@@ -143,7 +143,7 @@ func TestDatasetManifest_CanonicalOrder_Dedup_HardlinkZeroCopy_AndRebuild(t *tes
 			t.Fatalf("expected permanent dataset_manifest ref to have nil expires_at, got %v", r.ExpiresAt)
 		}
 	}
-	draftRefs, err := svc.Store().ListReferencesByOwner(ctx, store.BlobOwnerDraftDataset, resSame.DatasetDigest)
+	draftRefs, err := svc.ListReferencesByOwner(ctx, store.BlobOwnerDraftDataset, resSame.DatasetDigest)
 	if err != nil {
 		t.Fatalf("ListReferencesByOwner draft: %v", err)
 	}

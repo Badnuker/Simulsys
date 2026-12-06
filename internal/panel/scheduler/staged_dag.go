@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	simulsysv1 "simulsys/gen/proto/simulsys/v1"
+	"simulsys/internal/panel/blobstore"
 	"simulsys/internal/panel/evaluation"
 	"simulsys/internal/panel/store"
 	"simulsys/internal/shared/gradereport"
@@ -204,19 +205,22 @@ func (s *Scheduler) commitExecuteUnitTx(ctx context.Context, tx pgx.Tx, sub stor
 		unitMetaJSON = rawMeta
 	}
 
-	exports, canonicalNamed, err := s.verifyWorkUnitArtifactsTx(ctx, tx, eval.ID, *wu.LeaseID, completed.GetExportedArtifacts(), completed.GetNamedOutputs(), now)
-	if errors.Is(err, errInvalidArtifact) {
-		return s.failAttemptTx(ctx, tx, sub, eval, wu, &seq, failure{category: "INVALID_ARTIFACT_REF", message: err.Error()}, false, now)
-	}
-	if err != nil {
-		return commitEffects{}, err
-	}
-
-	if err := s.registerWorkUnitArtifactsTx(ctx, tx, eval.ID, exports); err != nil {
-		if errors.Is(err, errInvalidArtifact) {
+	var canonicalNamed map[string]gradereport.ArtifactRefReport
+	if len(completed.GetExportedArtifacts()) > 0 || len(completed.GetNamedOutputs()) > 0 {
+		if s.blobService == nil {
+			return s.failAttemptTx(ctx, tx, sub, eval, wu, &seq, failure{category: "INVALID_ARTIFACT_REF", message: "invalid exported artifact: blob service unavailable"}, false, now)
+		}
+		artReq, err := buildWorkUnitArtifactRequest(eval.ID, *wu.LeaseID, completed.GetExportedArtifacts(), completed.GetNamedOutputs(), nil, false, now)
+		if errors.Is(err, blobstore.ErrInvalidArtifact) {
 			return s.failAttemptTx(ctx, tx, sub, eval, wu, &seq, failure{category: "INVALID_ARTIFACT_REF", message: err.Error()}, false, now)
 		}
-		return commitEffects{}, err
+		canonicalNamed, err = s.blobService.PublishWorkUnitArtifactsTx(ctx, tx, artReq)
+		if errors.Is(err, blobstore.ErrInvalidArtifact) {
+			return s.failAttemptTx(ctx, tx, sub, eval, wu, &seq, failure{category: "INVALID_ARTIFACT_REF", message: err.Error()}, false, now)
+		}
+		if err != nil {
+			return commitEffects{}, err
+		}
 	}
 
 	var namedOutputsJSON []byte

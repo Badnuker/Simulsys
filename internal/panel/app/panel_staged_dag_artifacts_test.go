@@ -193,7 +193,7 @@ func TestPanel_StagedDAG_DataPlaneQuotas_PerPurposeValidation_And24hGCAllTermina
 	})
 
 	// While Evaluation is still Running, intermediate_artifact ref MUST exist with expires_at == NULL.
-	refsRunning, err := h.Panel.BlobService().Store().ListReferencesByOwner(ctx, store.BlobOwnerIntermediateArtifact, evalCompleted)
+	refsRunning, err := h.Panel.BlobService().ListReferencesByOwner(ctx, store.BlobOwnerIntermediateArtifact, evalCompleted)
 	if err != nil || len(refsRunning) != 1 || refsRunning[0].BlobSHA256 != interm1SHA {
 		t.Fatalf("expected 1 intermediate_artifact ref while running, got %+v err=%v", refsRunning, err)
 	}
@@ -237,7 +237,7 @@ func TestPanel_StagedDAG_DataPlaneQuotas_PerPurposeValidation_And24hGCAllTermina
 		t.Fatalf("expected Completed, got %+v", evCompleted)
 	}
 	// After Completed, expires_at MUST be set to finished_at + 24h!
-	refsDone, err := h.Panel.BlobService().Store().ListReferencesByOwner(ctx, store.BlobOwnerIntermediateArtifact, evalCompleted)
+	refsDone, err := h.Panel.BlobService().ListReferencesByOwner(ctx, store.BlobOwnerIntermediateArtifact, evalCompleted)
 	if err != nil || len(refsDone) != 1 || refsDone[0].ExpiresAt == nil {
 		t.Fatalf("expected expires_at set on Completed, got %+v err=%v", refsDone, err)
 	}

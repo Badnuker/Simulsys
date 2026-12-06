@@ -32,8 +32,10 @@ var (
 	ErrQuotaExceeded   = errors.New("storage quota exceeded")
 	ErrInvalidPath     = errors.New("invalid path")
 	ErrInvalidArchive  = errors.New("invalid archive")
-	ErrBlobDeleting    = errors.New("blob is currently being deleted by GC; retry shortly")
-	ErrUnsupportedMode = errors.New("unsupported file type")
+	ErrBlobDeleting                = errors.New("blob is currently being deleted by GC; retry shortly")
+	ErrUnsupportedMode             = errors.New("unsupported file type")
+	ErrInvalidArtifact             = errors.New("invalid exported artifact")
+	ErrInvalidSubmissionAttachment = errors.New("invalid submission attachment")
 )
 
 var sha256Regex = regexp.MustCompile(`^[0-9a-f]{64}$`)

@@ -211,8 +211,7 @@ func (l *Lifecycle) expireIntermediatesTx(ctx context.Context, tx pgx.Tx, evalID
 	if blobs == nil {
 		return nil
 	}
-	expiresAt := now.UTC().Add(blobstore.DefaultIntermediateArtifactTTL)
-	_, err := blobs.Store().SetIntermediateArtifactExpiryTx(ctx, tx, evalID.String(), expiresAt)
+	_, err := blobs.ExpireEvaluationIntermediatesTx(ctx, tx, evalID, now)
 	return err
 }
 

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -124,7 +123,7 @@ type SubmissionService struct {
 	problems       *store.ProblemStore
 	rejudgeBatches *store.RejudgeBatchStore
 	rejudgeWake    chan struct{}
-	blobs          *store.BlobStore
+	blobs          *blobstore.Service
 	pluginSvc      *PluginService
 	enqueuer       WorkUnitEnqueuer
 	clk            clock.Clock
@@ -132,32 +131,30 @@ type SubmissionService struct {
 	mu                   sync.RWMutex
 	assessmentAuthz      AssessmentSubmissionAuthorizer
 	assessmentVisibility *AssessmentService
-	maxAttachmentBytes   int64
 }
 
 func NewSubmissionService(
 	pool *pgxpool.Pool,
 	pluginSvc *PluginService,
+	blobs *blobstore.Service,
 	enqueuer WorkUnitEnqueuer,
 	clk clock.Clock,
 ) *SubmissionService {
 	if clk == nil {
 		clk = clock.NewReal()
 	}
-	blobs := store.NewBlobStore(pool)
 	return &SubmissionService{
-		pool:               pool,
-		submissions:        store.NewSubmissionStore(pool),
-		evaluations:        store.NewEvaluationStore(pool),
-		workUnits:          store.NewWorkUnitStore(pool),
-		rejudgeBatches:     store.NewRejudgeBatchStore(pool),
-		rejudgeWake:        make(chan struct{}, 1),
-		problems:           store.NewProblemStore(pool),
-		blobs:              blobs,
-		pluginSvc:          pluginSvc,
-		enqueuer:           enqueuer,
-		clk:                clk,
-		maxAttachmentBytes: blobstore.DefaultMaxSubmissionAttach,
+		pool:           pool,
+		submissions:    store.NewSubmissionStore(pool),
+		evaluations:    store.NewEvaluationStore(pool),
+		workUnits:      store.NewWorkUnitStore(pool),
+		rejudgeBatches: store.NewRejudgeBatchStore(pool),
+		rejudgeWake:    make(chan struct{}, 1),
+		problems:       store.NewProblemStore(pool),
+		blobs:          blobs,
+		pluginSvc:      pluginSvc,
+		enqueuer:       enqueuer,
+		clk:            clk,
 	}
 }
 
@@ -174,10 +171,9 @@ func (s *SubmissionService) SetAssessmentAuthorizer(a AssessmentSubmissionAuthor
 }
 
 // SetAssessmentPolicy wires assessment read and phase policy at startup.
-func (s *SubmissionService) SetAssessmentPolicy(a *AssessmentService, maxAttachmentBytes int64) {
+func (s *SubmissionService) SetAssessmentPolicy(a *AssessmentService) {
 	s.SetAssessmentAuthorizer(a)
 	s.assessmentVisibility = a
-	s.maxAttachmentBytes = maxAttachmentBytes
 }
 
 // CreateFreePracticeSubmission creates an immutable open-practice Submission (assessment_id = NULL,
@@ -318,52 +314,21 @@ func (s *SubmissionService) createEvaluationTx(ctx context.Context, tx pgx.Tx, e
 }
 
 func (s *SubmissionService) referenceAttachmentsTx(ctx context.Context, tx pgx.Tx, sub store.Submission, attachments []AnswerAttachment) error {
-	remaining := s.maxAttachmentBytes
-	for _, att := range attachments {
-		if att.SizeBytes > remaining {
-			return fmt.Errorf("%w: submission attachments exceed the total size limit", ErrInvalidInput)
-		}
-		remaining -= att.SizeBytes
+	if len(attachments) == 0 {
+		return nil
 	}
-	// Lock distinct digests in deterministic order across concurrent submissions.
-	digests := make(map[string]int64, len(attachments))
-	keys := make([]string, 0, len(attachments))
-	for _, att := range attachments {
-		if size, exists := digests[att.SHA256]; exists {
-			if size != att.SizeBytes {
-				return fmt.Errorf("%w: conflicting attachment sizes", ErrInvalidInput)
-			}
-			continue
+	claims := make([]blobstore.SubmissionAttachmentClaim, len(attachments))
+	for i, att := range attachments {
+		claims[i] = blobstore.SubmissionAttachmentClaim{
+			SHA256:    att.SHA256,
+			SizeBytes: att.SizeBytes,
 		}
-		keys = append(keys, att.SHA256)
-		digests[att.SHA256] = att.SizeBytes
 	}
-	sort.Strings(keys)
-	userID := sub.UserID.String()
-	for _, digest := range keys {
-		obj, err := s.blobs.LockObjectForUpdateTx(ctx, tx, digest)
-		if errors.Is(err, store.ErrNotFound) {
-			return fmt.Errorf("%w: attachment is not a live upload by this user", ErrInvalidInput)
+	if err := s.blobs.BindSubmissionAttachmentsTx(ctx, tx, sub.UserID, sub.ID, claims, sub.CreatedAt); err != nil {
+		if errors.Is(err, blobstore.ErrInvalidSubmissionAttachment) {
+			return fmt.Errorf("%w: %v", ErrInvalidInput, err)
 		}
-		if err != nil {
-			return err
-		}
-		if obj.Status == store.BlobStatusDeleting {
-			return blobstore.ErrBlobDeleting
-		}
-		owned, err := s.blobs.HasLiveUpload(ctx, tx, userID, digest, sub.CreatedAt)
-		if err != nil {
-			return err
-		}
-		if !owned || obj.SizeBytes != digests[digest] {
-			return fmt.Errorf("%w: attachment is not a live upload of the declared size by this user", ErrInvalidInput)
-		}
-		if err := s.blobs.InsertReferenceTx(ctx, tx, store.BlobReference{
-			ID: uuidv7.NewAt(sub.CreatedAt), BlobSHA256: digest, OwnerType: store.BlobOwnerSubmissionAttachment,
-			OwnerID: sub.ID.String(), Visibility: store.BlobVisibilityPublic, CreatedAt: sub.CreatedAt,
-		}); err != nil {
-			return err
-		}
+		return err
 	}
 	return nil
 }

@@ -8,7 +8,6 @@ import (
 	"github.com/google/uuid"
 
 	"simulsys/internal/panel/auth"
-	"simulsys/internal/panel/blobstore"
 	"simulsys/internal/panel/evaluation"
 	"simulsys/internal/panel/rbac"
 	"simulsys/internal/panel/store"
@@ -24,14 +23,13 @@ type evaluationCanceler interface {
 type evaluationSupport struct {
 	lifecycle *evaluation.Lifecycle
 	canceler  evaluationCanceler
-	artifacts *blobstore.Service
 	audit     *auth.AuditService
 }
 
 // SetEvaluationSupport wires the shared Evaluation Lifecycle, execution cancellation,
-// server-owned report artifacts, and fail-closed audit service.
-func (s *SubmissionService) SetEvaluationSupport(lifecycle *evaluation.Lifecycle, canceler evaluationCanceler, artifacts *blobstore.Service, audit *auth.AuditService) {
-	s.execution = evaluationSupport{lifecycle: lifecycle, canceler: canceler, artifacts: artifacts, audit: audit}
+// and fail-closed audit service.
+func (s *SubmissionService) SetEvaluationSupport(lifecycle *evaluation.Lifecycle, canceler evaluationCanceler, audit *auth.AuditService) {
+	s.execution = evaluationSupport{lifecycle: lifecycle, canceler: canceler, audit: audit}
 }
 
 const failedEvaluationMessage = "An internal evaluation error occurred."
@@ -95,7 +93,7 @@ func (s *SubmissionService) loadGradeReport(ctx context.Context, evaluationID uu
 }
 
 func (s *SubmissionService) decodeInternalJSON(ctx context.Context, digest string, dst any) error {
-	reader, _, _, err := s.execution.artifacts.OpenBlob(ctx, digest)
+	reader, _, _, err := s.blobs.OpenBlob(ctx, digest)
 	if err != nil {
 		return err
 	}

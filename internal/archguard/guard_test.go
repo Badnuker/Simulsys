@@ -190,3 +190,53 @@ func TestDocs_ConfigEnvVarsDocumented(t *testing.T) {
 		}
 	}
 }
+
+// TestBlobStore_SingleOwnerOfCASStore enforces that store.NewBlobStore is only instantiated
+// inside internal/panel/blobstore so CAS invariants and two-phase GC exclusion cannot be bypassed.
+func TestBlobStore_SingleOwnerOfCASStore(t *testing.T) {
+	root := repoRoot(t)
+	panelRoot := filepath.Join(root, "internal", "panel")
+	fset := token.NewFileSet()
+
+	err := filepath.WalkDir(panelRoot, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() || !strings.HasSuffix(d.Name(), ".go") || strings.HasSuffix(d.Name(), "_test.go") {
+			return nil
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		relSlash := filepath.ToSlash(rel)
+		if strings.HasPrefix(relSlash, "internal/panel/blobstore/") || strings.HasPrefix(relSlash, "internal/panel/store/") {
+			return nil
+		}
+		f, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", relSlash, err)
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok || sel.Sel.Name != "NewBlobStore" {
+				return true
+			}
+			ident, ok := sel.X.(*ast.Ident)
+			if !ok || ident.Name != "store" {
+				return true
+			}
+			pos := fset.Position(call.Pos())
+			t.Errorf("%s:%d calls store.NewBlobStore outside internal/panel/blobstore; route CAS operations through *blobstore.Service", relSlash, pos.Line)
+			return true
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk %s: %v", panelRoot, err)
+	}
+}

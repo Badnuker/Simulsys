@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
-	"slices"
 	"strings"
 	"time"
 
@@ -157,12 +155,22 @@ func (s *Scheduler) commitGradeReportTx(ctx context.Context, tx pgx.Tx, sub stor
 			}
 		}
 	}
-	exports, err := s.verifyReportExportedArtifactsTx(ctx, tx, eval.ID, wu.Kind, *wu.LeaseID, report, completed.GetExportedArtifacts(), now)
-	if errors.Is(err, errInvalidArtifact) {
-		return s.failAttemptTx(ctx, tx, sub, eval, wu, &seq, failure{category: "INVALID_ARTIFACT_REF", message: err.Error()}, false, now)
-	}
-	if err != nil {
-		return commitEffects{}, err
+	var prepared *blobstore.PreparedWorkUnitArtifacts
+	if len(completed.GetExportedArtifacts()) > 0 || len(report.Artifacts) > 0 {
+		if s.blobService == nil {
+			return s.failAttemptTx(ctx, tx, sub, eval, wu, &seq, failure{category: "INVALID_ARTIFACT_REF", message: "invalid exported artifact: blob service unavailable"}, false, now)
+		}
+		artReq, err := buildWorkUnitArtifactRequest(eval.ID, *wu.LeaseID, completed.GetExportedArtifacts(), nil, report, wu.Kind == store.WorkUnitKindAggregate, now)
+		if errors.Is(err, blobstore.ErrInvalidArtifact) {
+			return s.failAttemptTx(ctx, tx, sub, eval, wu, &seq, failure{category: "INVALID_ARTIFACT_REF", message: err.Error()}, false, now)
+		}
+		prepared, err = s.blobService.PrepareWorkUnitArtifactsTx(ctx, tx, artReq)
+		if errors.Is(err, blobstore.ErrInvalidArtifact) {
+			return s.failAttemptTx(ctx, tx, sub, eval, wu, &seq, failure{category: "INVALID_ARTIFACT_REF", message: err.Error()}, false, now)
+		}
+		if err != nil {
+			return commitEffects{}, err
+		}
 	}
 	raw, err := json.Marshal(report)
 	if err != nil {
@@ -171,11 +179,13 @@ func (s *Scheduler) commitGradeReportTx(ctx context.Context, tx pgx.Tx, sub stor
 	if len(raw) > gradereport.MaxAutoReportBytes {
 		return s.failAttemptTx(ctx, tx, sub, eval, wu, &seq, failure{category: "REPORT_SIZE_EXCEEDED", message: "Canonical Grade Report exceeds the report size limit."}, false, now)
 	}
-	if err := s.registerWorkUnitArtifactsTx(ctx, tx, eval.ID, exports); err != nil {
-		if errors.Is(err, errInvalidArtifact) {
-			return s.failAttemptTx(ctx, tx, sub, eval, wu, &seq, failure{category: "INVALID_ARTIFACT_REF", message: err.Error()}, false, now)
+	if prepared != nil {
+		if err := s.blobService.CommitWorkUnitArtifactsTx(ctx, tx, prepared); err != nil {
+			if errors.Is(err, blobstore.ErrInvalidArtifact) {
+				return s.failAttemptTx(ctx, tx, sub, eval, wu, &seq, failure{category: "INVALID_ARTIFACT_REF", message: err.Error()}, false, now)
+			}
+			return commitEffects{}, err
 		}
-		return commitEffects{}, err
 	}
 
 	inlineSummary := truncateUTF8(report.Summary, 4096)
@@ -213,248 +223,59 @@ func (s *Scheduler) commitGradeReportTx(ctx context.Context, tx pgx.Tx, sub stor
 	return commitEffects{evalTerminal: true}, s.lifecycle.FinalizeAutoTx(ctx, tx, sub, eval, status, report.Verdict, report.NormalizedScore, inlineSummary, now)
 }
 
-var errInvalidArtifact = errors.New("invalid exported artifact")
-
-type artifactExportKey struct {
-	purpose string
-	digest  string
-}
-
-type artifactPublication struct {
-	digest     string
-	size       int64
-	purpose    string
-	visibility string
-	mediaType  string
-	existing   bool
-}
-
-func (s *Scheduler) verifyWorkUnitArtifactsTx(
-	ctx context.Context,
-	tx pgx.Tx,
+func buildWorkUnitArtifactRequest(
 	evalID uuid.UUID,
 	leaseID uuid.UUID,
 	artifacts []*simulsysv1.ArtifactRef,
 	namedOutputs map[string]*simulsysv1.ArtifactRef,
-	now time.Time,
-) (map[artifactExportKey]artifactPublication, map[string]gradereport.ArtifactRefReport, error) {
-	if len(artifacts) == 0 && len(namedOutputs) == 0 {
-		return nil, nil, nil
-	}
-	if s.blobService == nil {
-		return nil, nil, fmt.Errorf("%w: blob service unavailable", errInvalidArtifact)
-	}
-	quotas := s.blobService.Quotas()
-	exports := make(map[artifactExportKey]artifactPublication, len(artifacts)+len(namedOutputs))
-
-	validateOne := func(art *simulsysv1.ArtifactRef) (artifactPublication, error) {
-		if art == nil {
-			return artifactPublication{}, fmt.Errorf("%w: nil artifact ref", errInvalidArtifact)
-		}
-		digest, err := blobstore.NormalizeSHA256(art.GetSha256())
-		if err != nil || art.GetSizeBytes() < 0 {
-			return artifactPublication{}, fmt.Errorf("%w: invalid digest or size", errInvalidArtifact)
-		}
-		var purpose string
-		var sizeCap int64
-		var visibility string
-		switch art.GetPurpose() {
-		case simulsysv1.ArtifactPurpose_ARTIFACT_PURPOSE_REPORT_ATTACHMENT:
-			purpose = store.BlobOwnerReportAttachment
-			sizeCap = quotas.MaxReportAttachment
-			visibility = protoVisibilityToStore(art.GetVisibility())
-			if visibility == "" {
-				return artifactPublication{}, fmt.Errorf("%w: invalid visibility for report_attachment", errInvalidArtifact)
-			}
-		case simulsysv1.ArtifactPurpose_ARTIFACT_PURPOSE_INTERMEDIATE:
-			purpose = store.BlobOwnerIntermediateArtifact
-			sizeCap = quotas.MaxIntermediateArtifact
-			visibility = store.BlobVisibilityHidden
-		default:
-			return artifactPublication{}, fmt.Errorf("%w: unsupported artifact purpose %v", errInvalidArtifact, art.GetPurpose())
-		}
-
-		key := artifactExportKey{purpose: purpose, digest: digest}
-		if prior, ok := exports[key]; ok {
-			if prior.size != art.GetSizeBytes() || prior.visibility != visibility {
-				return artifactPublication{}, fmt.Errorf("%w: inconsistent declarations for one digest", errInvalidArtifact)
-			}
-			return prior, nil
-		}
-
-		obj, err := s.blobService.Store().GetLeaseArtifactTx(ctx, tx, leaseID.String(), digest, now)
-		if errors.Is(err, store.ErrNotFound) || err == nil && (obj.Status != store.BlobStatusActive || obj.SizeBytes != art.GetSizeBytes()) {
-			return artifactPublication{}, fmt.Errorf("%w: no matching upload from the completing lease", errInvalidArtifact)
-		}
-		if err != nil {
-			return artifactPublication{}, err
-		}
-		if sizeCap > 0 && obj.SizeBytes > sizeCap {
-			return artifactPublication{}, fmt.Errorf("%w: %s size %d exceeds limit %d", errInvalidArtifact, purpose, obj.SizeBytes, sizeCap)
-		}
-		pub := artifactPublication{
-			digest:     digest,
-			size:       obj.SizeBytes,
-			purpose:    purpose,
-			visibility: visibility,
-			mediaType:  obj.MediaType,
-		}
-		exports[key] = pub
-		return pub, nil
-	}
-
-	for _, art := range artifacts {
-		if _, err := validateOne(art); err != nil {
-			return nil, nil, err
-		}
-	}
-
-	var canonicalNamed map[string]gradereport.ArtifactRefReport
-	if len(namedOutputs) > 0 {
-		canonicalNamed = make(map[string]gradereport.ArtifactRefReport, len(namedOutputs))
-		for _, slot := range slices.Sorted(maps.Keys(namedOutputs)) {
-			if strings.TrimSpace(slot) == "" {
-				return nil, nil, fmt.Errorf("%w: empty named_output slot", errInvalidArtifact)
-			}
-			ref := namedOutputs[slot]
-			pub, err := validateOne(ref)
-			if err != nil {
-				return nil, nil, err
-			}
-			rep := protoArtifactToReport(ref)
-			rep.SHA256 = pub.digest
-			rep.SizeBytes = pub.size
-			rep.Purpose = pub.purpose
-			rep.Visibility = pub.visibility
-			rep.MediaType = pub.mediaType
-			canonicalNamed[slot] = rep
-		}
-	}
-
-	// Enforce cumulative per-evaluation intermediate artifact cap (1 GiB default).
-	hasIntermediate := false
-	for k := range exports {
-		if k.purpose == store.BlobOwnerIntermediateArtifact {
-			hasIntermediate = true
-			break
-		}
-	}
-	if hasIntermediate {
-		existingMap, err := s.blobService.Store().ListIntermediateArtifactSizesTx(ctx, tx, evalID.String())
-		if err != nil {
-			return nil, nil, err
-		}
-		var totalBytes int64
-		for _, sz := range existingMap {
-			totalBytes += sz
-		}
-		for key, pub := range exports {
-			if key.purpose != store.BlobOwnerIntermediateArtifact {
-				continue
-			}
-			if _, exists := existingMap[pub.digest]; exists {
-				pub.existing = true
-				exports[key] = pub
-				continue
-			}
-			totalBytes += pub.size
-		}
-		if quotas.MaxEvaluationIntermediateTotal > 0 && totalBytes > quotas.MaxEvaluationIntermediateTotal {
-			return nil, nil, fmt.Errorf("%w: evaluation intermediate artifacts total %d exceeds limit %d", errInvalidArtifact, totalBytes, quotas.MaxEvaluationIntermediateTotal)
-		}
-	}
-
-	return exports, canonicalNamed, nil
-}
-
-func (s *Scheduler) verifyReportExportedArtifactsTx(
-	ctx context.Context,
-	tx pgx.Tx,
-	evalID uuid.UUID,
-	workUnitKind string,
-	leaseID uuid.UUID,
 	report *gradereport.GradeReport,
-	artifacts []*simulsysv1.ArtifactRef,
+	allowPriorEvalReportAttachments bool,
 	now time.Time,
-) (map[artifactExportKey]artifactPublication, error) {
-	if len(artifacts) == 0 && len(report.Artifacts) == 0 {
-		return nil, nil
+) (blobstore.WorkUnitArtifactRequest, error) {
+	req := blobstore.WorkUnitArtifactRequest{
+		EvaluationID:                          evalID,
+		LeaseID:                               leaseID,
+		Report:                                report,
+		AllowPriorEvaluationReportAttachments: allowPriorEvalReportAttachments,
+		Now:                                   now,
 	}
-	exports, _, err := s.verifyWorkUnitArtifactsTx(ctx, tx, evalID, leaseID, artifacts, nil, now)
-	if err != nil {
-		return nil, err
+	if len(artifacts) > 0 {
+		req.Exported = make([]gradereport.ArtifactRefReport, 0, len(artifacts))
+		for _, art := range artifacts {
+			rep, err := protoArtifactToClaim(art)
+			if err != nil {
+				return blobstore.WorkUnitArtifactRequest{}, err
+			}
+			req.Exported = append(req.Exported, rep)
+		}
 	}
-	for i := range report.Artifacts {
-		ref := &report.Artifacts[i]
-		digest, err := blobstore.NormalizeSHA256(ref.SHA256)
-		vis := gradereport.NormalizeVisibility(ref.Visibility)
-		if err != nil || vis == "" {
-			return nil, fmt.Errorf("%w: report artifact has invalid digest or visibility", errInvalidArtifact)
-		}
-		published, ok := exports[artifactExportKey{purpose: store.BlobOwnerReportAttachment, digest: digest}]
-		if ok {
-			if published.size != ref.SizeBytes || published.visibility != vis {
-				return nil, fmt.Errorf("%w: report artifact does not match its export", errInvalidArtifact)
+	if len(namedOutputs) > 0 {
+		req.NamedOutputs = make(map[string]gradereport.ArtifactRefReport, len(namedOutputs))
+		for slot, ref := range namedOutputs {
+			rep, err := protoArtifactToClaim(ref)
+			if err != nil {
+				return blobstore.WorkUnitArtifactRequest{}, err
 			}
-			ref.SHA256, ref.Visibility, ref.MediaType, ref.Purpose = digest, published.visibility, published.mediaType, store.BlobOwnerReportAttachment
-			continue
+			req.NamedOutputs[slot] = rep
 		}
-		// In Aggregate, allow referencing report_attachments already registered by upstream ExecuteUnits of this Evaluation.
-		if workUnitKind == store.WorkUnitKindAggregate && s.blobService != nil {
-			obj, err := s.blobService.Store().GetEvaluationReportAttachmentTx(ctx, tx, evalID.String(), digest, vis)
-			if err == nil && obj.SizeBytes == ref.SizeBytes {
-				ref.SHA256, ref.Visibility, ref.MediaType, ref.Purpose = digest, vis, obj.MediaType, store.BlobOwnerReportAttachment
-				continue
-			}
-			if err != nil && !errors.Is(err, store.ErrNotFound) {
-				return nil, err
-			}
-		}
-		return nil, fmt.Errorf("%w: report artifact does not match its export", errInvalidArtifact)
 	}
-	return exports, nil
+	return req, nil
 }
 
-func (s *Scheduler) registerWorkUnitArtifactsTx(ctx context.Context, tx pgx.Tx, evaluationID uuid.UUID, exports map[artifactExportKey]artifactPublication) error {
-	if len(exports) == 0 {
-		return nil
+func protoArtifactToClaim(a *simulsysv1.ArtifactRef) (gradereport.ArtifactRefReport, error) {
+	if a == nil {
+		return gradereport.ArtifactRefReport{}, fmt.Errorf("%w: nil artifact ref", blobstore.ErrInvalidArtifact)
 	}
-	// Roll back all registrations on a bad reference, without aborting the outer failure transition.
-	nested, err := tx.Begin(ctx)
-	if err != nil {
-		return err
+	rep := protoArtifactToReport(a)
+	switch a.GetPurpose() {
+	case simulsysv1.ArtifactPurpose_ARTIFACT_PURPOSE_REPORT_ATTACHMENT:
+		rep.Purpose = store.BlobOwnerReportAttachment
+	case simulsysv1.ArtifactPurpose_ARTIFACT_PURPOSE_INTERMEDIATE:
+		rep.Purpose = store.BlobOwnerIntermediateArtifact
+	default:
+		rep.Purpose = a.GetPurpose().String()
 	}
-	defer nested.Rollback(ctx)
-
-	keys := slices.SortedFunc(maps.Keys(exports), func(a, b artifactExportKey) int {
-		if a.purpose != b.purpose {
-			return strings.Compare(a.purpose, b.purpose)
-		}
-		return strings.Compare(a.digest, b.digest)
-	})
-	for _, key := range keys {
-		pub := exports[key]
-		if pub.existing {
-			continue
-		}
-		// Both report_attachment and in-flight intermediate_artifact start with expires_at = NULL.
-		// When the Evaluation enters ANY terminal state, finalizeTx / CancelEvaluation sets
-		// expires_at = finished_at + 24h on all intermediate_artifact references of evaluationID.
-		_, err = s.blobService.RegisterReferenceTx(ctx, nested, blobstore.ReferenceSpec{
-			BlobSHA256: pub.digest,
-			OwnerType:  pub.purpose,
-			OwnerID:    evaluationID.String(),
-			Visibility: pub.visibility,
-			Permanent:  true,
-		})
-		if errors.Is(err, blobstore.ErrNotFound) || errors.Is(err, blobstore.ErrBlobDeleting) {
-			return fmt.Errorf("%w: %v", errInvalidArtifact, err)
-		}
-		if err != nil {
-			return err
-		}
-	}
-	return nested.Commit(ctx)
+	return rep, nil
 }
 
 func (s *Scheduler) putInternalJSON(ctx context.Context, tx pgx.Tx, data []byte, owner string, id uuid.UUID) (blobstore.StoredBlobResult, error) {

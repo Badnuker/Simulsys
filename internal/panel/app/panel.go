@@ -450,9 +450,9 @@ func (p *Panel) Start(ctx context.Context) error {
 	p.userAdminSvc = auth.NewUserAdminService(pool, p.sessionCache, p.auditSvc, p.patSvc, p.clk)
 	p.pluginSvc = service.NewPluginService(pool, p.auditSvc, p.clk)
 	p.problemSvc = service.NewProblemService(pool, p.pluginSvc, p.blobSvc, p.nodeControl, p.auditSvc, p.clk)
-	p.submissionSvc = service.NewSubmissionService(pool, p.pluginSvc, p.scheduler, p.clk)
+	p.submissionSvc = service.NewSubmissionService(pool, p.pluginSvc, p.blobSvc, p.scheduler, p.clk)
 	p.assessmentSvc = service.NewAssessmentService(pool, p.problemSvc, p.auditSvc, p.clk)
-	p.submissionSvc.SetAssessmentPolicy(p.assessmentSvc, p.blobSvc.Quotas().MaxSubmissionAttachment)
+	p.submissionSvc.SetAssessmentPolicy(p.assessmentSvc)
 	p.evalLifecycle.AddGradebookProjector(p.assessmentSvc)
 	p.problemSvc.AddRevisionReferenceChecker(p.submissionSvc.SubmissionStore())
 	for _, rc := range p.revisionRefCheckers {
@@ -480,7 +480,7 @@ func (p *Panel) Start(ctx context.Context) error {
 	} else {
 		p.dataHandler.SetSubmissionArtifactAuthorizer(p.submissionSvc)
 	}
-	p.submissionSvc.SetEvaluationSupport(p.evalLifecycle, p.scheduler, p.blobSvc, p.auditSvc)
+	p.submissionSvc.SetEvaluationSupport(p.evalLifecycle, p.scheduler, p.auditSvc)
 
 	// 5. Bind the three physically separated listeners.
 	httpLn, err := net.Listen("tcp", p.cfg.HTTPAddr)
