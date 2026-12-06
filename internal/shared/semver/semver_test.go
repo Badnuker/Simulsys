@@ -63,4 +63,11 @@ func TestSemVer_ParseAndCaretMatch(t *testing.T) {
 	if !semver.NodeSatisfiesCapability([]string{"sandbox:tier0", "arch:amd64"}, "sandbox:tier0") {
 		t.Error("expected exact capability match")
 	}
+
+	v12, _ := semver.Parse("1.2.0")
+	v110, _ := semver.Parse("1.10.0")
+	v20, _ := semver.Parse("2.0.0")
+	if semver.Compare(v110, v12) <= 0 || semver.Compare(v12, v110) >= 0 || semver.Compare(v110, v20) >= 0 || semver.Compare(v12, v12) != 0 {
+		t.Fatalf("unexpected semver.Compare results for %v, %v, %v", v12, v110, v20)
+	}
 }

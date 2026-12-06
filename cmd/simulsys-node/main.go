@@ -46,6 +46,7 @@ func runWithHooks(ctx context.Context, args []string, onStarted func(opsAddr str
 	fs.StringVar(&cfg.WorkDir, "work-dir", cfg.WorkDir, "Local Judge Node working directory")
 	fs.StringVar(&cfg.DataDir, "data-dir", cfg.DataDir, "Optional read-only dataset directory")
 	fs.StringVar(&cfg.StagingDir, "staging-dir", cfg.StagingDir, "Optional staging directory for artifact commit")
+	fs.StringVar(&cfg.PluginsDir, "plugins-dir", cfg.PluginsDir, "Optional root directory containing external Plugin Packages")
 	fs.StringVar(&cfg.NodeName, "node-name", cfg.NodeName, "Logical Judge Node display name")
 	fs.StringVar(&cfg.EnrollmentToken, "enrollment-token", cfg.EnrollmentToken, "One-time Enrollment Token for initial registration")
 	fs.StringVar(&cfg.CredentialFile, "credential-file", cfg.CredentialFile, "Path to persist Node Credential JSON (0600)")

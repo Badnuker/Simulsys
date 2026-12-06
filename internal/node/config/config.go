@@ -38,6 +38,8 @@ type NodeConfig struct {
 	DataDir                     string
 	BlobsDir                    string
 	StagingDir                  string
+	PluginsDir                  string
+	HostServiceAddr             string
 	NodeName                    string
 	EnrollmentToken             string
 	NodeID                      string
@@ -91,6 +93,12 @@ func LoadNodeConfigFromEnv() NodeConfig {
 	}
 	if v := strings.TrimSpace(os.Getenv("SIMULSYS_NODE_STAGING_DIR")); v != "" {
 		cfg.StagingDir = v
+	}
+	if v := strings.TrimSpace(os.Getenv("SIMULSYS_PLUGINS_DIR")); v != "" {
+		cfg.PluginsDir = v
+	}
+	if v := strings.TrimSpace(os.Getenv("SIMULSYS_HOST_SERVICE_ADDR")); v != "" {
+		cfg.HostServiceAddr = v
 	}
 	if v := strings.TrimSpace(os.Getenv("SIMULSYS_NODE_NAME")); v != "" {
 		cfg.NodeName = v
