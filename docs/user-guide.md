@@ -52,9 +52,9 @@ Simulsys 将题目拆分为**可编辑草稿（`Problem`）**与**不可变版�
 
 ---
 
-## 3. 内置题型说明
+## 3. 题型插件说明
 
-当前版本内置两类题型插件。注意：**插件需同时在面板侧注册并启用清单（`POST /api/v1/admin/plugins`，默认启用，也可传 `"enabled": false`）并在测评节点侧通过 `--enabled-plugins` 或环境变量 `SIMULSYS_ENABLED_PLUGINS` 显式启用**后才能使用。
+当前版本提供两款内置题型插件与一款随仓发布的官方外置编程/交互题插件（`plugin.oi_coding`）。注意：**任何插件均需同时在面板侧注册并启用清单（`POST /api/v1/admin/plugins`，默认启用，也可传 `"enabled": false`），并在测评节点侧显式激活（内置插件通过 `--enabled-plugins` / `SIMULSYS_ENABLED_PLUGINS`，外置插件包按 `<plugins-dir>/<plugin_id>/<version>/` 放置于 `--plugins-dir` / `SIMULSYS_PLUGINS_DIR` 下）**后才能使用。
 
 ### 3.1 客观题（`builtin.objective`）
 
@@ -83,6 +83,25 @@ Simulsys 将题目拆分为**可编辑草稿（`Problem`）**与**不可变版�
   - 提交前，面板会先校验作答 Schema 与附件归属/合法性，不符合时直接拒绝请求（不创建提交）；
   - 提交入库后由测评节点执行字数、文本格式与附件规则预检：若预检未通过，评测**直接结束**（状态为 `Completed`，判定为 `WrongAnswer`、0 分），尽早提醒学生修正；
   - 若预检全部通过，评测状态进入 **`AwaitingReview`（待人工评阅）**，并按 `rubric` 生成待打分明细草案，等待教师或助教评阅。
+
+### 3.3 编程题与交互题（`plugin.oi_coding`，外置插件）
+
+`plugin.oi_coding` 是以独立进程运行的官方外置 `Problem Plugin`，采用 `staged_dag` 多阶段并行评测模型，需配合测评节点的 Tier 1 `criyle/go-judge` 沙箱边车（`SIMULSYS_GO_JUDGE_ADDR`）使用。部署时需编译 `cmd/simulsys-plugin-oi-coding`，并在节点 `--plugins-dir` 下按 `<plugins-dir>/plugin.oi_coding/1.0.0/` 放置 `manifest.json`、`runtime.json` 及 `runtime.json` 指向的可执行文件（插件清单与运行配置模板位于 `plugins/oi_coding/`）：
+
+- **评测模式与 I/O**：
+  - `judge_mode`：支持标准批处理评测（`standard`）与双进程实时交互题（`interactive`）；
+  - `io_mode`：支持标准输入输出（`stdio`）与文件读写（`file`，要求 `input_filename`、`output_filename` 均合法且互不相同）；交互模式仅允许 `stdio`；
+  - `forbid_pragma_optimize`：可选禁止 C/C++ 源码中使用 `#pragma GCC optimize` 等编译器优化指令。
+- **默认语言与节点扩展**：
+  - 默认提供三种语言档案：`c`（默认 `gcc`，`gnu11` / `-O2`）、`cpp`（默认 `g++`，`gnu++20` / `-O2`）与 `python3`（`python3 -m py_compile` 预检 + `python3` 运行），并支持通过 `extra_compile_files` 在编译阶段注入测试包中的辅助源文件/头文件；
+  - 节点运维人员可通过 `SIMULSYS_OI_GCC_BIN` / `SIMULSYS_OI_GPP_BIN` / `SIMULSYS_OI_PYTHON3_BIN` 替换默认编译器/解释器可执行名，或通过 `SIMULSYS_OI_LANGUAGES_CONFIG`（文件）/ `SIMULSYS_OI_LANGUAGES_JSON`（内联 JSON，后应用）覆盖或扩展语言档案（详见[部署与运维指南](deployment.md#53-simulsys-node-启动参数与环境变量)）。
+- **比较器（Checker）与交互器（Interactor）**：
+  - 标准评测支持内置比较器 `token_ignore_ws`（忽略空白按词比对）、`strict_bytes`（逐字节精确比对）、`float_tolerance`（绝对/相对浮点误差 `abs_tol` / `rel_tol`），以及自定义 Special Judge（`custom_testlib`，插件内置标准 `testlib.h` 头文件，支持源码自动编译或预编译二进制）；
+  - 交互题通过 `interactor` 指定交互器程序与墙钟上限 `clock_limit_ms`，并可选开启 `export_log` / `log_visibility` / `max_log_bytes` 导出受控交互日志。
+- **子任务、早停与隐私保护**：
+  - 支持扁平测试点列表（`cases`）或带依赖关系的子任务（`subtasks`：支持 `scoring_mode: "min" | "sum"`、`depends_on`、`fail_fast`），并可通过顶层 `batch_size` 控制测试点打包调度粒度；评测期间通过 `live_progress` 实时上报已完成用例数；
+  - 测试点路径（`cases`、`subtasks[].cases`）、`checker`、`interactor`、`extra_compile_files` 与 `batch_size` 均默认为服务端隐藏字段，绝不会下发给普通学生。
+- **自定义题型扩展**：如需开发新题型插件，可使用仓库内置的 Go SDK（`sdk/go/pluginsdk`）或 Python SDK（`sdk/python`，附带参考插件 `plugins/python_reference` 与离线 `FakeHostService` 单测替身）。
 
 ---
 

@@ -9,7 +9,8 @@
 ## 1. 开发环境要求
 
 - **Go**：版本以 [`go.mod`](go.mod) 为准（当前为 `go 1.27.3`）。
-- **PostgreSQL 16+**：运行集成测试时，测试脚手架（`internal/testkit/pg.go`）会为每条测试自动创建独立隔离库，因此连接使用的数据库角色须具备 **`CREATEDB`** 权限。
+- **PostgreSQL 16+**：运行完整集成测试时，测试脚手架（`internal/testkit/pg.go`）会为每条测试自动创建独立隔离库，因此连接使用的数据库角色须具备 **`CREATEDB`** 权限。
+- **Python 3.10+（可选，开发 Python SDK 或运行跨语言 E2E 时需要）**：推荐在 `sdk/python/.venv` 创建独立虚拟环境并安装 `pip install -e "./sdk/python[dev]"`（详见 [`docs/agents/dev-env.md`](docs/agents/dev-env.md)）。
 - **Buf（可选，修改 `.proto` 时必需）**：
   - `PATH` 中具备 `buf` 即可运行 `buf lint`；
   - 修改 `proto/` 后重新生成 Go 桩代码还需安装 `protoc-gen-go` 与 `protoc-gen-go-grpc`（通过 `buf generate` 执行，无需单独安装 `protoc`）。
@@ -50,6 +51,9 @@ postgres://simulsys:simulsys@127.0.0.1:55432/simulsys_test?sslmode=disable
 # 快速检查：go vet、架构边界守卫（internal/archguard），以及 PATH 存在 buf 时执行 buf lint
 .\scripts\check.ps1 -Fast
 
+# 快速单测：快速检查 + Python SDK pytest（就绪时）+ 全量构建 + go test -race -short（自动跳过 PostgreSQL 集成测试）
+.\scripts\check.ps1 -Short
+
 # 完整验证：快速检查 + Python SDK pytest（环境就绪时自动运行）+ 全量构建 + PostgreSQL 16+ 全量 go test -race
 .\scripts\check.ps1
 
@@ -65,7 +69,7 @@ postgres://simulsys:simulsys@127.0.0.1:55432/simulsys_test?sslmode=disable
 
 ### Linux / macOS
 
-参考 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) 直接运行等价命令：
+运行核心 Go 校验命令（完整 CI 流程含 Python SDK `pytest` 与真实 `go-judge` E2E，详见 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)）：
 
 ```bash
 buf lint                                     # 若已安装 buf

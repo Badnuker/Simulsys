@@ -26,7 +26,7 @@ flowchart LR
     subgraph Panel["Panel (simulsys-panel，单活)"]
         HTTP["业务 API & 数据面 (:2077)"]
         GRPC["节点控制面 gRPC (:2078)"]
-        SCHED["内存公平调度器 & 租约引擎"]
+        SCHED["内存公平调度器、staged_dag 引擎与租约监控"]
         OPS_P["运维探针 (127.0.0.1:2079)"]
     end
 
@@ -34,10 +34,14 @@ flowchart LR
     FS[("LocalFS BlobStore")]
 
     subgraph Node["Judge Node (simulsys-node，可横向扩展)"]
-        AGENT["控制流客户端 & 三级容量池"]
-        PLUGINS["Problem Plugin (builtin.objective / builtin.short_answer / 未来外置插件)"]
+        AGENT["控制流客户端、Artifact 管理器与三级容量池"]
+        BUILTIN["内置插件 (builtin.objective / builtin.short_answer)"]
+        EXT["ExternalSupervisor & 外置插件 (plugin.oi_coding / Python 等)"]
+        BROKER["Host Sandbox Broker (HostService gRPC)"]
         OPS_N["运维探针 (127.0.0.1:2080)"]
     end
+
+    GOJUDGE["Tier 1 沙箱边车 (criyle/go-judge，cgroup v2)"]
 
     Client -->|"HTTP / HTTPS (Cookie+CSRF 或 PAT)"| HTTP
     HTTP <--> PG
@@ -46,13 +50,18 @@ flowchart LR
     GRPC <--> SCHED
     AGENT <-->|"gRPC 双向流 (默认 TLS + Node Credential)"| GRPC
     AGENT -.->|"鉴权 /data/v1/ (Panel 数据面)"| HTTP
-    AGENT -.->|"可选同机只读目录 (DataDir)"| FS
-    AGENT <-->|"ProblemPluginService 契约"| PLUGINS
+    AGENT -.->|"可选同机只读目录 (DataDir / BlobsDir)"| FS
+    AGENT <-->|"进程内接口"| BUILTIN
+    AGENT <-->|"ProblemPluginService (本地 UDS/TCP)"| EXT
+    EXT <-->|"HostService (RunProcess / RunProcessGroup)"| BROKER
+    BROKER <-->|"gRPC (precision_sandbox)"| GOJUDGE
 ```
 
 ### 控制面与执行面交互机制
 
 - **Credit 驱动的流控调度**：`Judge Node` 根据本机三类 `Execution Class` 资源池（`lightweight`、`isolated_single`、`heavy_parallel`）的剩余容量上报可用 Credit；`Panel` 仅在可用 Credit 内下发任务，按四级优先级队列配合同级 Per-User 轮转与老化机制调度。取消指令（`CancelWorkUnit`）不受 Credit 限制，确保随时可终止失控任务。
+- **多阶段 DAG 编排与中间产物（`staged_dag`）**：支持 `Plan → Stage 1..N → Aggregate` 有向无环图评测。各阶段通过依赖门控自动推进，支持 `fail_fast_group` 早停自动取消同组在途任务、实时进度上报（`live_progress`）与编译/运行跨阶段中间产物双模式传输（大产物走受控数据面与 24h TTL GC，同机节点可直读本地只读 Blob 目录）。
+- **外置插件监督与宿主沙箱代理**：外置 `Problem Plugin` 以独立进程运行在 `--plugins-dir` 下（按 `<plugins-dir>/<plugin_id>/<version>/` 发现），由 `ExternalSupervisor` 负责握手校验、健康探活、三态熔断（`Closed / Open / HalfOpen`）与限流日志采集；所有学生代码的受限编译与沙箱执行统一经本机 `Host Sandbox Broker`（绑定 `task_token` 与 `fsguard` 路径约束）转发至 Tier 1 `criyle/go-judge` 边车，插件本身无需直接对接底层沙箱引擎。
 - **低写放大租约与故障恢复**：派发 `Work Unit` 前 Write-Ahead 持久化 `(node_id, attempt_no, lease_id)`；运行期间每 5 秒通过内存心跳批量续约，心跳续约零数据库写盘；过期租约的迟到回报回复 `STALE_LEASE` 拒绝覆写（已成功落库的幂等终态重放仍返回 `ACCEPTED`）。`Panel` 重启后开启 30 秒对账宽限窗，与重连节点核对在途任务。
 - **传输与凭证硬隔离**：控制面默认强制 TLS（仅同机回环/UDS 等受限场景允许显式开启明文传输）。`HumanSession`（Cookie + CSRF）、`PersonalAPIToken`（`sim_pat_`）与 `Node Credential`（`sim_node_`）在认证层彻底隔离，机器凭证永不可调用人类 API，人类凭证永不可接入节点控制面。
 
@@ -62,7 +71,7 @@ flowchart LR
 
 ### 不可变性与读取叠加
 
-- **`Problem` → `Problem Revision`**：发布时固化题面、配置与测试数据集摘要，不可变。
+- **`Problem` → `Problem Revision`**：发布时固化题目正文、配置与测试数据集摘要，不可变。
 - **`Submission` → `Evaluation`（1:N）**：一份不可变提交可通过 `Rejudge` 产生多条独立 `Evaluation`，由 `active_evaluation_id` 指向当前生效的结果。
 - **`Grade Report` + `Review Record`**：自动评测产出的 `Grade Report` 落盘后不可原地改写；首次人工评阅与事后改分以追加式 `Review Record` 存储，读取时叠加生成生效视图。
 
@@ -90,42 +99,56 @@ stateDiagram-v2
 ```text
 .
 ├── cmd/
-│   ├── simulsys-panel/     # Panel 控制面入口与 CLI 子命令
-│   └── simulsys-node/      # Judge Node 执行面入口
-├── proto/simulsys/v1/      # 冻结的 v1 Protobuf 契约（NodeControl / ProblemPlugin / HostService）
-├── gen/                    # 由 buf generate 生成的 Go Protobuf/gRPC 桩代码
+│   ├── simulsys-panel/            # Panel 控制面入口与 CLI 子命令
+│   ├── simulsys-node/             # Judge Node 执行面入口
+│   └── simulsys-plugin-oi-coding/ # 外置编程/交互题插件二进制入口（plugin.oi_coding）
+├── proto/simulsys/v1/             # 冻结的 v1 Protobuf 契约（NodeControl / ProblemPlugin / HostService）
+├── gen/                           # 由 buf generate 生成的 Go Protobuf/gRPC 桩代码
+├── sdk/
+│   ├── go/pluginsdk/              # 官方 Go 插件 SDK（服务端、HostClient、Checker/Batch/Interactive 助手与 FakeHostService）
+│   └── python/                    # 官方 Python 插件 SDK（simulsys_sdk + 生成桩代码 + pytest 一致性测试）
+├── plugins/
+│   ├── oi_coding/                 # 统一 OI/ICPC 编程、SPJ（内置 testlib.h）与双进程交互题插件包
+│   └── python_reference/          # 基于官方 Python SDK 的轻量参考外置插件包
+├── docker/
+│   └── go-judge-ci/               # 带 gcc/g++/python3 与 -no-fallback 的确定性 Tier 1 go-judge 边车镜像
 ├── internal/
 │   ├── panel/
-│   │   ├── app/            # Panel 组装、生命周期与端到端集成测试
-│   │   ├── auth/           # 会话、PAT、密码哈希与审计服务
-│   │   ├── blobstore/      # LocalFS 内容寻址存储、CAS 数据集装配与 GC
-│   │   ├── config/         # 环境变量、TLS 与传输安全校验
-│   │   ├── controlplane/   # gRPC 节点控制面服务与注册引导
-│   │   ├── dataplane/      # /data/v1/ 鉴权数据面网关与短时数据令牌
-│   │   ├── httpapi/        # REST HTTP 路由、中间件与运维探针
-│   │   ├── migrations/     # go:embed 前向 SQL 数据库迁移
-│   │   ├── rbac/           # 全局角色与 PAT 作用域判定
-│   │   ├── scheduler/      # 公平优先级队列、租约监控与重启对账
-│   │   ├── service/        # 领域业务服务（插件、题库、活动、提交、评阅、重测）
-│   │   └── store/          # 基于 pgx/v5 的强类型 SQL-first 持久化层
+│   │   ├── app/                   # Panel 组装、生命周期与端到端集成测试（含真实 go-judge E2E）
+│   │   ├── auth/                  # 会话、PAT、密码哈希与审计服务
+│   │   ├── blobstore/             # LocalFS 内容寻址存储、CAS 数据集装配、中间产物存储与 GC
+│   │   ├── config/                # 环境变量、TLS 与传输安全校验
+│   │   ├── controlplane/          # gRPC 节点控制面服务、节点能力路由匹配与注册引导
+│   │   ├── dataplane/             # /data/v1/ 鉴权数据面网关与短时数据令牌
+│   │   ├── evaluation/            # Evaluation 终态判定、结果汇总与评阅保护切换逻辑
+│   │   ├── httpapi/               # REST HTTP 路由、统一错误映射、中间件与运维探针
+│   │   ├── migrations/            # go:embed 前向 SQL 数据库迁移
+│   │   ├── rbac/                  # 全局角色、资源协作策略、PAT 作用域矩阵与可见性裁剪
+│   │   ├── scheduler/             # 公平优先级队列、staged_dag 引擎、租约账本、诊断与重启对账
+│   │   ├── service/               # 领域业务服务（插件、题库、活动、提交、评阅、重测）
+│   │   └── store/                 # 基于 pgx/v5 的强类型 SQL-first 持久化层
 │   ├── node/
-│   │   ├── agent/          # 控制流客户端、心跳、幂等终态缓存与进度上报
-│   │   ├── app/            # Judge Node 组装与生命周期管理
-│   │   ├── config/         # 节点配置与 TLS 校验
-│   │   ├── ops/            # 节点 /healthz、/readyz 与磁盘检查
-│   │   ├── pluginhost/     # 插件注册表与路由
-│   │   ├── pool/           # 三级 Execution Class 资源容量池
-│   │   └── runner/         # 任务执行器、超时取消与输出不变量校验
+│   │   ├── agent/                 # 控制流客户端、心跳与幂等终态缓存
+│   │   ├── app/                   # Judge Node 组装、生命周期与 lang:* 工具链探测
+│   │   ├── artifact/              # 跨阶段中间产物双模式传输、归档校验与本地缓存
+│   │   ├── broker/                # Host Sandbox Broker（HostService、task_token 鉴权与 go-judge 边车客户端）
+│   │   ├── config/                # 节点配置与 TLS 校验
+│   │   ├── fsguard/               # 节点路径安全隔离（防路径穿越、符号链接逃逸与归档炸弹）
+│   │   ├── ops/                   # 节点 /healthz、/readyz、边车健康与磁盘检查
+│   │   ├── pluginhost/            # 插件注册表、ExternalSupervisor 进程监督器与三态熔断器
+│   │   ├── pool/                  # 三级 Execution Class 资源容量池与独占物理核（cpuset）分配
+│   │   └── runner/                # 任务执行器、生命周期治理、实时进度上报与输出不变量校验
 │   ├── plugins/
-│   │   ├── objective/      # 内置客观题插件（builtin.objective）
-│   │   └── shortanswer/    # 内置主观简答题插件（builtin.short_answer）
-│   ├── shared/             # 共享基础设施（UUIDv7、JSON Schema、GradeReport、SemVer、脱敏）
-│   ├── archguard/          # 架构边界守护测试（如 Panel 禁止导入 plugins）
-│   └── testkit/            # 集成测试隔离库与 Panel/Node 测试脚手架
-├── scripts/                # 本地检查脚本与 Git pre-commit 钩子安装脚本
+│   │   ├── objective/             # 内置客观题插件（builtin.objective）
+│   │   └── shortanswer/           # 内置主观简答题插件（builtin.short_answer）
+│   ├── shared/                    # 共享基础设施（Clock、StagedDAG 契约、UUIDv7、JSON Schema、GradeReport、SemVer、脱敏）
+│   ├── archguard/                 # 自动化架构边界与机械约束守卫测试
+│   └── testkit/                   # 集成测试隔离库、Panel/Node 脚手架、假 go-judge 边车与外置测试插件
+├── testdata/sdk_conformance/      # Go/Python SDK 跨语言行为一致性测试向量
+├── scripts/                       # 本地校验脚本（check.ps1）与 Git pre-commit 钩子安装脚本
 └── docs/
-    ├── adr/                # 架构决策记录（ADR-0001 ～ ADR-0010）
-    └── agents/             # 开发环境与自动化代理工作流说明
+    ├── adr/                       # 架构决策记录（ADR-0001 ～ ADR-0010）
+    └── agents/                    # 开发环境与自动化代理工作流说明
 ```
 
 ---
