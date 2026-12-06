@@ -193,7 +193,7 @@ func TestPanel_StagedDAG_DataPlaneQuotas_PerPurposeValidation_And24hGCAllTermina
 	})
 
 	// While Evaluation is still Running, intermediate_artifact ref MUST exist with expires_at == NULL.
-	refsRunning, err := h.Panel.BlobService().Store().ListReferencesByOwner(ctx, store.BlobOwnerIntermediateArtifact, evalCompleted)
+	refsRunning, err := h.Panel.BlobService().ListReferencesByOwner(ctx, store.BlobOwnerIntermediateArtifact, evalCompleted)
 	if err != nil || len(refsRunning) != 1 || refsRunning[0].BlobSHA256 != interm1SHA {
 		t.Fatalf("expected 1 intermediate_artifact ref while running, got %+v err=%v", refsRunning, err)
 	}
@@ -237,7 +237,7 @@ func TestPanel_StagedDAG_DataPlaneQuotas_PerPurposeValidation_And24hGCAllTermina
 		t.Fatalf("expected Completed, got %+v", evCompleted)
 	}
 	// After Completed, expires_at MUST be set to finished_at + 24h!
-	refsDone, err := h.Panel.BlobService().Store().ListReferencesByOwner(ctx, store.BlobOwnerIntermediateArtifact, evalCompleted)
+	refsDone, err := h.Panel.BlobService().ListReferencesByOwner(ctx, store.BlobOwnerIntermediateArtifact, evalCompleted)
 	if err != nil || len(refsDone) != 1 || refsDone[0].ExpiresAt == nil {
 		t.Fatalf("expected expires_at set on Completed, got %+v err=%v", refsDone, err)
 	}
@@ -438,11 +438,13 @@ type crossNodeArtifactPlugin struct {
 	assertErr            error
 }
 
-func (p *crossNodeArtifactPlugin) PluginID() string           { return probeStagedPluginID }
-func (p *crossNodeArtifactPlugin) Version() string            { return "1.0.0" }
-func (p *crossNodeArtifactPlugin) PluginAPIVersion() string   { return "v1" }
-func (p *crossNodeArtifactPlugin) ExecutionMode() string      { return "staged_dag" }
-func (p *crossNodeArtifactPlugin) BaseCapabilities() []string { return []string{"plugin:" + probeStagedPluginID + "@^1.0"} }
+func (p *crossNodeArtifactPlugin) PluginID() string         { return probeStagedPluginID }
+func (p *crossNodeArtifactPlugin) Version() string          { return "1.0.0" }
+func (p *crossNodeArtifactPlugin) PluginAPIVersion() string { return "v1" }
+func (p *crossNodeArtifactPlugin) ExecutionMode() string    { return "staged_dag" }
+func (p *crossNodeArtifactPlugin) BaseCapabilities() []string {
+	return []string{"plugin:" + probeStagedPluginID + "@^1.0"}
+}
 
 func (p *crossNodeArtifactPlugin) ValidateProblem(_ context.Context, _ *simulsysv1.ValidateProblemRequest) (*simulsysv1.PluginValidateProblemResponse, error) {
 	return &simulsysv1.PluginValidateProblemResponse{Valid: true}, nil
@@ -858,9 +860,11 @@ func (p *nodeScopedCrossPlugin) BaseCapabilities() []string { return p.shared.Ba
 func (p *nodeScopedCrossPlugin) ValidateProblem(ctx context.Context, req *simulsysv1.ValidateProblemRequest) (*simulsysv1.PluginValidateProblemResponse, error) {
 	return p.shared.ValidateProblem(ctx, req)
 }
+
 func (p *nodeScopedCrossPlugin) Plan(ctx context.Context, req *simulsysv1.PlanRequest) (*simulsysv1.PlanResponse, error) {
 	return p.shared.Plan(ctx, req)
 }
+
 func (p *nodeScopedCrossPlugin) ExecuteUnit(ctx context.Context, req *simulsysv1.ExecuteUnitRequest) (*simulsysv1.ExecuteUnitResponse, error) {
 	p.shared.mu.Lock()
 	p.shared.nodeID = p.nodeLabel
@@ -868,6 +872,7 @@ func (p *nodeScopedCrossPlugin) ExecuteUnit(ctx context.Context, req *simulsysv1
 	p.shared.mu.Unlock()
 	return p.shared.ExecuteUnit(ctx, req)
 }
+
 func (p *nodeScopedCrossPlugin) Aggregate(ctx context.Context, req *simulsysv1.AggregateRequest) (*simulsysv1.AggregateResponse, error) {
 	p.shared.mu.Lock()
 	p.shared.nodeID = p.nodeLabel
@@ -908,14 +913,18 @@ type spyRunPlugin struct {
 	runCalled atomic.Int32
 }
 
-func (p *spyRunPlugin) PluginID() string           { return probeStagedPluginID }
-func (p *spyRunPlugin) Version() string            { return "1.0.0" }
-func (p *spyRunPlugin) PluginAPIVersion() string   { return "v1" }
-func (p *spyRunPlugin) ExecutionMode() string      { return "staged_dag" }
-func (p *spyRunPlugin) BaseCapabilities() []string { return []string{"plugin:" + probeStagedPluginID + "@^1.0"} }
+func (p *spyRunPlugin) PluginID() string         { return probeStagedPluginID }
+func (p *spyRunPlugin) Version() string          { return "1.0.0" }
+func (p *spyRunPlugin) PluginAPIVersion() string { return "v1" }
+func (p *spyRunPlugin) ExecutionMode() string    { return "staged_dag" }
+func (p *spyRunPlugin) BaseCapabilities() []string {
+	return []string{"plugin:" + probeStagedPluginID + "@^1.0"}
+}
+
 func (p *spyRunPlugin) ValidateProblem(_ context.Context, _ *simulsysv1.ValidateProblemRequest) (*simulsysv1.PluginValidateProblemResponse, error) {
 	return &simulsysv1.PluginValidateProblemResponse{Valid: true}, nil
 }
+
 func (p *spyRunPlugin) Plan(_ context.Context, _ *simulsysv1.PlanRequest) (*simulsysv1.PlanResponse, error) {
 	plan := stageddag.ExecutionPlan{
 		Stages: []stageddag.StageSpec{
@@ -938,6 +947,7 @@ func (p *spyRunPlugin) Plan(_ context.Context, _ *simulsysv1.PlanRequest) (*simu
 	rawPlan, _ := json.Marshal(plan)
 	return &simulsysv1.PlanResponse{ExecutionPlanJson: rawPlan}, nil
 }
+
 func (p *spyRunPlugin) ExecuteUnit(_ context.Context, _ *simulsysv1.ExecuteUnitRequest) (*simulsysv1.ExecuteUnitResponse, error) {
 	p.runCalled.Add(1)
 	return &simulsysv1.ExecuteUnitResponse{UnitOutcome: simulsysv1.UnitOutcome_UNIT_OUTCOME_PASSED, UnitResultJson: []byte(`{}`)}, nil

@@ -556,7 +556,7 @@ func TestPanel_Scheduler_RejectsExportedArtifactNotUploadedByCompletingLease(t *
 	}
 
 	// Ensure no report_attachment reference was ever registered for this Evaluation.
-	refs, err := f.h.Panel.BlobService().Store().ListReferencesByOwner(context.Background(), store.BlobOwnerReportAttachment, evalID)
+	refs, err := f.h.Panel.BlobService().ListReferencesByOwner(context.Background(), store.BlobOwnerReportAttachment, evalID)
 	if err != nil {
 		t.Fatalf("ListReferencesByOwner: %v", err)
 	}

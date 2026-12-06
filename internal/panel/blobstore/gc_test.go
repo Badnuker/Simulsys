@@ -194,7 +194,7 @@ func TestGC_OrphanGracePeriod_RetentionPolicies_AndPrunedAtTombstone(t *testing.
 	if _, err := svc.CheckBlobStatus(ctx, smallReportRes.SHA256); err != nil {
 		t.Fatalf("expected small report blob preserved, got %v", err)
 	}
-	tombstones, err := svc.Store().ListReferencesByOwner(ctx, store.BlobOwnerReportAttachment, "eval-3")
+	tombstones, err := svc.ListReferencesByOwner(ctx, store.BlobOwnerReportAttachment, "eval-3")
 	if err != nil {
 		t.Fatalf("ListReferencesByOwner tombstone: %v", err)
 	}
@@ -204,7 +204,7 @@ func TestGC_OrphanGracePeriod_RetentionPolicies_AndPrunedAtTombstone(t *testing.
 }
 
 func TestGC_DeletingRaceProtection_AndCrashRecoveryResume(t *testing.T) {
-	svc, fc, _, _ := newTestBlobService(t, blobstore.DefaultQuotas())
+	svc, fc, tdb, _ := newTestBlobService(t, blobstore.DefaultQuotas())
 	gc := blobstore.NewGC(svc, blobstore.DefaultGCGracePeriod)
 	ctx := context.Background()
 
@@ -233,7 +233,7 @@ func TestGC_DeletingRaceProtection_AndCrashRecoveryResume(t *testing.T) {
 	if _, err := svc.CheckBlobStatus(ctx, res.SHA256); !errors.Is(err, blobstore.ErrBlobDeleting) {
 		t.Fatalf("expected ErrBlobDeleting on CheckBlobStatus during deleting, got %v", err)
 	}
-	err = store.WithTx(ctx, svc.Store().Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	err = store.WithTx(ctx, tdb.Pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, rErr := svc.RegisterReferenceTx(ctx, tx, blobstore.ReferenceSpec{
 			BlobSHA256: res.SHA256,
 			OwnerType:  store.BlobOwnerSubmissionAttachment,
@@ -565,7 +565,7 @@ func TestStagingCommit_PreservesSourceOnRetryableDeletingError_SameVolumeAndHard
 }
 
 func TestGC_ReadCommittedConcurrentRegisterReferencePreventsDeletion(t *testing.T) {
-	svc, fc, _, _ := newTestBlobService(t, blobstore.DefaultQuotas())
+	svc, fc, tdb, _ := newTestBlobService(t, blobstore.DefaultQuotas())
 	gc := blobstore.NewGC(svc, blobstore.DefaultGCGracePeriod)
 	ctx := context.Background()
 
@@ -582,12 +582,12 @@ func TestGC_ReadCommittedConcurrentRegisterReferencePreventsDeletion(t *testing.
 	now := fc.Now().UTC()
 	graceCutoff := now.Add(-blobstore.DefaultGCGracePeriod)
 
-	conn1, err := svc.Store().Pool().Acquire(ctx)
+	conn1, err := tdb.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire conn1: %v", err)
 	}
 	defer conn1.Release()
-	conn2, err := svc.Store().Pool().Acquire(ctx)
+	conn2, err := tdb.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire conn2: %v", err)
 	}
@@ -702,7 +702,7 @@ func TestGC_ReadCommittedConcurrentRegisterReferencePreventsDeletion(t *testing.
 		go func() {
 			defer wg.Done()
 			<-start
-			refErr = store.WithTx(ctx, svc.Store().Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			refErr = store.WithTx(ctx, tdb.Pool, func(ctx context.Context, tx pgx.Tx) error {
 				_, err := svc.RegisterReferenceTx(ctx, tx, blobstore.ReferenceSpec{
 					BlobSHA256: res.SHA256,
 					OwnerType:  store.BlobOwnerSubmissionAttachment,

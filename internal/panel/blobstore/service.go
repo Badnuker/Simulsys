@@ -144,11 +144,77 @@ func NewService(pool *pgxpool.Pool, backend BlobStore, clk clock.Clock, quotas Q
 	}
 }
 
-func (s *Service) Backend() BlobStore       { return s.backend }
-func (s *Service) LocalFS() *LocalFS        { return s.localFS }
-func (s *Service) Store() *store.BlobStore  { return s.dbStore }
-func (s *Service) Clock() clock.Clock       { return s.clk }
-func (s *Service) Quotas() Quotas           { return s.quotas }
+func (s *Service) Backend() BlobStore { return s.backend }
+func (s *Service) LocalFS() *LocalFS  { return s.localFS }
+func (s *Service) Clock() clock.Clock { return s.clk }
+func (s *Service) Quotas() Quotas     { return s.quotas }
+
+// ListReferencesByOwner returns all blob_references rows for (ownerType, ownerID).
+func (s *Service) ListReferencesByOwner(ctx context.Context, ownerType, ownerID string) ([]store.BlobReference, error) {
+	return s.dbStore.ListReferencesByOwner(ctx, ownerType, ownerID)
+}
+
+// ExpireEvaluationIntermediatesTx stamps the 24-hour intermediate artifact TTL onto every
+// non-pruned intermediate_artifact reference owned by evaluationID inside a terminal transaction.
+func (s *Service) ExpireEvaluationIntermediatesTx(ctx context.Context, tx pgx.Tx, evaluationID uuid.UUID, finishedAt time.Time) (int64, error) {
+	expiresAt := finishedAt.UTC().Add(DefaultIntermediateArtifactTTL)
+	return s.dbStore.SetIntermediateArtifactExpiryTx(ctx, tx, evaluationID.String(), expiresAt)
+}
+
+// HasLiveUserUpload reports whether userID currently owns a live submission_attachment upload for digest.
+func (s *Service) HasLiveUserUpload(ctx context.Context, userID uuid.UUID, digest string, now time.Time) (bool, error) {
+	norm, err := NormalizeSHA256(digest)
+	if err != nil {
+		return false, err
+	}
+	return s.dbStore.HasLiveUpload(ctx, nil, userID.String(), norm, now.UTC())
+}
+
+// HasVisibleSubmissionArtifact checks whether digest is an active, visible artifact belonging
+// to submissionID or one of its evaluations.
+func (s *Service) HasVisibleSubmissionArtifact(ctx context.Context, submissionID uuid.UUID, digest string, now time.Time, privileged, afterClose bool) (bool, error) {
+	norm, err := NormalizeSHA256(digest)
+	if err != nil {
+		return false, nil
+	}
+	return s.dbStore.HasVisibleSubmissionArtifact(ctx, submissionID, norm, now.UTC(), privileged, afterClose)
+}
+
+// IsReportOverflow reports whether digest is referenced as an internal report_overflow blob.
+func (s *Service) IsReportOverflow(ctx context.Context, digest string) (bool, error) {
+	norm, err := NormalizeSHA256(digest)
+	if err != nil {
+		return false, err
+	}
+	return s.dbStore.HasActiveReportOverflowRef(ctx, norm)
+}
+
+// CheckLeaseArtifactStatus checks whether leaseID already holds an active lease_upload for digest.
+// Returns ErrBlobDeleting if GC has marked digest for deletion (so callers can return 409 Retry-After),
+// or ErrNotFound if no active lease_upload exists.
+func (s *Service) CheckLeaseArtifactStatus(ctx context.Context, leaseID, digest string) (store.BlobObject, error) {
+	norm, err := NormalizeSHA256(digest)
+	if err != nil {
+		return store.BlobObject{}, err
+	}
+	obj, err := s.dbStore.GetLeaseArtifact(ctx, leaseID, norm, s.clk.Now().UTC())
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			if _, statusErr := s.CheckBlobStatus(ctx, norm); errors.Is(statusErr, ErrBlobDeleting) {
+				return store.BlobObject{}, ErrBlobDeleting
+			}
+			return store.BlobObject{}, ErrNotFound
+		}
+		return store.BlobObject{}, err
+	}
+	if obj.Status == store.BlobStatusDeleting {
+		return store.BlobObject{}, ErrBlobDeleting
+	}
+	if obj.Status != store.BlobStatusActive {
+		return store.BlobObject{}, ErrNotFound
+	}
+	return obj, nil
+}
 
 // CheckReady verifies backend storage readability/writability.
 func (s *Service) CheckReady(ctx context.Context) error {

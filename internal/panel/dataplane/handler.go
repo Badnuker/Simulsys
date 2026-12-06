@@ -236,7 +236,7 @@ func (h *Handler) handleDownloadUpload(w http.ResponseWriter, r *http.Request) {
 	if h.uploadClock != nil {
 		now = h.uploadClock.Now().UTC()
 	}
-	owned, err := h.blobSvc.Store().HasLiveUpload(r.Context(), nil, principal.User.ID.String(), digest, now)
+	owned, err := h.blobSvc.HasLiveUserUpload(r.Context(), principal.User.ID, digest, now)
 	if err != nil {
 		httpapi.WriteError(w, r, http.StatusInternalServerError, httpapi.CodeInternalError, "attachment authorization failed", nil)
 		return
@@ -283,7 +283,7 @@ func (h *Handler) handleDownloadSubmissionArtifact(w http.ResponseWriter, r *htt
 
 func (h *Handler) serveDownloadableArtifact(w http.ResponseWriter, r *http.Request, digest string) {
 	// Overflow reports are reserved for server-side report reconstruction.
-	isOverflow, err := h.blobSvc.Store().HasActiveReportOverflowRef(r.Context(), digest)
+	isOverflow, err := h.blobSvc.IsReportOverflow(r.Context(), digest)
 	if err != nil {
 		httpapi.WriteError(w, r, http.StatusInternalServerError, httpapi.CodeInternalError, "failed to verify artifact visibility", nil)
 		return
@@ -440,31 +440,18 @@ func (h *Handler) handleNodeBlobHead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	obj, err := h.blobSvc.Store().GetLeaseArtifact(r.Context(), claims.LeaseID, digest, h.blobSvc.Clock().Now())
+	obj, err := h.blobSvc.CheckLeaseArtifactStatus(r.Context(), claims.LeaseID, digest)
 	if err != nil {
 		switch {
-		case errors.Is(err, store.ErrNotFound):
-			if _, statusErr := h.blobSvc.CheckBlobStatus(r.Context(), digest); errors.Is(statusErr, blobstore.ErrBlobDeleting) {
-				w.Header().Set("Retry-After", "1")
-				w.Header().Set("X-Error-Code", httpapi.CodeBlobDeletingRetry)
-				w.WriteHeader(http.StatusConflict)
-				return
-			}
+		case errors.Is(err, blobstore.ErrBlobDeleting):
+			w.Header().Set("Retry-After", "1")
+			w.Header().Set("X-Error-Code", httpapi.CodeBlobDeletingRetry)
+			w.WriteHeader(http.StatusConflict)
+		case errors.Is(err, blobstore.ErrNotFound):
 			w.WriteHeader(http.StatusNotFound)
 		default:
 			w.WriteHeader(http.StatusInternalServerError)
 		}
-		return
-	}
-
-	if obj.Status == store.BlobStatusDeleting {
-		w.Header().Set("Retry-After", "1")
-		w.Header().Set("X-Error-Code", httpapi.CodeBlobDeletingRetry)
-		w.WriteHeader(http.StatusConflict)
-		return
-	}
-	if obj.Status != store.BlobStatusActive {
-		w.WriteHeader(http.StatusNotFound)
 		return
 	}
 
