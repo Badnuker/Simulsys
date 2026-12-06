@@ -861,48 +861,7 @@ func resolveConfinedPath(rootDir, rawPath string) (string, error) {
 }
 
 func hashRegularFile(ctx context.Context, path string, maxBytes int64) (string, int64, error) {
-	fi, err := os.Lstat(path)
-	if err != nil {
-		return "", 0, err
-	}
-	if !fi.Mode().IsRegular() {
-		return "", 0, fmt.Errorf("%w: %s is not a regular file", ErrUnsupportedFileType, path)
-	}
-	if maxBytes > 0 && fi.Size() > maxBytes {
-		return "", 0, fmt.Errorf("%w: file size %d exceeds limit %d", ErrQuotaExceeded, fi.Size(), maxBytes)
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return "", 0, err
-	}
-	defer f.Close()
-	statAfter, err := f.Stat()
-	if err != nil || !statAfter.Mode().IsRegular() || !os.SameFile(fi, statAfter) {
-		return "", 0, fmt.Errorf("%w: file changed while opening", ErrUnsupportedFileType)
-	}
-	hasher := sha256.New()
-	var total int64
-	buf := make([]byte, 32*1024)
-	for {
-		if err := ctx.Err(); err != nil {
-			return "", 0, err
-		}
-		n, rErr := f.Read(buf)
-		if n > 0 {
-			total += int64(n)
-			if maxBytes > 0 && total > maxBytes {
-				return "", 0, fmt.Errorf("%w: file exceeded limit %d", ErrQuotaExceeded, maxBytes)
-			}
-			_, _ = hasher.Write(buf[:n])
-		}
-		if errors.Is(rErr, io.EOF) {
-			break
-		}
-		if rErr != nil {
-			return "", 0, rErr
-		}
-	}
-	return hex.EncodeToString(hasher.Sum(nil)), total, nil
+	return copyRegularFileWithHash(ctx, path, io.Discard, maxBytes)
 }
 
 func copyRegularFileWithHash(ctx context.Context, srcPath string, dst io.Writer, maxBytes int64) (string, int64, error) {
