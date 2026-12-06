@@ -150,6 +150,8 @@ func NewJudgeNode(cfg nodeconfig.NodeConfig, opts ...Option) (*JudgeNode, error)
 	} else {
 		n.pluginReg.SetEnabledSelectors(cfg.EnabledPlugins)
 	}
+	n.pluginReg.SetClock(n.clk)
+	n.pluginReg.SetLogger(n.logger)
 
 	cpuPool, err := broker.NewCPUSetPool(cfg.IsolatedCPUs, cfg.PipeProxyCPU)
 	if err != nil {
@@ -177,6 +179,7 @@ func NewJudgeNode(cfg nodeconfig.NodeConfig, opts ...Option) (*JudgeNode, error)
 		}
 		return nil, err
 	}
+	n.pluginReg.SetOnStateChange(ag.SendUrgentHeartbeat)
 	if n.freeDiskFn != nil {
 		ag.SetFreeDiskFunc(n.freeDiskFn)
 	}
@@ -285,7 +288,23 @@ func (n *JudgeNode) Start(ctx context.Context) error {
 		return fmt.Errorf("start host sandbox broker: %w", err)
 	}
 
+	if n.cfg.PluginsDir != "" {
+		if err := n.pluginReg.StartExternalPlugins(ctx, pluginhost.ExternalStartConfig{
+			PluginsDir:      n.cfg.PluginsDir,
+			WorkDir:         n.cfg.WorkDir,
+			HostServiceAddr: n.hostBroker.Addr(),
+		}); err != nil {
+			_ = n.pluginReg.Shutdown(context.Background())
+			_ = n.hostBroker.Close()
+			if n.sidecarMon != nil {
+				n.sidecarMon.Stop()
+			}
+			return fmt.Errorf("start external plugins: %w", err)
+		}
+	}
+
 	if err := n.agent.Start(ctx); err != nil {
+		_ = n.pluginReg.Shutdown(context.Background())
 		_ = n.hostBroker.Close()
 		if n.sidecarMon != nil {
 			n.sidecarMon.Stop()
@@ -296,6 +315,7 @@ func (n *JudgeNode) Start(ctx context.Context) error {
 	opsLn, err := net.Listen("tcp", n.cfg.OpsAddr)
 	if err != nil {
 		_ = n.agent.Drain(context.Background())
+		_ = n.pluginReg.Shutdown(context.Background())
 		_ = n.hostBroker.Close()
 		if n.sidecarMon != nil {
 			n.sidecarMon.Stop()
@@ -360,6 +380,9 @@ func (n *JudgeNode) Shutdown(ctx context.Context) error {
 	var errs []error
 	if err := n.agent.Drain(ctx); err != nil {
 		errs = append(errs, fmt.Errorf("drain node agent: %w", err))
+	}
+	if err := n.pluginReg.Shutdown(ctx); err != nil {
+		errs = append(errs, fmt.Errorf("shutdown external plugins: %w", err))
 	}
 	if n.sidecarMon != nil {
 		n.sidecarMon.Stop()

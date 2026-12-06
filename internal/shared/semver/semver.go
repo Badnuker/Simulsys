@@ -21,6 +21,29 @@ func (v Version) String() string {
 	return fmt.Sprintf("%d.%d.%d", v.Major, v.Minor, v.Patch)
 }
 
+// Compare returns -1 if a < b, 0 if a == b, and +1 if a > b.
+func Compare(a, b Version) int {
+	if a.Major != b.Major {
+		if a.Major < b.Major {
+			return -1
+		}
+		return 1
+	}
+	if a.Minor != b.Minor {
+		if a.Minor < b.Minor {
+			return -1
+		}
+		return 1
+	}
+	if a.Patch != b.Patch {
+		if a.Patch < b.Patch {
+			return -1
+		}
+		return 1
+	}
+	return 0
+}
+
 // Parse parses a strict "major.minor.patch" semantic version without leading zeros or prerelease tags.
 func Parse(raw string) (Version, error) {
 	s := strings.TrimSpace(raw)
