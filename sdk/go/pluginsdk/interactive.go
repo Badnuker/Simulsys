@@ -141,6 +141,22 @@ func ClassifyInteractiveResult(userRes, interRes *simulsysv1.ProcessResult, inte
 		return out
 	}
 
+	// 0. Sandbox internal error on either process takes highest precedence -> SystemError (NEVER Accepted).
+	if userRes.GetStatus() == simulsysv1.ProcessStatus_PROCESS_STATUS_INTERNAL_ERROR ||
+		interRes.GetStatus() == simulsysv1.ProcessStatus_PROCESS_STATUS_INTERNAL_ERROR {
+		msg := strings.TrimSpace(userRes.GetErrorMessage())
+		if msg == "" {
+			msg = strings.TrimSpace(interRes.GetErrorMessage())
+		}
+		if msg == "" {
+			msg = "sandbox internal error"
+		}
+		out.Verdict = VerdictSystemError
+		out.Note = msg
+		out.InteractorCrashed = true
+		return out
+	}
+
 	// 1. User OOM -> MLE.
 	if userRes.GetOomKilled() || userRes.GetStatus() == simulsysv1.ProcessStatus_PROCESS_STATUS_MEMORY_LIMIT_EXCEEDED {
 		out.Verdict = VerdictMemoryLimitExceeded

@@ -12,7 +12,6 @@ import (
 	"unicode/utf8"
 
 	simulsysv1 "simulsys/gen/proto/simulsys/v1"
-	"simulsys/internal/shared/gradereport"
 	"simulsys/sdk/go/pluginsdk"
 )
 
@@ -418,7 +417,7 @@ func parseAndValidateConfig(raw []byte, datasetDir string, langs *LanguageRegist
 			if cfg.Interactor.ClockLimitMs != 0 && (cfg.Interactor.ClockLimitMs < 500 || cfg.Interactor.ClockLimitMs > 60_000) {
 				addErr("interactor.clock_limit_ms", "INVALID_CLOCK_LIMIT", "interactor.clock_limit_ms must be between 500 and 60000")
 			}
-			if !gradereport.IsValidVisibility(cfg.Interactor.LogVisibility) {
+			if !pluginsdk.IsValidVisibility(cfg.Interactor.LogVisibility) {
 				addErr("interactor.log_visibility", "INVALID_VISIBILITY", fmt.Sprintf("invalid interactor log_visibility %q", cfg.Interactor.LogVisibility))
 			}
 		}
@@ -454,7 +453,7 @@ func parseAndValidateConfig(raw []byte, datasetDir string, langs *LanguageRegist
 			} else {
 				totalPoints += pts
 			}
-			if !gradereport.IsValidVisibility(tc.Visibility) {
+			if !pluginsdk.IsValidVisibility(tc.Visibility) {
 				addErr(p+".visibility", "INVALID_VISIBILITY", fmt.Sprintf("invalid visibility %q", tc.Visibility))
 			}
 			checkDatasetFile(p+".input", tc.Input)
@@ -487,7 +486,7 @@ func parseAndValidateConfig(raw []byte, datasetDir string, langs *LanguageRegist
 			if mode != "" && mode != ScoringModeMin && mode != ScoringModeSum {
 				addErr(p+".scoring_mode", "INVALID_SCORING_MODE", fmt.Sprintf("subtask scoring_mode must be %q or %q", ScoringModeMin, ScoringModeSum))
 			}
-			if !gradereport.IsValidVisibility(st.Visibility) {
+			if !pluginsdk.IsValidVisibility(st.Visibility) {
 				addErr(p+".visibility", "INVALID_VISIBILITY", fmt.Sprintf("invalid visibility %q", st.Visibility))
 			}
 			if len(st.Cases) == 0 {
@@ -503,7 +502,7 @@ func parseAndValidateConfig(raw []byte, datasetDir string, langs *LanguageRegist
 				} else {
 					seenCaseID[cid] = struct{}{}
 				}
-				if !gradereport.IsValidVisibility(tc.Visibility) {
+				if !pluginsdk.IsValidVisibility(tc.Visibility) {
 					addErr(cp+".visibility", "INVALID_VISIBILITY", fmt.Sprintf("invalid visibility %q", tc.Visibility))
 				}
 				checkDatasetFile(cp+".input", tc.Input)

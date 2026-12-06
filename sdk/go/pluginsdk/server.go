@@ -37,6 +37,10 @@ const (
 
 	// DefaultShutdownGrace bounds grpc.Server.GracefulStop before falling back to Stop.
 	DefaultShutdownGrace = 4 * time.Second
+	// DefaultGRPCMaxMsgMB is the canonical local gRPC message size limit (64 MiB), matching Host Sandbox Broker.
+	DefaultGRPCMaxMsgMB = 64
+	// DefaultGRPCMaxMsgBytes is DefaultGRPCMaxMsgMB expressed in bytes.
+	DefaultGRPCMaxMsgBytes = DefaultGRPCMaxMsgMB * 1024 * 1024
 	// PluginServiceName is the canonical protobuf full service name registered on Health.
 	PluginServiceName = "simulsys.v1.ProblemPluginService"
 )
@@ -116,7 +120,7 @@ func NewServer(cfg Config, plugin simulsysv1.ProblemPluginServiceServer, opts ..
 	if cfg.ShutdownGrace <= 0 {
 		cfg.ShutdownGrace = DefaultShutdownGrace
 	}
-	maxMsgBytes := 16 * 1024 * 1024
+	maxMsgBytes := DefaultGRPCMaxMsgBytes
 	if cfg.GRPCMaxMsgMB > 0 {
 		maxMsgBytes = cfg.GRPCMaxMsgMB * 1024 * 1024
 	}
@@ -284,8 +288,8 @@ func DialLocalGRPC(rawAddr string, extraOpts ...grpc.DialOption) (*grpc.ClientCo
 	opts := []grpc.DialOption{
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithDefaultCallOptions(
-			grpc.MaxCallRecvMsgSize(16*1024*1024),
-			grpc.MaxCallSendMsgSize(16*1024*1024),
+			grpc.MaxCallRecvMsgSize(DefaultGRPCMaxMsgBytes),
+			grpc.MaxCallSendMsgSize(DefaultGRPCMaxMsgBytes),
 		),
 	}
 	var target string

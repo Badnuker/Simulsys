@@ -9,7 +9,7 @@ import grpc
 
 from simulsys.v1 import common_pb2, host_service_pb2, host_service_pb2_grpc
 
-DEFAULT_GRPC_MAX_MSG_MB = 16
+DEFAULT_GRPC_MAX_MSG_MB = 64
 
 
 def normalize_grpc_target(raw_addr: str) -> str:
