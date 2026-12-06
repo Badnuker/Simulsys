@@ -1,0 +1,14 @@
+{
+  "command": "./simulsys-plugin-oi-coding",
+  "args": [],
+  "env_allowlist": [
+    "PATH",
+    "SIMULSYS_OI_LANGUAGES_CONFIG",
+    "SIMULSYS_OI_LANGUAGES_JSON",
+    "SIMULSYS_OI_PYTHON3_BIN",
+    "SIMULSYS_OI_GCC_BIN",
+    "SIMULSYS_OI_GPP_BIN"
+  ],
+  "working_dir_policy": "package_dir",
+  "startup_timeout_ms": 10000
+}
