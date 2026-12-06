@@ -649,18 +649,10 @@ func invokePlugin[Resp any](
 		}, false
 	}
 	if res.err != nil {
-		if errors.Is(res.err, pluginhost.ErrPluginProcessCrashed) {
-			execHandle.RecordExternalCrash("PLUGIN_CRASH")
-			return zero, &simulsysv1.StructuredError{
-				Code:     simulsysv1.PluginErrorCode_PLUGIN_ERROR_CODE_TRANSIENT_INFRA_ERROR,
-				Category: "PLUGIN_CRASH",
-				Message:  res.err.Error(),
-			}, false
-		}
-		execHandle.RecordInfraFailure("PLUGIN_ERROR")
+		category := execHandle.RecordRPCError(res.err)
 		return zero, &simulsysv1.StructuredError{
 			Code:     simulsysv1.PluginErrorCode_PLUGIN_ERROR_CODE_TRANSIENT_INFRA_ERROR,
-			Category: "PLUGIN_ERROR",
+			Category: category,
 			Message:  res.err.Error(),
 		}, false
 	}
