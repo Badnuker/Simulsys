@@ -12,10 +12,12 @@ import (
 	"simulsys/internal/panel/blobstore"
 	"simulsys/internal/panel/store"
 	"simulsys/internal/shared/gradereport"
+	"simulsys/internal/shared/stageddag"
 )
 
 type evaluationCanceler interface {
 	CancelEvaluation(context.Context, uuid.UUID, func(context.Context, pgx.Tx) error) (store.Evaluation, error)
+	LiveProgress(uuid.UUID) *stageddag.LiveProgressSnapshot
 }
 
 type evaluationSupport struct {
