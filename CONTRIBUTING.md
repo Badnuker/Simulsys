@@ -50,10 +50,13 @@ postgres://simulsys:simulsys@127.0.0.1:55432/simulsys_test?sslmode=disable
 # 快速检查：go vet、架构边界守卫（internal/archguard），以及 PATH 存在 buf 时执行 buf lint
 .\scripts\check.ps1 -Fast
 
-# 完整验证：快速检查 + 全量编译 + 连接 PostgreSQL 16+ 的全量 go test -race 套件
+# 完整验证：快速检查 + Python SDK pytest（环境就绪时自动运行）+ 全量构建 + PostgreSQL 16+ 全量 go test -race
 .\scripts\check.ps1
 
-# Protobuf 漂移检查：重新生成 gen/ 并确认无未提交差异
+# 严格 Python 验证（强制要求 Python 3.10+ / grpcio / protobuf / pytest 与跨语言 E2E 通过）
+.\scripts\check.ps1 -StrictPython
+
+# Protobuf 漂移检查：重新生成 gen/ 与 sdk/python/src/simulsys/ 并确认无未提交差异
 .\scripts\check.ps1 -Fast -ProtoCheck
 
 # 安装本地 Git pre-commit 钩子
@@ -81,7 +84,7 @@ TEST_DATABASE_URL="postgres://simulsys:simulsys@127.0.0.1:55432/simulsys_test?ss
 
 1. 编辑 `proto/simulsys/v1/*.proto`；
 2. 运行 `buf lint` 检查规范；
-3. 运行 `buf generate` 同步更新 `gen/` 下的生成代码，并与 `.proto` 修改一同提交。
+3. 运行 `buf generate` 同步更新 `gen/` 与 `sdk/python/src/simulsys/` 下的生成代码，并与 `.proto` 修改一同提交。
 
 ---
 

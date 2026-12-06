@@ -1,0 +1,180 @@
+{
+  "builtin_checker_cases": [
+    {
+      "name": "token_ignore_ws_trims_trailing_spaces_and_blank_lines",
+      "mode": "token_ignore_ws",
+      "actual": "1  2\n3   \n\n",
+      "expected": "1 2\n3\n",
+      "expected_verdict": "Accepted"
+    },
+    {
+      "name": "token_ignore_ws_mismatch",
+      "mode": "token_ignore_ws",
+      "actual": "1 3\n",
+      "expected": "1 2\n",
+      "expected_verdict": "WrongAnswer"
+    },
+    {
+      "name": "strict_bytes_exact_match",
+      "mode": "strict_bytes",
+      "actual": "hello\n",
+      "expected": "hello\n",
+      "expected_verdict": "Accepted"
+    },
+    {
+      "name": "strict_bytes_trailing_space_fails",
+      "mode": "strict_bytes",
+      "actual": "hello \n",
+      "expected": "hello\n",
+      "expected_verdict": "WrongAnswer"
+    },
+    {
+      "name": "float_tolerance_abs_pass",
+      "mode": "float_tolerance",
+      "abs_tol": 1e-4,
+      "rel_tol": 1e-4,
+      "actual": "3.14155",
+      "expected": "3.14159",
+      "expected_verdict": "Accepted"
+    },
+    {
+      "name": "float_tolerance_rel_pass",
+      "mode": "float_tolerance",
+      "abs_tol": 1e-6,
+      "rel_tol": 1e-4,
+      "actual": "1000000.05",
+      "expected": "1000000.0",
+      "expected_verdict": "Accepted"
+    },
+    {
+      "name": "float_tolerance_exceeds_both",
+      "mode": "float_tolerance",
+      "abs_tol": 1e-5,
+      "rel_tol": 1e-5,
+      "actual": "1.01",
+      "expected": "1.0",
+      "expected_verdict": "WrongAnswer"
+    },
+    {
+      "name": "float_tolerance_nan_rejected",
+      "mode": "float_tolerance",
+      "abs_tol": 1e-5,
+      "rel_tol": 1e-5,
+      "actual": "NaN",
+      "expected": "1.0",
+      "expected_verdict": "WrongAnswer"
+    }
+  ],
+  "interactive_cases": [
+    {
+      "name": "normal_ac",
+      "clock_limit_ms": 5000,
+      "user": { "status": "OK", "exit_code": 0, "exit_order": 1, "clock_time_ms": 50 },
+      "interactor": { "status": "OK", "exit_code": 0, "exit_order": 2, "clock_time_ms": 60 },
+      "interactor_stderr": "ok 10 queries",
+      "expected_verdict": "Accepted",
+      "expected_score": 1.0,
+      "expected_problem_config_invalid": false
+    },
+    {
+      "name": "normal_wa_exit_1",
+      "clock_limit_ms": 5000,
+      "user": { "status": "OK", "exit_code": 0, "exit_order": 2, "clock_time_ms": 50 },
+      "interactor": { "status": "NONZERO_EXIT", "exit_code": 1, "exit_order": 1, "clock_time_ms": 40 },
+      "interactor_stderr": "wrong answer expected 42",
+      "expected_verdict": "WrongAnswer",
+      "expected_score": 0.0,
+      "expected_problem_config_invalid": false
+    },
+    {
+      "name": "partial_score_exit_7",
+      "clock_limit_ms": 5000,
+      "user": { "status": "OK", "exit_code": 0, "exit_order": 2, "clock_time_ms": 50 },
+      "interactor": { "status": "NONZERO_EXIT", "exit_code": 7, "exit_order": 1, "clock_time_ms": 55 },
+      "interactor_stderr": "points 0.65 partial match",
+      "expected_verdict": "Partial",
+      "expected_score": 0.65,
+      "expected_problem_config_invalid": false
+    },
+    {
+      "name": "interactor_fail_exit_3_is_config_invalid",
+      "clock_limit_ms": 5000,
+      "user": { "status": "OK", "exit_code": 0, "exit_order": 2, "clock_time_ms": 50 },
+      "interactor": { "status": "NONZERO_EXIT", "exit_code": 3, "exit_order": 1, "clock_time_ms": 45 },
+      "interactor_stderr": "FAIL invalid test data",
+      "expected_verdict": "SystemError",
+      "expected_score": 0.0,
+      "expected_problem_config_invalid": true
+    },
+    {
+      "name": "user_oom_precedes_interactor_sigpipe",
+      "clock_limit_ms": 5000,
+      "user": { "status": "MEMORY_LIMIT_EXCEEDED", "oom_killed": true, "exit_order": 1, "clock_time_ms": 100 },
+      "interactor": { "status": "SIGNALED", "signal": 13, "exit_order": 2, "clock_time_ms": 105 },
+      "interactor_stderr": "",
+      "expected_verdict": "MemoryLimitExceeded",
+      "expected_score": 0.0,
+      "expected_problem_config_invalid": false
+    },
+    {
+      "name": "user_ole",
+      "clock_limit_ms": 5000,
+      "user": { "status": "OUTPUT_LIMIT_EXCEEDED", "ole": true, "exit_order": 1, "clock_time_ms": 100 },
+      "interactor": { "status": "SIGNALED", "signal": 13, "exit_order": 2, "clock_time_ms": 105 },
+      "interactor_stderr": "",
+      "expected_verdict": "OutputLimitExceeded",
+      "expected_score": 0.0,
+      "expected_problem_config_invalid": false
+    },
+    {
+      "name": "user_tle",
+      "clock_limit_ms": 5000,
+      "user": { "status": "TIME_LIMIT_EXCEEDED", "exit_order": 1, "clock_time_ms": 5000 },
+      "interactor": { "status": "TIME_LIMIT_EXCEEDED", "exit_order": 2, "clock_time_ms": 5000 },
+      "interactor_stderr": "",
+      "expected_verdict": "TimeLimitExceeded",
+      "expected_score": 0.0,
+      "expected_problem_config_invalid": false
+    },
+    {
+      "name": "deadlock_only_interactor_marked_tle",
+      "clock_limit_ms": 5000,
+      "user": { "status": "OK", "exit_code": 0, "exit_order": 2, "clock_time_ms": 5000 },
+      "interactor": { "status": "TIME_LIMIT_EXCEEDED", "exit_order": 1, "clock_time_ms": 5000 },
+      "interactor_stderr": "",
+      "expected_verdict": "TimeLimitExceeded",
+      "expected_score": 0.0,
+      "expected_problem_config_invalid": false
+    },
+    {
+      "name": "user_sigsegv_before_interactor_sigpipe_is_re_not_se",
+      "clock_limit_ms": 5000,
+      "user": { "status": "SIGNALED", "signal": 11, "exit_order": 1, "clock_time_ms": 20 },
+      "interactor": { "status": "SIGNALED", "signal": 13, "exit_order": 2, "clock_time_ms": 25 },
+      "interactor_stderr": "",
+      "expected_verdict": "RuntimeError",
+      "expected_score": 0.0,
+      "expected_problem_config_invalid": false
+    },
+    {
+      "name": "user_early_exit_0_before_interactor_sigpipe_is_wa_not_se",
+      "clock_limit_ms": 5000,
+      "user": { "status": "OK", "exit_code": 0, "exit_order": 1, "clock_time_ms": 15 },
+      "interactor": { "status": "SIGNALED", "signal": 13, "exit_order": 2, "clock_time_ms": 20 },
+      "interactor_stderr": "",
+      "expected_verdict": "WrongAnswer",
+      "expected_score": 0.0,
+      "expected_problem_config_invalid": false
+    },
+    {
+      "name": "interactor_unexpected_sigsegv_is_system_error_not_config_invalid",
+      "clock_limit_ms": 5000,
+      "user": { "status": "OK", "exit_code": 0, "exit_order": 2, "clock_time_ms": 40 },
+      "interactor": { "status": "SIGNALED", "signal": 11, "exit_order": 1, "clock_time_ms": 30 },
+      "interactor_stderr": "segfault in interactor",
+      "expected_verdict": "SystemError",
+      "expected_score": 0.0,
+      "expected_problem_config_invalid": false
+    }
+  ]
+}

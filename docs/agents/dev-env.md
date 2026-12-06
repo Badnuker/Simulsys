@@ -17,10 +17,16 @@
   ```powershell
   .\scripts\check.ps1 -Fast -ProtoCheck
   ```
-- **安装本地 pre-commit 钩子**（写入/覆盖 `git rev-parse --git-path hooks` 下的 `pre-commit`，执行 `go vet`、`internal/archguard`，以及 `PATH` 存在 `buf` 时执行 `buf lint`）：
+- **安装本地 pre-commit 钩子**（写入/覆盖 `git rev-parse --git-path hooks` 下的 `pre-commit`，执行 `go vet`、`internal/archguard`、`buf lint`，并在暂存区触及 `sdk/python/`、`plugins/python_reference/` 或 `testdata/sdk_conformance/` 且存在 `.venv` 时顺带执行 `pytest`）：
   ```powershell
   .\scripts\install-hooks.ps1
   ```
+
+## Python SDK 本地虚拟环境
+创建主仓共享虚拟环境（已纳入 `.gitignore`；`scripts/check.ps1` 与 `pre-commit` 在任何 git worktree 中均会自动回退复用主仓的 `sdk/python/.venv`）：
+```powershell
+python -m venv sdk\python\.venv; .\sdk\python\.venv\Scripts\pip install -e "./sdk/python[dev]"
+```
 
 ## PostgreSQL 16+ 测试数据库
 集成测试运行在真实 PostgreSQL 16+ 实例上；`internal/testkit/pg.go` 会为每条测试创建独立隔离库，因此连接角色须具备 `CREATEDB` 权限。
@@ -55,8 +61,12 @@ docker rm -f simulsys-go-judge-e2e
 ### 边车能力边界（尽力而为项）
 `RunProcessGroup` 的 `grace_period_ms` 与 `SIMULSYS_PIPE_PROXY_CPU` 通过自定义 gRPC 元数据传给边车，真实 `go-judge` 会忽略它们，目前仅进程内假边车可观察到，**不会被真实边车强制执行**；真实边车上仍然生效的是每进程 `clock_limit` 与 `cgroup.kill` 进程树清理。`sandbox_profile` 仅接受空值或 `precision_sandbox`，`toolchain_image` 必须为空（Tier 2 属后续切片）。
 
-## 工具链说明
-- **Protobuf**：使用 `buf generate` 生成 Go 桩代码；`PATH` 中需具备 `buf`、`protoc-gen-go` 与 `protoc-gen-go-grpc`（`buf.gen.yaml` 不要求本机另装 `protoc`）。
+## 工具链与代理协作说明
+- **Protobuf**：`buf generate` 同时生成 Go 桩（`gen/`，依赖本地 `protoc-gen-go`、`protoc-gen-go-grpc`）与 Python 桩（`sdk/python/src/simulsys/`，通过 `buf.gen.yaml` 远端插件生成，需联网；不要求另装 `protoc`）。
 - **持久化**：统一采用手写 SQL-first 强类型 `pgx/v5` 仓储（按 `ADR-0009`，`sqlc` 为可选）。
-- **Windows PowerShell 5.1**：串联命令使用 `;` 并检查 `$LASTEXITCODE`，不要使用 `&&` 或 `||`。
+- **Windows PowerShell 5.1 与沙箱边界**：串联命令使用 `;` 并检查 `$LASTEXITCODE`（不要使用 `&&` 或 `||`）；写入 `.git/`、连接 PostgreSQL `55432`、调用 Docker、绑定本地端口的集成测试以及 `buf generate` 远端插件需在沙箱外执行。
+- **多工单并行与合并纪律**：
+  - 并行重型实现子代理建议控制在 `≤ 2` 个，避免触发突发限流与跨票合并冲突；所有编辑严格限定在各自 worktree 目录内。
+  - 若实现子代理已合入当前集成分支最新提交并通过全量 `.\scripts\check.ps1`、且集成分支未产生并发前进，合并阶段执行 `--no-ff` 与 `.\scripts\check.ps1 -Fast -ProtoCheck` 即可；仅在发生真实并发三方合并时重跑全量 `-race` 套件。
+  - 后续切片引入新的外部边车/容器依赖时，在探索阶段或首票即补齐最小可复现 Dockerfile 真容器探针，避免将假边车假设延续到收尾阶段。
 - **跨 Harness 交接**：在 Antigravity 与 `omp` 等不同代理环境间切换前，使用 `/handoff` 技能记录当前基线 SHA、已完成工单与有效豁免项。

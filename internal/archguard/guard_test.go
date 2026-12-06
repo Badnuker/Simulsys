@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -23,10 +25,10 @@ func repoRoot(t *testing.T) string {
 }
 
 // TestADR0002_PanelNeverImportsPlugins enforces ADR-0002: Panel control-plane packages
-// must never import internal/plugins directly or transitively.
+// must never import internal/plugins, external plugins, or the plugin SDK directly or transitively.
 func TestADR0002_PanelNeverImportsPlugins(t *testing.T) {
 	root := repoRoot(t)
-	cmd := exec.Command("go", "list", "-f", `{{.ImportPath}}|{{join .Deps " "}}`, "./internal/panel/...", "./cmd/simulsys-panel/...")
+	cmd := exec.Command("go", "list", "-buildvcs=false", "-f", `{{.ImportPath}}|{{join .Deps " "}}`, "./internal/panel/...", "./cmd/simulsys-panel/...")
 	cmd.Dir = root
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -35,7 +37,11 @@ func TestADR0002_PanelNeverImportsPlugins(t *testing.T) {
 		t.Fatalf("go list failed: %v\n%s", err, stderr.String())
 	}
 
-	const forbiddenPrefix = "simulsys/internal/plugins"
+	forbiddenPrefixes := []string{
+		"simulsys/internal/plugins",
+		"simulsys/plugins",
+		"simulsys/sdk/go",
+	}
 	for _, line := range strings.Split(strings.TrimSpace(stdout.String()), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
@@ -47,8 +53,10 @@ func TestADR0002_PanelNeverImportsPlugins(t *testing.T) {
 		}
 		pkg, deps := parts[0], strings.Fields(parts[1])
 		for _, dep := range deps {
-			if dep == forbiddenPrefix || strings.HasPrefix(dep, forbiddenPrefix+"/") {
-				t.Errorf("ADR-0002 violation: Panel package %s transitively imports forbidden plugin package %s", pkg, dep)
+			for _, prefix := range forbiddenPrefixes {
+				if dep == prefix || strings.HasPrefix(dep, prefix+"/") {
+					t.Errorf("ADR-0002 violation: Panel package %s transitively imports forbidden plugin/SDK package %s", pkg, dep)
+				}
 			}
 		}
 	}
@@ -101,6 +109,84 @@ func TestHTTPHandlers_UseSharedJSONDecoder(t *testing.T) {
 				t.Errorf("%s:%d uses raw json.NewDecoder; use httpapi.DecodeJSONBody instead", filepath.ToSlash(rel), pos.Line)
 				return true
 			})
+		}
+	}
+}
+
+// TestDocs_ConfigEnvVarsDocumented enforces CONTRIBUTING.md §4 mechanically: every
+// environment variable read via os.Getenv in Panel or Judge Node config packages must
+// be documented verbatim in docs/deployment.md.
+func TestDocs_ConfigEnvVarsDocumented(t *testing.T) {
+	root := repoRoot(t)
+	docPath := filepath.Join(root, "docs", "deployment.md")
+	docBytes, err := os.ReadFile(docPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", docPath, err)
+	}
+	docText := string(docBytes)
+
+	dirs := []string{
+		filepath.Join(root, "internal", "panel", "config"),
+		filepath.Join(root, "internal", "node", "config"),
+	}
+	fset := token.NewFileSet()
+	found := make(map[string]string)
+
+	for _, dir := range dirs {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatalf("read dir %s: %v", dir, err)
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+				continue
+			}
+			fullPath := filepath.Join(dir, name)
+			f, err := parser.ParseFile(fset, fullPath, nil, 0)
+			if err != nil {
+				t.Fatalf("parse %s: %v", fullPath, err)
+			}
+			ast.Inspect(f, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok || len(call.Args) != 1 {
+					return true
+				}
+				sel, ok := call.Fun.(*ast.SelectorExpr)
+				if !ok || sel.Sel.Name != "Getenv" {
+					return true
+				}
+				ident, ok := sel.X.(*ast.Ident)
+				if !ok || ident.Name != "os" {
+					return true
+				}
+				lit, ok := call.Args[0].(*ast.BasicLit)
+				if !ok || lit.Kind != token.STRING {
+					return true
+				}
+				envName, err := strconv.Unquote(lit.Value)
+				if err != nil || strings.TrimSpace(envName) == "" {
+					return true
+				}
+				pos := fset.Position(call.Pos())
+				rel, _ := filepath.Rel(root, pos.Filename)
+				found[envName] = filepath.ToSlash(rel)
+				return true
+			})
+		}
+	}
+
+	if len(found) == 0 {
+		t.Fatal("expected to discover at least one config env var via os.Getenv")
+	}
+	keys := make([]string, 0, len(found))
+	for k := range found {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, envName := range keys {
+		if !strings.Contains(docText, envName) {
+			t.Errorf("config env var %s (declared in %s) is missing from docs/deployment.md", envName, found[envName])
 		}
 	}
 }

@@ -20,6 +20,28 @@ function Resolve-SimulsysPython {
     $venvUnix = Join-Path $Root "sdk\python\.venv\bin\python"
     if (Test-Path $venvWin) { $candidates.Add($venvWin) }
     if (Test-Path $venvUnix) { $candidates.Add($venvUnix) }
+    $prevGitEAP = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = "Continue"
+        $commonDir = (git -c safe.directory=* rev-parse --git-common-dir 2>$null)
+        if ($LASTEXITCODE -eq 0 -and $commonDir) {
+            $commonDirStr = ($commonDir | Select-Object -First 1).Trim()
+            if (-not [System.IO.Path]::IsPathRooted($commonDirStr)) {
+                $commonDirStr = Join-Path $Root $commonDirStr
+            }
+            $commonRoot = Split-Path -Parent (Resolve-Path $commonDirStr -ErrorAction SilentlyContinue)
+            if ($commonRoot -and ($commonRoot -ne [string]$Root)) {
+                $commonWin = Join-Path $commonRoot "sdk\python\.venv\Scripts\python.exe"
+                $commonUnix = Join-Path $commonRoot "sdk\python\.venv\bin\python"
+                if (Test-Path $commonWin) { $candidates.Add($commonWin) }
+                if (Test-Path $commonUnix) { $candidates.Add($commonUnix) }
+            }
+        }
+    } catch {
+        # Best-effort git worktree common-dir fallback.
+    } finally {
+        $ErrorActionPreference = $prevGitEAP
+    }
     foreach ($cmdName in @("python3", "python")) {
         $found = Get-Command $cmdName -ErrorAction SilentlyContinue
         if ($found -and $found.Source) {
