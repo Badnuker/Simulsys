@@ -1,0 +1,209 @@
+{
+  "plugin_id": "plugin.oi_coding",
+  "version": "1.0.0",
+  "plugin_api_version": "v1",
+  "execution_mode": "staged_dag",
+  "display_name": "OI Coding & Interactive",
+  "description": "Unified OI/ICPC coding, Special Judge (testlib.h), file I/O, and dual-process interactive Problem Plugin",
+  "base_capabilities": ["plugin:plugin.oi_coding@^1.0"],
+  "problem_config_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "required": ["judge_mode", "allowed_languages", "time_limit_ms", "memory_limit_mb"],
+    "additionalProperties": false,
+    "properties": {
+      "judge_mode": {
+        "type": "string",
+        "enum": ["standard", "interactive"],
+        "x-student-visible": true
+      },
+      "allowed_languages": {
+        "type": "array",
+        "minItems": 1,
+        "items": { "type": "string", "minLength": 1 },
+        "x-student-visible": true
+      },
+      "time_limit_ms": {
+        "type": "integer",
+        "minimum": 100,
+        "x-student-visible": true
+      },
+      "memory_limit_mb": {
+        "type": "integer",
+        "minimum": 16,
+        "x-student-visible": true
+      },
+      "output_limit_kb": {
+        "type": "integer",
+        "minimum": 64,
+        "x-student-visible": true
+      },
+      "io_mode": {
+        "type": "string",
+        "enum": ["stdio", "file"],
+        "x-student-visible": true
+      },
+      "input_filename": {
+        "type": "string",
+        "x-student-visible": true
+      },
+      "output_filename": {
+        "type": "string",
+        "x-student-visible": true
+      },
+      "forbid_pragma_optimize": {
+        "type": "boolean",
+        "x-student-visible": true
+      },
+      "compile_time_limit_ms": {
+        "type": "integer",
+        "minimum": 1000
+      },
+      "compile_memory_limit_mb": {
+        "type": "integer",
+        "minimum": 128
+      },
+      "batch_size": {
+        "type": "integer",
+        "minimum": 1,
+        "description": "Default deny; never exposed to students"
+      },
+      "extra_compile_files": {
+        "type": "array",
+        "items": { "type": "string", "minLength": 1 },
+        "description": "Default deny; extra dataset files injected at compile time"
+      },
+      "checker": {
+        "type": "object",
+        "description": "Default deny; built-in checker or custom testlib.h SPJ configuration",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": ["token_ignore_ws", "strict_bytes", "float_tolerance", "custom_testlib"]
+          },
+          "abs_tol": { "type": "number", "minimum": 0 },
+          "rel_tol": { "type": "number", "minimum": 0 },
+          "source_path": { "type": "string" },
+          "binary_path": { "type": "string" },
+          "language": { "type": "string" },
+          "time_limit_ms": { "type": "integer", "minimum": 100 },
+          "memory_limit_mb": { "type": "integer", "minimum": 16 }
+        }
+      },
+      "interactor": {
+        "type": "object",
+        "description": "Default deny; interactive problem interactor and clock_limit configuration",
+        "properties": {
+          "source_path": { "type": "string" },
+          "binary_path": { "type": "string" },
+          "language": { "type": "string" },
+          "clock_limit_ms": { "type": "integer", "minimum": 500 },
+          "grace_period_ms": { "type": "integer", "minimum": 100 },
+          "time_limit_ms": { "type": "integer", "minimum": 100 },
+          "memory_limit_mb": { "type": "integer", "minimum": 16 },
+          "export_log": { "type": "boolean" },
+          "log_visibility": {
+            "type": "string",
+            "enum": ["public", "hidden", "after_close"]
+          },
+          "max_log_bytes": { "type": "integer", "minimum": 256 }
+        }
+      },
+      "cases": {
+        "type": "array",
+        "description": "Default deny; flat test case list protecting dataset paths",
+        "items": {
+          "type": "object",
+          "required": ["id", "input"],
+          "properties": {
+            "id": { "type": "string", "minLength": 1 },
+            "input": { "type": "string", "minLength": 1 },
+            "output": { "type": "string" },
+            "points": { "type": "number", "exclusiveMinimum": 0 },
+            "visibility": {
+              "type": "string",
+              "enum": ["public", "hidden", "after_close"]
+            }
+          }
+        }
+      },
+      "subtasks": {
+        "type": "array",
+        "x-student-visible": true,
+        "items": {
+          "type": "object",
+          "required": ["id", "points", "cases"],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "x-student-visible": true
+            },
+            "label": {
+              "type": "string",
+              "x-student-visible": true
+            },
+            "points": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "x-student-visible": true
+            },
+            "scoring_mode": {
+              "type": "string",
+              "enum": ["min", "sum"],
+              "x-student-visible": true
+            },
+            "depends_on": {
+              "type": "array",
+              "items": { "type": "string" },
+              "x-student-visible": true
+            },
+            "fail_fast": {
+              "type": "boolean",
+              "x-student-visible": true
+            },
+            "visibility": {
+              "type": "string",
+              "enum": ["public", "hidden", "after_close"]
+            },
+            "cases": {
+              "type": "array",
+              "minItems": 1,
+              "description": "Default deny; never exposed to students to protect test case paths",
+              "items": {
+                "type": "object",
+                "required": ["id", "input"],
+                "properties": {
+                  "id": { "type": "string", "minLength": 1 },
+                  "input": { "type": "string", "minLength": 1 },
+                  "output": { "type": "string" },
+                  "visibility": {
+                    "type": "string",
+                    "enum": ["public", "hidden", "after_close"]
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "answer_payload_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "required": ["language", "source_code"],
+    "additionalProperties": false,
+    "properties": {
+      "language": {
+        "type": "string",
+        "minLength": 1
+      },
+      "source_code": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 262144
+      }
+    }
+  }
+}
