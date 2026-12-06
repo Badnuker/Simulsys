@@ -133,11 +133,14 @@ func NewJudgeNode(cfg nodeconfig.NodeConfig, opts ...Option) (*JudgeNode, error)
 	} else {
 		n.pluginReg.SetEnabledSelectors(cfg.EnabledPlugins)
 	}
+	n.pluginReg.SetClock(n.clk)
+	n.pluginReg.SetLogger(n.logger)
 
 	ag, err := agent.New(cfg, n.pool, n.clk, n.logger, n.handlers)
 	if err != nil {
 		return nil, err
 	}
+	n.pluginReg.SetOnStateChange(ag.SendUrgentHeartbeat)
 	if n.freeDiskFn != nil {
 		ag.SetFreeDiskFunc(n.freeDiskFn)
 	}
@@ -202,13 +205,26 @@ func (n *JudgeNode) Start(ctx context.Context) error {
 	}
 	n.mu.Unlock()
 
+	if n.cfg.PluginsDir != "" {
+		if err := n.pluginReg.StartExternalPlugins(ctx, pluginhost.ExternalStartConfig{
+			PluginsDir:      n.cfg.PluginsDir,
+			WorkDir:         n.cfg.WorkDir,
+			HostServiceAddr: n.cfg.HostServiceAddr,
+		}); err != nil {
+			_ = n.pluginReg.Shutdown(context.Background())
+			return fmt.Errorf("start external plugins: %w", err)
+		}
+	}
+
 	if err := n.agent.Start(ctx); err != nil {
+		_ = n.pluginReg.Shutdown(context.Background())
 		return err
 	}
 
 	opsLn, err := net.Listen("tcp", n.cfg.OpsAddr)
 	if err != nil {
 		_ = n.agent.Drain(context.Background())
+		_ = n.pluginReg.Shutdown(context.Background())
 		return fmt.Errorf("listen node ops (%s): %w", n.cfg.OpsAddr, err)
 	}
 	n.opsListener = opsLn
@@ -264,6 +280,9 @@ func (n *JudgeNode) Shutdown(ctx context.Context) error {
 	var errs []error
 	if err := n.agent.Drain(ctx); err != nil {
 		errs = append(errs, fmt.Errorf("drain node agent: %w", err))
+	}
+	if err := n.pluginReg.Shutdown(ctx); err != nil {
+		errs = append(errs, fmt.Errorf("shutdown external plugins: %w", err))
 	}
 	if n.opsServer != nil {
 		if err := n.opsServer.Shutdown(ctx); err != nil {
