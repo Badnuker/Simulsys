@@ -43,7 +43,7 @@ func (s *SubmissionService) evaluationStaff(ctx context.Context, tx pgx.Tx, acto
 		return rbac.SubmissionRoleAdmin, nil
 	}
 	if assessmentID != nil {
-		role, err := s.assessmentVisibility.staffRole(ctx, tx, actor, *assessmentID)
+		role, err := s.assessments.staffRole(ctx, tx, actor, *assessmentID)
 		if err != nil {
 			return rbac.SubmissionRoleNone, err
 		}

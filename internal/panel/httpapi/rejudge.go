@@ -29,7 +29,7 @@ func (h *SubmissionHandler) handleRejudgeSubmission(w http.ResponseWriter, r *ht
 	}
 	ev, err := h.submissions.Rejudge(r.Context(), actor, id, in, ExtractClientIP(r, h.middleware.trustedProxies))
 	if err != nil {
-		h.writeSubmissionError(w, r, err)
+		writeServiceError(w, r, "submission", err)
 		return
 	}
 	w.Header().Set("Location", "/api/v1/evaluations/"+ev.ID.String())
@@ -49,7 +49,7 @@ func (h *SubmissionHandler) handleCreateRejudgeBatch(w http.ResponseWriter, r *h
 	}
 	batch, err := h.submissions.CreateRejudgeBatch(r.Context(), actor, in, ExtractClientIP(r, h.middleware.trustedProxies))
 	if err != nil {
-		h.writeSubmissionError(w, r, err)
+		writeServiceError(w, r, "submission", err)
 		return
 	}
 	w.Header().Set("Location", "/api/v1/rejudge-batches/"+batch.ID.String())
@@ -69,7 +69,7 @@ func (h *SubmissionHandler) handleGetRejudgeBatch(w http.ResponseWriter, r *http
 	}
 	batch, err := h.submissions.GetRejudgeBatch(r.Context(), actor, id)
 	if err != nil {
-		h.writeSubmissionError(w, r, err)
+		writeServiceError(w, r, "submission", err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{"batch": batch})

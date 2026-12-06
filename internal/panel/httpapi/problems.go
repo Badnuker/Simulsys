@@ -17,7 +17,6 @@ import (
 	"simulsys/internal/panel/auth"
 	"simulsys/internal/panel/blobstore"
 	"simulsys/internal/panel/service"
-	"simulsys/internal/shared/jsonschema"
 )
 
 // ProblemHandler serves Problem draft CRUD, Problem Maintainer RBAC, CAS dataset binding/download,
@@ -87,7 +86,7 @@ func (h *ProblemHandler) handleCreateProblem(w http.ResponseWriter, r *http.Requ
 		DraftConfig:   req.DraftConfig,
 	})
 	if err != nil {
-		h.writeProblemError(w, r, err)
+		writeServiceError(w, r, "problem", err)
 		return
 	}
 	WriteJSON(w, http.StatusCreated, map[string]any{"problem": view})
@@ -101,7 +100,7 @@ func (h *ProblemHandler) handleListProblems(w http.ResponseWriter, r *http.Reque
 	}
 	list, err := h.problems.ListProblems(r.Context(), p)
 	if err != nil {
-		h.writeProblemError(w, r, err)
+		writeServiceError(w, r, "problem", err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{"problems": list})
@@ -120,7 +119,7 @@ func (h *ProblemHandler) handleGetProblem(w http.ResponseWriter, r *http.Request
 	}
 	view, err := h.problems.GetProblem(r.Context(), p, probID)
 	if err != nil {
-		h.writeProblemError(w, r, err)
+		writeServiceError(w, r, "problem", err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{"problem": view})
@@ -164,7 +163,7 @@ func (h *ProblemHandler) handleUpdateDraft(w http.ResponseWriter, r *http.Reques
 		ExpectedDraftVersion: req.ExpectedDraftVersion,
 	})
 	if err != nil {
-		h.writeProblemError(w, r, err)
+		writeServiceError(w, r, "problem", err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{"problem": view})
@@ -183,7 +182,7 @@ func (h *ProblemHandler) handleListMaintainers(w http.ResponseWriter, r *http.Re
 	}
 	list, err := h.problems.ListMaintainers(r.Context(), p, probID)
 	if err != nil {
-		h.writeProblemError(w, r, err)
+		writeServiceError(w, r, "problem", err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{"maintainers": list})
@@ -216,7 +215,7 @@ func (h *ProblemHandler) handleGrantMaintainer(w http.ResponseWriter, r *http.Re
 	ip := ExtractClientIP(r, h.trustedProxies)
 	view, err := h.problems.GrantMaintainer(r.Context(), p, probID, targetID, ip)
 	if err != nil {
-		h.writeProblemError(w, r, err)
+		writeServiceError(w, r, "problem", err)
 		return
 	}
 	WriteJSON(w, http.StatusCreated, map[string]any{"maintainer": view})
@@ -240,7 +239,7 @@ func (h *ProblemHandler) handleRevokeMaintainer(w http.ResponseWriter, r *http.R
 	}
 	ip := ExtractClientIP(r, h.trustedProxies)
 	if err := h.problems.RevokeMaintainer(r.Context(), p, probID, targetID, ip); err != nil {
-		h.writeProblemError(w, r, err)
+		writeServiceError(w, r, "problem", err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{"status": "revoked"})
@@ -330,7 +329,7 @@ func (h *ProblemHandler) handleUploadDataset(w http.ResponseWriter, r *http.Requ
 	}
 
 	if err != nil {
-		h.writeProblemError(w, r, err)
+		writeServiceError(w, r, "problem", err)
 		return
 	}
 
@@ -368,7 +367,7 @@ func (h *ProblemHandler) handleDownloadDataset(w http.ResponseWriter, r *http.Re
 	ip := ExtractClientIP(r, h.trustedProxies)
 	digest, err := h.problems.WriteProblemDatasetTar(r.Context(), p, probID, revIDPtr, &buf, ip)
 	if err != nil {
-		h.writeProblemError(w, r, err)
+		writeServiceError(w, r, "problem", err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/x-tar")
@@ -409,7 +408,7 @@ func (h *ProblemHandler) handlePublish(w http.ResponseWriter, r *http.Request) {
 		Deadline:       time.Duration(req.DeadlineMs) * time.Millisecond,
 	}, ip)
 	if err != nil {
-		h.writeProblemError(w, r, err)
+		writeServiceError(w, r, "problem", err)
 		return
 	}
 	WriteJSON(w, http.StatusCreated, res)
@@ -428,7 +427,7 @@ func (h *ProblemHandler) handleListRevisions(w http.ResponseWriter, r *http.Requ
 	}
 	list, err := h.problems.ListRevisions(r.Context(), p, probID)
 	if err != nil {
-		h.writeProblemError(w, r, err)
+		writeServiceError(w, r, "problem", err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{"revisions": list})
@@ -452,7 +451,7 @@ func (h *ProblemHandler) handleGetRevision(w http.ResponseWriter, r *http.Reques
 	}
 	rev, err := h.problems.GetRevision(r.Context(), p, probID, revID)
 	if err != nil {
-		h.writeProblemError(w, r, err)
+		writeServiceError(w, r, "problem", err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{"revision": rev})
@@ -477,7 +476,7 @@ func (h *ProblemHandler) handleArchiveRevision(w http.ResponseWriter, r *http.Re
 	ip := ExtractClientIP(r, h.trustedProxies)
 	rev, err := h.problems.ArchiveRevision(r.Context(), p, probID, revID, ip)
 	if err != nil {
-		h.writeProblemError(w, r, err)
+		writeServiceError(w, r, "problem", err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{"revision": rev})
@@ -500,56 +499,8 @@ func (h *ProblemHandler) handleDeleteRevision(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if err := h.problems.DeleteRevision(r.Context(), p, probID, revID); err != nil {
-		h.writeProblemError(w, r, err)
+		writeServiceError(w, r, "problem", err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{"status": "deleted"})
-}
-
-func (h *ProblemHandler) writeProblemError(w http.ResponseWriter, r *http.Request, err error) {
-	var cfgInvalid *service.ProblemConfigInvalidError
-	if errors.As(err, &cfgInvalid) {
-		WriteError(w, r, http.StatusBadRequest, CodeProblemConfigInvalid, cfgInvalid.Message, map[string]any{
-			"diagnostics": cfgInvalid.Diagnostics,
-			"details":     cfgInvalid.Details,
-		})
-		return
-	}
-	var jsErr *jsonschema.ValidationError
-	if errors.As(err, &jsErr) {
-		WriteError(w, r, http.StatusBadRequest, CodeValidationError, jsErr.Error(), map[string]any{
-			"issues": jsErr.Issues,
-		})
-		return
-	}
-
-	switch {
-	case errors.Is(err, service.ErrForbidden):
-		WriteError(w, r, http.StatusForbidden, CodeForbidden, "insufficient permissions for this problem", nil)
-	case errors.Is(err, service.ErrNotFound):
-		WriteError(w, r, http.StatusNotFound, CodeNotFound, "problem or revision not found", nil)
-	case errors.Is(err, service.ErrDraftVersionConflict):
-		WriteError(w, r, http.StatusConflict, CodeDraftVersionConflict, err.Error(), nil)
-	case errors.Is(err, service.ErrRevisionInUse):
-		WriteError(w, r, http.StatusConflict, CodeRevisionInUse, err.Error(), nil)
-	case errors.Is(err, service.ErrConflict):
-		WriteError(w, r, http.StatusConflict, CodeConflict, "resource conflict", nil)
-	case errors.Is(err, service.ErrPluginDisabled), errors.Is(err, service.ErrInvalidInput):
-		WriteError(w, r, http.StatusBadRequest, CodeValidationError, err.Error(), nil)
-	case errors.Is(err, service.ErrTransientInfra):
-		WriteError(w, r, http.StatusServiceUnavailable, CodeTransientInfraError, err.Error(), nil)
-	case errors.Is(err, blobstore.ErrQuotaExceeded):
-		WriteError(w, r, http.StatusRequestEntityTooLarge, CodeQuotaExceeded, err.Error(), nil)
-	case errors.Is(err, blobstore.ErrBlobDeleting):
-		w.Header().Set("Retry-After", "1")
-		WriteError(w, r, http.StatusConflict, CodeBlobDeletingRetry, err.Error(), nil)
-	case errors.Is(err, blobstore.ErrInvalidArchive),
-		errors.Is(err, blobstore.ErrInvalidPath),
-		errors.Is(err, blobstore.ErrUnsupportedMode),
-		errors.Is(err, blobstore.ErrDigestMismatch),
-		errors.Is(err, blobstore.ErrSizeMismatch):
-		WriteError(w, r, http.StatusBadRequest, CodeInvalidArchive, err.Error(), nil)
-	default:
-		WriteError(w, r, http.StatusInternalServerError, CodeInternalError, "problem operation failed", nil)
-	}
 }

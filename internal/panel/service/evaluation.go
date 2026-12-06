@@ -15,21 +15,16 @@ import (
 	"simulsys/internal/shared/stageddag"
 )
 
-type evaluationCanceler interface {
+// EvaluationCanceler stops open Evaluations and exposes live execution progress snapshots.
+type EvaluationCanceler interface {
 	CancelEvaluation(context.Context, uuid.UUID, auth.AuditEntry) (store.Evaluation, error)
 	LiveProgress(uuid.UUID) *stageddag.LiveProgressSnapshot
 }
 
 type evaluationSupport struct {
 	lifecycle *evaluation.Lifecycle
-	canceler  evaluationCanceler
+	canceler  EvaluationCanceler
 	audit     *auth.AuditService
-}
-
-// SetEvaluationSupport wires the shared Evaluation Lifecycle, execution cancellation,
-// and fail-closed audit service.
-func (s *SubmissionService) SetEvaluationSupport(lifecycle *evaluation.Lifecycle, canceler evaluationCanceler, audit *auth.AuditService) {
-	s.execution = evaluationSupport{lifecycle: lifecycle, canceler: canceler, audit: audit}
 }
 
 const failedEvaluationMessage = "An internal evaluation error occurred."

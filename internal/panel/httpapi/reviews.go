@@ -22,7 +22,7 @@ func (h *SubmissionHandler) handleListReviews(w http.ResponseWriter, r *http.Req
 	}
 	reviews, err := h.submissions.ListReviews(r.Context(), p, id)
 	if err != nil {
-		h.writeSubmissionError(w, r, err)
+		writeServiceError(w, r, "submission", err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{"reviews": reviews})
@@ -46,7 +46,7 @@ func (h *SubmissionHandler) handleCreateReview(w http.ResponseWriter, r *http.Re
 	}
 	review, err := h.submissions.CreateReview(r.Context(), p, id, input, ExtractClientIP(r, h.middleware.trustedProxies))
 	if err != nil {
-		h.writeSubmissionError(w, r, err)
+		writeServiceError(w, r, "submission", err)
 		return
 	}
 	WriteJSON(w, http.StatusCreated, map[string]any{"review": review})

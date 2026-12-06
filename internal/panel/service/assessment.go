@@ -257,37 +257,12 @@ func (s *AssessmentService) AddItem(ctx context.Context, actor *auth.Principal, 
 		if _, err := itemPolicy(a, in.PolicyOverrides); err != nil {
 			return err
 		}
-		problem, err := s.problems.problems.GetProblemForUpdateTx(ctx, tx, in.ProblemID)
+		problem, rev, err := s.problems.resolvePinableRevisionTx(ctx, tx, actor, in.ProblemID, in.RevisionID)
 		if err != nil {
 			return err
-		}
-		if problem.Visibility != store.ProblemVisibilityPublic {
-			if actor.User.GlobalRole != rbac.RoleAdmin {
-				maintainer, err := s.problems.problems.IsMaintainerTx(ctx, tx, problem.ID, actor.User.ID)
-				if err != nil {
-					return err
-				}
-				if !maintainer {
-					return ErrForbidden
-				}
-			}
-		}
-		revID := in.RevisionID
-		if revID == nil {
-			revID = problem.LatestRevisionID
-		}
-		if revID == nil {
-			return invalidAssessment("problem has no published revision")
-		}
-		rev, err := s.problems.problems.GetRevisionForUpdateTx(ctx, tx, problem.ID, *revID)
-		if err != nil {
-			return err
-		}
-		if rev.ArchivedAt != nil {
-			return invalidAssessment("problem revision is archived")
 		}
 		now := s.clk.Now().UTC()
-		item = store.AssessmentItem{ID: uuidv7.NewAt(now), AssessmentID: id, ProblemID: problem.ID, PinnedRevisionID: *revID, Ordinal: in.Ordinal, MaxPoints: in.MaxPoints, PolicyOverrides: in.PolicyOverrides, CreatedAt: now}
+		item = store.AssessmentItem{ID: uuidv7.NewAt(now), AssessmentID: id, ProblemID: problem.ID, PinnedRevisionID: rev.ID, Ordinal: in.Ordinal, MaxPoints: in.MaxPoints, PolicyOverrides: in.PolicyOverrides, CreatedAt: now}
 		return s.assessments.CreateItemTx(ctx, tx, &item)
 	}))
 	return
@@ -419,7 +394,7 @@ func (s *AssessmentService) ItemRevision(ctx context.Context, actor *auth.Princi
 	if err != nil {
 		return nil, assessmentError(err)
 	}
-	rev, err := s.problems.problems.GetRevision(ctx, item.PinnedRevisionID)
+	rev, err := s.problems.getStoredRevision(ctx, item.PinnedRevisionID)
 	if err != nil {
 		return nil, assessmentError(err)
 	}

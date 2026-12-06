@@ -7,7 +7,10 @@ import (
 	"io"
 	"net/http"
 
+	"simulsys/internal/panel/blobstore"
+	"simulsys/internal/panel/service"
 	"simulsys/internal/shared/clock"
+	"simulsys/internal/shared/jsonschema"
 	"simulsys/internal/shared/uuidv7"
 )
 
@@ -129,4 +132,57 @@ func DecodeJSONBody(w http.ResponseWriter, r *http.Request, maxBytes int64, dst 
 
 func decodeJSONBody(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any) error {
 	return DecodeJSONBody(w, r, maxBytes, dst)
+}
+
+// writeServiceError translates Panel service, JSON schema, and BlobStore errors into the unified
+// HTTP JSON error envelope using resource-specific wording ("problem", "submission", "assessment").
+func writeServiceError(w http.ResponseWriter, r *http.Request, resource string, err error) {
+	if resource == "" {
+		resource = "resource"
+	}
+	var cfgInvalid *service.ProblemConfigInvalidError
+	if errors.As(err, &cfgInvalid) {
+		WriteError(w, r, http.StatusBadRequest, CodeProblemConfigInvalid, cfgInvalid.Message, map[string]any{
+			"diagnostics": cfgInvalid.Diagnostics,
+			"details":     cfgInvalid.Details,
+		})
+		return
+	}
+	var jsErr *jsonschema.ValidationError
+	if errors.As(err, &jsErr) {
+		WriteError(w, r, http.StatusBadRequest, CodeValidationError, jsErr.Error(), map[string]any{
+			"issues": jsErr.Issues,
+		})
+		return
+	}
+
+	switch {
+	case errors.Is(err, service.ErrForbidden):
+		WriteError(w, r, http.StatusForbidden, CodeForbidden, "insufficient permissions for this "+resource, nil)
+	case errors.Is(err, service.ErrNotFound):
+		WriteError(w, r, http.StatusNotFound, CodeNotFound, resource+" not found", nil)
+	case errors.Is(err, service.ErrDraftVersionConflict):
+		WriteError(w, r, http.StatusConflict, CodeDraftVersionConflict, err.Error(), nil)
+	case errors.Is(err, service.ErrRevisionInUse):
+		WriteError(w, r, http.StatusConflict, CodeRevisionInUse, err.Error(), nil)
+	case errors.Is(err, service.ErrConflict):
+		WriteError(w, r, http.StatusConflict, CodeConflict, resource+" conflict", nil)
+	case errors.Is(err, service.ErrPluginDisabled), errors.Is(err, service.ErrInvalidInput):
+		WriteError(w, r, http.StatusBadRequest, CodeValidationError, err.Error(), nil)
+	case errors.Is(err, service.ErrTransientInfra):
+		WriteError(w, r, http.StatusServiceUnavailable, CodeTransientInfraError, err.Error(), nil)
+	case errors.Is(err, blobstore.ErrQuotaExceeded):
+		WriteError(w, r, http.StatusRequestEntityTooLarge, CodeQuotaExceeded, err.Error(), nil)
+	case errors.Is(err, blobstore.ErrBlobDeleting):
+		w.Header().Set("Retry-After", "1")
+		WriteError(w, r, http.StatusConflict, CodeBlobDeletingRetry, err.Error(), nil)
+	case errors.Is(err, blobstore.ErrInvalidArchive),
+		errors.Is(err, blobstore.ErrInvalidPath),
+		errors.Is(err, blobstore.ErrUnsupportedMode),
+		errors.Is(err, blobstore.ErrDigestMismatch),
+		errors.Is(err, blobstore.ErrSizeMismatch):
+		WriteError(w, r, http.StatusBadRequest, CodeInvalidArchive, err.Error(), nil)
+	default:
+		WriteError(w, r, http.StatusInternalServerError, CodeInternalError, resource+" operation failed", nil)
+	}
 }

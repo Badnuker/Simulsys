@@ -80,10 +80,16 @@ func (s *Service) ValidateProblem(ctx context.Context, in ValidateProblemInput) 
 		deadline = MaxValidateDeadline
 	}
 
-	nodeSnap, ok := s.selectValidationNode(in.PluginID, in.PluginVersion, in.RequiredCapabilities)
-	if !ok {
+	sel := SelectNode(s.OnlineNodes(), DispatchRequirement{
+		PluginID:             in.PluginID,
+		PluginVersion:        in.PluginVersion,
+		RequiredCapabilities: in.RequiredCapabilities,
+		ExecutionClass:       simulsysv1.ExecutionClass_EXECUTION_CLASS_LIGHTWEIGHT,
+	}, nil)
+	if sel.SelectedNode == nil {
 		return ValidateProblemResult{}, ErrNoEligibleValidationNode
 	}
+	nodeSnap := *sel.SelectedNode
 
 	started := s.clk.Now().UTC()
 	reqID := uuidv7.NewAt(started).String()
@@ -181,27 +187,6 @@ func (s *Service) ValidateProblem(ctx context.Context, in ValidateProblemInput) 
 	case <-ctx.Done():
 		return ValidateProblemResult{ValidationRequestID: reqID, NodeID: nodeSnap.NodeID}, ctx.Err()
 	}
-}
-
-// selectValidationNode finds an online, non-draining, non-redline Judge Node with >= 1 lightweight Credit
-// whose enabled plugins satisfy (pluginID, ^major.minor.0) with non-open circuit and all requiredCapabilities.
-func (s *Service) selectValidationNode(pluginID, pluginVersion string, requiredCapabilities []string) (LiveNodeSnapshot, bool) {
-	snaps := s.OnlineNodes()
-	constraint := PluginVersionConstraint(pluginVersion)
-
-	var best LiveNodeSnapshot
-	found := false
-
-	for _, sn := range snaps {
-		if sn.AvailableCredits.GetLightweightSlots() < 1 || !sn.EligibleForPlugin(pluginID, constraint, requiredCapabilities) {
-			continue
-		}
-		if !found || sn.AvailableCredits.GetLightweightSlots() > best.AvailableCredits.GetLightweightSlots() {
-			best = sn
-			found = true
-		}
-	}
-	return best, found
 }
 
 // PluginVersionConstraint uses the dispatch-compatible caret constraint for a frozen version.
