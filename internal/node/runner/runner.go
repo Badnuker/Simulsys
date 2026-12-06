@@ -14,7 +14,6 @@ import (
 	"time"
 
 	simulsysv1 "simulsys/gen/proto/simulsys/v1"
-	"simulsys/internal/node/agent"
 	"simulsys/internal/node/artifact"
 	"simulsys/internal/node/broker"
 	"simulsys/internal/node/pluginhost"
@@ -25,10 +24,24 @@ import (
 	"simulsys/internal/shared/uuidv7"
 )
 
-// Runner executes dispatched Work Units on Judge Node via pluginhost.Registry,
-// manages Execution Class Credit acquisition/release, enforces node-side output invariants,
-// supports Credit-free cancellation, and retains terminal WorkUnitCompleted results in a
-// local retransmit cache until Panel acknowledges with ACCEPTED or STALE_LEASE.
+// Config configures the Judge Node execution module for both Work Units and ValidateProblem requests.
+type Config struct {
+	Pool        *pool.Pool
+	Registry    *pluginhost.Registry
+	Send        func(*simulsysv1.NodeToPanelMessage) error
+	UrgentHB    func()
+	DatasetDir  func(digest string) string
+	ArtifactMgr *artifact.Manager
+	HostBroker  *broker.Broker
+	NodeID      func() string
+	WorkDir     string
+	Clock       clock.Clock
+}
+
+// Runner executes dispatched Work Units and ValidateProblem requests on Judge Node via
+// pluginhost.Registry, manages Execution Class Credit and exclusive CPU reservations via pool.Pool,
+// enforces node-side output invariants, supports Credit-free cancellation, and retains terminal
+// WorkUnitCompleted results in a local retransmit cache until Panel acknowledges with ACCEPTED or STALE_LEASE.
 type Runner struct {
 	pool         *pool.Pool
 	reg          *pluginhost.Registry
@@ -37,7 +50,6 @@ type Runner struct {
 	datasetDirFn func(digest string) string
 	artifactMgr  *artifact.Manager
 	broker       *broker.Broker
-	cpuPool      *broker.CPUSetPool
 	nodeIDFn     func() string
 	workDir      string
 	clk          clock.Clock
@@ -49,52 +61,25 @@ type Runner struct {
 	unacked  map[string]*simulsysv1.WorkUnitCompleted
 }
 
-func New(
-	p *pool.Pool,
-	reg *pluginhost.Registry,
-	sendFn func(*simulsysv1.NodeToPanelMessage) error,
-	urgentHB func(),
-	datasetDirFn func(digest string) string,
-	clk clock.Clock,
-) *Runner {
+func New(cfg Config) *Runner {
+	clk := cfg.Clock
 	if clk == nil {
 		clk = clock.NewReal()
 	}
 	return &Runner{
-		pool:         p,
-		reg:          reg,
-		sendFn:       sendFn,
-		urgentHB:     urgentHB,
-		datasetDirFn: datasetDirFn,
+		pool:         cfg.Pool,
+		reg:          cfg.Registry,
+		sendFn:       cfg.Send,
+		urgentHB:     cfg.UrgentHB,
+		datasetDirFn: cfg.DatasetDir,
+		artifactMgr:  cfg.ArtifactMgr,
+		broker:       cfg.HostBroker,
+		nodeIDFn:     cfg.NodeID,
+		workDir:      strings.TrimSpace(cfg.WorkDir),
 		clk:          clk,
 		inflight:     make(map[string]context.CancelFunc),
 		unacked:      make(map[string]*simulsysv1.WorkUnitCompleted),
 	}
-}
-
-// SetWorkDir configures the root directory under which per-dispatch isolated task_work_dir
-// directories are created and automatically cleaned up on lease end or cancellation.
-func (r *Runner) SetWorkDir(dir string) {
-	r.mu.Lock()
-	r.workDir = strings.TrimSpace(dir)
-	r.mu.Unlock()
-}
-
-// SetArtifactManager attaches the Judge Node artifact Manager used to register per-task
-// ExportArtifact sessions and materialize downstream ExecuteUnit input_artifacts.
-func (r *Runner) SetArtifactManager(mgr *artifact.Manager, nodeIDFn func() string) {
-	r.mu.Lock()
-	r.artifactMgr = mgr
-	r.nodeIDFn = nodeIDFn
-	r.mu.Unlock()
-}
-
-// SetHostBroker attaches the Judge Node Host Sandbox Broker and optional exclusive CPUSetPool.
-func (r *Runner) SetHostBroker(b *broker.Broker, cpuPool *broker.CPUSetPool) {
-	r.mu.Lock()
-	r.broker = b
-	r.cpuPool = cpuPool
-	r.mu.Unlock()
 }
 
 // UnackedCount returns the number of completed Work Units awaiting Panel WorkUnitAck.
@@ -174,51 +159,123 @@ func (r *Runner) HandleWorkUnitAck(ack *simulsysv1.WorkUnitAck) {
 
 // HandleDispatchWork executes a dispatched Work Unit to completion.
 func (r *Runner) HandleDispatchWork(ctx context.Context, dispatch *simulsysv1.DispatchWorkUnit) {
-	if run, ok := r.acceptDispatch(ctx, dispatch); ok {
-		r.runDispatch(run, dispatch)
+	if run, grant, ok := r.acceptDispatch(ctx, dispatch); ok {
+		r.runDispatch(run, grant, dispatch)
 	}
 }
 
 // StartDispatchWork registers the cancellable execution in stream order before starting the plugin.
 func (r *Runner) StartDispatchWork(ctx context.Context, dispatch *simulsysv1.DispatchWorkUnit) {
-	if run, ok := r.acceptDispatch(ctx, dispatch); ok {
-		go r.runDispatch(run, dispatch)
+	if run, grant, ok := r.acceptDispatch(ctx, dispatch); ok {
+		go r.runDispatch(run, grant, dispatch)
 	}
 }
 
-func (r *Runner) acceptDispatch(ctx context.Context, dispatch *simulsysv1.DispatchWorkUnit) (context.Context, bool) {
+// HandleValidateProblem executes a Panel-dispatched ValidateProblem request on Judge Node.
+// It reserves a non-lease lightweight validation slot, issues an opaque UUIDv7 task_token without
+// registering a Host Sandbox Broker or artifact session (fail-closed on any HostService callback),
+// and shares the unified plugin invocation, timeout, panic trap, and circuit-breaker classification.
+func (r *Runner) HandleValidateProblem(ctx context.Context, req *simulsysv1.DispatchValidateProblem) {
+	if req == nil || r.sendFn == nil {
+		return
+	}
+
+	reqID := req.GetValidationRequestId()
+	if err := r.pool.AcquireValidation(reqID); err != nil {
+		r.sendValidateError(reqID, "INSUFFICIENT_CREDIT", err.Error())
+		return
+	}
+	r.triggerUrgentHB()
+	defer func() {
+		r.pool.ReleaseValidation(reqID)
+		r.triggerUrgentHB()
+	}()
+
+	execHandle, ok := r.reg.AcquireExecution(req.GetPluginId(), req.GetPluginVersion())
+	if !ok {
+		r.sendValidateError(reqID, "PLUGIN_UNAVAILABLE",
+			fmt.Sprintf("plugin %s@%s is not enabled or circuit-open on this node", req.GetPluginId(), req.GetPluginVersion()))
+		return
+	}
+	defer execHandle.Release()
+
+	taskToken := uuidv7.NewAt(r.clk.Now().UTC()).String()
+	datasetDir := r.resolveDatasetDir(req.GetDatasetDigest())
+
+	resp, callErr, canceled := invokePlugin(ctx, r.clk, execHandle, req.GetDeadlineMs(), "ValidateProblem",
+		func(callCtx context.Context, plugin pluginhost.BuiltinPlugin) (*simulsysv1.PluginValidateProblemResponse, error) {
+			return plugin.ValidateProblem(callCtx, &simulsysv1.ValidateProblemRequest{
+				ProblemConfigJson: req.GetProblemConfigJson(),
+				DatasetDir:        datasetDir,
+				DatasetDigest:     req.GetDatasetDigest(),
+				TaskToken:         taskToken,
+			})
+		},
+	)
+	if canceled {
+		return
+	}
+	if callErr != nil {
+		r.sendValidateResp(&simulsysv1.ValidateProblemResponse{
+			ValidationRequestId: reqID,
+			Valid:               false,
+			Error:               callErr,
+		})
+		return
+	}
+	if resp == nil {
+		execHandle.RecordInfraFailure("EMPTY_RESPONSE")
+		r.sendValidateError(reqID, "EMPTY_RESPONSE", "plugin returned empty ValidateProblem response")
+		return
+	}
+
+	if plugErr := resp.GetError(); plugErr != nil {
+		recordStructuredError(execHandle, plugErr)
+	} else {
+		execHandle.RecordSuccess()
+	}
+
+	r.sendValidateResp(&simulsysv1.ValidateProblemResponse{
+		ValidationRequestId: reqID,
+		Valid:               resp.GetValid(),
+		Diagnostics:         resp.GetDiagnostics(),
+		DerivedSummaryJson:  resp.GetDerivedSummaryJson(),
+		Error:               resp.GetError(),
+	})
+}
+
+func (r *Runner) acceptDispatch(ctx context.Context, dispatch *simulsysv1.DispatchWorkUnit) (context.Context, pool.Grant, bool) {
 	leaseID := dispatch.GetLeaseId()
 	if leaseID == "" {
-		return nil, false
+		return nil, pool.Grant{}, false
 	}
 	r.mu.Lock()
 	if _, exists := r.inflight[leaseID]; exists {
 		r.mu.Unlock()
-		return nil, false
+		return nil, pool.Grant{}, false
 	}
 	if cached, exists := r.unacked[leaseID]; exists {
 		r.mu.Unlock()
 		r.sendCompleted(cached)
-		return nil, false
+		return nil, pool.Grant{}, false
 	}
-	if err := r.pool.Acquire(leaseID, dispatch.GetExecutionClass(), dispatch.GetBudget()); err != nil {
+	grant, err := r.pool.Acquire(leaseID, dispatch.GetExecutionClass(), dispatch.GetBudget())
+	if err != nil {
 		comp := r.buildFailedCompleted(dispatch, simulsysv1.PluginErrorCode_PLUGIN_ERROR_CODE_TRANSIENT_INFRA_ERROR, "INSUFFICIENT_CREDIT", err.Error())
 		r.unacked[leaseID] = comp
 		r.mu.Unlock()
 		r.sendCompleted(comp)
-		return nil, false
+		return nil, pool.Grant{}, false
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	r.inflight[leaseID] = cancel
 	r.mu.Unlock()
-	if r.urgentHB != nil {
-		r.urgentHB()
-	}
-	return runCtx, true
+	r.triggerUrgentHB()
+	return runCtx, grant, true
 }
 
-func (r *Runner) runDispatch(runCtx context.Context, dispatch *simulsysv1.DispatchWorkUnit) {
-	comp := r.execute(runCtx, dispatch)
+func (r *Runner) runDispatch(runCtx context.Context, grant pool.Grant, dispatch *simulsysv1.DispatchWorkUnit) {
+	comp := r.execute(runCtx, grant.CPUSet, dispatch)
 	leaseID := dispatch.GetLeaseId()
 	r.mu.Lock()
 	if runCtx.Err() != nil {
@@ -235,12 +292,17 @@ func (r *Runner) runDispatch(runCtx context.Context, dispatch *simulsysv1.Dispat
 	if comp != nil {
 		r.sendCompleted(comp)
 	}
-	if r.urgentHB != nil {
-		r.urgentHB()
-	}
+	r.triggerUrgentHB()
 }
 
-func (r *Runner) execute(runCtx context.Context, dispatch *simulsysv1.DispatchWorkUnit) *simulsysv1.WorkUnitCompleted {
+type workUnitCallOutput struct {
+	singleResp *simulsysv1.EvaluateSingleShotResponse
+	planResp   *simulsysv1.PlanResponse
+	execResp   *simulsysv1.ExecuteUnitResponse
+	aggResp    *simulsysv1.AggregateResponse
+}
+
+func (r *Runner) execute(runCtx context.Context, assignedCPU string, dispatch *simulsysv1.DispatchWorkUnit) *simulsysv1.WorkUnitCompleted {
 	if runCtx.Err() != nil {
 		return nil
 	}
@@ -264,7 +326,6 @@ func (r *Runner) execute(runCtx context.Context, dispatch *simulsysv1.DispatchWo
 			fmt.Sprintf("plugin %s@%s is not enabled or circuit-open on this node", dispatch.GetPluginId(), dispatch.GetPluginVersion()))
 	}
 	defer execHandle.Release()
-	plugin := execHandle.Plugin()
 
 	taskWorkDir, err := r.createTaskWorkDir(dispatch.GetLeaseId())
 	if err != nil {
@@ -274,47 +335,12 @@ func (r *Runner) execute(runCtx context.Context, dispatch *simulsysv1.DispatchWo
 		_ = artifact.RemoveTree(taskWorkDir)
 	}()
 
-	pluginCtx, cancel := context.WithCancel(runCtx)
-	defer cancel()
-
-	var timeout <-chan time.Time
-	if ms := dispatch.GetBudget().GetTimeoutMs(); ms > 0 {
-		timer := r.clk.NewTimer(time.Duration(ms) * time.Millisecond)
-		defer timer.Stop()
-		timeout = timer.C()
-	}
-	timeoutResult := func() *simulsysv1.WorkUnitCompleted {
-		cancel()
-		execHandle.RecordInfraFailure("PLUGIN_TIMEOUT")
-		return r.buildFailedCompleted(dispatch, transient, "PLUGIN_TIMEOUT", fmt.Sprintf("%s exceeded resource budget timeout_ms", kind.String()))
-	}
-
-	var datasetDir string
-	if r.datasetDirFn != nil && dispatch.GetDatasetDigest() != "" {
-		datasetDir = r.datasetDirFn(dispatch.GetDatasetDigest())
-	}
+	datasetDir := r.resolveDatasetDir(dispatch.GetDatasetDigest())
 	taskToken := uuidv7.NewAt(r.clk.Now().UTC()).String()
 
-	r.mu.Lock()
-	artMgr := r.artifactMgr
-	hostBroker := r.broker
-	cpuPool := r.cpuPool
-	nodeIDFn := r.nodeIDFn
-	r.mu.Unlock()
-
-	var assignedCPU string
-	if dispatch.GetExecutionClass() == simulsysv1.ExecutionClass_EXECUTION_CLASS_ISOLATED_SINGLE && cpuPool != nil && cpuPool.Enabled() {
-		var cpuErr error
-		assignedCPU, cpuErr = cpuPool.Acquire(dispatch.GetLeaseId())
-		if cpuErr != nil {
-			return r.buildFailedCompleted(dispatch, transient, "CPUSET_EXHAUSTED", cpuErr.Error())
-		}
-		defer cpuPool.Release(dispatch.GetLeaseId())
-	}
-
 	var nodeID string
-	if nodeIDFn != nil {
-		nodeID = nodeIDFn()
+	if r.nodeIDFn != nil {
+		nodeID = r.nodeIDFn()
 	}
 	taskSession := artifact.TaskSession{
 		TaskToken:       taskToken,
@@ -324,17 +350,17 @@ func (r *Runner) execute(runCtx context.Context, dispatch *simulsysv1.DispatchWo
 		DataBaseURL:     dispatch.GetDataBaseUrl(),
 		DataAccessToken: dispatch.GetDataAccessToken(),
 	}
-	if artMgr != nil {
-		artMgr.RegisterTask(taskSession)
-		defer artMgr.UnregisterTask(taskToken)
+	if r.artifactMgr != nil {
+		r.artifactMgr.RegisterTask(taskSession)
+		defer r.artifactMgr.UnregisterTask(taskToken)
 	}
 
 	var resolvedInputPaths map[string]string
 	if kind == simulsysv1.WorkUnitKind_WORK_UNIT_KIND_EXECUTE_UNIT && len(dispatch.GetResolvedInputs()) > 0 {
-		if artMgr == nil {
+		if r.artifactMgr == nil {
 			return r.buildFailedCompleted(dispatch, transient, "ARTIFACT_MATERIALIZE_ERROR", "node artifact manager is not configured")
 		}
-		matRes, matErr := artMgr.MaterializeInputs(pluginCtx, taskSession, dispatch.GetResolvedInputs())
+		matRes, matErr := r.artifactMgr.MaterializeInputs(runCtx, taskSession, dispatch.GetResolvedInputs())
 		if matErr != nil {
 			if runCtx.Err() != nil {
 				return nil
@@ -349,7 +375,7 @@ func (r *Runner) execute(runCtx context.Context, dispatch *simulsysv1.DispatchWo
 		resolvedInputPaths = map[string]string{}
 	}
 
-	coalescer := agent.NewProgressCoalescer(dispatch.GetLeaseId(), r.clk, func(p *simulsysv1.WorkUnitProgress) {
+	coalescer := NewProgressCoalescer(dispatch.GetLeaseId(), r.clk, func(p *simulsysv1.WorkUnitProgress) {
 		if r.sendFn == nil || p == nil {
 			return
 		}
@@ -360,12 +386,15 @@ func (r *Runner) execute(runCtx context.Context, dispatch *simulsysv1.DispatchWo
 		})
 	})
 
-	if hostBroker != nil {
+	callParentCtx, cancelTask := context.WithCancel(runCtx)
+	defer cancelTask()
+
+	if r.broker != nil {
 		resolvedList := make([]string, 0, len(resolvedInputPaths))
 		for _, p := range resolvedInputPaths {
 			resolvedList = append(resolvedList, p)
 		}
-		if regErr := hostBroker.RegisterTask(broker.TaskRegistration{
+		if regErr := r.broker.RegisterTask(broker.TaskRegistration{
 			TaskToken:          taskToken,
 			LeaseID:            dispatch.GetLeaseId(),
 			EvaluationID:       dispatch.GetEvaluationId(),
@@ -373,113 +402,81 @@ func (r *Runner) execute(runCtx context.Context, dispatch *simulsysv1.DispatchWo
 			ResolvedInputPaths: resolvedList,
 			TaskWorkDir:        taskWorkDir,
 			CPUSet:             assignedCPU,
-			Context:            pluginCtx,
+			Context:            callParentCtx,
 			OnProgress:         coalescer.Record,
 		}); regErr != nil {
 			coalescer.Close()
 			return r.buildFailedCompleted(dispatch, transient, "HOST_BROKER_REGISTER_ERROR", regErr.Error())
 		}
-		defer hostBroker.UnregisterTask(taskToken)
+		defer r.broker.UnregisterTask(taskToken)
 	}
 	defer coalescer.Close()
 
-	type callResult struct {
-		singleResp *simulsysv1.EvaluateSingleShotResponse
-		planResp   *simulsysv1.PlanResponse
-		execResp   *simulsysv1.ExecuteUnitResponse
-		aggResp    *simulsysv1.AggregateResponse
-		err        error
-		panicked   any
-	}
-	done := make(chan callResult, 1)
-	go func() {
-		defer func() {
-			if rec := recover(); rec != nil {
-				done <- callResult{panicked: rec}
+	res, callErr, canceled := invokePlugin(callParentCtx, r.clk, execHandle, dispatch.GetBudget().GetTimeoutMs(), kind.String(),
+		func(pluginCtx context.Context, plugin pluginhost.BuiltinPlugin) (workUnitCallOutput, error) {
+			switch kind {
+			case simulsysv1.WorkUnitKind_WORK_UNIT_KIND_SINGLE_SHOT:
+				resp, err := plugin.EvaluateSingleShot(pluginCtx, &simulsysv1.EvaluateSingleShotRequest{
+					ProblemConfigJson: dispatch.GetProblemConfigJson(),
+					DatasetDir:        datasetDir,
+					DatasetDigest:     dispatch.GetDatasetDigest(),
+					AnswerPayloadJson: dispatch.GetAnswerPayloadJson(),
+					TaskToken:         taskToken,
+					AttemptNo:         dispatch.GetAttemptNo(),
+					TaskWorkDir:       taskWorkDir,
+				})
+				return workUnitCallOutput{singleResp: resp}, err
+
+			case simulsysv1.WorkUnitKind_WORK_UNIT_KIND_PLAN:
+				resp, err := plugin.Plan(pluginCtx, &simulsysv1.PlanRequest{
+					ProblemConfigJson: dispatch.GetProblemConfigJson(),
+					DatasetDir:        datasetDir,
+					DatasetDigest:     dispatch.GetDatasetDigest(),
+					AnswerPayloadJson: dispatch.GetAnswerPayloadJson(),
+					TaskToken:         taskToken,
+					TaskWorkDir:       taskWorkDir,
+				})
+				return workUnitCallOutput{planResp: resp}, err
+
+			case simulsysv1.WorkUnitKind_WORK_UNIT_KIND_EXECUTE_UNIT:
+				resp, err := plugin.ExecuteUnit(pluginCtx, &simulsysv1.ExecuteUnitRequest{
+					StageId:            dispatch.GetStageId(),
+					UnitId:             dispatch.GetUnitId(),
+					ProblemConfigJson:  dispatch.GetProblemConfigJson(),
+					UnitPayloadJson:    dispatch.GetUnitPayloadJson(),
+					ResolvedInputs:     dispatch.GetResolvedInputs(),
+					DatasetDir:         datasetDir,
+					DatasetDigest:      dispatch.GetDatasetDigest(),
+					AnswerPayloadJson:  dispatch.GetAnswerPayloadJson(),
+					TaskToken:          taskToken,
+					AttemptNo:          dispatch.GetAttemptNo(),
+					TaskWorkDir:        taskWorkDir,
+					ResolvedInputPaths: resolvedInputPaths,
+				})
+				return workUnitCallOutput{execResp: resp}, err
+
+			case simulsysv1.WorkUnitKind_WORK_UNIT_KIND_AGGREGATE:
+				// FP-2: Aggregate receives only stage results and ArtifactRef metadata descriptors (zero large downloads).
+				resp, err := plugin.Aggregate(pluginCtx, &simulsysv1.AggregateRequest{
+					ProblemConfigJson: dispatch.GetProblemConfigJson(),
+					StageResultsJson:  dispatch.GetStageResultsJson(),
+					ArtifactRefs:      dispatch.GetArtifactRefs(),
+					TaskToken:         taskToken,
+					TaskWorkDir:       taskWorkDir,
+				})
+				return workUnitCallOutput{aggResp: resp}, err
+			default:
+				return workUnitCallOutput{}, fmt.Errorf("unsupported work unit kind %v", kind)
 			}
-		}()
-		switch kind {
-		case simulsysv1.WorkUnitKind_WORK_UNIT_KIND_SINGLE_SHOT:
-			resp, err := plugin.EvaluateSingleShot(pluginCtx, &simulsysv1.EvaluateSingleShotRequest{
-				ProblemConfigJson: dispatch.GetProblemConfigJson(),
-				DatasetDir:        datasetDir,
-				DatasetDigest:     dispatch.GetDatasetDigest(),
-				AnswerPayloadJson: dispatch.GetAnswerPayloadJson(),
-				TaskToken:         taskToken,
-				AttemptNo:         dispatch.GetAttemptNo(),
-				TaskWorkDir:       taskWorkDir,
-			})
-			done <- callResult{singleResp: resp, err: err}
-
-		case simulsysv1.WorkUnitKind_WORK_UNIT_KIND_PLAN:
-			resp, err := plugin.Plan(pluginCtx, &simulsysv1.PlanRequest{
-				ProblemConfigJson: dispatch.GetProblemConfigJson(),
-				DatasetDir:        datasetDir,
-				DatasetDigest:     dispatch.GetDatasetDigest(),
-				AnswerPayloadJson: dispatch.GetAnswerPayloadJson(),
-				TaskToken:         taskToken,
-				TaskWorkDir:       taskWorkDir,
-			})
-			done <- callResult{planResp: resp, err: err}
-
-		case simulsysv1.WorkUnitKind_WORK_UNIT_KIND_EXECUTE_UNIT:
-			resp, err := plugin.ExecuteUnit(pluginCtx, &simulsysv1.ExecuteUnitRequest{
-				StageId:            dispatch.GetStageId(),
-				UnitId:             dispatch.GetUnitId(),
-				ProblemConfigJson:  dispatch.GetProblemConfigJson(),
-				UnitPayloadJson:    dispatch.GetUnitPayloadJson(),
-				ResolvedInputs:     dispatch.GetResolvedInputs(),
-				DatasetDir:         datasetDir,
-				DatasetDigest:      dispatch.GetDatasetDigest(),
-				AnswerPayloadJson:  dispatch.GetAnswerPayloadJson(),
-				TaskToken:          taskToken,
-				AttemptNo:          dispatch.GetAttemptNo(),
-				TaskWorkDir:        taskWorkDir,
-				ResolvedInputPaths: resolvedInputPaths,
-			})
-			done <- callResult{execResp: resp, err: err}
-
-		case simulsysv1.WorkUnitKind_WORK_UNIT_KIND_AGGREGATE:
-			// FP-2: Aggregate receives only stage results and ArtifactRef metadata descriptors (zero large downloads).
-			resp, err := plugin.Aggregate(pluginCtx, &simulsysv1.AggregateRequest{
-				ProblemConfigJson: dispatch.GetProblemConfigJson(),
-				StageResultsJson:  dispatch.GetStageResultsJson(),
-				ArtifactRefs:      dispatch.GetArtifactRefs(),
-				TaskToken:         taskToken,
-				TaskWorkDir:       taskWorkDir,
-			})
-			done <- callResult{aggResp: resp, err: err}
-		}
-	}()
-
-	var res callResult
-	select {
-	case res = <-done:
-		select {
-		case <-timeout:
-			return timeoutResult()
-		default:
-		}
-	case <-timeout:
-		return timeoutResult()
-	case <-runCtx.Done():
-		cancel()
+		},
+	)
+	if canceled {
 		return nil
 	}
-	if runCtx.Err() != nil {
-		return nil
-	}
-	if res.panicked != nil {
-		execHandle.RecordInfraFailure("PLUGIN_CRASH")
-		return r.buildFailedCompleted(dispatch, transient, "PLUGIN_CRASH", fmt.Sprintf("plugin panicked during %s: %v", kind.String(), res.panicked))
-	}
-	if res.err != nil {
-		if errors.Is(res.err, pluginhost.ErrPluginProcessCrashed) {
-			execHandle.RecordExternalCrash("PLUGIN_CRASH")
-			return r.buildFailedCompleted(dispatch, transient, "PLUGIN_CRASH", res.err.Error())
-		}
-		execHandle.RecordInfraFailure("PLUGIN_ERROR")
-		return r.buildFailedCompleted(dispatch, transient, "PLUGIN_ERROR", res.err.Error())
+	if callErr != nil {
+		// Ensure broker-scoped child sandboxes observe cancellation immediately on timeout/crash.
+		cancelTask()
+		return r.buildFailedCompleted(dispatch, callErr.GetCode(), callErr.GetCategory(), callErr.GetMessage())
 	}
 
 	switch kind {
@@ -577,13 +574,113 @@ func (r *Runner) execute(runCtx context.Context, dispatch *simulsysv1.DispatchWo
 	return r.buildFailedCompleted(dispatch, invalid, "UNSUPPORTED_WORK_UNIT_KIND", fmt.Sprintf("unsupported work unit kind %v", kind))
 }
 
-func (r *Runner) structuredPluginError(dispatch *simulsysv1.DispatchWorkUnit, execHandle *pluginhost.ExecutionHandle, plugErr *simulsysv1.StructuredError) *simulsysv1.WorkUnitCompleted {
+// invokePlugin is the single Judge Node invocation harness for both Work Units and ValidateProblem:
+// enforces clock-driven deadlines, traps panics, maps external process crashes vs infra errors,
+// and short-circuits cleanly when parentCtx is canceled.
+func invokePlugin[Resp any](
+	parentCtx context.Context,
+	clk clock.Clock,
+	execHandle *pluginhost.ExecutionHandle,
+	timeoutMs int64,
+	opName string,
+	call func(context.Context, pluginhost.BuiltinPlugin) (Resp, error),
+) (Resp, *simulsysv1.StructuredError, bool) {
+	var zero Resp
+	if parentCtx.Err() != nil {
+		return zero, nil, true
+	}
+
+	callCtx, cancel := context.WithCancel(parentCtx)
+	defer cancel()
+
+	var timeout <-chan time.Time
+	if timeoutMs > 0 {
+		timer := clk.NewTimer(time.Duration(timeoutMs) * time.Millisecond)
+		defer timer.Stop()
+		timeout = timer.C()
+	}
+	timeoutError := func() (Resp, *simulsysv1.StructuredError, bool) {
+		cancel()
+		execHandle.RecordInfraFailure("PLUGIN_TIMEOUT")
+		return zero, &simulsysv1.StructuredError{
+			Code:     simulsysv1.PluginErrorCode_PLUGIN_ERROR_CODE_TRANSIENT_INFRA_ERROR,
+			Category: "PLUGIN_TIMEOUT",
+			Message:  fmt.Sprintf("%s exceeded deadline", opName),
+		}, false
+	}
+
+	type callResult struct {
+		resp     Resp
+		err      error
+		panicked any
+	}
+	done := make(chan callResult, 1)
+	plugin := execHandle.Plugin()
+	go func() {
+		defer func() {
+			if rec := recover(); rec != nil {
+				done <- callResult{panicked: rec}
+			}
+		}()
+		resp, err := call(callCtx, plugin)
+		done <- callResult{resp: resp, err: err}
+	}()
+
+	var res callResult
+	select {
+	case res = <-done:
+		select {
+		case <-timeout:
+			return timeoutError()
+		default:
+		}
+	case <-timeout:
+		return timeoutError()
+	case <-parentCtx.Done():
+		cancel()
+		return zero, nil, true
+	}
+	if parentCtx.Err() != nil {
+		return zero, nil, true
+	}
+	if res.panicked != nil {
+		execHandle.RecordInfraFailure("PLUGIN_CRASH")
+		return zero, &simulsysv1.StructuredError{
+			Code:     simulsysv1.PluginErrorCode_PLUGIN_ERROR_CODE_TRANSIENT_INFRA_ERROR,
+			Category: "PLUGIN_CRASH",
+			Message:  fmt.Sprintf("plugin panicked during %s: %v", opName, res.panicked),
+		}, false
+	}
+	if res.err != nil {
+		if errors.Is(res.err, pluginhost.ErrPluginProcessCrashed) {
+			execHandle.RecordExternalCrash("PLUGIN_CRASH")
+			return zero, &simulsysv1.StructuredError{
+				Code:     simulsysv1.PluginErrorCode_PLUGIN_ERROR_CODE_TRANSIENT_INFRA_ERROR,
+				Category: "PLUGIN_CRASH",
+				Message:  res.err.Error(),
+			}, false
+		}
+		execHandle.RecordInfraFailure("PLUGIN_ERROR")
+		return zero, &simulsysv1.StructuredError{
+			Code:     simulsysv1.PluginErrorCode_PLUGIN_ERROR_CODE_TRANSIENT_INFRA_ERROR,
+			Category: "PLUGIN_ERROR",
+			Message:  res.err.Error(),
+		}, false
+	}
+	return res.resp, nil, false
+}
+
+func recordStructuredError(execHandle *pluginhost.ExecutionHandle, plugErr *simulsysv1.StructuredError) {
 	if plugErr.GetCode() == simulsysv1.PluginErrorCode_PLUGIN_ERROR_CODE_TRANSIENT_INFRA_ERROR {
 		execHandle.RecordInfraFailure("TRANSIENT_INFRA_ERROR")
-	} else {
-		// PROBLEM_CONFIG_INVALID and other non-infra responses NEVER count toward circuit breaker!
-		execHandle.RecordNonInfraResponse()
+		return
 	}
+	// PROBLEM_CONFIG_INVALID and other non-infra responses NEVER count toward circuit breaker (ADR-0005).
+	execHandle.RecordNonInfraResponse()
+}
+
+func (r *Runner) structuredPluginError(dispatch *simulsysv1.DispatchWorkUnit, execHandle *pluginhost.ExecutionHandle, plugErr *simulsysv1.StructuredError) *simulsysv1.WorkUnitCompleted {
+	recordStructuredError(execHandle, plugErr)
 	return &simulsysv1.WorkUnitCompleted{
 		LeaseId: dispatch.GetLeaseId(), SeqNo: r.seqNo.Add(1), WorkUnitId: dispatch.GetWorkUnitId(),
 		AttemptNo: dispatch.GetAttemptNo(), UnitOutcome: simulsysv1.UnitOutcome_UNIT_OUTCOME_FAILED, Error: plugErr,
@@ -599,13 +696,22 @@ func (r *Runner) invalidReportOutput(dispatch *simulsysv1.DispatchWorkUnit, exec
 	return r.buildFailedCompleted(dispatch, simulsysv1.PluginErrorCode_PLUGIN_ERROR_CODE_INVALID_REQUEST, category, err.Error())
 }
 
-func (r *Runner) createTaskWorkDir(leaseID string) (string, error) {
-	r.mu.Lock()
-	root := r.workDir
-	r.mu.Unlock()
+func (r *Runner) resolveDatasetDir(digest string) string {
+	if r.datasetDirFn == nil || digest == "" {
+		return ""
+	}
+	return r.datasetDirFn(digest)
+}
 
-	if root != "" {
-		tasksRoot := filepath.Join(root, "tasks")
+func (r *Runner) triggerUrgentHB() {
+	if r.urgentHB != nil {
+		r.urgentHB()
+	}
+}
+
+func (r *Runner) createTaskWorkDir(leaseID string) (string, error) {
+	if r.workDir != "" {
+		tasksRoot := filepath.Join(r.workDir, "tasks")
 		if err := os.MkdirAll(tasksRoot, 0o700); err != nil {
 			return "", fmt.Errorf("create tasks root: %w", err)
 		}
@@ -646,6 +752,29 @@ func (r *Runner) sendCompleted(comp *simulsysv1.WorkUnitCompleted) {
 	_ = r.sendFn(&simulsysv1.NodeToPanelMessage{
 		Payload: &simulsysv1.NodeToPanelMessage_Completed{
 			Completed: comp,
+		},
+	})
+}
+
+func (r *Runner) sendValidateResp(resp *simulsysv1.ValidateProblemResponse) {
+	if r.sendFn == nil {
+		return
+	}
+	_ = r.sendFn(&simulsysv1.NodeToPanelMessage{
+		Payload: &simulsysv1.NodeToPanelMessage_ValidateResp{
+			ValidateResp: resp,
+		},
+	})
+}
+
+func (r *Runner) sendValidateError(reqID, category, msg string) {
+	r.sendValidateResp(&simulsysv1.ValidateProblemResponse{
+		ValidationRequestId: reqID,
+		Valid:               false,
+		Error: &simulsysv1.StructuredError{
+			Code:     simulsysv1.PluginErrorCode_PLUGIN_ERROR_CODE_TRANSIENT_INFRA_ERROR,
+			Category: category,
+			Message:  msg,
 		},
 	})
 }

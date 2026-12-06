@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -33,19 +32,41 @@ import (
 // PrecisionSandboxCapability is dynamically withdrawn whenever the Tier 1 go-judge sidecar is unhealthy.
 const PrecisionSandboxCapability = "sandbox:precision_sandbox"
 
-// Handlers exposes downstream execution seams on Judge Node (Tickets 05, 06, 07).
-type Handlers struct {
-	OnWelcome         func(welcome *simulsysv1.PanelWelcome)
-	PendingCompletions func() []*simulsysv1.WorkUnitCompleted
-	// OnDispatchWork reserves the execution in stream order; it must not block on plugin execution.
-	OnDispatchWork    func(ctx context.Context, dispatch *simulsysv1.DispatchWorkUnit)
-	OnCancelWork      func(cancel *simulsysv1.CancelWorkUnit)
-	OnWorkUnitAck     func(ack *simulsysv1.WorkUnitAck)
-	OnValidateProblem    func(ctx context.Context, req *simulsysv1.DispatchValidateProblem)
-	OnPrefetchDataset    func(ctx context.Context, req *simulsysv1.PrefetchDataset)
-	PluginsProvider      func() []*simulsysv1.PluginInfo
-	CapabilitiesProvider func() []string
-	SidecarHealthy       func() bool
+// WorkExecutor is the Judge Node execution seam driven by Panel-initiated stream messages.
+type WorkExecutor interface {
+	Reconcile(welcome *simulsysv1.PanelWelcome)
+	PendingCompletions() []*simulsysv1.WorkUnitCompleted
+	// StartDispatchWork reserves the execution in stream order; it must not block on plugin execution.
+	StartDispatchWork(ctx context.Context, dispatch *simulsysv1.DispatchWorkUnit)
+	HandleCancelWork(cancel *simulsysv1.CancelWorkUnit)
+	HandleWorkUnitAck(ack *simulsysv1.WorkUnitAck)
+	HandleValidateProblem(ctx context.Context, req *simulsysv1.DispatchValidateProblem)
+}
+
+// TelemetrySnapshot captures live Judge Node plugin, capability, and sidecar status for NodeHello
+// and CreditAndHeartbeat reporting.
+type TelemetrySnapshot struct {
+	Plugins        []*simulsysv1.PluginInfo
+	HasPlugins     bool
+	Capabilities   []string
+	SidecarHealthy bool
+}
+
+// TelemetryProvider supplies live Judge Node capabilities, plugin status, and Tier 1 sidecar health.
+type TelemetryProvider interface {
+	TelemetrySnapshot() TelemetrySnapshot
+}
+
+// Config configures a Judge Node Agent.
+type Config struct {
+	Node          nodeconfig.NodeConfig
+	Pool          *pool.Pool
+	Clock         clock.Clock
+	Logger        *slog.Logger
+	Executor      WorkExecutor
+	Telemetry     TelemetryProvider
+	FreeDisk      func(string) (uint64, error)
+	ControlClient simulsysv1.NodeControlServiceClient // Optional; nil dials Panel over gRPC.
 }
 
 type persistedCredential struct {
@@ -56,14 +77,15 @@ type persistedCredential struct {
 // Agent manages Judge Node's Enroll lifecycle, bidirectional Connect control stream,
 // 5s CreditAndHeartbeat telemetry loop, and SIGTERM graceful drain.
 type Agent struct {
-	cfg      nodeconfig.NodeConfig
-	pool     *pool.Pool
-	clk      clock.Clock
-	logger   *slog.Logger
-	handlers Handlers
-	freeDisk func(string) (uint64, error)
+	cfg       nodeconfig.NodeConfig
+	pool      *pool.Pool
+	clk       clock.Clock
+	logger    *slog.Logger
+	telemetry TelemetryProvider
+	freeDisk  func(string) (uint64, error)
 
 	mu             sync.RWMutex
+	executor       WorkExecutor
 	nodeID         uuid.UUID
 	nodeCredential string
 	conn           *grpc.ClientConn
@@ -75,49 +97,52 @@ type Agent struct {
 
 	connected atomic.Bool
 
-	runCtx    context.Context
-	runCancel context.CancelFunc
-	workCtx   context.Context
+	runCtx     context.Context
+	runCancel  context.CancelFunc
+	workCtx    context.Context
 	workCancel context.CancelFunc
-	wg        sync.WaitGroup
+	wg         sync.WaitGroup
 }
 
-func New(cfg nodeconfig.NodeConfig, p *pool.Pool, clk clock.Clock, logger *slog.Logger, handlers Handlers) (*Agent, error) {
+func New(cfg Config) (*Agent, error) {
+	nodeCfg := cfg.Node
+	p := cfg.Pool
 	if p == nil {
-		p = pool.New(cfg.PoolCapacity)
+		p = pool.New(nodeCfg.PoolCapacity)
 	}
+	clk := cfg.Clock
 	if clk == nil {
 		clk = clock.NewReal()
 	}
+	logger := cfg.Logger
 	if logger == nil {
 		logger = slog.Default()
 	}
-	if cfg.DrainTimeout <= 0 {
-		cfg.DrainTimeout = nodeconfig.DefaultDrainTimeout
+	if nodeCfg.DrainTimeout <= 0 {
+		nodeCfg.DrainTimeout = nodeconfig.DefaultDrainTimeout
+	}
+	freeDisk := cfg.FreeDisk
+	if freeDisk == nil {
+		freeDisk = ops.FreeDiskBytes
 	}
 
 	return &Agent{
-		cfg:        cfg,
+		cfg:        nodeCfg,
 		pool:       p,
 		clk:        clk,
 		logger:     logger,
-		handlers:   handlers,
-		freeDisk:   ops.FreeDiskBytes,
+		executor:   cfg.Executor,
+		telemetry:  cfg.Telemetry,
+		freeDisk:   freeDisk,
+		client:     cfg.ControlClient,
 		urgentHBCh: make(chan struct{}, 1),
 	}, nil
 }
 
-// SetFreeDiskFunc overrides the disk space probe (used by tests to simulate disk pressure).
-func (a *Agent) SetFreeDiskFunc(fn func(string) (uint64, error)) {
-	if fn != nil {
-		a.freeDisk = fn
-	}
-}
-
-// SetHandlers updates downstream stream message callbacks before Start.
-func (a *Agent) SetHandlers(h Handlers) {
+// SetExecutor attaches the WorkExecutor before Start when Agent and Runner cross-wire outbound sends.
+func (a *Agent) SetExecutor(exec WorkExecutor) {
 	a.mu.Lock()
-	a.handlers = h
+	a.executor = exec
 	a.mu.Unlock()
 }
 
@@ -171,29 +196,36 @@ func (a *Agent) SendUrgentHeartbeat() {
 	}
 }
 
-// Start dials Panel (enforcing TLS / local_insecure_transport), loads or obtains a Node Credential via Enroll,
-// and starts the persistent Connect bidirectional stream loop.
+// Start dials Panel (enforcing TLS / local_insecure_transport unless a ControlClient adapter was injected),
+// loads or obtains a Node Credential via Enroll, and starts the persistent Connect bidirectional stream loop.
 func (a *Agent) Start(ctx context.Context) error {
-	if err := os.MkdirAll(a.cfg.WorkDir, 0o750); err != nil {
-		return fmt.Errorf("create node work_dir %q: %w", a.cfg.WorkDir, err)
+	if a.cfg.WorkDir != "" {
+		if err := os.MkdirAll(a.cfg.WorkDir, 0o750); err != nil {
+			return fmt.Errorf("create node work_dir %q: %w", a.cfg.WorkDir, err)
+		}
 	}
 
-	creds, err := nodeconfig.BuildDialCredentials(a.cfg)
-	if err != nil {
-		return err
-	}
+	if a.client == nil {
+		creds, err := nodeconfig.BuildDialCredentials(a.cfg)
+		if err != nil {
+			return err
+		}
 
-	target := a.cfg.PanelAddr
-	conn, err := grpc.NewClient(target, grpc.WithTransportCredentials(creds))
-	if err != nil {
-		return fmt.Errorf("create panel grpc client (%s): %w", target, err)
+		target := a.cfg.PanelAddr
+		conn, err := grpc.NewClient(target, grpc.WithTransportCredentials(creds))
+		if err != nil {
+			return fmt.Errorf("create panel grpc client (%s): %w", target, err)
+		}
+		a.conn = conn
+		a.client = simulsysv1.NewNodeControlServiceClient(conn)
 	}
-	a.conn = conn
-	a.client = simulsysv1.NewNodeControlServiceClient(conn)
 
 	if err := a.ensureEnrolled(ctx); err != nil {
-		_ = conn.Close()
-		a.conn = nil
+		if a.conn != nil {
+			_ = a.conn.Close()
+			a.conn = nil
+			a.client = nil
+		}
 		return err
 	}
 
@@ -210,7 +242,7 @@ func (a *Agent) Start(ctx context.Context) error {
 
 // Drain executes SIGTERM graceful shutdown:
 // 1. Immediately sets Pool draining=true (Credit=0) and sends an urgent CreditAndHeartbeat(Credit=0).
-// 2. Waits up to drain_timeout (via injected Clock) for all in-flight Work Units to finish.
+// 2. Waits up to drain_timeout (via injected Clock) for all in-flight Work Units and validations to finish.
 // 3. Cancels any remaining work contexts, closes the Connect stream, and closes the gRPC connection.
 func (a *Agent) Drain(ctx context.Context) error {
 	// Arm the drain timer before exposing draining=true so deterministic clock tests
@@ -221,7 +253,7 @@ func (a *Agent) Drain(ctx context.Context) error {
 	a.pool.SetDraining(true)
 	a.SendUrgentHeartbeat()
 
-	// Wait for in-flight Work Units to finish within drain_timeout (driven by injected Clock).
+	// Wait for in-flight Work Units and active validations to finish within drain_timeout (driven by injected Clock).
 	if a.pool.InflightCount() > 0 {
 		waitCtx, cancelWait := context.WithCancel(ctx)
 		go func() {
@@ -382,7 +414,7 @@ func (a *Agent) runSingleStream() error {
 	a.mu.RLock()
 	nodeID := a.nodeID
 	cred := a.nodeCredential
-	handlers := a.handlers
+	executor := a.executor
 	a.mu.RUnlock()
 
 	streamCtx, cancel := context.WithCancel(a.runCtx)
@@ -396,25 +428,16 @@ func (a *Agent) runSingleStream() error {
 		return err
 	}
 
-	// 1. Send NodeHello.
-	var plugins []*simulsysv1.PluginInfo
-	if handlers.PluginsProvider != nil {
-		plugins = handlers.PluginsProvider()
-	}
-	sidecarHealthy := true
-	if handlers.SidecarHealthy != nil {
-		sidecarHealthy = handlers.SidecarHealthy()
-	}
-	caps := mergeCapabilities(a.cfg.Capabilities, handlers.CapabilitiesProvider, sidecarHealthy)
+	// 1. Send NodeHello. Pool.CreditSnapshot returns only Work Unit leases (never validation slots).
+	snap := a.telemetrySnapshot()
 	credits, leases, draining, _ := a.pool.CreditSnapshot()
-	leases = slices.DeleteFunc(leases, func(id string) bool { return strings.HasPrefix(id, "validate:") })
 	hello := &simulsysv1.NodeToPanelMessage{
 		Payload: &simulsysv1.NodeToPanelMessage_Hello{
 			Hello: &simulsysv1.NodeHello{
 				NodeId:           nodeID.String(),
 				NodeName:         a.cfg.NodeName,
-				Capabilities:     caps,
-				Plugins:          plugins,
+				Capabilities:     snap.Capabilities,
+				Plugins:          snap.Plugins,
 				TotalCapacity:    a.pool.TotalCapacity(),
 				AvailableCredits: credits,
 				InflightLeaseIds: leases,
@@ -456,8 +479,8 @@ func (a *Agent) runSingleStream() error {
 	}()
 
 	a.connected.Store(true)
-	if handlers.OnWelcome != nil {
-		handlers.OnWelcome(welcome)
+	if executor != nil {
+		executor.Reconcile(welcome)
 	}
 
 	// 3. Dedicated outbound sender + 5s heartbeat goroutine.
@@ -466,8 +489,8 @@ func (a *Agent) runSingleStream() error {
 		ticker := a.clk.NewTicker(hbInterval)
 		defer ticker.Stop()
 		sendPending := func() error {
-			if handlers.PendingCompletions != nil {
-				for _, comp := range handlers.PendingCompletions() {
+			if executor != nil {
+				for _, comp := range executor.PendingCompletions() {
 					if err := stream.Send(&simulsysv1.NodeToPanelMessage{
 						Payload: &simulsysv1.NodeToPanelMessage_Completed{Completed: comp},
 					}); err != nil {
@@ -543,11 +566,16 @@ func (a *Agent) runSingleStream() error {
 	}
 }
 
-func (a *Agent) buildHeartbeatMessage() *simulsysv1.NodeToPanelMessage {
-	a.mu.RLock()
-	handlers := a.handlers
-	a.mu.RUnlock()
+func (a *Agent) telemetrySnapshot() TelemetrySnapshot {
+	snap := TelemetrySnapshot{SidecarHealthy: true}
+	if a.telemetry != nil {
+		snap = a.telemetry.TelemetrySnapshot()
+	}
+	snap.Capabilities = mergeCapabilities(a.cfg.Capabilities, snap.Capabilities, snap.SidecarHealthy)
+	return snap
+}
 
+func (a *Agent) buildHeartbeatMessage() *simulsysv1.NodeToPanelMessage {
 	var freeDisk int64
 	if a.freeDisk != nil && a.cfg.WorkDir != "" {
 		if b, err := a.freeDisk(a.cfg.WorkDir); err == nil {
@@ -559,15 +587,7 @@ func (a *Agent) buildHeartbeatMessage() *simulsysv1.NodeToPanelMessage {
 	if diskRedline {
 		watermark = "hard_stop"
 	}
-	sidecarHealthy := true
-	if handlers.SidecarHealthy != nil {
-		sidecarHealthy = handlers.SidecarHealthy()
-	}
-	var plugins []*simulsysv1.PluginInfo
-	if handlers.PluginsProvider != nil {
-		plugins = handlers.PluginsProvider()
-	}
-	caps := mergeCapabilities(a.cfg.Capabilities, handlers.CapabilitiesProvider, sidecarHealthy)
+	snap := a.telemetrySnapshot()
 
 	return &simulsysv1.NodeToPanelMessage{
 		Payload: &simulsysv1.NodeToPanelMessage_Heartbeat{
@@ -578,11 +598,11 @@ func (a *Agent) buildHeartbeatMessage() *simulsysv1.NodeToPanelMessage {
 					FreeDiskBytes:         freeDisk,
 					DiskWatermark:         watermark,
 					DiskRedline:           diskRedline,
-					SidecarHealthy:        sidecarHealthy,
-					Plugins:               plugins,
-					Capabilities:          caps,
+					SidecarHealthy:        snap.SidecarHealthy,
+					Plugins:               snap.Plugins,
+					Capabilities:          snap.Capabilities,
 					HasCapabilitiesUpdate: true,
-					HasPluginsUpdate:      handlers.PluginsProvider != nil,
+					HasPluginsUpdate:      snap.HasPlugins,
 				},
 				TimestampUnixMs: a.clk.Now().UTC().UnixMilli(),
 			},
@@ -595,35 +615,36 @@ func (a *Agent) dispatchInbound(streamCtx context.Context, msg *simulsysv1.Panel
 		return
 	}
 	a.mu.RLock()
-	handlers := a.handlers
+	executor := a.executor
 	a.mu.RUnlock()
+	if executor == nil {
+		return
+	}
 
 	switch payload := msg.Payload.(type) {
 	case *simulsysv1.PanelToNodeMessage_Dispatch:
-		if handlers.OnDispatchWork != nil && payload.Dispatch != nil {
-			handlers.OnDispatchWork(a.workCtx, payload.Dispatch)
+		if payload.Dispatch != nil {
+			executor.StartDispatchWork(a.workCtx, payload.Dispatch)
 		}
 	case *simulsysv1.PanelToNodeMessage_Cancel:
-		if handlers.OnCancelWork != nil && payload.Cancel != nil {
-			handlers.OnCancelWork(payload.Cancel)
+		if payload.Cancel != nil {
+			executor.HandleCancelWork(payload.Cancel)
 		}
 	case *simulsysv1.PanelToNodeMessage_WorkUnitAck:
-		if handlers.OnWorkUnitAck != nil && payload.WorkUnitAck != nil {
-			handlers.OnWorkUnitAck(payload.WorkUnitAck)
+		if payload.WorkUnitAck != nil {
+			executor.HandleWorkUnitAck(payload.WorkUnitAck)
 		}
 	case *simulsysv1.PanelToNodeMessage_ValidateReq:
-		if handlers.OnValidateProblem != nil && payload.ValidateReq != nil {
-			go handlers.OnValidateProblem(streamCtx, payload.ValidateReq)
-		}
-	case *simulsysv1.PanelToNodeMessage_Prefetch:
-		if handlers.OnPrefetchDataset != nil && payload.Prefetch != nil {
-			go handlers.OnPrefetchDataset(a.workCtx, payload.Prefetch)
+		if payload.ValidateReq != nil {
+			go executor.HandleValidateProblem(streamCtx, payload.ValidateReq)
 		}
 	}
 }
 
-func mergeCapabilities(staticCaps []string, provider func() []string, sidecarHealthy bool) []string {
-	seen := make(map[string]struct{}, len(staticCaps))
+// mergeCapabilities merges static and dynamic capabilities and acts as the single health gate
+// for PrecisionSandboxCapability.
+func mergeCapabilities(staticCaps, dynamicCaps []string, sidecarHealthy bool) []string {
+	seen := make(map[string]struct{}, len(staticCaps)+len(dynamicCaps))
 	var out []string
 	add := func(list []string) {
 		for _, c := range list {
@@ -641,9 +662,7 @@ func mergeCapabilities(staticCaps []string, provider func() []string, sidecarHea
 		}
 	}
 	add(staticCaps)
-	if provider != nil {
-		add(provider())
-	}
+	add(dynamicCaps)
 	sort.Strings(out)
 	return out
 }

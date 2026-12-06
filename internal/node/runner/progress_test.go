@@ -1,4 +1,4 @@
-package agent_test
+package runner_test
 
 import (
 	"bytes"
@@ -7,7 +7,7 @@ import (
 	"time"
 
 	simulsysv1 "simulsys/gen/proto/simulsys/v1"
-	"simulsys/internal/node/agent"
+	"simulsys/internal/node/runner"
 	"simulsys/internal/shared/clock"
 )
 
@@ -16,7 +16,7 @@ func TestProgressCoalescer_200msWindow_And64KBLogCap(t *testing.T) {
 
 	var mu sync.Mutex
 	var emitted []*simulsysv1.WorkUnitProgress
-	c := agent.NewProgressCoalescer("lease-1", fc, func(p *simulsysv1.WorkUnitProgress) {
+	c := runner.NewProgressCoalescer("lease-1", fc, func(p *simulsysv1.WorkUnitProgress) {
 		mu.Lock()
 		emitted = append(emitted, p)
 		mu.Unlock()
@@ -73,8 +73,8 @@ func TestProgressCoalescer_200msWindow_And64KBLogCap(t *testing.T) {
 		totalBytes += len(msg.LogChunk)
 	}
 	mu.Unlock()
-	if totalBytes != agent.MaxWorkUnitLogBytes {
-		t.Fatalf("expected cumulative log_chunk capped at exactly %d bytes, got %d", agent.MaxWorkUnitLogBytes, totalBytes)
+	if totalBytes != runner.MaxWorkUnitLogBytes {
+		t.Fatalf("expected cumulative log_chunk capped at exactly %d bytes, got %d", runner.MaxWorkUnitLogBytes, totalBytes)
 	}
 
 	// Further log writes after cap is reached produce empty log_chunk while still reporting case progress.

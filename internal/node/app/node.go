@@ -14,7 +14,6 @@ import (
 
 	"github.com/google/uuid"
 
-	simulsysv1 "simulsys/gen/proto/simulsys/v1"
 	"simulsys/internal/node/agent"
 	"simulsys/internal/node/artifact"
 	"simulsys/internal/node/broker"
@@ -46,13 +45,6 @@ func WithLogger(l *slog.Logger) Option {
 		if l != nil {
 			n.logger = l
 		}
-	}
-}
-
-// WithHandlers attaches downstream WorkUnit / ValidateProblem execution handlers.
-func WithHandlers(h agent.Handlers) Option {
-	return func(n *JudgeNode) {
-		n.handlers = h
 	}
 }
 
@@ -100,13 +92,35 @@ func WithLanguageProbe(fn func() []string) Option {
 	}
 }
 
+type nodeTelemetry struct {
+	pluginReg  *pluginhost.Registry
+	sidecarMon *broker.SidecarMonitor
+	langCaps   []string
+}
+
+func (t *nodeTelemetry) TelemetrySnapshot() agent.TelemetrySnapshot {
+	sidecarHealthy := true
+	caps := append(t.pluginReg.EnabledCapabilities(), t.langCaps...)
+	if t.sidecarMon != nil {
+		sidecarHealthy = t.sidecarMon.Healthy()
+		// PrecisionSandboxCapability is declared whenever Tier 1 sidecar is configured;
+		// agent.mergeCapabilities acts as the single health gate withdrawing it on unhealthy sidecar.
+		caps = append(caps, agent.PrecisionSandboxCapability)
+	}
+	return agent.TelemetrySnapshot{
+		Plugins:        t.pluginReg.EnabledPluginInfos(),
+		HasPlugins:     true,
+		Capabilities:   caps,
+		SidecarHealthy: sidecarHealthy,
+	}
+}
+
 // JudgeNode coordinates the non-privileged Judge Node runtime:
 // 3-class Execution Class capacity pool, gRPC NodeControlService agent, and 127.0.0.1:2080 ops probes.
 type JudgeNode struct {
 	cfg        nodeconfig.NodeConfig
 	clk        clock.Clock
 	logger     *slog.Logger
-	handlers   agent.Handlers
 	freeDiskFn func(string) (uint64, error)
 	pluginReg  *pluginhost.Registry
 
@@ -114,7 +128,6 @@ type JudgeNode struct {
 	agent       *agent.Agent
 	runner      *runner.Runner
 	artifactMgr *artifact.Manager
-	cpuPool     *broker.CPUSetPool
 	sidecar     broker.SidecarClient
 	ownsSidecar bool
 	sidecarMon  *broker.SidecarMonitor
@@ -142,11 +155,20 @@ func NewJudgeNode(cfg nodeconfig.NodeConfig, opts ...Option) (*JudgeNode, error)
 		return nil, err
 	}
 
+	p, err := pool.NewWithIsolatedCPUs(cfg.PoolCapacity, cfg.IsolatedCPUs)
+	if err != nil {
+		return nil, err
+	}
+	pipeProxyCPU, err := pool.NormalizeCPUList(cfg.PipeProxyCPU)
+	if err != nil {
+		return nil, fmt.Errorf("invalid SIMULSYS_PIPE_PROXY_CPU %q: %w", cfg.PipeProxyCPU, err)
+	}
+
 	n := &JudgeNode{
 		cfg:    cfg,
 		clk:    clock.NewReal(),
 		logger: slog.Default(),
-		pool:   pool.New(cfg.PoolCapacity),
+		pool:   p,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -165,16 +187,6 @@ func NewJudgeNode(cfg nodeconfig.NodeConfig, opts ...Option) (*JudgeNode, error)
 	n.pluginReg.SetClock(n.clk)
 	n.pluginReg.SetLogger(n.logger)
 
-	cpuPool, err := broker.NewCPUSetPool(cfg.IsolatedCPUs, cfg.PipeProxyCPU)
-	if err != nil {
-		return nil, err
-	}
-	if cpuPool.Enabled() && len(cpuPool.CPUs()) < int(cfg.PoolCapacity.IsolatedSingleSlots) {
-		return nil, fmt.Errorf("SIMULSYS_ISOLATED_CPUS has %d core(s), fewer than isolated_single_slots (%d)",
-			len(cpuPool.CPUs()), cfg.PoolCapacity.IsolatedSingleSlots)
-	}
-	n.cpuPool = cpuPool
-
 	if n.sidecar == nil && strings.TrimSpace(cfg.GoJudgeAddr) != "" {
 		sc, err := broker.NewGRPCSidecarClient(cfg.GoJudgeAddr)
 		if err != nil {
@@ -184,25 +196,6 @@ func NewJudgeNode(cfg nodeconfig.NodeConfig, opts ...Option) (*JudgeNode, error)
 		n.ownsSidecar = true
 	}
 
-	ag, err := agent.New(cfg, n.pool, n.clk, n.logger, n.handlers)
-	if err != nil {
-		if n.ownsSidecar && n.sidecar != nil {
-			_ = n.sidecar.Close()
-		}
-		return nil, err
-	}
-	n.pluginReg.SetOnStateChange(ag.SendUrgentHeartbeat)
-	if n.freeDiskFn != nil {
-		ag.SetFreeDiskFunc(n.freeDiskFn)
-	}
-
-	dataDir := cfg.DataDir
-	datasetDirFn := func(digest string) string {
-		if dataDir == "" || digest == "" {
-			return ""
-		}
-		return filepath.Join(dataDir, digest)
-	}
 	if n.artifactMgr == nil {
 		n.artifactMgr = artifact.NewManager(artifact.Config{
 			StagingDir: cfg.StagingDir,
@@ -216,7 +209,7 @@ func NewJudgeNode(cfg nodeconfig.NodeConfig, opts ...Option) (*JudgeNode, error)
 		WorkDir:                     cfg.WorkDir,
 		Sidecar:                     n.sidecar,
 		ArtifactManager:             n.artifactMgr,
-		PipeProxyCPU:                n.cpuPool.PipeProxyCPU(),
+		PipeProxyCPU:                pipeProxyCPU,
 		MaxProcessGroupClockLimitMs: cfg.MaxProcessGroupClockLimitMs,
 		Clock:                       n.clk,
 	})
@@ -228,64 +221,68 @@ func NewJudgeNode(cfg nodeconfig.NodeConfig, opts ...Option) (*JudgeNode, error)
 	}
 	n.hostBroker = hb
 
+	// lang:* probing runs once, only when a Tier 1 sidecar address is configured, and only
+	// adds capabilities (manual SIMULSYS_NODE_CAPABILITIES entries are merged by the agent).
+	var langCaps []string
+	switch {
+	case n.langProbeSet && n.langProbe != nil:
+		langCaps = n.langProbe()
+	case !n.langProbeSet && strings.TrimSpace(cfg.GoJudgeAddr) != "":
+		langCaps = ProbeLanguageCapabilities(nil, nil)
+	}
+
+	var ag *agent.Agent
 	if n.sidecar != nil {
 		n.sidecarMon = broker.NewSidecarMonitor(n.sidecar, cfg.SidecarProbeInterval, n.clk, func(bool) {
-			ag.SendUrgentHeartbeat()
+			if ag != nil {
+				ag.SendUrgentHeartbeat()
+			}
 		})
 	}
 
-	n.runner = runner.New(n.pool, n.pluginReg, ag.Send, ag.SendUrgentHeartbeat, datasetDirFn, n.clk)
-	n.runner.SetWorkDir(cfg.WorkDir)
-	n.runner.SetArtifactManager(n.artifactMgr, func() string { return ag.NodeID().String() })
-	n.runner.SetHostBroker(n.hostBroker, n.cpuPool)
+	telemetry := &nodeTelemetry{
+		pluginReg:  n.pluginReg,
+		sidecarMon: n.sidecarMon,
+		langCaps:   langCaps,
+	}
 
-	// Wire default pluginhost providers, ValidateProblem, and WorkUnit Runner handlers when caller did not override them.
-	h := n.handlers
-	if h.PluginsProvider == nil {
-		h.PluginsProvider = n.pluginReg.EnabledPluginInfos
-	}
-	if h.SidecarHealthy == nil && n.sidecarMon != nil {
-		h.SidecarHealthy = n.sidecarMon.Healthy
-	}
-	if h.CapabilitiesProvider == nil {
-		// lang:* probing runs once, only when a Tier 1 sidecar address is configured, and only
-		// adds capabilities (manual SIMULSYS_NODE_CAPABILITIES entries are merged by the agent).
-		var langCaps []string
-		switch {
-		case n.langProbeSet && n.langProbe != nil:
-			langCaps = n.langProbe()
-		case !n.langProbeSet && strings.TrimSpace(cfg.GoJudgeAddr) != "":
-			langCaps = ProbeLanguageCapabilities(nil, nil)
+	ag, err = agent.New(agent.Config{
+		Node:      cfg,
+		Pool:      n.pool,
+		Clock:     n.clk,
+		Logger:    n.logger,
+		Telemetry: telemetry,
+		FreeDisk:  n.freeDiskFn,
+	})
+	if err != nil {
+		if n.ownsSidecar && n.sidecar != nil {
+			_ = n.sidecar.Close()
 		}
-		h.CapabilitiesProvider = func() []string {
-			caps := append(n.pluginReg.EnabledCapabilities(), langCaps...)
-			if n.sidecarMon != nil && n.sidecarMon.Healthy() {
-				caps = append(caps, agent.PrecisionSandboxCapability)
-			}
-			return caps
+		return nil, err
+	}
+	n.pluginReg.SetOnStateChange(ag.SendUrgentHeartbeat)
+
+	dataDir := cfg.DataDir
+	datasetDirFn := func(digest string) string {
+		if dataDir == "" || digest == "" {
+			return ""
 		}
+		return filepath.Join(dataDir, digest)
 	}
-	if h.OnValidateProblem == nil {
-		h.OnValidateProblem = func(ctx context.Context, req *simulsysv1.DispatchValidateProblem) {
-			n.pluginReg.HandleValidateProblem(ctx, req, n.pool, ag.Send, ag.SendUrgentHeartbeat, datasetDirFn, n.clk)
-		}
-	}
-	if h.OnWelcome == nil {
-		h.OnWelcome = n.runner.Reconcile
-	}
-	if h.PendingCompletions == nil {
-		h.PendingCompletions = n.runner.PendingCompletions
-	}
-	if h.OnDispatchWork == nil {
-		h.OnDispatchWork = n.runner.StartDispatchWork
-	}
-	if h.OnCancelWork == nil {
-		h.OnCancelWork = n.runner.HandleCancelWork
-	}
-	if h.OnWorkUnitAck == nil {
-		h.OnWorkUnitAck = n.runner.HandleWorkUnitAck
-	}
-	ag.SetHandlers(h)
+
+	n.runner = runner.New(runner.Config{
+		Pool:        n.pool,
+		Registry:    n.pluginReg,
+		Send:        ag.Send,
+		UrgentHB:    ag.SendUrgentHeartbeat,
+		DatasetDir:  datasetDirFn,
+		ArtifactMgr: n.artifactMgr,
+		HostBroker:  n.hostBroker,
+		NodeID:      func() string { return ag.NodeID().String() },
+		WorkDir:     cfg.WorkDir,
+		Clock:       n.clk,
+	})
+	ag.SetExecutor(n.runner)
 	n.agent = ag
 	return n, nil
 }
@@ -471,8 +468,4 @@ func (n *JudgeNode) HostServiceAddr() string {
 
 func (n *JudgeNode) Broker() *broker.Broker {
 	return n.hostBroker
-}
-
-func (n *JudgeNode) CPUSetPool() *broker.CPUSetPool {
-	return n.cpuPool
 }
