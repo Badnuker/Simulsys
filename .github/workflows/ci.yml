@@ -37,8 +37,22 @@ jobs:
 
       - uses: bufbuild/buf-setup-action@v1
 
-      - name: Lint Protobuf contracts
-        run: buf lint
+      - name: Install Protobuf Go codegen plugins
+        run: |
+          go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
+          go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.2
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Lint Protobuf contracts and check generated drift
+        run: |
+          buf lint
+          buf generate
+          if [ -n "$(git status --porcelain -- gen/ sdk/python/src/simulsys/)" ]; then
+            echo "::error::Generated protobuf stubs under gen/ or sdk/python/src/simulsys/ are out of date."
+            git status --short -- gen/ sdk/python/src/simulsys/
+            git diff -- gen/ sdk/python/src/simulsys/
+            exit 1
+          fi
 
       - name: Install and test Python SDK
         run: |
@@ -53,8 +67,52 @@ jobs:
       - name: Build all binaries and packages
         run: go build ./...
 
-      - name: Run full integration and race test suite
+      - name: Run full integration and race test suite (including real Python external plugin E2E)
         env:
           TEST_DATABASE_URL: postgres://simulsys:simulsys@127.0.0.1:5432/simulsys_test?sslmode=disable
           SIMULSYS_STRICT_PYTHON: "1"
         run: go test -race -count=1 -timeout 300s ./...
+
+      - name: Build and start real Tier 1 criyle/go-judge sidecar (private cgroupns, -no-fallback)
+        run: |
+          docker build -t simulsys-go-judge-ci:latest ./docker/go-judge-ci
+          # Obeys ADR-0010: always use --cgroupns=private, NEVER --cgroupns=host.
+          docker run -d \
+            --name simulsys-go-judge-ci \
+            --privileged \
+            --cgroupns=private \
+            --shm-size=256m \
+            -p 127.0.0.1:5051:5051 \
+            -p 127.0.0.1:5050:5050 \
+            simulsys-go-judge-ci:latest
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:5050/version >/dev/null 2>&1; then
+              echo "go-judge sidecar ready: $(curl -fsS http://127.0.0.1:5050/version)"
+              exit 0
+            fi
+            if ! docker ps --filter name=simulsys-go-judge-ci --format '{{.Names}}' | grep -qx simulsys-go-judge-ci; then
+              echo "::error::go-judge sidecar exited unexpectedly:"
+              docker logs simulsys-go-judge-ci || true
+              exit 1
+            fi
+            sleep 1
+          done
+          echo "::error::Timed out waiting for go-judge sidecar readiness"
+          docker logs simulsys-go-judge-ci || true
+          exit 1
+
+      - name: Run Linux Tier 1 real go-judge E2E suite
+        env:
+          TEST_DATABASE_URL: postgres://simulsys:simulsys@127.0.0.1:5432/simulsys_test?sslmode=disable
+          SIMULSYS_GO_JUDGE_ADDR: 127.0.0.1:5051
+          SIMULSYS_GO_JUDGE_CONTAINER: simulsys-go-judge-ci
+          SIMULSYS_STRICT_GO_JUDGE: "1"
+        run: go test -race -v -count=1 -timeout 240s -run TestPanel_RealGoJudge_E2E ./internal/panel/app
+
+      - name: Cleanup real go-judge sidecar
+        if: always()
+        run: |
+          if [ "${{ job.status }}" != "success" ]; then
+            docker logs simulsys-go-judge-ci || true
+          fi
+          docker rm -f simulsys-go-judge-ci || true
