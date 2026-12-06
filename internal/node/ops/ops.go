@@ -15,6 +15,7 @@ import (
 type ReadinessDeps struct {
 	IsStreamConnected func() bool
 	IsDraining        func() bool
+	SidecarHealthy    func() bool // Optional: set when Tier 1 go-judge sidecar is enabled.
 	WorkDir           string
 	ExtraReadDirs     []string
 	MinFreeDiskBytes  uint64
@@ -86,6 +87,16 @@ func (h *Handler) handleReadyz(w http.ResponseWriter, _ *http.Request) {
 		checks["disk_space"] = "fail: " + err.Error()
 	} else {
 		checks["disk_space"] = "ok"
+	}
+
+	// 5. Optional Tier 1 go-judge sidecar health (only enforced when configured).
+	if h.deps.SidecarHealthy != nil {
+		if !h.deps.SidecarHealthy() {
+			ready = false
+			checks["sidecar"] = "fail: go-judge sidecar unhealthy"
+		} else {
+			checks["sidecar"] = "ok"
+		}
 	}
 
 	if !ready {
