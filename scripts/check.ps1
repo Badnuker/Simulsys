@@ -44,9 +44,18 @@ function Resolve-SimulsysPython {
             if (-not $cand -or $seen.ContainsKey($cand)) { continue }
             $seen[$cand] = $true
             if (-not (Test-Path $cand)) { continue }
-            & $cand -c $probe 2>$null | Out-Null
-            if ($LASTEXITCODE -eq 0) {
-                return $cand
+            $prevEAP = $ErrorActionPreference
+            try {
+                $ErrorActionPreference = "Continue"
+                $global:LASTEXITCODE = 0
+                & $cand -c $probe 2>&1 | Out-Null
+                if ($LASTEXITCODE -eq 0) {
+                    return $cand
+                }
+            } catch {
+                # Ignore Windows Store App Execution Aliases or broken interpreter probes and keep searching.
+            } finally {
+                $ErrorActionPreference = $prevEAP
             }
         }
     } finally {

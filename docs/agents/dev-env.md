@@ -30,6 +30,28 @@
   - 首次创建容器：`docker run -d --name simulsys-pg16 -e POSTGRES_USER=simulsys -e POSTGRES_PASSWORD=simulsys -e POSTGRES_DB=simulsys_test -p 127.0.0.1:55432:5432 postgres:16-alpine`
   - 就绪检查：`docker exec simulsys-pg16 pg_isready -U simulsys -d simulsys_test`
 
+## Linux Tier 1 真实 `criyle/go-judge` 边车 E2E（本地 Docker）
+默认跨平台测试（`.\scripts\check.ps1`）使用讲真实 `go-judge` gRPC 协议的进程内假边车，未设置 `SIMULSYS_GO_JUDGE_ADDR` 时 `TestPanel_RealGoJudge_E2E_*` 会清晰跳过。本地具备 Linux 容器引擎（Docker Desktop Linux 容器 / Linux 原生 Docker）时，可按以下配方拉起带 C/C++/Python 3 工具链与 `-no-fallback` 的真实 `criyle/go-judge` 边车（严格遵循 `ADR-0010` 使用 `--cgroupns=private`，**严禁** `--cgroupns=host`）并跑穿全套真实 cgroup v2 沙箱、SPJ 与双进程交互题 E2E：
+
+```powershell
+# 1. 构建含 gcc / g++ / python3 与 -no-fallback 的确定性边车镜像
+docker build -t simulsys-go-judge-ci:local .\docker\go-judge-ci
+
+# 2. 以私有 cgroup namespace 启动边车（确保 simulsys-pg16 同时运行）
+docker run -d --name simulsys-go-judge-e2e --privileged --cgroupns=private --shm-size=256m -p 127.0.0.1:5051:5051 -p 127.0.0.1:5050:5050 simulsys-go-judge-ci:local
+
+# 3. 指向真实边车运行 Linux Tier 1 E2E（置 SIMULSYS_STRICT_GO_JUDGE=1 杜绝静默跳过）
+$env:TEST_DATABASE_URL = "postgres://simulsys:simulsys@127.0.0.1:55432/simulsys_test?sslmode=disable"
+$env:SIMULSYS_GO_JUDGE_ADDR = "127.0.0.1:5051"
+$env:SIMULSYS_GO_JUDGE_CONTAINER = "simulsys-go-judge-e2e"
+$env:SIMULSYS_STRICT_GO_JUDGE = "1"
+go test -race -v -count=1 -timeout 240s -run TestPanel_RealGoJudge_E2E ./internal/panel/app
+
+# 4. 清理临时边车容器与环境变量
+Remove-Item Env:SIMULSYS_GO_JUDGE_ADDR, Env:SIMULSYS_GO_JUDGE_CONTAINER, Env:SIMULSYS_STRICT_GO_JUDGE -ErrorAction SilentlyContinue
+docker rm -f simulsys-go-judge-e2e
+```
+
 ## 工具链说明
 - **Protobuf**：使用 `buf generate` 生成 Go 桩代码；`PATH` 中需具备 `buf`、`protoc-gen-go` 与 `protoc-gen-go-grpc`（`buf.gen.yaml` 不要求本机另装 `protoc`）。
 - **持久化**：统一采用手写 SQL-first 强类型 `pgx/v5` 仓储（按 `ADR-0009`，`sqlc` 为可选）。
