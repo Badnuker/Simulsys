@@ -497,7 +497,7 @@ func (p *crossNodeArtifactPlugin) recordErr(err error) {
 
 func (p *crossNodeArtifactPlugin) ExecuteUnit(ctx context.Context, req *simulsysv1.ExecuteUnitRequest) (*simulsysv1.ExecuteUnitResponse, error) {
 	node := p.nodeFn()
-	artMgr := node.ArtifactManager()
+	hostBroker := node.Broker()
 
 	if req.GetStageId() == "build" {
 		// Create single-file blob, nested directory archive, and an undeclared extra blob.
@@ -520,21 +520,21 @@ func (p *crossNodeArtifactPlugin) ExecuteUnit(ctx context.Context, req *simulsys
 			return nil, err
 		}
 
-		binExp, err := artMgr.ExportArtifact(ctx, &simulsysv1.ExportArtifactRequest{
+		binExp, err := hostBroker.ExportArtifact(ctx, &simulsysv1.ExportArtifactRequest{
 			TaskToken: req.GetTaskToken(), Name: "compiled.bin", SourcePath: binPath,
 			Kind: simulsysv1.ArtifactKind_ARTIFACT_KIND_BLOB, Purpose: simulsysv1.ArtifactPurpose_ARTIFACT_PURPOSE_INTERMEDIATE,
 		})
 		if err != nil {
 			return nil, err
 		}
-		bundleExp, err := artMgr.ExportArtifact(ctx, &simulsysv1.ExportArtifactRequest{
+		bundleExp, err := hostBroker.ExportArtifact(ctx, &simulsysv1.ExportArtifactRequest{
 			TaskToken: req.GetTaskToken(), Name: "out_bundle.tar.zst", SourcePath: bundleDir,
 			Kind: simulsysv1.ArtifactKind_ARTIFACT_KIND_DIR_ARCHIVE, Purpose: simulsysv1.ArtifactPurpose_ARTIFACT_PURPOSE_INTERMEDIATE,
 		})
 		if err != nil {
 			return nil, err
 		}
-		extraExp, err := artMgr.ExportArtifact(ctx, &simulsysv1.ExportArtifactRequest{
+		extraExp, err := hostBroker.ExportArtifact(ctx, &simulsysv1.ExportArtifactRequest{
 			TaskToken: req.GetTaskToken(), Name: "extra.bin", SourcePath: extraPath,
 			Kind: simulsysv1.ArtifactKind_ARTIFACT_KIND_BLOB, Purpose: simulsysv1.ArtifactPurpose_ARTIFACT_PURPOSE_INTERMEDIATE,
 		})
@@ -582,7 +582,7 @@ func (p *crossNodeArtifactPlugin) ExecuteUnit(ctx context.Context, req *simulsys
 	}
 
 	// Verify Node B's sim_data_ token gets 403 Forbidden for undeclared/cross-submission/cross-problem blobs!
-	sess, ok := artMgr.LookupTask(req.GetTaskToken())
+	sess, ok := hostBroker.LookupArtifactSession(req.GetTaskToken())
 	if !ok {
 		p.recordErr(errors.New("missing task session on Node B"))
 		return nil, errors.New("missing task session")
@@ -618,7 +618,7 @@ func (p *crossNodeArtifactPlugin) ExecuteUnit(ctx context.Context, req *simulsys
 	if err := os.WriteFile(logPath, []byte("remote-run-report-log"), 0o644); err != nil {
 		return nil, err
 	}
-	logExp, err := artMgr.ExportArtifact(ctx, &simulsysv1.ExportArtifactRequest{
+	logExp, err := hostBroker.ExportArtifact(ctx, &simulsysv1.ExportArtifactRequest{
 		TaskToken: req.GetTaskToken(), Name: "run.log", SourcePath: logPath,
 		Kind: simulsysv1.ArtifactKind_ARTIFACT_KIND_BLOB, Purpose: simulsysv1.ArtifactPurpose_ARTIFACT_PURPOSE_REPORT_ATTACHMENT,
 		Visibility: simulsysv1.Visibility_VISIBILITY_PUBLIC, MediaType: "text/plain",
@@ -652,7 +652,7 @@ func (p *crossNodeArtifactPlugin) Aggregate(ctx context.Context, req *simulsysv1
 	}
 
 	node := p.nodeFn()
-	if sess, ok := node.ArtifactManager().LookupTask(req.GetTaskToken()); ok && len(req.GetArtifactRefs()) > 0 {
+	if sess, ok := node.Broker().LookupArtifactSession(req.GetTaskToken()); ok && len(req.GetArtifactRefs()) > 0 {
 		u := sess.DataBaseURL + "/data/v1/nodes/" + sess.NodeID + "/blobs/" + req.GetArtifactRefs()[0].GetSha256()
 		httpReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 		httpReq.Header.Set("Authorization", "Bearer "+sess.DataAccessToken)

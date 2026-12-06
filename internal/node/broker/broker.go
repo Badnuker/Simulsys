@@ -19,6 +19,7 @@ import (
 
 	simulsysv1 "simulsys/gen/proto/simulsys/v1"
 	"simulsys/internal/node/artifact"
+	"simulsys/internal/node/fsguard"
 	"simulsys/internal/shared/clock"
 	"simulsys/internal/shared/uuidv7"
 )
@@ -55,7 +56,7 @@ type Config struct {
 }
 
 // TaskRegistration binds an active Work Unit's opaque task_token to its filesystem whitelist,
-// optional exclusive CPU core, cancellation context, and progress callback.
+// artifact data-plane session, optional exclusive CPU core, cancellation context, and progress callback.
 type TaskRegistration struct {
 	TaskToken          string
 	LeaseID            string
@@ -63,6 +64,7 @@ type TaskRegistration struct {
 	DatasetDir         string
 	ResolvedInputPaths []string
 	TaskWorkDir        string
+	ArtifactSession    artifact.TaskSession
 	CPUSet             string
 	Context            context.Context
 	OnProgress         func(completedCases, totalCases int32, logChunk []byte)
@@ -70,7 +72,7 @@ type TaskRegistration struct {
 
 type taskState struct {
 	reg       TaskRegistration
-	guard     *PathGuard
+	guard     *fsguard.PathGuard
 	ctx       context.Context
 	cancel    context.CancelFunc
 
@@ -213,9 +215,18 @@ func (b *Broker) RegisterTask(reg TaskRegistration) error {
 	if tok == "" {
 		return errors.New("task_token is required")
 	}
-	guard, err := NewPathGuard(reg.TaskWorkDir, reg.DatasetDir, reg.ResolvedInputPaths)
+	guard, err := fsguard.NewPathGuard(reg.TaskWorkDir, reg.DatasetDir, reg.ResolvedInputPaths)
 	if err != nil {
 		return err
+	}
+	if strings.TrimSpace(reg.ArtifactSession.TaskToken) == "" {
+		reg.ArtifactSession.TaskToken = tok
+	}
+	if strings.TrimSpace(reg.ArtifactSession.TaskWorkDir) == "" {
+		reg.ArtifactSession.TaskWorkDir = guard.TaskWorkDir()
+	}
+	if strings.TrimSpace(reg.ArtifactSession.EvaluationID) == "" {
+		reg.ArtifactSession.EvaluationID = reg.EvaluationID
 	}
 	parentCtx := reg.Context
 	if parentCtx == nil {
@@ -272,6 +283,15 @@ func (b *Broker) UnregisterTask(taskToken string) {
 	b.deleteRemoteFiles(remoteIDs)
 }
 
+// LookupArtifactSession returns the active Work Unit's artifact TaskSession for taskToken, if active.
+func (b *Broker) LookupArtifactSession(taskToken string) (artifact.TaskSession, bool) {
+	st, err := b.lookupActiveTask(taskToken)
+	if err != nil {
+		return artifact.TaskSession{}, false
+	}
+	return st.reg.ArtifactSession, true
+}
+
 // DialHostService dials a local HostService gRPC server (supports unix:// and loopback TCP).
 func DialHostService(addr string) (*grpc.ClientConn, simulsysv1.HostServiceClient, error) {
 	trimmed := strings.TrimSpace(addr)
@@ -318,12 +338,12 @@ func (b *Broker) StageFile(ctx context.Context, req *simulsysv1.StageFileRequest
 	if err != nil {
 		return nil, mapPathError(err)
 	}
-	content, err := ReadBoundedRegularFile(resolvedPath, b.cfg.MaxStageFileBytes)
+	content, err := fsguard.ReadBoundedRegularFile(resolvedPath, b.cfg.MaxStageFileBytes)
 	if err != nil {
-		if errors.Is(err, ErrPathViolation) {
-			return nil, mapPathError(err)
+		if errors.Is(err, fsguard.ErrFileSizeLimit) {
+			return nil, status.Errorf(codes.ResourceExhausted, "read stage file: %v", err)
 		}
-		return nil, status.Errorf(codes.ResourceExhausted, "read stage file: %v", err)
+		return nil, mapPathError(err)
 	}
 
 	callCtx, cancel := mergeContext(ctx, st.ctx)
@@ -379,17 +399,27 @@ func (b *Broker) ExportArtifact(ctx context.Context, req *simulsysv1.ExportArtif
 
 	if hasSource {
 		expectDir := req.GetKind() == simulsysv1.ArtifactKind_ARTIFACT_KIND_DIR_ARCHIVE
-		if _, err := st.guard.ResolveExportSource(req.GetSourcePath(), expectDir); err != nil {
+		resolvedPath, err := st.guard.ResolveExportSource(req.GetSourcePath(), expectDir)
+		if err != nil {
 			return nil, mapPathError(err)
 		}
-		resp, err := b.cfg.ArtifactManager.ExportArtifact(callCtx, req)
+		ref, err := b.cfg.ArtifactManager.Export(callCtx, st.reg.ArtifactSession, artifact.ExportSpec{
+			Name:           req.GetName(),
+			SourcePath:     resolvedPath,
+			SourceVerified: true,
+			Kind:           req.GetKind(),
+			Purpose:        req.GetPurpose(),
+			Visibility:     req.GetVisibility(),
+			MediaType:      req.GetMediaType(),
+			Label:          req.GetLabel(),
+		})
 		if err != nil {
 			return nil, mapArtifactError(err)
 		}
-		return resp, nil
+		return &simulsysv1.ExportArtifactResponse{Artifact: ref}, nil
 	}
 
-	// Export from task-scoped file_handle stored in go-judge.
+	// Export from task-scoped file_handle stored in go-judge directly from memory (no temp file).
 	if req.GetKind() != simulsysv1.ArtifactKind_ARTIFACT_KIND_BLOB {
 		return nil, status.Error(codes.InvalidArgument, "file_handle export only supports ARTIFACT_KIND_BLOB")
 	}
@@ -405,28 +435,20 @@ func (b *Broker) ExportArtifact(ctx context.Context, req *simulsysv1.ExportArtif
 		return nil, mapSidecarError("fetch cached file_handle for ExportArtifact", err)
 	}
 
-	tmpRel := ".export-handles/" + uuidv7.NewAt(b.clk.Now().UTC()).String() + ".bin"
-	if err := st.guard.WriteConfinedFile(tmpRel, content); err != nil {
-		return nil, status.Errorf(codes.Internal, "stage file_handle for export: %v", err)
-	}
-	tmpAbs := filepath.Join(st.guard.taskWorkDir, filepath.FromSlash(tmpRel))
-	defer func() { _ = os.Remove(tmpAbs) }()
-
-	forwarded := &simulsysv1.ExportArtifactRequest{
-		TaskToken:  req.GetTaskToken(),
+	ref, err := b.cfg.ArtifactManager.Export(callCtx, st.reg.ArtifactSession, artifact.ExportSpec{
 		Name:       req.GetName(),
-		SourcePath: tmpAbs,
+		Content:    content,
+		HasContent: true,
 		Kind:       req.GetKind(),
 		Purpose:    req.GetPurpose(),
 		Visibility: req.GetVisibility(),
 		MediaType:  req.GetMediaType(),
 		Label:      req.GetLabel(),
-	}
-	resp, err := b.cfg.ArtifactManager.ExportArtifact(callCtx, forwarded)
+	})
 	if err != nil {
 		return nil, mapArtifactError(err)
 	}
-	return resp, nil
+	return &simulsysv1.ExportArtifactResponse{Artifact: ref}, nil
 }
 
 // RunProcess executes a single sandboxed process via go-judge (implemented in process.go).
@@ -549,10 +571,13 @@ func mapPathError(err error) error {
 	if err == nil {
 		return nil
 	}
-	if errors.Is(err, ErrInvalidPathSyntax) {
+	if errors.Is(err, fsguard.ErrInvalidPathSyntax) {
 		return status.Error(codes.InvalidArgument, err.Error())
 	}
-	if errors.Is(err, ErrPathViolation) {
+	if errors.Is(err, fsguard.ErrFileSizeLimit) {
+		return status.Error(codes.ResourceExhausted, err.Error())
+	}
+	if errors.Is(err, fsguard.ErrPathViolation) {
 		return status.Error(codes.PermissionDenied, err.Error())
 	}
 	return status.Error(codes.PermissionDenied, err.Error())
@@ -560,8 +585,6 @@ func mapPathError(err error) error {
 
 func mapArtifactError(err error) error {
 	switch {
-	case errors.Is(err, artifact.ErrUnknownTask):
-		return status.Error(codes.Unauthenticated, err.Error())
 	case errors.Is(err, artifact.ErrQuotaExceeded):
 		return status.Error(codes.ResourceExhausted, err.Error())
 	case errors.Is(err, artifact.ErrInvalidPath), errors.Is(err, artifact.ErrUnsupportedFileType):

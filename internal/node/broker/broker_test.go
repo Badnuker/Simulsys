@@ -1,10 +1,19 @@
 package broker_test
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -369,5 +378,171 @@ func TestHostService_ExportArtifact_PathAndCrossTaskGuard_AndCanceledHandleClean
 	}
 	if len(gj.FileStore().DeletedIDs()) != 1 {
 		t.Fatalf("expected 1 FileDelete call after canceled task cleanup, got %d", len(gj.FileStore().DeletedIDs()))
+	}
+}
+
+type brokerRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f brokerRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestHostService_ExportArtifact_SourcePathAndFileHandle_ZeroTempFile(t *testing.T) {
+	var mu sync.Mutex
+	blobs := make(map[string][]byte)
+	httpClient := &http.Client{
+		Transport: brokerRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			idx := strings.LastIndex(r.URL.Path, "/blobs/")
+			digest := r.URL.Path[idx+len("/blobs/"):]
+			switch r.Method {
+			case http.MethodHead:
+				mu.Lock()
+				raw, ok := blobs[digest]
+				mu.Unlock()
+				if !ok {
+					return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader("")), Header: make(http.Header)}, nil
+				}
+				hdr := make(http.Header)
+				hdr.Set("X-Content-SHA256", digest)
+				return &http.Response{
+					StatusCode:    http.StatusOK,
+					ContentLength: int64(len(raw)),
+					Header:        hdr,
+					Body:          io.NopCloser(strings.NewReader("")),
+				}, nil
+			case http.MethodPut:
+				raw, err := io.ReadAll(r.Body)
+				if err != nil {
+					return nil, err
+				}
+				mu.Lock()
+				blobs[digest] = raw
+				mu.Unlock()
+				body, _ := json.Marshal(map[string]any{"sha256": digest, "size_bytes": len(raw)})
+				return &http.Response{StatusCode: http.StatusCreated, Body: io.NopCloser(bytes.NewReader(body)), Header: make(http.Header)}, nil
+			default:
+				return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader("")), Header: make(http.Header)}, nil
+			}
+		}),
+	}
+
+	artMgr := artifact.NewManager(artifact.Config{HTTPClient: httpClient})
+	b, client, _ := startTestBroker(t, func(cfg *broker.Config) {
+		cfg.ArtifactManager = artMgr
+	})
+
+	workDir := t.TempDir()
+	blobFile := filepath.Join(workDir, "result.bin")
+	if err := os.WriteFile(blobFile, []byte("broker-source-blob"), 0o600); err != nil {
+		t.Fatalf("write blobFile: %v", err)
+	}
+	dirSrc := filepath.Join(workDir, "bundle")
+	if err := os.MkdirAll(dirSrc, 0o700); err != nil {
+		t.Fatalf("mkdir bundle: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dirSrc, "out.txt"), []byte("bundle-content"), 0o600); err != nil {
+		t.Fatalf("write bundle/out.txt: %v", err)
+	}
+	handleSrc := filepath.Join(workDir, "for-handle.bin")
+	handleBytes := []byte("cached-handle-zero-temp-payload")
+	if err := os.WriteFile(handleSrc, handleBytes, 0o600); err != nil {
+		t.Fatalf("write handleSrc: %v", err)
+	}
+
+	sess := artifact.TaskSession{
+		TaskToken:       "tok-happy",
+		NodeID:          "node-happy",
+		EvaluationID:    "eval-happy",
+		TaskWorkDir:     workDir,
+		DataBaseURL:     "http://data-plane.local",
+		DataAccessToken: "sim_data_happy",
+	}
+	if err := b.RegisterTask(broker.TaskRegistration{
+		TaskToken:       "tok-happy",
+		LeaseID:         "lease-happy",
+		EvaluationID:    "eval-happy",
+		TaskWorkDir:     workDir,
+		ArtifactSession: sess,
+		Context:         context.Background(),
+	}); err != nil {
+		t.Fatalf("RegisterTask: %v", err)
+	}
+
+	gotSess, ok := b.LookupArtifactSession("tok-happy")
+	if !ok || gotSess.DataAccessToken != "sim_data_happy" || gotSess.NodeID != "node-happy" {
+		t.Fatalf("LookupArtifactSession mismatch: ok=%v sess=%+v", ok, gotSess)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// 1. Export BLOB via source_path.
+	blobResp, err := client.ExportArtifact(ctx, &simulsysv1.ExportArtifactRequest{
+		TaskToken:  "tok-happy",
+		Name:       "result.bin",
+		SourcePath: blobFile,
+		Kind:       simulsysv1.ArtifactKind_ARTIFACT_KIND_BLOB,
+		Purpose:    simulsysv1.ArtifactPurpose_ARTIFACT_PURPOSE_INTERMEDIATE,
+	})
+	if err != nil {
+		t.Fatalf("ExportArtifact(source_path blob): %v", err)
+	}
+	wantBlobSum := sha256.Sum256([]byte("broker-source-blob"))
+	if blobResp.GetArtifact().GetSha256() != hex.EncodeToString(wantBlobSum[:]) {
+		t.Fatalf("unexpected blob sha: %+v", blobResp.GetArtifact())
+	}
+
+	// 2. Export DIR_ARCHIVE via source_path.
+	dirResp, err := client.ExportArtifact(ctx, &simulsysv1.ExportArtifactRequest{
+		TaskToken:  "tok-happy",
+		Name:       "bundle.tar.zst",
+		SourcePath: dirSrc,
+		Kind:       simulsysv1.ArtifactKind_ARTIFACT_KIND_DIR_ARCHIVE,
+		Purpose:    simulsysv1.ArtifactPurpose_ARTIFACT_PURPOSE_INTERMEDIATE,
+	})
+	if err != nil {
+		t.Fatalf("ExportArtifact(source_path dir_archive): %v", err)
+	}
+	if dirResp.GetArtifact().GetSizeBytes() <= 0 {
+		t.Fatalf("expected non-empty dir archive, got %+v", dirResp.GetArtifact())
+	}
+
+	// 3. Stage file into go-judge, then ExportArtifact via file_handle -> must NOT create .export-handles!
+	staged, err := client.StageFile(ctx, &simulsysv1.StageFileRequest{
+		TaskToken:  "tok-happy",
+		SourcePath: handleSrc,
+	})
+	if err != nil {
+		t.Fatalf("StageFile: %v", err)
+	}
+	handleResp, err := client.ExportArtifact(ctx, &simulsysv1.ExportArtifactRequest{
+		TaskToken:  "tok-happy",
+		Name:       "from-handle.bin",
+		FileHandle: staged.GetFileHandle(),
+		Kind:       simulsysv1.ArtifactKind_ARTIFACT_KIND_BLOB,
+		Purpose:    simulsysv1.ArtifactPurpose_ARTIFACT_PURPOSE_REPORT_ATTACHMENT,
+	})
+	if err != nil {
+		t.Fatalf("ExportArtifact(file_handle): %v", err)
+	}
+	wantHandleSum := sha256.Sum256(handleBytes)
+	wantHandleSHA := hex.EncodeToString(wantHandleSum[:])
+	if handleResp.GetArtifact().GetSha256() != wantHandleSHA || handleResp.GetArtifact().GetSizeBytes() != int64(len(handleBytes)) {
+		t.Fatalf("unexpected file_handle ref: %+v", handleResp.GetArtifact())
+	}
+	mu.Lock()
+	uploaded := blobs[wantHandleSHA]
+	mu.Unlock()
+	if string(uploaded) != string(handleBytes) {
+		t.Fatalf("uploaded handle payload mismatch: got %q", string(uploaded))
+	}
+	if _, err := os.Stat(filepath.Join(workDir, ".export-handles")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected zero .export-handles temp directory on file_handle export, stat err=%v", err)
+	}
+
+	// 4. UnregisterTask revokes LookupArtifactSession as well.
+	b.UnregisterTask("tok-happy")
+	if _, ok := b.LookupArtifactSession("tok-happy"); ok {
+		t.Fatal("expected LookupArtifactSession to return false after UnregisterTask")
 	}
 }

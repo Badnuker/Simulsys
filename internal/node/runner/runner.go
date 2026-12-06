@@ -350,10 +350,6 @@ func (r *Runner) execute(runCtx context.Context, assignedCPU string, dispatch *s
 		DataBaseURL:     dispatch.GetDataBaseUrl(),
 		DataAccessToken: dispatch.GetDataAccessToken(),
 	}
-	if r.artifactMgr != nil {
-		r.artifactMgr.RegisterTask(taskSession)
-		defer r.artifactMgr.UnregisterTask(taskToken)
-	}
 
 	var resolvedInputPaths map[string]string
 	if kind == simulsysv1.WorkUnitKind_WORK_UNIT_KIND_EXECUTE_UNIT && len(dispatch.GetResolvedInputs()) > 0 {
@@ -401,6 +397,7 @@ func (r *Runner) execute(runCtx context.Context, assignedCPU string, dispatch *s
 			DatasetDir:         datasetDir,
 			ResolvedInputPaths: resolvedList,
 			TaskWorkDir:        taskWorkDir,
+			ArtifactSession:    taskSession,
 			CPUSet:             assignedCPU,
 			Context:            callParentCtx,
 			OnProgress:         coalescer.Record,

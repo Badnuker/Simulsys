@@ -21,6 +21,7 @@ import (
 	"time"
 
 	simulsysv1 "simulsys/gen/proto/simulsys/v1"
+	"simulsys/internal/node/fsguard"
 	"simulsys/internal/shared/clock"
 	"simulsys/internal/shared/uuidv7"
 )
@@ -73,6 +74,23 @@ type TaskSession struct {
 	DataAccessToken string
 }
 
+// ExportSpec describes a single artifact export request resolved by the caller (typically
+// Host Sandbox Broker). Exactly one of SourcePath or HasContent must be provided. When
+// HasContent is true, Content is exported directly from memory as ARTIFACT_KIND_BLOB without
+// writing a temporary file inside task_work_dir.
+type ExportSpec struct {
+	Name           string
+	SourcePath     string
+	SourceVerified bool
+	Content        []byte
+	HasContent     bool
+	Kind           simulsysv1.ArtifactKind
+	Purpose        simulsysv1.ArtifactPurpose
+	Visibility     simulsysv1.Visibility
+	MediaType      string
+	Label          string
+}
+
 // MaterializeResult summarizes materialized input_artifacts for a downstream ExecuteUnit.
 type MaterializeResult struct {
 	Paths         map[string]string
@@ -87,8 +105,8 @@ type evalQuotaState struct {
 
 // Manager coordinates Judge Node-side artifact export (shared staging zero-copy or authenticated
 // HTTP HEAD+PUT) and downstream input_artifacts materialization (local :ro zero-copy or HTTP GET
-// with SHA-256 verification and safe tar.zst extraction). Designed for direct reuse by Runner and
-// HostService.ExportArtifact.
+// with SHA-256 verification and safe tar.zst extraction). Task session ownership belongs solely to
+// Host Sandbox Broker; Manager accepts TaskSession explicitly on each Export or MaterializeInputs call.
 type Manager struct {
 	stagingDir   string
 	blobsDir     string
@@ -98,7 +116,6 @@ type Manager struct {
 	clk          clock.Clock
 
 	mu         sync.Mutex
-	tasks      map[string]TaskSession
 	evalQuotas map[string]*evalQuotaState
 	evalOrder  []string
 }
@@ -137,69 +154,51 @@ func NewManager(cfg Config) *Manager {
 		unpackLimits: limits,
 		httpClient:   client,
 		clk:          clk,
-		tasks:        make(map[string]TaskSession),
 		evalQuotas:   make(map[string]*evalQuotaState),
 	}
 }
 
-// RegisterTask registers an active Work Unit session keyed by its opaque task_token.
-func (m *Manager) RegisterTask(session TaskSession) {
-	if strings.TrimSpace(session.TaskToken) == "" {
-		return
-	}
-	m.mu.Lock()
-	m.tasks[session.TaskToken] = session
-	m.mu.Unlock()
-}
-
-// UnregisterTask removes a completed or canceled Work Unit session.
-func (m *Manager) UnregisterTask(taskToken string) {
-	if strings.TrimSpace(taskToken) == "" {
-		return
-	}
-	m.mu.Lock()
-	delete(m.tasks, taskToken)
-	m.mu.Unlock()
-}
-
-// LookupTask returns the active TaskSession for taskToken, if present.
-func (m *Manager) LookupTask(taskToken string) (TaskSession, bool) {
-	m.mu.Lock()
-	s, ok := m.tasks[taskToken]
-	m.mu.Unlock()
-	return s, ok
-}
-
-// ExportArtifact exports a single file (BLOB) or directory (deterministic tar.zst DIR_ARCHIVE)
-// from the task's isolated task_work_dir to Panel's data plane, enforcing per-purpose and
-// per-evaluation quotas.
-func (m *Manager) ExportArtifact(ctx context.Context, req *simulsysv1.ExportArtifactRequest) (*simulsysv1.ExportArtifactResponse, error) {
+// Export exports a single file (BLOB), directory (deterministic tar.zst DIR_ARCHIVE), or
+// in-memory byte slice (BLOB via HasContent) for the given TaskSession to Panel's data plane,
+// enforcing per-purpose and per-evaluation quotas.
+func (m *Manager) Export(ctx context.Context, session TaskSession, spec ExportSpec) (*simulsysv1.ArtifactRef, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if req == nil {
-		return nil, fmt.Errorf("%w: nil ExportArtifactRequest", ErrInvalidPath)
-	}
-	session, ok := m.LookupTask(req.GetTaskToken())
-	if !ok {
-		return nil, ErrUnknownTask
-	}
-	name := strings.TrimSpace(req.GetName())
+	name := strings.TrimSpace(spec.Name)
 	if name == "" {
 		return nil, fmt.Errorf("%w: artifact name is required", ErrInvalidPath)
 	}
-	kind := req.GetKind()
+	kind := spec.Kind
 	if kind != simulsysv1.ArtifactKind_ARTIFACT_KIND_BLOB && kind != simulsysv1.ArtifactKind_ARTIFACT_KIND_DIR_ARCHIVE {
 		return nil, fmt.Errorf("%w: unsupported artifact kind %v", ErrInvalidPath, kind)
 	}
-	purpose := req.GetPurpose()
+	purpose := spec.Purpose
 	if purpose != simulsysv1.ArtifactPurpose_ARTIFACT_PURPOSE_INTERMEDIATE && purpose != simulsysv1.ArtifactPurpose_ARTIFACT_PURPOSE_REPORT_ATTACHMENT {
 		return nil, fmt.Errorf("%w: unsupported artifact purpose %v", ErrInvalidPath, purpose)
 	}
 
-	sourcePath, err := resolveConfinedPath(session.TaskWorkDir, req.GetSourcePath())
-	if err != nil {
-		return nil, err
+	hasSource := strings.TrimSpace(spec.SourcePath) != ""
+	if hasSource == spec.HasContent {
+		return nil, fmt.Errorf("%w: exactly one of source_path or in-memory content must be provided", ErrInvalidPath)
+	}
+
+	var sourcePath string
+	if spec.HasContent {
+		if kind != simulsysv1.ArtifactKind_ARTIFACT_KIND_BLOB {
+			return nil, fmt.Errorf("%w: in-memory export only supports ARTIFACT_KIND_BLOB", ErrInvalidPath)
+		}
+	} else if spec.SourceVerified {
+		sourcePath = spec.SourcePath
+	} else {
+		resolved, err := fsguard.ResolveConfinedPath(session.TaskWorkDir, spec.SourcePath)
+		if err != nil {
+			if errors.Is(err, fsguard.ErrInvalidPathSyntax) || errors.Is(err, fsguard.ErrPathViolation) {
+				return nil, fmt.Errorf("%w: %v", ErrInvalidPath, err)
+			}
+			return nil, err
+		}
+		sourcePath = resolved
 	}
 
 	maxBytes := m.quotas.MaxReportAttachmentBytes
@@ -207,7 +206,7 @@ func (m *Manager) ExportArtifact(ctx context.Context, req *simulsysv1.ExportArti
 		maxBytes = m.quotas.MaxIntermediateBytes
 	}
 
-	mediaType := strings.TrimSpace(req.GetMediaType())
+	mediaType := strings.TrimSpace(spec.MediaType)
 	if mediaType == "" {
 		if kind == simulsysv1.ArtifactKind_ARTIFACT_KIND_DIR_ARCHIVE {
 			mediaType = "application/zstd"
@@ -216,18 +215,20 @@ func (m *Manager) ExportArtifact(ctx context.Context, req *simulsysv1.ExportArti
 		}
 	}
 
-	vis := req.GetVisibility()
+	vis := spec.Visibility
 	if vis == simulsysv1.Visibility_VISIBILITY_UNSPECIFIED {
 		vis = simulsysv1.Visibility_VISIBILITY_HIDDEN
 	}
 
-	var digest string
-	var sizeBytes int64
-
+	var (
+		digest    string
+		sizeBytes int64
+		err       error
+	)
 	if m.stagingDir != "" {
-		digest, sizeBytes, err = m.exportViaStaging(ctx, session, sourcePath, kind, purpose, mediaType, maxBytes)
+		digest, sizeBytes, err = m.exportViaStaging(ctx, session, spec, sourcePath, mediaType, maxBytes)
 	} else {
-		digest, sizeBytes, err = m.exportViaHTTP(ctx, session, sourcePath, kind, purpose, mediaType, maxBytes)
+		digest, sizeBytes, err = m.exportViaHTTP(ctx, session, spec, sourcePath, mediaType, maxBytes)
 	}
 	if err != nil {
 		return nil, err
@@ -237,40 +238,56 @@ func (m *Manager) ExportArtifact(ctx context.Context, req *simulsysv1.ExportArti
 		m.recordIntermediateExport(session.EvaluationID, digest, sizeBytes)
 	}
 
-	return &simulsysv1.ExportArtifactResponse{
-		Artifact: &simulsysv1.ArtifactRef{
-			ArtifactId: uuidv7.NewAt(m.clk.Now().UTC()).String(),
-			Name:       name,
-			Sha256:     digest,
-			SizeBytes:  sizeBytes,
-			Kind:       kind,
-			Purpose:    purpose,
-			Visibility: vis,
-			MediaType:  mediaType,
-			Label:      req.GetLabel(),
-		},
+	return &simulsysv1.ArtifactRef{
+		ArtifactId: uuidv7.NewAt(m.clk.Now().UTC()).String(),
+		Name:       name,
+		Sha256:     digest,
+		SizeBytes:  sizeBytes,
+		Kind:       kind,
+		Purpose:    purpose,
+		Visibility: vis,
+		MediaType:  mediaType,
+		Label:      spec.Label,
 	}, nil
 }
 
 func (m *Manager) exportViaStaging(
 	ctx context.Context,
 	session TaskSession,
+	spec ExportSpec,
 	sourcePath string,
-	kind simulsysv1.ArtifactKind,
-	purpose simulsysv1.ArtifactPurpose,
 	mediaType string,
 	maxBytes int64,
 ) (string, int64, error) {
 	if session.DataBaseURL == "" || session.DataAccessToken == "" || session.NodeID == "" {
 		return "", 0, fmt.Errorf("%w: missing data plane endpoint, node_id, or token", ErrTransferFailed)
 	}
+
+	var (
+		digest    string
+		sizeBytes int64
+	)
+	if spec.HasContent {
+		sizeBytes = int64(len(spec.Content))
+		if maxBytes > 0 && sizeBytes > maxBytes {
+			return "", 0, fmt.Errorf("%w: artifact size %d exceeds limit %d", ErrQuotaExceeded, sizeBytes, maxBytes)
+		}
+		sum := sha256.Sum256(spec.Content)
+		digest = hex.EncodeToString(sum[:])
+		if spec.Purpose == simulsysv1.ArtifactPurpose_ARTIFACT_PURPOSE_INTERMEDIATE {
+			if err := m.checkIntermediateQuota(session.EvaluationID, digest, sizeBytes); err != nil {
+				return "", 0, err
+			}
+		}
+	}
+
 	nodeStageDir := resolveNodeStagingDir(m.stagingDir, session.NodeID)
 	if err := os.MkdirAll(nodeStageDir, 0o755); err != nil {
 		return "", 0, fmt.Errorf("create node staging dir: %w", err)
 	}
 
 	ext := ".blob"
-	if kind == simulsysv1.ArtifactKind_ARTIFACT_KIND_DIR_ARCHIVE {
+	if spec.Kind == simulsysv1.ArtifactKind_ARTIFACT_KIND_DIR_ARCHIVE {
 		ext = ".tar.zst"
 	}
 	relName := "art-" + uuidv7.NewAt(m.clk.Now().UTC()).String() + ext
@@ -287,15 +304,17 @@ func (m *Manager) exportViaStaging(
 		}
 	}()
 
-	var digest string
-	var sizeBytes int64
-	switch kind {
-	case simulsysv1.ArtifactKind_ARTIFACT_KIND_BLOB:
-		digest, sizeBytes, err = copyRegularFileWithHash(ctx, sourcePath, stagedFile, maxBytes)
-	case simulsysv1.ArtifactKind_ARTIFACT_KIND_DIR_ARCHIVE:
-		var packRes PackResult
-		packRes, err = PackDirArchive(ctx, sourcePath, stagedFile, maxBytes)
-		digest, sizeBytes = packRes.SHA256, packRes.SizeBytes
+	if spec.HasContent {
+		_, err = stagedFile.Write(spec.Content)
+	} else {
+		switch spec.Kind {
+		case simulsysv1.ArtifactKind_ARTIFACT_KIND_BLOB:
+			digest, sizeBytes, err = copyRegularFileWithHash(ctx, sourcePath, stagedFile, maxBytes)
+		case simulsysv1.ArtifactKind_ARTIFACT_KIND_DIR_ARCHIVE:
+			var packRes PackResult
+			packRes, err = PackDirArchive(ctx, sourcePath, stagedFile, maxBytes)
+			digest, sizeBytes = packRes.SHA256, packRes.SizeBytes
+		}
 	}
 	syncErr := stagedFile.Sync()
 	closeErr := stagedFile.Close()
@@ -309,7 +328,7 @@ func (m *Manager) exportViaStaging(
 		return "", 0, closeErr
 	}
 
-	if purpose == simulsysv1.ArtifactPurpose_ARTIFACT_PURPOSE_INTERMEDIATE {
+	if !spec.HasContent && spec.Purpose == simulsysv1.ArtifactPurpose_ARTIFACT_PURPOSE_INTERMEDIATE {
 		if err := m.checkIntermediateQuota(session.EvaluationID, digest, sizeBytes); err != nil {
 			return "", 0, err
 		}
@@ -325,9 +344,8 @@ func (m *Manager) exportViaStaging(
 func (m *Manager) exportViaHTTP(
 	ctx context.Context,
 	session TaskSession,
+	spec ExportSpec,
 	sourcePath string,
-	kind simulsysv1.ArtifactKind,
-	purpose simulsysv1.ArtifactPurpose,
 	mediaType string,
 	maxBytes int64,
 ) (string, int64, error) {
@@ -335,45 +353,67 @@ func (m *Manager) exportViaHTTP(
 		return "", 0, fmt.Errorf("%w: missing data plane endpoint, node_id, or token", ErrTransferFailed)
 	}
 
-	var uploadPath string
-	var cleanupTmp func()
-	var digest string
-	var sizeBytes int64
-	var err error
+	var (
+		openBody  func() (io.ReadCloser, error)
+		digest    string
+		sizeBytes int64
+		err       error
+	)
 
-	switch kind {
-	case simulsysv1.ArtifactKind_ARTIFACT_KIND_BLOB:
-		digest, sizeBytes, err = hashRegularFile(ctx, sourcePath, maxBytes)
-		if err != nil {
-			return "", 0, err
+	if spec.HasContent {
+		sizeBytes = int64(len(spec.Content))
+		if maxBytes > 0 && sizeBytes > maxBytes {
+			return "", 0, fmt.Errorf("%w: artifact size %d exceeds limit %d", ErrQuotaExceeded, sizeBytes, maxBytes)
 		}
-		uploadPath = sourcePath
-	case simulsysv1.ArtifactKind_ARTIFACT_KIND_DIR_ARCHIVE:
-		tmpDir := filepath.Join(session.TaskWorkDir, ".export-tmp")
-		if err := os.MkdirAll(tmpDir, 0o700); err != nil {
-			return "", 0, fmt.Errorf("create export tmp dir: %w", err)
+		sum := sha256.Sum256(spec.Content)
+		digest = hex.EncodeToString(sum[:])
+		content := spec.Content
+		openBody = func() (io.ReadCloser, error) {
+			return io.NopCloser(bytes.NewReader(content)), nil
 		}
-		tmpFile, err := os.CreateTemp(tmpDir, "archive-*.tar.zst")
-		if err != nil {
-			return "", 0, fmt.Errorf("create temp archive file: %w", err)
-		}
-		tmpPath := tmpFile.Name()
-		cleanupTmp = func() { _ = os.Remove(tmpPath) }
-		defer cleanupTmp()
+	} else {
+		var uploadPath string
+		switch spec.Kind {
+		case simulsysv1.ArtifactKind_ARTIFACT_KIND_BLOB:
+			digest, sizeBytes, err = hashRegularFile(ctx, sourcePath, maxBytes)
+			if err != nil {
+				return "", 0, err
+			}
+			uploadPath = sourcePath
+		case simulsysv1.ArtifactKind_ARTIFACT_KIND_DIR_ARCHIVE:
+			tmpDir := filepath.Join(session.TaskWorkDir, ".export-tmp")
+			if err := os.MkdirAll(tmpDir, 0o700); err != nil {
+				return "", 0, fmt.Errorf("create export tmp dir: %w", err)
+			}
+			tmpFile, err := os.CreateTemp(tmpDir, "archive-*.tar.zst")
+			if err != nil {
+				return "", 0, fmt.Errorf("create temp archive file: %w", err)
+			}
+			tmpPath := tmpFile.Name()
+			defer func() { _ = os.Remove(tmpPath) }()
 
-		packRes, packErr := PackDirArchive(ctx, sourcePath, tmpFile, maxBytes)
-		closeErr := tmpFile.Close()
-		if packErr != nil {
-			return "", 0, packErr
+			packRes, packErr := PackDirArchive(ctx, sourcePath, tmpFile, maxBytes)
+			closeErr := tmpFile.Close()
+			if packErr != nil {
+				return "", 0, packErr
+			}
+			if closeErr != nil {
+				return "", 0, closeErr
+			}
+			digest, sizeBytes = packRes.SHA256, packRes.SizeBytes
+			uploadPath = tmpPath
 		}
-		if closeErr != nil {
-			return "", 0, closeErr
+		expectedLen := sizeBytes
+		openBody = func() (io.ReadCloser, error) {
+			f, err := os.Open(uploadPath)
+			if err != nil {
+				return nil, fmt.Errorf("open file for PUT: %w", err)
+			}
+			return limitedReadCloser{Reader: io.LimitReader(f, expectedLen), Closer: f}, nil
 		}
-		digest, sizeBytes = packRes.SHA256, packRes.SizeBytes
-		uploadPath = tmpPath
 	}
 
-	if purpose == simulsysv1.ArtifactPurpose_ARTIFACT_PURPOSE_INTERMEDIATE {
+	if spec.Purpose == simulsysv1.ArtifactPurpose_ARTIFACT_PURPOSE_INTERMEDIATE {
 		if err := m.checkIntermediateQuota(session.EvaluationID, digest, sizeBytes); err != nil {
 			return "", 0, err
 		}
@@ -389,10 +429,56 @@ func (m *Manager) exportViaHTTP(
 	}
 
 	// 2. Authenticated PUT streaming upload with SHA-256 and exact length verification.
-	if err := m.putBlobHTTP(ctx, session, uploadPath, digest, sizeBytes, mediaType); err != nil {
+	if err := m.putBlobHTTP(ctx, session, openBody, digest, sizeBytes, mediaType); err != nil {
 		return "", 0, err
 	}
 	return digest, sizeBytes, nil
+}
+
+type limitedReadCloser struct {
+	io.Reader
+	io.Closer
+}
+
+const maxConflictRetries = 3
+
+var errConflictRetry = errors.New("conflict retry")
+
+func (m *Manager) retryOnConflict(ctx context.Context, op string, fn func() error) error {
+	for attempt := 0; attempt < maxConflictRetries; attempt++ {
+		err := fn()
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, errConflictRetry) {
+			return err
+		}
+		if attempt < maxConflictRetries-1 {
+			if sleepErr := m.sleepWithContext(ctx, time.Duration(attempt+1)*150*time.Millisecond); sleepErr != nil {
+				return sleepErr
+			}
+			continue
+		}
+		return fmt.Errorf("%w: %s exhausted retries on 409 conflict", ErrTransferFailed, op)
+	}
+	return fmt.Errorf("%w: %s exhausted retries on 409 conflict", ErrTransferFailed, op)
+}
+
+func verifyBlobResponseJSON(op string, respBody []byte, expectedDigest string, expectedSize int64) error {
+	var out struct {
+		SHA256    string `json:"sha256"`
+		SizeBytes int64  `json:"size_bytes"`
+	}
+	if err := json.Unmarshal(respBody, &out); err != nil {
+		return fmt.Errorf("%w: decode %s response: %v", ErrTransferFailed, op, err)
+	}
+	if out.SHA256 != expectedDigest {
+		return fmt.Errorf("%w: %s returned sha256 %s, want %s", ErrDigestMismatch, op, out.SHA256, expectedDigest)
+	}
+	if out.SizeBytes != expectedSize {
+		return fmt.Errorf("%w: %s returned size %d, want %d", ErrSizeMismatch, op, out.SizeBytes, expectedSize)
+	}
+	return nil
 }
 
 func (m *Manager) commitStagedHTTP(ctx context.Context, session TaskSession, relPath, digest string, sizeBytes int64, mediaType string) error {
@@ -407,7 +493,7 @@ func (m *Manager) commitStagedHTTP(ctx context.Context, session TaskSession, rel
 		return err
 	}
 
-	for attempt := 0; attempt < 3; attempt++ {
+	return m.retryOnConflict(ctx, "staging commit", func() error {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
 		if err != nil {
 			return err
@@ -423,11 +509,8 @@ func (m *Manager) commitStagedHTTP(ctx context.Context, session TaskSession, rel
 		if readErr != nil {
 			return fmt.Errorf("%w: read staging commit response: %v", ErrTransferFailed, readErr)
 		}
-		if resp.StatusCode == http.StatusConflict && attempt < 2 {
-			if err := sleepWithContext(ctx, time.Duration(attempt+1)*150*time.Millisecond); err != nil {
-				return err
-			}
-			continue
+		if resp.StatusCode == http.StatusConflict {
+			return errConflictRetry
 		}
 		if resp.StatusCode == http.StatusRequestEntityTooLarge {
 			return fmt.Errorf("%w: panel rejected staging commit size (%d)", ErrQuotaExceeded, sizeBytes)
@@ -435,73 +518,56 @@ func (m *Manager) commitStagedHTTP(ctx context.Context, session TaskSession, rel
 		if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
 			return fmt.Errorf("%w: staging commit returned status %d: %s", ErrTransferFailed, resp.StatusCode, strings.TrimSpace(string(respBody)))
 		}
-		var out struct {
-			SHA256    string `json:"sha256"`
-			SizeBytes int64  `json:"size_bytes"`
-		}
-		if err := json.Unmarshal(respBody, &out); err != nil {
-			return fmt.Errorf("%w: decode staging commit response: %v", ErrTransferFailed, err)
-		}
-		if out.SHA256 != digest {
-			return fmt.Errorf("%w: staging commit returned sha256 %s, want %s", ErrDigestMismatch, out.SHA256, digest)
-		}
-		if out.SizeBytes != sizeBytes {
-			return fmt.Errorf("%w: staging commit returned size %d, want %d", ErrSizeMismatch, out.SizeBytes, sizeBytes)
-		}
-		return nil
-	}
-	return fmt.Errorf("%w: staging commit exhausted retries on 409 conflict", ErrTransferFailed)
+		return verifyBlobResponseJSON("staging commit", respBody, digest, sizeBytes)
+	})
 }
 
 func (m *Manager) headBlobHTTP(ctx context.Context, session TaskSession, digest string, expectedSize int64) (bool, error) {
 	endpoint := strings.TrimRight(session.DataBaseURL, "/") + "/data/v1/nodes/" + session.NodeID + "/blobs/" + digest
-	for attempt := 0; attempt < 3; attempt++ {
+	var hit bool
+	err := m.retryOnConflict(ctx, "HEAD", func() error {
 		req, err := http.NewRequestWithContext(ctx, http.MethodHead, endpoint, nil)
 		if err != nil {
-			return false, err
+			return err
 		}
 		req.Header.Set("Authorization", "Bearer "+session.DataAccessToken)
 		resp, err := m.httpClient.Do(req)
 		if err != nil {
-			return false, fmt.Errorf("%w: HEAD blob request: %v", ErrTransferFailed, err)
+			return fmt.Errorf("%w: HEAD blob request: %v", ErrTransferFailed, err)
 		}
 		resp.Body.Close()
 		switch resp.StatusCode {
 		case http.StatusOK:
 			if hdrSHA := strings.TrimSpace(resp.Header.Get("X-Content-SHA256")); hdrSHA != "" && !strings.EqualFold(hdrSHA, digest) {
-				return false, fmt.Errorf("%w: HEAD X-Content-SHA256=%s want=%s", ErrDigestMismatch, hdrSHA, digest)
+				return fmt.Errorf("%w: HEAD X-Content-SHA256=%s want=%s", ErrDigestMismatch, hdrSHA, digest)
 			}
 			if resp.ContentLength >= 0 && resp.ContentLength != expectedSize {
-				return false, fmt.Errorf("%w: HEAD Content-Length=%d want=%d", ErrSizeMismatch, resp.ContentLength, expectedSize)
+				return fmt.Errorf("%w: HEAD Content-Length=%d want=%d", ErrSizeMismatch, resp.ContentLength, expectedSize)
 			}
-			return true, nil
+			hit = true
+			return nil
 		case http.StatusNotFound:
-			return false, nil
+			hit = false
+			return nil
 		case http.StatusConflict:
-			if attempt < 2 {
-				if err := sleepWithContext(ctx, time.Duration(attempt+1)*150*time.Millisecond); err != nil {
-					return false, err
-				}
-				continue
-			}
-			return false, fmt.Errorf("%w: HEAD returned 409 conflict", ErrTransferFailed)
+			return errConflictRetry
 		default:
-			return false, fmt.Errorf("%w: HEAD returned status %d", ErrTransferFailed, resp.StatusCode)
+			return fmt.Errorf("%w: HEAD returned status %d", ErrTransferFailed, resp.StatusCode)
 		}
-	}
-	return false, nil
+	})
+	return hit, err
 }
 
-func (m *Manager) putBlobHTTP(ctx context.Context, session TaskSession, filePath, digest string, sizeBytes int64, mediaType string) error {
+func (m *Manager) putBlobHTTP(ctx context.Context, session TaskSession, openBody func() (io.ReadCloser, error), digest string, sizeBytes int64, mediaType string) error {
 	endpoint := strings.TrimRight(session.DataBaseURL, "/") + "/data/v1/nodes/" + session.NodeID + "/blobs/" + digest
-	for attempt := 0; attempt < 3; attempt++ {
-		f, err := os.Open(filePath)
+	return m.retryOnConflict(ctx, "PUT", func() error {
+		body, err := openBody()
 		if err != nil {
-			return fmt.Errorf("open file for PUT: %w", err)
+			return err
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPut, endpoint, io.LimitReader(f, sizeBytes))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPut, endpoint, body)
 		if err != nil {
-			_ = f.Close()
+			_ = body.Close()
 			return err
 		}
 		req.ContentLength = sizeBytes
@@ -510,7 +576,7 @@ func (m *Manager) putBlobHTTP(ctx context.Context, session TaskSession, filePath
 		req.Header.Set("X-Content-Length", strconv.FormatInt(sizeBytes, 10))
 
 		resp, doErr := m.httpClient.Do(req)
-		_ = f.Close()
+		_ = body.Close()
 		if doErr != nil {
 			return fmt.Errorf("%w: PUT blob request: %v", ErrTransferFailed, doErr)
 		}
@@ -519,11 +585,8 @@ func (m *Manager) putBlobHTTP(ctx context.Context, session TaskSession, filePath
 		if readErr != nil {
 			return fmt.Errorf("%w: read PUT blob response: %v", ErrTransferFailed, readErr)
 		}
-		if resp.StatusCode == http.StatusConflict && attempt < 2 {
-			if err := sleepWithContext(ctx, time.Duration(attempt+1)*150*time.Millisecond); err != nil {
-				return err
-			}
-			continue
+		if resp.StatusCode == http.StatusConflict {
+			return errConflictRetry
 		}
 		if resp.StatusCode == http.StatusRequestEntityTooLarge {
 			return fmt.Errorf("%w: panel rejected PUT size (%d)", ErrQuotaExceeded, sizeBytes)
@@ -531,22 +594,8 @@ func (m *Manager) putBlobHTTP(ctx context.Context, session TaskSession, filePath
 		if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
 			return fmt.Errorf("%w: PUT blob returned status %d: %s", ErrTransferFailed, resp.StatusCode, strings.TrimSpace(string(respBody)))
 		}
-		var out struct {
-			SHA256    string `json:"sha256"`
-			SizeBytes int64  `json:"size_bytes"`
-		}
-		if err := json.Unmarshal(respBody, &out); err != nil {
-			return fmt.Errorf("%w: decode PUT blob response: %v", ErrTransferFailed, err)
-		}
-		if out.SHA256 != digest {
-			return fmt.Errorf("%w: PUT returned sha256 %s, want %s", ErrDigestMismatch, out.SHA256, digest)
-		}
-		if out.SizeBytes != sizeBytes {
-			return fmt.Errorf("%w: PUT returned size %d, want %d", ErrSizeMismatch, out.SizeBytes, sizeBytes)
-		}
-		return nil
-	}
-	return fmt.Errorf("%w: PUT exhausted retries on 409 conflict", ErrTransferFailed)
+		return verifyBlobResponseJSON("PUT", respBody, digest, sizeBytes)
+	})
 }
 
 // MaterializeInputs materializes all declared resolved_inputs for a downstream ExecuteUnit into
@@ -815,75 +864,23 @@ func resolveNodeStagingDir(stagingRoot, nodeID string) string {
 	return filepath.Join(cleaned, nodeID)
 }
 
-func resolveConfinedPath(rootDir, rawPath string) (string, error) {
-	if strings.TrimSpace(rootDir) == "" || strings.TrimSpace(rawPath) == "" {
-		return "", fmt.Errorf("%w: root and source path are required", ErrInvalidPath)
-	}
-	if strings.ContainsRune(rawPath, '\x00') {
-		return "", fmt.Errorf("%w: NUL byte in path", ErrInvalidPath)
-	}
-	absRoot, err := filepath.Abs(rootDir)
-	if err != nil {
-		return "", fmt.Errorf("%w: resolve root: %v", ErrInvalidPath, err)
-	}
-	var candidate string
-	if filepath.IsAbs(rawPath) {
-		candidate = filepath.Clean(rawPath)
-	} else {
-		candidate = filepath.Clean(filepath.Join(absRoot, rawPath))
-	}
-	rel, err := filepath.Rel(absRoot, candidate)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-		return "", fmt.Errorf("%w: path %q escapes task_work_dir", ErrInvalidPath, rawPath)
-	}
-	if rel == "." {
-		// Reject symlinks on root itself.
-		if fi, err := os.Lstat(absRoot); err != nil {
-			return "", err
-		} else if fi.Mode()&os.ModeSymlink != 0 {
-			return "", fmt.Errorf("%w: task_work_dir is a symlink", ErrUnsupportedFileType)
-		}
-		return absRoot, nil
-	}
-	// Walk every path segment under absRoot with os.Lstat to reject symlinks.
-	cur := absRoot
-	for _, seg := range strings.Split(filepath.ToSlash(rel), "/") {
-		cur = filepath.Join(cur, seg)
-		fi, err := os.Lstat(cur)
-		if err != nil {
-			return "", err
-		}
-		if fi.Mode()&os.ModeSymlink != 0 {
-			return "", fmt.Errorf("%w: symlink component %q is forbidden", ErrUnsupportedFileType, seg)
-		}
-	}
-	return candidate, nil
-}
-
 func hashRegularFile(ctx context.Context, path string, maxBytes int64) (string, int64, error) {
 	return copyRegularFileWithHash(ctx, path, io.Discard, maxBytes)
 }
 
 func copyRegularFileWithHash(ctx context.Context, srcPath string, dst io.Writer, maxBytes int64) (string, int64, error) {
-	fi, err := os.Lstat(srcPath)
+	f, _, err := fsguard.OpenVerifiedRegularFile(srcPath, maxBytes)
 	if err != nil {
-		return "", 0, err
-	}
-	if !fi.Mode().IsRegular() {
-		return "", 0, fmt.Errorf("%w: %s is not a regular file", ErrUnsupportedFileType, srcPath)
-	}
-	if maxBytes > 0 && fi.Size() > maxBytes {
-		return "", 0, fmt.Errorf("%w: file size %d exceeds limit %d", ErrQuotaExceeded, fi.Size(), maxBytes)
-	}
-	f, err := os.Open(srcPath)
-	if err != nil {
+		if errors.Is(err, fsguard.ErrFileSizeLimit) {
+			return "", 0, fmt.Errorf("%w: %v", ErrQuotaExceeded, err)
+		}
+		if errors.Is(err, fsguard.ErrPathViolation) {
+			return "", 0, fmt.Errorf("%w: %v", ErrUnsupportedFileType, err)
+		}
 		return "", 0, err
 	}
 	defer f.Close()
-	statAfter, err := f.Stat()
-	if err != nil || !statAfter.Mode().IsRegular() || !os.SameFile(fi, statAfter) {
-		return "", 0, fmt.Errorf("%w: file changed while opening", ErrUnsupportedFileType)
-	}
+
 	hasher := sha256.New()
 	var total int64
 	buf := make([]byte, 32*1024)
@@ -919,13 +916,13 @@ func isSafeSingleSegment(seg string) bool {
 	return !strings.ContainsAny(seg, `/\:`+"\x00")
 }
 
-func sleepWithContext(ctx context.Context, d time.Duration) error {
-	t := time.NewTimer(d)
+func (m *Manager) sleepWithContext(ctx context.Context, d time.Duration) error {
+	t := m.clk.NewTimer(d)
 	defer t.Stop()
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
-	case <-t.C:
+	case <-t.C():
 		return nil
 	}
 }
