@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -270,5 +271,258 @@ func TestPublicSDKAndPlugins_NeverImportInternal(t *testing.T) {
 				t.Errorf("public SDK/plugin package %s transitively imports private package %s", pkg, dep)
 			}
 		}
+	}
+}
+
+// TestClockOwningPackages_AvoidRawTimers enforces that packages accepting an injected clock.Clock
+// do not silently fall back to raw stdlib timers/sleeps (which break deterministic FakeClock tests).
+// Genuine OS process/handshake wall-clock waits must be explicitly allowlisted by file and function.
+func TestClockOwningPackages_AvoidRawTimers(t *testing.T) {
+	root := repoRoot(t)
+	dirs := []string{
+		"internal/panel/scheduler",
+		"internal/panel/controlplane",
+		"internal/node/artifact",
+		"internal/node/pluginhost",
+		"internal/node/agent",
+		"internal/node/runner",
+	}
+	forbidden := map[string]bool{
+		"After":     true,
+		"NewTimer":  true,
+		"NewTicker": true,
+		"Sleep":     true,
+	}
+	allowlist := map[string]map[string]bool{
+		"internal/node/pluginhost/launcher.go": {
+			"Launch": true, // OS cmd.Wait() settlement after local transport drop
+		},
+		"internal/node/pluginhost/supervisor.go": {
+			"spawnAndVerify":      true, // real OS startup handshake polling bounded by startup_timeout_ms
+			"gracefulStopProcess": true, // real OS SIGTERM grace window before forceKill
+		},
+	}
+
+	fset := token.NewFileSet()
+	for _, relDir := range dirs {
+		dir := filepath.Join(root, filepath.FromSlash(relDir))
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatalf("read dir %s: %v", relDir, err)
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+				continue
+			}
+			fullPath := filepath.Join(dir, name)
+			relSlash := filepath.ToSlash(filepath.Join(relDir, name))
+			f, err := parser.ParseFile(fset, fullPath, nil, 0)
+			if err != nil {
+				t.Fatalf("parse %s: %v", relSlash, err)
+			}
+			for _, decl := range f.Decls {
+				fn, ok := decl.(*ast.FuncDecl)
+				if !ok || fn.Body == nil {
+					continue
+				}
+				if allowlist[relSlash][fn.Name.Name] {
+					continue
+				}
+				ast.Inspect(fn.Body, func(n ast.Node) bool {
+					call, ok := n.(*ast.CallExpr)
+					if !ok {
+						return true
+					}
+					sel, ok := call.Fun.(*ast.SelectorExpr)
+					if !ok || !forbidden[sel.Sel.Name] {
+						return true
+					}
+					ident, ok := sel.X.(*ast.Ident)
+					if !ok || ident.Name != "time" {
+						return true
+					}
+					pos := fset.Position(call.Pos())
+					t.Errorf("%s:%d (%s) calls raw time.%s; use injected clock.Clock instead", relSlash, pos.Line, fn.Name.Name, sel.Sel.Name)
+					return true
+				})
+			}
+		}
+	}
+}
+
+// TestPanelRBACAndHandlers_NoRawRoleLiterals mechanically enforces CODING_STANDARDS.md §3 for
+// role comparisons: branching on raw role string literals is forbidden in control-plane RBAC,
+// service, and HTTP handler packages; use shared store.AssessmentRole* / rbac.Role* constants.
+func TestPanelRBACAndHandlers_NoRawRoleLiterals(t *testing.T) {
+	root := repoRoot(t)
+	dirs := []string{
+		"internal/panel/rbac",
+		"internal/panel/service",
+		"internal/panel/httpapi",
+	}
+	forbiddenRoles := map[string]bool{
+		"admin":      true,
+		"instructor": true,
+		"student":    true,
+		"manager":    true,
+		"grader":     true,
+		"owner":      true,
+	}
+
+	checkExpr := func(fset *token.FileSet, relSlash string, expr ast.Expr) {
+		lit, ok := expr.(*ast.BasicLit)
+		if !ok || lit.Kind != token.STRING {
+			return
+		}
+		val, err := strconv.Unquote(lit.Value)
+		if err != nil || !forbiddenRoles[val] {
+			return
+		}
+		pos := fset.Position(lit.Pos())
+		t.Errorf("%s:%d compares raw role literal %q; use shared rbac.Role*/rbac.SubmissionRole*/store.AssessmentRole* constants", relSlash, pos.Line, val)
+	}
+
+	fset := token.NewFileSet()
+	for _, relDir := range dirs {
+		dir := filepath.Join(root, filepath.FromSlash(relDir))
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatalf("read dir %s: %v", relDir, err)
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+				continue
+			}
+			fullPath := filepath.Join(dir, name)
+			relSlash := filepath.ToSlash(filepath.Join(relDir, name))
+			f, err := parser.ParseFile(fset, fullPath, nil, 0)
+			if err != nil {
+				t.Fatalf("parse %s: %v", relSlash, err)
+			}
+			ast.Inspect(f, func(n ast.Node) bool {
+				switch node := n.(type) {
+				case *ast.CaseClause:
+					for _, expr := range node.List {
+						checkExpr(fset, relSlash, expr)
+					}
+				case *ast.BinaryExpr:
+					if node.Op == token.EQL || node.Op == token.NEQ {
+						checkExpr(fset, relSlash, node.X)
+						checkExpr(fset, relSlash, node.Y)
+					}
+				}
+				return true
+			})
+		}
+	}
+}
+
+// TestGRPCMaxMessageCeiling_ConsistentAcrossGoAndPython guards against silent drift in the
+// canonical 64 MiB local gRPC message-size ceiling across Broker, Go SDK, and Python SDK.
+func TestGRPCMaxMessageCeiling_ConsistentAcrossGoAndPython(t *testing.T) {
+	const expectedMB = int64(64)
+	const expectedBytes = expectedMB * 1024 * 1024
+
+	root := repoRoot(t)
+
+	brokerBytes := mustFindGoIntConst(t, filepath.Join(root, "internal", "node", "broker", "sidecar.go"), "defaultMaxGRPCMessageBytes")
+	if brokerBytes != expectedBytes {
+		t.Errorf("internal/node/broker/sidecar.go defaultMaxGRPCMessageBytes = %d, want %d (64 MiB)", brokerBytes, expectedBytes)
+	}
+
+	goSDKMB := mustFindGoIntConst(t, filepath.Join(root, "sdk", "go", "pluginsdk", "server.go"), "DefaultGRPCMaxMsgMB")
+	if goSDKMB != expectedMB {
+		t.Errorf("sdk/go/pluginsdk/server.go DefaultGRPCMaxMsgMB = %d, want %d", goSDKMB, expectedMB)
+	}
+
+	pyPattern := regexp.MustCompile(`(?m)^DEFAULT_GRPC_MAX_MSG_MB\s*=\s*(\d+)\b`)
+	for _, relPy := range []string{
+		"sdk/python/src/simulsys_sdk/server.py",
+		"sdk/python/src/simulsys_sdk/host_client.py",
+	} {
+		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(relPy)))
+		if err != nil {
+			t.Fatalf("read %s: %v", relPy, err)
+		}
+		m := pyPattern.FindSubmatch(data)
+		if len(m) != 2 {
+			t.Fatalf("%s missing top-level DEFAULT_GRPC_MAX_MSG_MB integer constant", relPy)
+		}
+		got, err := strconv.ParseInt(string(m[1]), 10, 64)
+		if err != nil {
+			t.Fatalf("parse %s DEFAULT_GRPC_MAX_MSG_MB=%q: %v", relPy, string(m[1]), err)
+		}
+		if got != expectedMB {
+			t.Errorf("%s DEFAULT_GRPC_MAX_MSG_MB = %d, want %d", relPy, got, expectedMB)
+		}
+	}
+}
+
+func mustFindGoIntConst(t *testing.T, path, constName string) int64 {
+	t.Helper()
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, path, nil, 0)
+	if err != nil {
+		t.Fatalf("parse %s: %v", path, err)
+	}
+	for _, decl := range f.Decls {
+		gd, ok := decl.(*ast.GenDecl)
+		if !ok || gd.Tok != token.CONST {
+			continue
+		}
+		for _, spec := range gd.Specs {
+			vs, ok := spec.(*ast.ValueSpec)
+			if !ok {
+				continue
+			}
+			for i, name := range vs.Names {
+				if name.Name != constName {
+					continue
+				}
+				if i >= len(vs.Values) {
+					t.Fatalf("%s const %s has no explicit value", path, constName)
+				}
+				val, ok := evalSimpleIntExpr(vs.Values[i])
+				if !ok {
+					t.Fatalf("%s const %s is not a simple integer expression", path, constName)
+				}
+				return val
+			}
+		}
+	}
+	t.Fatalf("%s missing const %s", path, constName)
+	return 0
+}
+
+func evalSimpleIntExpr(expr ast.Expr) (int64, bool) {
+	switch e := expr.(type) {
+	case *ast.BasicLit:
+		if e.Kind != token.INT {
+			return 0, false
+		}
+		v, err := strconv.ParseInt(e.Value, 0, 64)
+		return v, err == nil
+	case *ast.ParenExpr:
+		return evalSimpleIntExpr(e.X)
+	case *ast.BinaryExpr:
+		l, lok := evalSimpleIntExpr(e.X)
+		r, rok := evalSimpleIntExpr(e.Y)
+		if !lok || !rok {
+			return 0, false
+		}
+		switch e.Op {
+		case token.MUL:
+			return l * r, true
+		case token.SHL:
+			return l << r, true
+		case token.ADD:
+			return l + r, true
+		default:
+			return 0, false
+		}
+	default:
+		return 0, false
 	}
 }

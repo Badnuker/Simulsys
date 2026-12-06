@@ -5,6 +5,10 @@
   ```powershell
   .\scripts\check.ps1 -Fast
   ```
+- **快速单测检查**（快速检查 + Python SDK `pytest` + 全量构建 + `go test -race -short`；自动跳过依赖 PostgreSQL 的集成测试，适合重构内循环快速反馈，提交验收前仍须跑完整验证）：
+  ```powershell
+  .\scripts\check.ps1 -Short
+  ```
 - **完整验证**（快速检查 + Python SDK `pytest`（本机有合格 Python 3.10+ 环境时自动运行，否则跳过提示）+ 全量构建 + 连接 PostgreSQL 16+ 的全量 `-race` 集成测试含跨语言 Python 外置插件 E2E）：
   ```powershell
   .\scripts\check.ps1
@@ -64,7 +68,7 @@ docker rm -f simulsys-go-judge-e2e
 ## 工具链与代理协作说明
 - **Protobuf**：`buf generate` 同时生成 Go 桩（`gen/`，依赖本地 `protoc-gen-go`、`protoc-gen-go-grpc`）与 Python 桩（`sdk/python/src/simulsys/`，通过 `buf.gen.yaml` 远端插件生成，需联网；不要求另装 `protoc`）。
 - **持久化**：统一采用手写 SQL-first 强类型 `pgx/v5` 仓储（按 `ADR-0009`，`sqlc` 为可选）。
-- **Windows PowerShell 5.1 与沙箱边界**：串联命令使用 `;` 并检查 `$LASTEXITCODE`（不要使用 `&&` 或 `||`）；写入 `.git/`、连接 PostgreSQL `55432`、调用 Docker、绑定本地端口的集成测试以及 `buf generate` 远端插件需在沙箱外执行。
+- **Windows PowerShell 5.1 与沙箱边界**：串联命令使用 `;` 并检查 `$LASTEXITCODE`（不要使用 `&&` 或 `||`）；沙箱内只读 `git` 命令须加 `-c safe.directory=D:/Documents/code/Simulsys`（或 `-c safe.directory=*`）；写入 `.git/`、连接 PostgreSQL `55432`、调用 Docker、绑定本地回环端口的测试包（如 `broker`、`pluginhost`、`panel/app`、`sdk/go`、`sdk/python`）以及 `buf generate` 远端插件需在沙箱外执行。
 - **多工单并行与合并纪律**：
   - 并行重型实现子代理建议控制在 `≤ 2` 个，避免触发突发限流与跨票合并冲突；所有编辑严格限定在各自 worktree 目录内。
   - 若实现子代理已合入当前集成分支最新提交并通过全量 `.\scripts\check.ps1`、且集成分支未产生并发前进，合并阶段执行 `--no-ff` 与 `.\scripts\check.ps1 -Fast -ProtoCheck` 即可；仅在发生真实并发三方合并时重跑全量 `-race` 套件。

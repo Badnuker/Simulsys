@@ -1,5 +1,6 @@
 param(
     [switch]$Fast,
+    [switch]$Short,
     [switch]$ProtoCheck,
     [switch]$StrictPython
 )
@@ -130,7 +131,7 @@ try {
             Write-Host "==> buf generate (drift check)"
             buf generate
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            $protoChanges = git status --porcelain -- gen/ sdk/python/src/simulsys/
+            $protoChanges = git -c safe.directory=* status --porcelain -- gen/ sdk/python/src/simulsys/
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             if ($protoChanges) {
                 Write-Error "Generated protobuf files under gen/ or sdk/python/src/simulsys/ are out of date:`n$protoChanges"
@@ -144,7 +145,7 @@ try {
         Write-Warning "buf not found on PATH; skipping buf lint."
     }
 
-    if ($Fast) {
+    if ($Fast -and -not $Short) {
         if ($StrictPython) {
             $pyBin = Resolve-SimulsysPython -Root $RepoRoot
             if (-not $pyBin) {
@@ -180,6 +181,15 @@ try {
     Write-Host "==> go build ./..."
     go build ./...
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    if ($Short) {
+        Write-Host "==> go test -race -short -count=1 -timeout 120s ./..."
+        go test -race -short -count=1 -timeout 120s ./...
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+        Write-Host "==> Short checks passed (PostgreSQL integration tests skipped; run .\scripts\check.ps1 before final acceptance)."
+        exit 0
+    }
 
     Write-Host "==> go test -race -count=1 -timeout 300s ./..."
     go test -race -count=1 -timeout 300s ./...
