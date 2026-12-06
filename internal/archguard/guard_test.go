@@ -526,3 +526,94 @@ func evalSimpleIntExpr(expr ast.Expr) (int64, bool) {
 		return 0, false
 	}
 }
+
+// TestDocs_ArchitectureTreeAndLinksCurrent mechanically guards against stale repository layout
+// docs and broken relative Markdown links:
+//  1. Every immediate subdirectory under cmd/, internal/panel/, internal/node/, plugins/, and sdk/
+//     must appear in docs/architecture.md.
+//  2. Every relative file link in top-level and docs/ Markdown files must resolve on disk.
+func TestDocs_ArchitectureTreeAndLinksCurrent(t *testing.T) {
+	root := repoRoot(t)
+
+	archPath := filepath.Join(root, "docs", "architecture.md")
+	archBytes, err := os.ReadFile(archPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", archPath, err)
+	}
+	archText := string(archBytes)
+
+	for _, relParent := range []string{
+		"cmd",
+		"internal/panel",
+		"internal/node",
+		"plugins",
+		"sdk",
+	} {
+		entries, err := os.ReadDir(filepath.Join(root, filepath.FromSlash(relParent)))
+		if err != nil {
+			t.Fatalf("read dir %s: %v", relParent, err)
+		}
+		for _, entry := range entries {
+			if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
+				continue
+			}
+			needle := entry.Name() + "/"
+			if !strings.Contains(archText, needle) {
+				t.Errorf("directory %s/%s is missing from docs/architecture.md", relParent, entry.Name())
+			}
+		}
+	}
+
+	var mdFiles []string
+	for _, top := range []string{"README.md", "CONTRIBUTING.md", "CODING_STANDARDS.md", "AGENTS.md"} {
+		mdFiles = append(mdFiles, filepath.Join(root, top))
+	}
+	for _, relDir := range []string{"docs", "docs/agents"} {
+		entries, err := os.ReadDir(filepath.Join(root, filepath.FromSlash(relDir)))
+		if err != nil {
+			t.Fatalf("read dir %s: %v", relDir, err)
+		}
+		for _, entry := range entries {
+			if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".md") {
+				mdFiles = append(mdFiles, filepath.Join(root, filepath.FromSlash(relDir), entry.Name()))
+			}
+		}
+	}
+
+	linkRe := regexp.MustCompile(`!?\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)`)
+	for _, mdPath := range mdFiles {
+		raw, err := os.ReadFile(mdPath)
+		if err != nil {
+			t.Fatalf("read %s: %v", mdPath, err)
+		}
+		relMD, _ := filepath.Rel(root, mdPath)
+		inFence := false
+		for lineNo, line := range strings.Split(string(raw), "\n") {
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "```") {
+				inFence = !inFence
+				continue
+			}
+			if inFence {
+				continue
+			}
+			for _, m := range linkRe.FindAllStringSubmatch(line, -1) {
+				target := m[1]
+				if strings.HasPrefix(target, "#") ||
+					strings.HasPrefix(target, "http://") ||
+					strings.HasPrefix(target, "https://") ||
+					strings.HasPrefix(target, "mailto:") {
+					continue
+				}
+				targetPath, _, _ := strings.Cut(target, "#")
+				if targetPath == "" {
+					continue
+				}
+				resolved := filepath.Clean(filepath.Join(filepath.Dir(mdPath), filepath.FromSlash(targetPath)))
+				if _, err := os.Stat(resolved); err != nil {
+					t.Errorf("%s:%d broken relative link %q (resolved %s): %v", filepath.ToSlash(relMD), lineNo+1, target, filepath.ToSlash(resolved), err)
+				}
+			}
+		}
+	}
+}
