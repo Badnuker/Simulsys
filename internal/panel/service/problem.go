@@ -1349,3 +1349,40 @@ func nonEmpty(a, fallback string) string {
 	}
 	return fallback
 }
+
+// resolvePinableRevisionTx validates that actor may pin a revision of problemID inside an Assessment
+// and locks both the Problem and target Problem Revision rows inside tx.
+func (s *ProblemService) resolvePinableRevisionTx(ctx context.Context, tx pgx.Tx, actor *auth.Principal, problemID uuid.UUID, requestedRevisionID *uuid.UUID) (store.Problem, store.ProblemRevision, error) {
+	problem, err := s.problems.GetProblemForUpdateTx(ctx, tx, problemID)
+	if err != nil {
+		return store.Problem{}, store.ProblemRevision{}, err
+	}
+	if problem.Visibility != store.ProblemVisibilityPublic && actor.User.GlobalRole != rbac.RoleAdmin {
+		maintainer, err := s.problems.IsMaintainerTx(ctx, tx, problem.ID, actor.User.ID)
+		if err != nil {
+			return store.Problem{}, store.ProblemRevision{}, err
+		}
+		if !maintainer {
+			return store.Problem{}, store.ProblemRevision{}, ErrForbidden
+		}
+	}
+	revID := requestedRevisionID
+	if revID == nil {
+		revID = problem.LatestRevisionID
+	}
+	if revID == nil {
+		return store.Problem{}, store.ProblemRevision{}, fmt.Errorf("%w: problem has no published revision", ErrInvalidInput)
+	}
+	rev, err := s.problems.GetRevisionForUpdateTx(ctx, tx, problem.ID, *revID)
+	if err != nil {
+		return store.Problem{}, store.ProblemRevision{}, err
+	}
+	if rev.ArchivedAt != nil {
+		return store.Problem{}, store.ProblemRevision{}, fmt.Errorf("%w: problem revision is archived", ErrInvalidInput)
+	}
+	return problem, rev, nil
+}
+
+func (s *ProblemService) getStoredRevision(ctx context.Context, revisionID uuid.UUID) (store.ProblemRevision, error) {
+	return s.problems.GetRevision(ctx, revisionID)
+}

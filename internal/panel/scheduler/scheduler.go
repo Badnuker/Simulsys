@@ -77,6 +77,15 @@ type workLease struct {
 	reserved     *simulsysv1.ResourceBudget
 }
 
+// NodeControl is the narrow seam between Scheduler and Judge Node control-plane transport.
+// Production binds *controlplane.Service; tests can inject an in-memory fake adapter.
+type NodeControl interface {
+	OnlineNodes() []controlplane.LiveNodeSnapshot
+	GetLiveNode(nodeID uuid.UUID) (controlplane.LiveNodeSnapshot, bool)
+	NodeOnline(nodeID uuid.UUID) bool
+	SendToNode(nodeID uuid.UUID, msg *simulsysv1.PanelToNodeMessage) error
+}
+
 // Scheduler coordinates two-step hard-filtered Work Unit dispatch, Write-Ahead Lease persistence,
 // scoped sim_data_* token minting, dual-side output invariant validation, and Commit-Before-ACK
 // terminal persistence over NodeControlService.
@@ -84,7 +93,7 @@ type Scheduler struct {
 	pool               *pgxpool.Pool
 	lifecycle          *evaluation.Lifecycle
 	audit              *auth.AuditService
-	nodeControl        *controlplane.Service
+	nodeControl        NodeControl
 	dataTokens         *dataplane.TokenEngine
 	dataBaseURLFn      func() string
 	blobService        *blobstore.Service
@@ -113,7 +122,7 @@ func New(
 	pool *pgxpool.Pool,
 	lifecycle *evaluation.Lifecycle,
 	audit *auth.AuditService,
-	nodeControl *controlplane.Service,
+	nodeControl NodeControl,
 	dataTokens *dataplane.TokenEngine,
 	dataBaseURLFn func() string,
 	clk clock.Clock,

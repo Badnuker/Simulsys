@@ -119,24 +119,6 @@ func WithBlobQuotas(q blobstore.Quotas) Option {
 	}
 }
 
-// WithDatasetAuthorizer injects a custom DatasetAccessAuthorizer (Ticket 05 seam).
-func WithDatasetAuthorizer(a dataplane.DatasetAccessAuthorizer) Option {
-	return func(p *Panel) {
-		if a != nil {
-			p.datasetAuthz = a
-		}
-	}
-}
-
-// WithSubmissionArtifactAuthorizer injects a custom SubmissionArtifactAuthorizer (Ticket 08 seam).
-func WithSubmissionArtifactAuthorizer(a dataplane.SubmissionArtifactAuthorizer) Option {
-	return func(p *Panel) {
-		if a != nil {
-			p.submissionAuthz = a
-		}
-	}
-}
-
 // WithReadyChecker adds a custom readiness check to /readyz on the Ops port.
 func WithReadyChecker(c httpapi.ReadyChecker) Option {
 	return func(p *Panel) {
@@ -199,8 +181,6 @@ type Panel struct {
 	eventBroker          auth.EventBroker
 	blobBackend          blobstore.BlobStore
 	blobQuotas           blobstore.Quotas
-	datasetAuthz         dataplane.DatasetAccessAuthorizer
-	submissionAuthz      dataplane.SubmissionArtifactAuthorizer
 	extraReadyCheckers   []httpapi.ReadyChecker
 	extraRouteRegistrars []httpapi.RouteRegistrar
 	grpcRegistrars       []GRPCRegistrar
@@ -450,9 +430,18 @@ func (p *Panel) Start(ctx context.Context) error {
 	p.userAdminSvc = auth.NewUserAdminService(pool, p.sessionCache, p.auditSvc, p.patSvc, p.clk)
 	p.pluginSvc = service.NewPluginService(pool, p.auditSvc, p.clk)
 	p.problemSvc = service.NewProblemService(pool, p.pluginSvc, p.blobSvc, p.nodeControl, p.auditSvc, p.clk)
-	p.submissionSvc = service.NewSubmissionService(pool, p.pluginSvc, p.blobSvc, p.scheduler, p.clk)
 	p.assessmentSvc = service.NewAssessmentService(pool, p.problemSvc, p.auditSvc, p.clk)
-	p.submissionSvc.SetAssessmentPolicy(p.assessmentSvc)
+	p.submissionSvc = service.NewSubmissionService(service.SubmissionConfig{
+		Pool:        pool,
+		Plugins:     p.pluginSvc,
+		Blobs:       p.blobSvc,
+		Assessments: p.assessmentSvc,
+		Lifecycle:   p.evalLifecycle,
+		Canceler:    p.scheduler,
+		Audit:       p.auditSvc,
+		Enqueuer:    p.scheduler,
+		Clock:       p.clk,
+	})
 	p.evalLifecycle.AddGradebookProjector(p.assessmentSvc)
 	p.problemSvc.AddRevisionReferenceChecker(p.submissionSvc.SubmissionStore())
 	for _, rc := range p.revisionRefCheckers {
@@ -466,21 +455,21 @@ func (p *Panel) Start(ctx context.Context) error {
 	pluginHandler := httpapi.NewPluginHandler(p.pluginSvc, p.authMW, p.trustedProxies)
 	problemHandler := httpapi.NewProblemHandler(p.problemSvc, p.authMW, p.trustedProxies)
 	submissionHandler := httpapi.NewSubmissionHandler(p.submissionSvc, p.authMW)
-	assessmentHandler := httpapi.NewAssessmentHandler(p.assessmentSvc, submissionHandler, p.trustedProxies)
-	p.dataHandler = dataplane.NewHandler(p.blobSvc, p.blobGC, p.dataTokens, p.authMW, p.auditSvc, p.trustedProxies)
-	p.dataHandler.SetNodeDataAuthorizers(p.scheduler.WorkUnitDataActive, p.nodeControl.ValidationDataActive)
-	p.dataHandler.SetAssessmentUploadAuthorizer(p.assessmentSvc, p.clk)
-	if p.datasetAuthz != nil {
-		p.dataHandler.SetDatasetAuthorizer(p.datasetAuthz)
-	} else {
-		p.dataHandler.SetDatasetAuthorizer(p.problemSvc)
-	}
-	if p.submissionAuthz != nil {
-		p.dataHandler.SetSubmissionArtifactAuthorizer(p.submissionAuthz)
-	} else {
-		p.dataHandler.SetSubmissionArtifactAuthorizer(p.submissionSvc)
-	}
-	p.submissionSvc.SetEvaluationSupport(p.evalLifecycle, p.scheduler, p.auditSvc)
+	assessmentHandler := httpapi.NewAssessmentHandler(p.assessmentSvc, p.submissionSvc, p.authMW, p.trustedProxies)
+	p.dataHandler = dataplane.NewHandler(dataplane.HandlerConfig{
+		BlobService:          p.blobSvc,
+		GC:                   p.blobGC,
+		TokenEngine:          p.dataTokens,
+		AuthMiddleware:       p.authMW,
+		AuditService:         p.auditSvc,
+		TrustedProxies:       p.trustedProxies,
+		DatasetAuthorizer:    p.problemSvc,
+		SubmissionAuthorizer: p.submissionSvc,
+		AssessmentUploads:    p.assessmentSvc,
+		UploadClock:          p.clk,
+		WorkUnitDataActive:   p.scheduler.WorkUnitDataActive,
+		ValidationDataActive: p.nodeControl.ValidationDataActive,
+	})
 
 	// 5. Bind the three physically separated listeners.
 	httpLn, err := net.Listen("tcp", p.cfg.HTTPAddr)

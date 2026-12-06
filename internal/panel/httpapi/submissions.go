@@ -2,16 +2,13 @@ package httpapi
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
 	"strings"
 
 	"github.com/google/uuid"
 
 	"simulsys/internal/panel/auth"
-	"simulsys/internal/panel/blobstore"
 	"simulsys/internal/panel/service"
-	"simulsys/internal/shared/jsonschema"
 )
 
 // SubmissionHandler serves open-practice Submission creation, Submission queries,
@@ -91,7 +88,7 @@ func (h *SubmissionHandler) handleCreateFreePracticeSubmission(w http.ResponseWr
 		AnswerPayload:     payload,
 	})
 	if err != nil {
-		h.writeSubmissionError(w, r, err)
+		writeServiceError(w, r, "submission", err)
 		return
 	}
 	WriteJSON(w, http.StatusCreated, res)
@@ -110,7 +107,7 @@ func (h *SubmissionHandler) handleGetSubmission(w http.ResponseWriter, r *http.R
 	}
 	view, err := h.submissions.GetSubmission(r.Context(), p, subID)
 	if err != nil {
-		h.writeSubmissionError(w, r, err)
+		writeServiceError(w, r, "submission", err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{"submission": view})
@@ -129,7 +126,7 @@ func (h *SubmissionHandler) handleListSubmissionEvaluations(w http.ResponseWrite
 	}
 	list, err := h.submissions.ListSubmissionEvaluations(r.Context(), p, subID)
 	if err != nil {
-		h.writeSubmissionError(w, r, err)
+		writeServiceError(w, r, "submission", err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{"evaluations": list})
@@ -148,7 +145,7 @@ func (h *SubmissionHandler) handleGetEvaluation(w http.ResponseWriter, r *http.R
 	}
 	view, err := h.submissions.GetEvaluation(r.Context(), p, evalID)
 	if err != nil {
-		h.writeSubmissionError(w, r, err)
+		writeServiceError(w, r, "submission", err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{"evaluation": view})
@@ -167,34 +164,8 @@ func (h *SubmissionHandler) handleCancelEvaluation(w http.ResponseWriter, r *htt
 	}
 	view, err := h.submissions.CancelEvaluation(r.Context(), p, evalID, ExtractClientIP(r, h.middleware.trustedProxies))
 	if err != nil {
-		h.writeSubmissionError(w, r, err)
+		writeServiceError(w, r, "submission", err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{"evaluation": view})
-}
-
-func (h *SubmissionHandler) writeSubmissionError(w http.ResponseWriter, r *http.Request, err error) {
-	var jsErr *jsonschema.ValidationError
-	if errors.As(err, &jsErr) {
-		WriteError(w, r, http.StatusBadRequest, CodeValidationError, jsErr.Error(), map[string]any{
-			"issues": jsErr.Issues,
-		})
-		return
-	}
-
-	switch {
-	case errors.Is(err, service.ErrForbidden):
-		WriteError(w, r, http.StatusForbidden, CodeForbidden, "insufficient permissions for this submission", nil)
-	case errors.Is(err, service.ErrNotFound):
-		WriteError(w, r, http.StatusNotFound, CodeNotFound, "submission, evaluation, or problem not found", nil)
-	case errors.Is(err, service.ErrPluginDisabled), errors.Is(err, service.ErrInvalidInput):
-		WriteError(w, r, http.StatusBadRequest, CodeValidationError, err.Error(), nil)
-	case errors.Is(err, blobstore.ErrBlobDeleting):
-		w.Header().Set("Retry-After", "1")
-		WriteError(w, r, http.StatusConflict, CodeBlobDeletingRetry, err.Error(), nil)
-	case errors.Is(err, service.ErrConflict):
-		WriteError(w, r, http.StatusConflict, CodeConflict, "submission conflict", nil)
-	default:
-		WriteError(w, r, http.StatusInternalServerError, CodeInternalError, "submission operation failed", nil)
-	}
 }

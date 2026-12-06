@@ -15,10 +15,11 @@ import (
 	"simulsys/internal/panel/store"
 )
 
-func (s *SubmissionService) CreateAssessmentSubmission(ctx context.Context, actor *auth.Principal, a *AssessmentService, id, itemID uuid.UUID, attemptID *uuid.UUID, payload AnswerPayload) (result CreateSubmissionResult, err error) {
-	if actor == nil || actor.User.GlobalRole != rbac.RoleStudent || !actor.AllowsScope(rbac.ScopeSubmissionsWrite) {
+func (s *SubmissionService) CreateAssessmentSubmission(ctx context.Context, actor *auth.Principal, id, itemID uuid.UUID, attemptID *uuid.UUID, payload AnswerPayload) (result CreateSubmissionResult, err error) {
+	if actor == nil || actor.User.GlobalRole != rbac.RoleStudent || !actor.AllowsScope(rbac.ScopeSubmissionsWrite) || s.assessments == nil {
 		return result, ErrForbidden
 	}
+	a := s.assessments
 	var workID uuid.UUID
 	err = assessmentError(store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		assessment, item, attempt, policy, err := a.submissionContext(ctx, tx, actor, id, itemID)
@@ -55,10 +56,11 @@ func (s *SubmissionService) CreateAssessmentSubmission(ctx context.Context, acto
 }
 
 // ListAssessmentSubmissions lets activity staff discover submissions to review.
-func (s *SubmissionService) ListAssessmentSubmissions(ctx context.Context, actor *auth.Principal, a *AssessmentService, id uuid.UUID, after *uuid.UUID) ([]SubmissionView, *uuid.UUID, error) {
-	if !actor.AllowsScope(rbac.ScopeSubmissionsRead) {
+func (s *SubmissionService) ListAssessmentSubmissions(ctx context.Context, actor *auth.Principal, id uuid.UUID, after *uuid.UUID) ([]SubmissionView, *uuid.UUID, error) {
+	if !actor.AllowsScope(rbac.ScopeSubmissionsRead) || s.assessments == nil {
 		return nil, nil, ErrForbidden
 	}
+	a := s.assessments
 	role, err := a.StaffRole(ctx, actor, id)
 	if err != nil {
 		return nil, nil, err

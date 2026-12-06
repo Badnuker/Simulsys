@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -16,6 +15,7 @@ import (
 
 	"simulsys/internal/panel/auth"
 	"simulsys/internal/panel/blobstore"
+	"simulsys/internal/panel/evaluation"
 	"simulsys/internal/panel/rbac"
 	"simulsys/internal/panel/store"
 	"simulsys/internal/shared/clock"
@@ -30,10 +30,17 @@ type WorkUnitEnqueuer interface {
 	Enqueue(workUnitID uuid.UUID)
 }
 
-// AssessmentSubmissionAuthorizer is the Ticket 08 extension seam for authorizing access to
-// assessment-scoped submissions (Assessment Manager / Assessment Grader / Participant).
-type AssessmentSubmissionAuthorizer interface {
-	AuthorizeSubmission(ctx context.Context, actor *auth.Principal, sub store.Submission) (rbac.SubmissionRole, error)
+// SubmissionConfig supplies all dependencies for constructing a fully initialized SubmissionService.
+type SubmissionConfig struct {
+	Pool        *pgxpool.Pool
+	Plugins     *PluginService
+	Blobs       *blobstore.Service
+	Assessments *AssessmentService
+	Lifecycle   *evaluation.Lifecycle
+	Canceler    EvaluationCanceler
+	Audit       *auth.AuditService
+	Enqueuer    WorkUnitEnqueuer
+	Clock       clock.Clock
 }
 
 // AnswerAttachment is a single attachment entry inside Answer Payload.
@@ -125,35 +132,33 @@ type SubmissionService struct {
 	rejudgeWake    chan struct{}
 	blobs          *blobstore.Service
 	pluginSvc      *PluginService
+	assessments    *AssessmentService
 	enqueuer       WorkUnitEnqueuer
 	clk            clock.Clock
-
-	mu                   sync.RWMutex
-	assessmentAuthz      AssessmentSubmissionAuthorizer
-	assessmentVisibility *AssessmentService
 }
 
-func NewSubmissionService(
-	pool *pgxpool.Pool,
-	pluginSvc *PluginService,
-	blobs *blobstore.Service,
-	enqueuer WorkUnitEnqueuer,
-	clk clock.Clock,
-) *SubmissionService {
+func NewSubmissionService(cfg SubmissionConfig) *SubmissionService {
+	clk := cfg.Clock
 	if clk == nil {
 		clk = clock.NewReal()
 	}
 	return &SubmissionService{
-		pool:           pool,
-		submissions:    store.NewSubmissionStore(pool),
-		evaluations:    store.NewEvaluationStore(pool),
-		workUnits:      store.NewWorkUnitStore(pool),
-		rejudgeBatches: store.NewRejudgeBatchStore(pool),
+		execution: evaluationSupport{
+			lifecycle: cfg.Lifecycle,
+			canceler:  cfg.Canceler,
+			audit:     cfg.Audit,
+		},
+		pool:           cfg.Pool,
+		submissions:    store.NewSubmissionStore(cfg.Pool),
+		evaluations:    store.NewEvaluationStore(cfg.Pool),
+		workUnits:      store.NewWorkUnitStore(cfg.Pool),
+		rejudgeBatches: store.NewRejudgeBatchStore(cfg.Pool),
 		rejudgeWake:    make(chan struct{}, 1),
-		problems:       store.NewProblemStore(pool),
-		blobs:          blobs,
-		pluginSvc:      pluginSvc,
-		enqueuer:       enqueuer,
+		problems:       store.NewProblemStore(cfg.Pool),
+		blobs:          cfg.Blobs,
+		pluginSvc:      cfg.Plugins,
+		assessments:    cfg.Assessments,
+		enqueuer:       cfg.Enqueuer,
 		clk:            clk,
 	}
 }
@@ -161,19 +166,6 @@ func NewSubmissionService(
 // SubmissionStore returns the underlying SubmissionStore (e.g. for RevisionReferenceChecker wiring).
 func (s *SubmissionService) SubmissionStore() *store.SubmissionStore {
 	return s.submissions
-}
-
-// SetAssessmentAuthorizer plugs in Ticket 08's assessment submission access authorizer.
-func (s *SubmissionService) SetAssessmentAuthorizer(a AssessmentSubmissionAuthorizer) {
-	s.mu.Lock()
-	s.assessmentAuthz = a
-	s.mu.Unlock()
-}
-
-// SetAssessmentPolicy wires assessment read and phase policy at startup.
-func (s *SubmissionService) SetAssessmentPolicy(a *AssessmentService) {
-	s.SetAssessmentAuthorizer(a)
-	s.assessmentVisibility = a
 }
 
 // CreateFreePracticeSubmission creates an immutable open-practice Submission (assessment_id = NULL,
@@ -407,10 +399,10 @@ func (s *SubmissionService) visibilityFor(ctx context.Context, role rbac.Submiss
 	if role != rbac.SubmissionRoleOwnerStudent || sub.AssessmentID == nil {
 		return rbac.FullVisibility(), nil
 	}
-	if s.assessmentVisibility == nil {
+	if s.assessments == nil {
 		return rbac.HiddenVisibility(), nil
 	}
-	return s.assessmentVisibility.submissionVisibility(ctx, role, sub)
+	return s.assessments.submissionVisibility(ctx, role, sub)
 }
 
 func redactEvaluationView(ev EvaluationView, v rbac.VisibilityPolicy, reviewed bool) EvaluationView {
@@ -584,11 +576,8 @@ func (s *SubmissionService) authorizeSubmissionRead(ctx context.Context, actor *
 		return rbac.SubmissionRoleAdmin, nil
 	}
 	if sub.AssessmentID != nil {
-		s.mu.RLock()
-		authz := s.assessmentAuthz
-		s.mu.RUnlock()
-		if authz != nil {
-			return authz.AuthorizeSubmission(ctx, actor, sub)
+		if s.assessments != nil {
+			return s.assessments.AuthorizeSubmission(ctx, actor, sub)
 		}
 		return rbac.ResolveSubmissionRole(rbac.SubmissionRoleInput{
 			GlobalRole:   actor.User.GlobalRole,

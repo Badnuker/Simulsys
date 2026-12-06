@@ -9,7 +9,6 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -29,72 +28,54 @@ type AssessmentUploadAuthorizer interface {
 	CanUploadAssessmentAttachment(context.Context, *auth.Principal, uuid.UUID, uuid.UUID) error
 }
 
+// HandlerConfig supplies all required dependencies for constructing a fully initialized dataplane Handler.
+type HandlerConfig struct {
+	BlobService          *blobstore.Service
+	GC                   *blobstore.GC
+	TokenEngine          *TokenEngine
+	AuthMiddleware       *httpapi.AuthMiddleware
+	AuditService         *auth.AuditService
+	TrustedProxies       []netip.Prefix
+	DatasetAuthorizer    DatasetAccessAuthorizer
+	SubmissionAuthorizer SubmissionArtifactAuthorizer
+	AssessmentUploads    AssessmentUploadAuthorizer
+	UploadClock          clock.Clock
+	WorkUnitDataActive   func(nodeID, workUnitID, leaseID uuid.UUID) bool
+	ValidationDataActive func(nodeID uuid.UUID, requestID string) bool
+}
+
 // Handler serves all authenticated /data/v1/* data plane endpoints and /api/v1/admin/blobs/* ops helpers.
 type Handler struct {
-	blobSvc        *blobstore.Service
-	gc             *blobstore.GC
-	tokenEngine    *TokenEngine
-	authMW         *httpapi.AuthMiddleware
-	auditSvc       *auth.AuditService
-	trustedProxies []netip.Prefix
-
-	mu                sync.RWMutex
-	datasetAuthz      DatasetAccessAuthorizer
-	submissionAuthz   SubmissionArtifactAuthorizer
-	assessmentUploads AssessmentUploadAuthorizer
-	uploadClock       clock.Clock
+	blobSvc              *blobstore.Service
+	gc                   *blobstore.GC
+	tokenEngine          *TokenEngine
+	authMW               *httpapi.AuthMiddleware
+	auditSvc             *auth.AuditService
+	trustedProxies       []netip.Prefix
+	datasetAuthz         DatasetAccessAuthorizer
+	submissionAuthz      SubmissionArtifactAuthorizer
+	assessmentUploads    AssessmentUploadAuthorizer
+	uploadClock          clock.Clock
 	workUnitDataActive   func(nodeID, workUnitID, leaseID uuid.UUID) bool
 	validationDataActive func(nodeID uuid.UUID, requestID string) bool
 }
 
-// NewHandler constructs a dataplane Handler.
-func NewHandler(
-	blobSvc *blobstore.Service,
-	gc *blobstore.GC,
-	tokenEngine *TokenEngine,
-	authMW *httpapi.AuthMiddleware,
-	auditSvc *auth.AuditService,
-	trustedProxies []netip.Prefix,
-) *Handler {
+// NewHandler constructs a fully wired dataplane Handler.
+func NewHandler(cfg HandlerConfig) *Handler {
 	return &Handler{
-		blobSvc:        blobSvc,
-		gc:             gc,
-		tokenEngine:    tokenEngine,
-		authMW:         authMW,
-		auditSvc:       auditSvc,
-		trustedProxies: trustedProxies,
-		datasetAuthz:   DefaultDatasetAuthorizer{},
+		blobSvc:              cfg.BlobService,
+		gc:                   cfg.GC,
+		tokenEngine:          cfg.TokenEngine,
+		authMW:               cfg.AuthMiddleware,
+		auditSvc:             cfg.AuditService,
+		trustedProxies:       cfg.TrustedProxies,
+		datasetAuthz:         cfg.DatasetAuthorizer,
+		submissionAuthz:      cfg.SubmissionAuthorizer,
+		assessmentUploads:    cfg.AssessmentUploads,
+		uploadClock:          cfg.UploadClock,
+		workUnitDataActive:   cfg.WorkUnitDataActive,
+		validationDataActive: cfg.ValidationDataActive,
 	}
-}
-
-// SetDatasetAuthorizer plugs in a downstream DatasetAccessAuthorizer (e.g., Ticket 05 Problem Maintainer check).
-func (h *Handler) SetDatasetAuthorizer(a DatasetAccessAuthorizer) {
-	if a == nil {
-		return
-	}
-	h.mu.Lock()
-	h.datasetAuthz = a
-	h.mu.Unlock()
-}
-
-// SetSubmissionArtifactAuthorizer plugs in a downstream SubmissionArtifactAuthorizer (e.g., Ticket 08 two-phase visibility).
-func (h *Handler) SetSubmissionArtifactAuthorizer(a SubmissionArtifactAuthorizer) {
-	if a == nil {
-		return
-	}
-	h.mu.Lock()
-	h.submissionAuthz = a
-	h.mu.Unlock()
-}
-
-// SetAssessmentUploadAuthorizer wires activity-scoped attachment authorization at startup.
-func (h *Handler) SetAssessmentUploadAuthorizer(a AssessmentUploadAuthorizer, clk clock.Clock) {
-	h.assessmentUploads, h.uploadClock = a, clk
-}
-
-// SetNodeDataAuthorizers wires live control-plane request checks before the HTTP listener starts.
-func (h *Handler) SetNodeDataAuthorizers(workUnit func(uuid.UUID, uuid.UUID, uuid.UUID) bool, validation func(uuid.UUID, string) bool) {
-	h.workUnitDataActive, h.validationDataActive = workUnit, validation
 }
 
 // RegisterRoutes mounts /data/v1/* and /api/v1/admin/blobs/* onto the Panel HTTP ServeMux.
@@ -260,15 +241,12 @@ func (h *Handler) handleDownloadSubmissionArtifact(w http.ResponseWriter, r *htt
 		return
 	}
 
-	h.mu.RLock()
-	authz := h.submissionAuthz
-	h.mu.RUnlock()
-	if authz == nil {
+	if h.submissionAuthz == nil {
 		httpapi.WriteError(w, r, http.StatusForbidden, httpapi.CodeForbidden, "not authorized to download this submission artifact", nil)
 		return
 	}
 
-	allowed, err := authz.CanDownloadSubmissionArtifact(r.Context(), principal, submissionID, digest)
+	allowed, err := h.submissionAuthz.CanDownloadSubmissionArtifact(r.Context(), principal, submissionID, digest)
 	if err != nil {
 		httpapi.WriteError(w, r, http.StatusInternalServerError, httpapi.CodeInternalError, "artifact authorization failed", nil)
 		return
@@ -572,11 +550,12 @@ func (h *Handler) authorizeDatasetRead(w http.ResponseWriter, r *http.Request, d
 	if !ok {
 		return nil, false
 	}
-	h.mu.RLock()
-	authz := h.datasetAuthz
-	h.mu.RUnlock()
+	if h.datasetAuthz == nil {
+		httpapi.WriteError(w, r, http.StatusForbidden, httpapi.CodeForbidden, "not authorized to download raw dataset", nil)
+		return nil, false
+	}
 
-	allowed, err := authz.CanDownloadDataset(r.Context(), principal, datasetDigest)
+	allowed, err := h.datasetAuthz.CanDownloadDataset(r.Context(), principal, datasetDigest)
 	if err != nil {
 		httpapi.WriteError(w, r, http.StatusInternalServerError, httpapi.CodeInternalError, "dataset authorization failed", nil)
 		return nil, false

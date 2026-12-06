@@ -11,17 +11,23 @@ import (
 
 type AssessmentHandler struct {
 	assessments    *service.AssessmentService
-	submissions    *SubmissionHandler
+	submissions    *service.SubmissionService
+	middleware     *AuthMiddleware
 	trustedProxies []netip.Prefix
 }
 
-func NewAssessmentHandler(assessments *service.AssessmentService, submissions *SubmissionHandler, trustedProxies []netip.Prefix) *AssessmentHandler {
-	return &AssessmentHandler{assessments, submissions, trustedProxies}
+func NewAssessmentHandler(assessments *service.AssessmentService, submissions *service.SubmissionService, middleware *AuthMiddleware, trustedProxies []netip.Prefix) *AssessmentHandler {
+	return &AssessmentHandler{
+		assessments:    assessments,
+		submissions:    submissions,
+		middleware:     middleware,
+		trustedProxies: trustedProxies,
+	}
 }
 
 func (h *AssessmentHandler) RegisterRoutes(mux *http.ServeMux) {
 	register := func(route string, status int, item bool, run assessmentOperation) {
-		mux.Handle(route, h.submissions.middleware.RequireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mux.Handle(route, h.middleware.RequireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			actor, _ := auth.PrincipalFromContext(r.Context())
 			var id, itemID uuid.UUID
 			var err error
@@ -32,12 +38,12 @@ func (h *AssessmentHandler) RegisterRoutes(mux *http.ServeMux) {
 				itemID, err = uuid.Parse(r.PathValue("item_id"))
 			}
 			if err != nil {
-				h.submissions.writeSubmissionError(w, r, service.ErrInvalidInput)
+				writeServiceError(w, r, "assessment", service.ErrInvalidInput)
 				return
 			}
 			result, err := run(w, r, actor, id, itemID)
 			if err != nil {
-				h.submissions.writeSubmissionError(w, r, err)
+				writeServiceError(w, r, "assessment", err)
 				return
 			}
 			if status == http.StatusNoContent {
@@ -120,7 +126,7 @@ func (h *AssessmentHandler) RegisterRoutes(mux *http.ServeMux) {
 		if in.Payload != nil {
 			in.AnswerPayload = *in.Payload
 		}
-		return h.submissions.submissions.CreateAssessmentSubmission(r.Context(), p, h.assessments, id, item, in.AttemptID, in.AnswerPayload)
+		return h.submissions.CreateAssessmentSubmission(r.Context(), p, id, item, in.AttemptID, in.AnswerPayload)
 	})
 	register("GET /api/v1/assessments/{assessment_id}/submissions", http.StatusOK, false, func(_ http.ResponseWriter, r *http.Request, p *auth.Principal, id, _ uuid.UUID) (any, error) {
 		var after *uuid.UUID
@@ -131,7 +137,7 @@ func (h *AssessmentHandler) RegisterRoutes(mux *http.ServeMux) {
 			}
 			after = &cursor
 		}
-		submissions, next, err := h.submissions.submissions.ListAssessmentSubmissions(r.Context(), p, h.assessments, id, after)
+		submissions, next, err := h.submissions.ListAssessmentSubmissions(r.Context(), p, id, after)
 		return map[string]any{"submissions": submissions, "next_cursor": next}, err
 	})
 	register("GET /api/v1/assessments/{assessment_id}/gradebook", http.StatusOK, false, func(_ http.ResponseWriter, r *http.Request, p *auth.Principal, id, _ uuid.UUID) (any, error) {
