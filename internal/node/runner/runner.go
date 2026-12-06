@@ -234,11 +234,13 @@ func (r *Runner) execute(runCtx context.Context, dispatch *simulsysv1.DispatchWo
 		return r.buildFailedCompleted(dispatch, invalid, "UNSUPPORTED_WORK_UNIT_KIND", fmt.Sprintf("unsupported work unit kind %v", kind))
 	}
 
-	plugin, version, ok := r.reg.LookupEnabled(dispatch.GetPluginId(), dispatch.GetPluginVersion())
+	execHandle, ok := r.reg.AcquireExecution(dispatch.GetPluginId(), dispatch.GetPluginVersion())
 	if !ok {
 		return r.buildFailedCompleted(dispatch, transient, "PLUGIN_UNAVAILABLE",
 			fmt.Sprintf("plugin %s@%s is not enabled or circuit-open on this node", dispatch.GetPluginId(), dispatch.GetPluginVersion()))
 	}
+	defer execHandle.Release()
+	plugin := execHandle.Plugin()
 
 	taskWorkDir, err := r.createTaskWorkDir(dispatch.GetLeaseId())
 	if err != nil {
@@ -259,7 +261,7 @@ func (r *Runner) execute(runCtx context.Context, dispatch *simulsysv1.DispatchWo
 	}
 	timeoutResult := func() *simulsysv1.WorkUnitCompleted {
 		cancel()
-		r.reg.RecordInfraFailure(dispatch.GetPluginId(), version, "PLUGIN_TIMEOUT")
+		execHandle.RecordInfraFailure("PLUGIN_TIMEOUT")
 		return r.buildFailedCompleted(dispatch, transient, "PLUGIN_TIMEOUT", fmt.Sprintf("%s exceeded resource budget timeout_ms", kind.String()))
 	}
 
@@ -356,27 +358,31 @@ func (r *Runner) execute(runCtx context.Context, dispatch *simulsysv1.DispatchWo
 		return nil
 	}
 	if res.panicked != nil {
-		r.reg.RecordInfraFailure(dispatch.GetPluginId(), version, "PLUGIN_CRASH")
+		execHandle.RecordInfraFailure("PLUGIN_CRASH")
 		return r.buildFailedCompleted(dispatch, transient, "PLUGIN_CRASH", fmt.Sprintf("plugin panicked during %s: %v", kind.String(), res.panicked))
 	}
 	if res.err != nil {
-		r.reg.RecordInfraFailure(dispatch.GetPluginId(), version, "PLUGIN_ERROR")
+		if errors.Is(res.err, pluginhost.ErrPluginProcessCrashed) {
+			execHandle.RecordExternalCrash("PLUGIN_CRASH")
+			return r.buildFailedCompleted(dispatch, transient, "PLUGIN_CRASH", res.err.Error())
+		}
+		execHandle.RecordInfraFailure("PLUGIN_ERROR")
 		return r.buildFailedCompleted(dispatch, transient, "PLUGIN_ERROR", res.err.Error())
 	}
 
 	switch kind {
 	case simulsysv1.WorkUnitKind_WORK_UNIT_KIND_SINGLE_SHOT:
 		if res.singleResp == nil {
-			r.reg.RecordInfraFailure(dispatch.GetPluginId(), version, "EMPTY_RESPONSE")
+			execHandle.RecordInfraFailure("EMPTY_RESPONSE")
 			return r.buildFailedCompleted(dispatch, transient, "EMPTY_RESPONSE", "plugin returned empty EvaluateSingleShot response")
 		}
 		if plugErr := res.singleResp.GetError(); plugErr != nil {
-			return r.structuredPluginError(dispatch, version, plugErr)
+			return r.structuredPluginError(dispatch, execHandle, plugErr)
 		}
 		if _, err := gradereport.ValidateAutoOutput(res.singleResp.GetCompletionMode(), res.singleResp.GetGradeReportJson()); err != nil {
-			return r.invalidReportOutput(dispatch, version, err)
+			return r.invalidReportOutput(dispatch, execHandle, err)
 		}
-		r.reg.RecordSuccess(dispatch.GetPluginId(), version)
+		execHandle.RecordSuccess()
 		return &simulsysv1.WorkUnitCompleted{
 			LeaseId: dispatch.GetLeaseId(), SeqNo: r.seqNo.Add(1), WorkUnitId: dispatch.GetWorkUnitId(),
 			AttemptNo: dispatch.GetAttemptNo(), Succeeded: true, CompletionMode: res.singleResp.GetCompletionMode(),
@@ -386,17 +392,17 @@ func (r *Runner) execute(runCtx context.Context, dispatch *simulsysv1.DispatchWo
 
 	case simulsysv1.WorkUnitKind_WORK_UNIT_KIND_PLAN:
 		if res.planResp == nil {
-			r.reg.RecordInfraFailure(dispatch.GetPluginId(), version, "EMPTY_RESPONSE")
+			execHandle.RecordInfraFailure("EMPTY_RESPONSE")
 			return r.buildFailedCompleted(dispatch, transient, "EMPTY_RESPONSE", "plugin returned empty Plan response")
 		}
 		if plugErr := res.planResp.GetError(); plugErr != nil {
-			return r.structuredPluginError(dispatch, version, plugErr)
+			return r.structuredPluginError(dispatch, execHandle, plugErr)
 		}
 		if _, err := stageddag.ValidateExecutionPlan(res.planResp.GetExecutionPlanJson()); err != nil {
-			r.reg.RecordInfraFailure(dispatch.GetPluginId(), version, "INVALID_PLUGIN_OUTPUT")
+			execHandle.RecordInfraFailure("INVALID_PLUGIN_OUTPUT")
 			return r.buildFailedCompleted(dispatch, invalid, "INVALID_PLUGIN_OUTPUT", err.Error())
 		}
-		r.reg.RecordSuccess(dispatch.GetPluginId(), version)
+		execHandle.RecordSuccess()
 		return &simulsysv1.WorkUnitCompleted{
 			LeaseId: dispatch.GetLeaseId(), SeqNo: r.seqNo.Add(1), WorkUnitId: dispatch.GetWorkUnitId(),
 			AttemptNo: dispatch.GetAttemptNo(), Succeeded: true,
@@ -406,27 +412,27 @@ func (r *Runner) execute(runCtx context.Context, dispatch *simulsysv1.DispatchWo
 
 	case simulsysv1.WorkUnitKind_WORK_UNIT_KIND_EXECUTE_UNIT:
 		if res.execResp == nil {
-			r.reg.RecordInfraFailure(dispatch.GetPluginId(), version, "EMPTY_RESPONSE")
+			execHandle.RecordInfraFailure("EMPTY_RESPONSE")
 			return r.buildFailedCompleted(dispatch, transient, "EMPTY_RESPONSE", "plugin returned empty ExecuteUnit response")
 		}
 		if plugErr := res.execResp.GetError(); plugErr != nil {
-			return r.structuredPluginError(dispatch, version, plugErr)
+			return r.structuredPluginError(dispatch, execHandle, plugErr)
 		}
 		outcome := res.execResp.GetUnitOutcome()
 		if outcome != simulsysv1.UnitOutcome_UNIT_OUTCOME_PASSED && outcome != simulsysv1.UnitOutcome_UNIT_OUTCOME_FAILED {
-			r.reg.RecordInfraFailure(dispatch.GetPluginId(), version, "INVALID_PLUGIN_OUTPUT")
+			execHandle.RecordInfraFailure("INVALID_PLUGIN_OUTPUT")
 			return r.buildFailedCompleted(dispatch, invalid, "INVALID_PLUGIN_OUTPUT", fmt.Sprintf("invalid ExecuteUnit unit_outcome %v", outcome))
 		}
 		if _, _, err := stageddag.StampUnitResultAttempt(res.execResp.GetUnitResultJson(), dispatch.GetAttemptNo()); err != nil {
-			r.reg.RecordInfraFailure(dispatch.GetPluginId(), version, "INVALID_PLUGIN_OUTPUT")
+			execHandle.RecordInfraFailure("INVALID_PLUGIN_OUTPUT")
 			return r.buildFailedCompleted(dispatch, invalid, "INVALID_PLUGIN_OUTPUT", err.Error())
 		}
 		if meta := res.execResp.GetUnitMetadataJson(); len(meta) > 0 && !json.Valid(meta) {
-			r.reg.RecordInfraFailure(dispatch.GetPluginId(), version, "INVALID_PLUGIN_OUTPUT")
+			execHandle.RecordInfraFailure("INVALID_PLUGIN_OUTPUT")
 			return r.buildFailedCompleted(dispatch, invalid, "INVALID_PLUGIN_OUTPUT", "unit_metadata_json is not valid JSON")
 		}
 		// Both PASSED and FAILED (user answer failure) are healthy plugin executions (ADR-0005).
-		r.reg.RecordSuccess(dispatch.GetPluginId(), version)
+		execHandle.RecordSuccess()
 		return &simulsysv1.WorkUnitCompleted{
 			LeaseId: dispatch.GetLeaseId(), SeqNo: r.seqNo.Add(1), WorkUnitId: dispatch.GetWorkUnitId(),
 			AttemptNo: dispatch.GetAttemptNo(), Succeeded: true,
@@ -439,16 +445,16 @@ func (r *Runner) execute(runCtx context.Context, dispatch *simulsysv1.DispatchWo
 
 	case simulsysv1.WorkUnitKind_WORK_UNIT_KIND_AGGREGATE:
 		if res.aggResp == nil {
-			r.reg.RecordInfraFailure(dispatch.GetPluginId(), version, "EMPTY_RESPONSE")
+			execHandle.RecordInfraFailure("EMPTY_RESPONSE")
 			return r.buildFailedCompleted(dispatch, transient, "EMPTY_RESPONSE", "plugin returned empty Aggregate response")
 		}
 		if plugErr := res.aggResp.GetError(); plugErr != nil {
-			return r.structuredPluginError(dispatch, version, plugErr)
+			return r.structuredPluginError(dispatch, execHandle, plugErr)
 		}
 		if _, err := gradereport.ValidateAutoOutput(res.aggResp.GetCompletionMode(), res.aggResp.GetGradeReportJson()); err != nil {
-			return r.invalidReportOutput(dispatch, version, err)
+			return r.invalidReportOutput(dispatch, execHandle, err)
 		}
-		r.reg.RecordSuccess(dispatch.GetPluginId(), version)
+		execHandle.RecordSuccess()
 		return &simulsysv1.WorkUnitCompleted{
 			LeaseId: dispatch.GetLeaseId(), SeqNo: r.seqNo.Add(1), WorkUnitId: dispatch.GetWorkUnitId(),
 			AttemptNo: dispatch.GetAttemptNo(), Succeeded: true, CompletionMode: res.aggResp.GetCompletionMode(),
@@ -459,9 +465,12 @@ func (r *Runner) execute(runCtx context.Context, dispatch *simulsysv1.DispatchWo
 	return r.buildFailedCompleted(dispatch, invalid, "UNSUPPORTED_WORK_UNIT_KIND", fmt.Sprintf("unsupported work unit kind %v", kind))
 }
 
-func (r *Runner) structuredPluginError(dispatch *simulsysv1.DispatchWorkUnit, version string, plugErr *simulsysv1.StructuredError) *simulsysv1.WorkUnitCompleted {
+func (r *Runner) structuredPluginError(dispatch *simulsysv1.DispatchWorkUnit, execHandle *pluginhost.ExecutionHandle, plugErr *simulsysv1.StructuredError) *simulsysv1.WorkUnitCompleted {
 	if plugErr.GetCode() == simulsysv1.PluginErrorCode_PLUGIN_ERROR_CODE_TRANSIENT_INFRA_ERROR {
-		r.reg.RecordInfraFailure(dispatch.GetPluginId(), version, "TRANSIENT_INFRA_ERROR")
+		execHandle.RecordInfraFailure("TRANSIENT_INFRA_ERROR")
+	} else {
+		// PROBLEM_CONFIG_INVALID and other non-infra responses NEVER count toward circuit breaker!
+		execHandle.RecordNonInfraResponse()
 	}
 	return &simulsysv1.WorkUnitCompleted{
 		LeaseId: dispatch.GetLeaseId(), SeqNo: r.seqNo.Add(1), WorkUnitId: dispatch.GetWorkUnitId(),
@@ -469,12 +478,12 @@ func (r *Runner) structuredPluginError(dispatch *simulsysv1.DispatchWorkUnit, ve
 	}
 }
 
-func (r *Runner) invalidReportOutput(dispatch *simulsysv1.DispatchWorkUnit, version string, err error) *simulsysv1.WorkUnitCompleted {
+func (r *Runner) invalidReportOutput(dispatch *simulsysv1.DispatchWorkUnit, execHandle *pluginhost.ExecutionHandle, err error) *simulsysv1.WorkUnitCompleted {
 	category := "INVALID_PLUGIN_OUTPUT"
 	if errors.Is(err, gradereport.ErrReportTooLarge) {
 		category = "REPORT_SIZE_EXCEEDED"
 	}
-	r.reg.RecordInfraFailure(dispatch.GetPluginId(), version, category)
+	execHandle.RecordInfraFailure(category)
 	return r.buildFailedCompleted(dispatch, simulsysv1.PluginErrorCode_PLUGIN_ERROR_CODE_INVALID_REQUEST, category, err.Error())
 }
 
