@@ -15,6 +15,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	simulsysv1 "simulsys/gen/proto/simulsys/v1"
+	"simulsys/internal/node/fsguard"
 	"simulsys/internal/shared/uuidv7"
 )
 
@@ -287,7 +288,7 @@ func (b *Broker) prepareProcess(
 		if err != nil {
 			return preparedProcess{}, mapPathError(err)
 		}
-		data, err := ReadBoundedRegularFile(resolved, b.cfg.MaxStageFileBytes)
+		data, err := fsguard.ReadBoundedRegularFile(resolved, b.cfg.MaxStageFileBytes)
 		if err != nil {
 			return preparedProcess{}, mapPathError(err)
 		}
@@ -354,7 +355,7 @@ func (b *Broker) prepareProcess(
 	// 2. Validate & build copy_in (both file_handles shorthand and rich CopyInSource).
 	copyIn := make(map[string]*pb.Request_File, len(spec.GetFileHandles())+len(spec.GetCopyIn()))
 	for _, dst := range slices.Sorted(maps.Keys(spec.GetFileHandles())) {
-		cleanDst, err := ValidateSandboxRelPath(dst)
+		cleanDst, err := fsguard.ValidateRelPath(dst, false)
 		if err != nil {
 			return preparedProcess{}, mapPathError(err)
 		}
@@ -368,7 +369,7 @@ func (b *Broker) prepareProcess(
 		}.Build()
 	}
 	for _, dst := range slices.Sorted(maps.Keys(spec.GetCopyIn())) {
-		cleanDst, err := ValidateSandboxRelPath(dst)
+		cleanDst, err := fsguard.ValidateRelPath(dst, false)
 		if err != nil {
 			return preparedProcess{}, mapPathError(err)
 		}
@@ -382,7 +383,7 @@ func (b *Broker) prepareProcess(
 			if err != nil {
 				return preparedProcess{}, mapPathError(err)
 			}
-			data, err := ReadBoundedRegularFile(resolved, b.cfg.MaxStageFileBytes)
+			data, err := fsguard.ReadBoundedRegularFile(resolved, b.cfg.MaxStageFileBytes)
 			if err != nil {
 				return preparedProcess{}, mapPathError(err)
 			}
@@ -410,7 +411,7 @@ func (b *Broker) prepareProcess(
 	copyOutRels := make(map[string]string, len(spec.GetCopyOut()))
 	copyOutList := make([]*pb.Request_CmdCopyOutFile, 0, len(spec.GetCopyOut()))
 	for _, sandboxName := range slices.Sorted(maps.Keys(spec.GetCopyOut())) {
-		cleanName, err := ValidateSandboxRelPath(sandboxName)
+		cleanName, err := fsguard.ValidateRelPath(sandboxName, false)
 		if err != nil {
 			return preparedProcess{}, mapPathError(err)
 		}
@@ -429,7 +430,7 @@ func (b *Broker) prepareProcess(
 	// 4. Validate & build copy_out_cached.
 	copyOutCached := make([]*pb.Request_CmdCopyOutFile, 0, len(spec.GetCopyOutCached()))
 	for _, sandboxName := range spec.GetCopyOutCached() {
-		cleanName, err := ValidateSandboxRelPath(sandboxName)
+		cleanName, err := fsguard.ValidateRelPath(sandboxName, false)
 		if err != nil {
 			return preparedProcess{}, mapPathError(err)
 		}

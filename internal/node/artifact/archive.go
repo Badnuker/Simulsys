@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/klauspost/compress/zstd"
+
+	"simulsys/internal/node/fsguard"
 )
 
 const (
@@ -33,7 +35,6 @@ var (
 	ErrQuotaExceeded       = errors.New("artifact quota exceeded")
 	ErrDigestMismatch      = errors.New("artifact sha256 digest mismatch")
 	ErrSizeMismatch        = errors.New("artifact byte size mismatch")
-	ErrUnknownTask         = errors.New("unknown or inactive task_token")
 	ErrTransferFailed      = errors.New("artifact transfer failed")
 )
 
@@ -138,26 +139,14 @@ func PackDirArchive(ctx context.Context, sourceDir string, dst io.Writer, maxByt
 			continue
 		}
 
-		// Re-lstat and open regular file carefully to avoid symlink swaps.
-		fi, err := os.Lstat(entry.fullPath)
+		// Re-lstat and open regular file via fsguard to defend against symlink swaps.
+		f, statAfter, err := fsguard.OpenVerifiedRegularFile(entry.fullPath, 0)
 		if err != nil {
 			_ = zw.Close()
+			if errors.Is(err, fsguard.ErrPathViolation) {
+				return PackResult{}, fmt.Errorf("%w: %s: %v", ErrUnsupportedFileType, entry.relPath, err)
+			}
 			return PackResult{}, err
-		}
-		if !fi.Mode().IsRegular() {
-			_ = zw.Close()
-			return PackResult{}, fmt.Errorf("%w: %s is not a regular file", ErrUnsupportedFileType, entry.relPath)
-		}
-		f, err := os.Open(entry.fullPath)
-		if err != nil {
-			_ = zw.Close()
-			return PackResult{}, err
-		}
-		statAfter, err := f.Stat()
-		if err != nil || !statAfter.Mode().IsRegular() || !os.SameFile(fi, statAfter) {
-			_ = f.Close()
-			_ = zw.Close()
-			return PackResult{}, fmt.Errorf("%w: %s changed during pack", ErrUnsupportedFileType, entry.relPath)
 		}
 
 		hdr := &tar.Header{
@@ -227,9 +216,9 @@ func collectPackEntries(ctx context.Context, rootDir, relDir string, out *[]pack
 		if relDir != "" {
 			rel = relDir + "/" + name
 		}
-		cleanRel, err := validateArchiveRelativePath(rel, false)
+		cleanRel, err := fsguard.ValidateRelPath(rel, false)
 		if err != nil {
-			return err
+			return fmt.Errorf("%w: %v", ErrInvalidArchive, err)
 		}
 		mode := fi.Mode()
 		switch {
@@ -310,22 +299,22 @@ func UnpackDirArchive(ctx context.Context, r io.Reader, destDir string, limits U
 
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			cleanRel, err := validateArchiveRelativePath(hdr.Name, true)
+			cleanRel, err := fsguard.ValidateRelPath(hdr.Name, true)
 			if err != nil {
-				return UnpackResult{}, fmt.Errorf("%w: %v", ErrInvalidArchive, err)
+				return UnpackResult{}, fmt.Errorf("%w: %w: %v", ErrInvalidArchive, ErrInvalidPath, err)
 			}
 			dirCount++
 			if dirCount > maxDirs {
 				return UnpackResult{}, fmt.Errorf("%w: directory entry count exceeded limit %d", ErrQuotaExceeded, maxDirs)
 			}
-			if err := mkdirAllConfined(root, cleanRel); err != nil {
-				return UnpackResult{}, err
+			if err := fsguard.MkdirAllConfined(root, cleanRel, 0o755); err != nil {
+				return UnpackResult{}, fmt.Errorf("%w: %v", ErrInvalidArchive, err)
 			}
 
 		case tar.TypeReg:
-			cleanRel, err := validateArchiveRelativePath(hdr.Name, false)
+			cleanRel, err := fsguard.ValidateRelPath(hdr.Name, false)
 			if err != nil {
-				return UnpackResult{}, fmt.Errorf("%w: %v", ErrInvalidArchive, err)
+				return UnpackResult{}, fmt.Errorf("%w: %w: %v", ErrInvalidArchive, ErrInvalidPath, err)
 			}
 			if hdr.Size < 0 {
 				return UnpackResult{}, fmt.Errorf("%w: negative file size for %q", ErrInvalidArchive, cleanRel)
@@ -338,8 +327,8 @@ func UnpackDirArchive(ctx context.Context, r io.Reader, destDir string, limits U
 				return UnpackResult{}, fmt.Errorf("%w: extracted bytes would exceed limit %d", ErrQuotaExceeded, limits.MaxTotalBytes)
 			}
 			if parent := filepath.ToSlash(filepath.Dir(filepath.FromSlash(cleanRel))); parent != "." && parent != "" {
-				if err := mkdirAllConfined(root, parent); err != nil {
-					return UnpackResult{}, err
+				if err := fsguard.MkdirAllConfined(root, parent, 0o755); err != nil {
+					return UnpackResult{}, fmt.Errorf("%w: %v", ErrInvalidArchive, err)
 				}
 			}
 			perm := os.FileMode(0o644)
@@ -374,32 +363,6 @@ func UnpackDirArchive(ctx context.Context, r io.Reader, destDir string, limits U
 	}, nil
 }
 
-func mkdirAllConfined(root *os.Root, rel string) error {
-	parts := strings.Split(rel, "/")
-	cur := ""
-	for _, seg := range parts {
-		if cur == "" {
-			cur = seg
-		} else {
-			cur = cur + "/" + seg
-		}
-		fi, err := root.Lstat(cur)
-		if err == nil {
-			if !fi.IsDir() {
-				return fmt.Errorf("%w: path conflict at %q", ErrInvalidArchive, cur)
-			}
-			continue
-		}
-		if !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("%w: lstat %q: %v", ErrInvalidArchive, cur, err)
-		}
-		if err := root.Mkdir(cur, 0o755); err != nil {
-			return fmt.Errorf("%w: mkdir %q: %v", ErrInvalidArchive, cur, err)
-		}
-	}
-	return nil
-}
-
 func copyWithLimit(ctx context.Context, dst io.Writer, src io.Reader, limit int64, buf []byte) (int64, error) {
 	var written int64
 	for {
@@ -423,39 +386,6 @@ func copyWithLimit(ctx context.Context, dst io.Writer, src io.Reader, limit int6
 			return written, fmt.Errorf("%w: read archive entry: %v", ErrInvalidArchive, rErr)
 		}
 	}
-}
-
-func validateArchiveRelativePath(raw string, allowTrailingSlash bool) (string, error) {
-	if raw == "" {
-		return "", fmt.Errorf("%w: empty path", ErrInvalidPath)
-	}
-	if strings.ContainsRune(raw, '\x00') {
-		return "", fmt.Errorf("%w: NUL byte in path", ErrInvalidPath)
-	}
-	if strings.ContainsRune(raw, '\\') {
-		return "", fmt.Errorf("%w: backslash not permitted in %q", ErrInvalidPath, raw)
-	}
-	if strings.HasPrefix(raw, "/") || filepath.IsAbs(raw) {
-		return "", fmt.Errorf("%w: absolute path not permitted: %q", ErrInvalidPath, raw)
-	}
-	if len(raw) >= 2 && ((raw[0] >= 'A' && raw[0] <= 'Z') || (raw[0] >= 'a' && raw[0] <= 'z')) && raw[1] == ':' {
-		return "", fmt.Errorf("%w: drive-letter path not permitted: %q", ErrInvalidPath, raw)
-	}
-	if allowTrailingSlash {
-		raw = strings.TrimSuffix(raw, "/")
-		if raw == "" {
-			return "", fmt.Errorf("%w: empty directory path", ErrInvalidPath)
-		}
-	} else if strings.HasSuffix(raw, "/") {
-		return "", fmt.Errorf("%w: trailing slash not permitted for file path: %q", ErrInvalidPath, raw)
-	}
-	parts := strings.Split(raw, "/")
-	for _, seg := range parts {
-		if seg == "" || seg == "." || seg == ".." {
-			return "", fmt.Errorf("%w: illegal path segment %q in %q", ErrInvalidPath, seg, raw)
-		}
-	}
-	return strings.Join(parts, "/"), nil
 }
 
 func canonicalFileMode(mode os.FileMode) int64 {
