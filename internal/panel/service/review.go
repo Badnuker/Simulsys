@@ -83,13 +83,8 @@ func (s *SubmissionService) CreateReview(ctx context.Context, actor *auth.Princi
 	}
 	var rec store.ReviewRecord
 	err = store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		// Share the Submission -> Evaluation lock order with cancellation and Rejudge so a
-		// review on any historical Evaluation is also serialized with an active switch.
-		sub, err := s.submissions.GetForUpdateTx(ctx, tx, meta.SubmissionID)
-		if err != nil {
-			return err
-		}
-		ev, err := s.evaluations.GetForUpdateTx(ctx, tx, evaluationID)
+		// Share the Submission -> Evaluation lock order with scheduler transitions via evaluation.Lifecycle.
+		sub, ev, err := s.execution.lifecycle.LockTx(ctx, tx, meta.SubmissionID, evaluationID)
 		if err != nil {
 			return err
 		}
@@ -138,23 +133,9 @@ func (s *SubmissionService) CreateReview(ctx context.Context, actor *auth.Princi
 			ReviewerID: actor.User.ID, NormalizedScore: score, ScoreItemScores: detail, Comment: input.Comment,
 			InternalNote: input.InternalNote, WaiveLatePenalty: input.WaiveLatePenalty, SelfReview: self, CreatedAt: now,
 		}
-		if input.Kind == store.ReviewKindInitial {
-			graded := gradereport.VerdictGraded
-			ev.Status, ev.Verdict, ev.FinishedAt = gradereport.StatusCompleted, &graded, &now
-			ev.Summary = "Human review completed."
-		}
-		ev.EffectiveNormalizedScore, ev.LatestReviewID, ev.NextReviewSeq, ev.UpdatedAt = &score, &rec.ID, rec.ReviewSeq, now
-		if err := s.evaluations.AppendReviewTx(ctx, tx, rec, ev); err != nil {
-			return err
-		}
-		active, err := s.submissions.ProjectReviewTx(ctx, tx, sub, ev)
+		ev, err = s.execution.lifecycle.ApplyReviewTx(ctx, tx, sub, ev, rec, now)
 		if err != nil {
 			return err
-		}
-		if active && sub.AssessmentID != nil {
-			if err := s.assessmentVisibility.OnEvaluationFinalizedTx(ctx, tx, sub, ev); err != nil {
-				return err
-			}
 		}
 		actorID, actorType := auth.ActorFromPrincipal(actor)
 		return s.execution.audit.RecordTx(ctx, tx, auth.AuditEntry{

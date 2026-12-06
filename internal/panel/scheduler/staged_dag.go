@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
-	"slices"
 	"strings"
 	"time"
 
@@ -15,7 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	simulsysv1 "simulsys/gen/proto/simulsys/v1"
-	"simulsys/internal/panel/blobstore"
+	"simulsys/internal/panel/evaluation"
 	"simulsys/internal/panel/store"
 	"simulsys/internal/shared/gradereport"
 	"simulsys/internal/shared/stageddag"
@@ -110,38 +108,7 @@ func (s *Scheduler) resolveUnitInputs(ctx context.Context, evalID uuid.UUID, uni
 	if err != nil {
 		return nil, nil, err
 	}
-	resolved := make(map[string]*simulsysv1.ArtifactRef, len(unitSpec.InputArtifacts))
-	var allowedSHAs []string
-	for _, alias := range slices.Sorted(maps.Keys(unitSpec.InputArtifacts)) {
-		spec := unitSpec.InputArtifacts[alias]
-		var found *gradereport.ArtifactRefReport
-		for _, wu := range units {
-			if wu.Kind != store.WorkUnitKindExecuteUnit || wu.Status != store.WorkUnitStatusSucceeded || wu.StageID != spec.FromStage {
-				continue
-			}
-			if spec.FromUnit != "" && wu.UnitID != spec.FromUnit {
-				continue
-			}
-			if len(wu.NamedOutputsJSON) == 0 {
-				continue
-			}
-			var outputs map[string]gradereport.ArtifactRefReport
-			if err := json.Unmarshal(wu.NamedOutputsJSON, &outputs); err != nil {
-				continue
-			}
-			if ref, ok := outputs[spec.OutputName]; ok {
-				refCopy := ref
-				found = &refCopy
-				break
-			}
-		}
-		if found != nil {
-			resolved[alias] = reportArtifactToProto(*found)
-			if norm, err := blobstore.NormalizeSHA256(found.SHA256); err == nil {
-				allowedSHAs = append(allowedSHAs, norm)
-			}
-		}
-	}
+	resolved, allowedSHAs := ResolveUnitInputs(units, unitSpec)
 	return resolved, allowedSHAs, nil
 }
 
@@ -154,87 +121,7 @@ func (s *Scheduler) buildAggregateDispatchPayload(ctx context.Context, routing *
 	if err != nil {
 		return nil, nil, fmt.Errorf("list work units for aggregate %s: %w", evalID, err)
 	}
-	type unitKey struct{ stageID, unitID string }
-	unitMap := make(map[unitKey]store.WorkUnit, len(units))
-	for _, wu := range units {
-		if wu.Kind == store.WorkUnitKindExecuteUnit {
-			unitMap[unitKey{wu.StageID, wu.UnitID}] = wu
-		}
-	}
-
-	payload := stageddag.StageResultsPayload{
-		Stages: make([]stageddag.StageResultSummary, 0, len(plan.Stages)),
-	}
-	var artifactRefs []*simulsysv1.ArtifactRef
-	seenArt := make(map[string]struct{})
-
-	for _, st := range plan.Stages {
-		stSummary := stageddag.StageResultSummary{
-			StageID: st.StageID,
-			Kind:    st.Kind,
-			Units:   make([]stageddag.UnitResultSummary, 0, len(st.Units)),
-		}
-		allSkipped := true
-		for _, u := range st.Units {
-			wu, exists := unitMap[unitKey{st.StageID, u.UnitID}]
-			status := store.WorkUnitStatusSkipped
-			var outcome string
-			var attemptNo int32
-			var unitResult, unitMeta json.RawMessage
-			var namedOutputs map[string]gradereport.ArtifactRefReport
-			if exists {
-				status = wu.Status
-				if wu.UnitOutcome != nil {
-					outcome = *wu.UnitOutcome
-				}
-				attemptNo = int32(wu.AttemptNo)
-				if len(wu.UnitResultJSON) > 0 {
-					unitResult = json.RawMessage(wu.UnitResultJSON)
-				}
-				if len(wu.UnitMetadataJSON) > 0 {
-					unitMeta = json.RawMessage(wu.UnitMetadataJSON)
-				}
-				if len(wu.NamedOutputsJSON) > 0 {
-					_ = json.Unmarshal(wu.NamedOutputsJSON, &namedOutputs)
-					for _, slot := range slices.Sorted(maps.Keys(namedOutputs)) {
-						ref := namedOutputs[slot]
-						dedupKey := st.StageID + "\x00" + u.UnitID + "\x00" + slot + "\x00" + ref.SHA256
-						if _, dup := seenArt[dedupKey]; !dup {
-							seenArt[dedupKey] = struct{}{}
-							artifactRefs = append(artifactRefs, reportArtifactToProto(ref))
-						}
-					}
-				}
-			}
-			if status != store.WorkUnitStatusSkipped {
-				allSkipped = false
-			}
-			if attemptNo > stSummary.MaxAttemptNo {
-				stSummary.MaxAttemptNo = attemptNo
-			}
-			stSummary.Units = append(stSummary.Units, stageddag.UnitResultSummary{
-				UnitID:       u.UnitID,
-				Status:       status,
-				Outcome:      outcome,
-				AttemptNo:    attemptNo,
-				UnitResult:   unitResult,
-				NamedOutputs: namedOutputs,
-				UnitMetadata: unitMeta,
-			})
-		}
-		if allSkipped {
-			stSummary.Status = store.WorkUnitStatusSkipped
-		} else {
-			stSummary.Status = store.WorkUnitStatusSucceeded
-		}
-		payload.Stages = append(payload.Stages, stSummary)
-	}
-
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return nil, nil, err
-	}
-	return raw, artifactRefs, nil
+	return BuildAggregatePayload(plan, units)
 }
 
 func (s *Scheduler) commitPlanTx(ctx context.Context, tx pgx.Tx, sub store.Submission, eval store.Evaluation, wu store.WorkUnit, completed *simulsysv1.WorkUnitCompleted, now time.Time) (commitEffects, error) {
@@ -361,155 +248,48 @@ func (s *Scheduler) advanceDAGTx(ctx context.Context, tx pgx.Tx, evalID uuid.UUI
 		return commitEffects{}, err
 	}
 
-	type unitKey struct{ stageID, unitID string }
-	unitByKey := make(map[unitKey]store.WorkUnit, len(units))
-	for _, u := range units {
-		unitByKey[unitKey{u.StageID, u.UnitID}] = u
-	}
-
+	decision := ComputeDAGAdvance(&plan, units)
 	var effects commitEffects
 
-	// Enforce fail_fast_group early stop in the same transaction: any open peer (Queued or Dispatched)
-	// in a group whose member already returned Succeeded + FAILED transitions to Skipped, and previously
-	// Dispatched peers are returned for post-commit lease removal and Credit-free CancelWorkUnit broadcast.
-	failedGroups := make(map[string]bool)
-	groupByKey := make(map[unitKey]string)
-	for _, st := range plan.Stages {
-		for _, u := range st.Units {
-			if u.FailFastGroup == "" {
-				continue
-			}
-			k := unitKey{st.StageID, u.UnitID}
-			groupByKey[k] = u.FailFastGroup
-			if row, exists := unitByKey[k]; exists &&
-				row.Status == store.WorkUnitStatusSucceeded &&
-				row.UnitOutcome != nil && *row.UnitOutcome == store.UnitOutcomeFailed {
-				failedGroups[u.FailFastGroup] = true
-			}
+	if len(decision.SkipOpenUnitIDs) > 0 {
+		skipped, err := s.workUnits.SkipOpenByIDsTx(ctx, tx, evalID, decision.SkipOpenUnitIDs, now)
+		if err != nil {
+			return commitEffects{}, err
 		}
+		effects.canceledUnits = append(effects.canceledUnits, skipped...)
+		effects.cancelReason = "fail_fast_group"
 	}
-	if len(failedGroups) > 0 {
-		var toSkip []uuid.UUID
-		for k, row := range unitByKey {
-			if row.Kind != store.WorkUnitKindExecuteUnit {
-				continue
-			}
-			if row.Status != store.WorkUnitStatusQueued && row.Status != store.WorkUnitStatusDispatched {
-				continue
-			}
-			if grp := groupByKey[k]; grp != "" && failedGroups[grp] {
-				toSkip = append(toSkip, row.ID)
-			}
+
+	for _, planned := range decision.NewUnits {
+		newID := uuidv7.NewAt(now)
+		row := store.WorkUnit{
+			ID:              newID,
+			EvaluationID:    evalID,
+			StageID:         planned.StageID,
+			UnitID:          planned.UnitID,
+			Kind:            store.WorkUnitKindExecuteUnit,
+			ExecutionClass:  planned.ExecutionClass,
+			Priority:        priority,
+			Status:          store.WorkUnitStatusQueued,
+			MaxAttempts:     3,
+			UnitPayloadJSON: planned.UnitPayload,
+			CreatedAt:       now,
+			UpdatedAt:       now,
 		}
-		if len(toSkip) > 0 {
-			skipped, err := s.workUnits.SkipOpenByIDsTx(ctx, tx, evalID, toSkip, now)
-			if err != nil {
-				return commitEffects{}, err
-			}
-			for _, sk := range skipped {
-				unitByKey[unitKey{sk.StageID, sk.UnitID}] = sk
-			}
-			effects.canceledUnits = append(effects.canceledUnits, skipped...)
-			effects.cancelReason = "fail_fast_group"
+		if planned.Skipped {
+			row.Status = store.WorkUnitStatusSkipped
+			row.FinishedAt = &now
+		}
+		created, err := s.workUnits.CreateIdempotentTx(ctx, tx, row)
+		if err != nil {
+			return commitEffects{}, err
+		}
+		if created && !planned.Skipped {
+			effects.enqueueIDs = append(effects.enqueueIDs, newID)
 		}
 	}
 
-	// Iterate until fixed point so cascading Skipped stages settle in one transaction.
-	for {
-		progressed := false
-		for _, st := range plan.Stages {
-			// Check if stage has already been expanded (any unit row exists).
-			expanded := false
-			for _, u := range st.Units {
-				if _, ok := unitByKey[unitKey{st.StageID, u.UnitID}]; ok {
-					expanded = true
-					break
-				}
-			}
-			if expanded {
-				continue
-			}
-
-			// Evaluate all dependencies of st.
-			allDepsSettled := true
-			gateSatisfied := true
-			for _, depID := range st.DependsOn {
-				depStage := findStage(&plan, depID)
-				if depStage == nil {
-					allDepsSettled = false
-					break
-				}
-				settled, passedAll, passedAny := evalStageState(depStage, unitByKey)
-				if !settled {
-					allDepsSettled = false
-					break
-				}
-				switch st.GatePolicy {
-				case stageddag.GatePolicyAllUnitsPassed:
-					if !passedAll {
-						gateSatisfied = false
-					}
-				case stageddag.GatePolicyAnyUnitPassed:
-					if !passedAny {
-						gateSatisfied = false
-					}
-				case stageddag.GatePolicyAlways:
-					// Always satisfied once upstream stage settles.
-				}
-			}
-			if !allDepsSettled {
-				continue
-			}
-
-			progressed = true
-			for _, u := range st.Units {
-				newID := uuidv7.NewAt(now)
-				row := store.WorkUnit{
-					ID:              newID,
-					EvaluationID:    evalID,
-					StageID:         st.StageID,
-					UnitID:          u.UnitID,
-					Kind:            store.WorkUnitKindExecuteUnit,
-					ExecutionClass:  u.ExecutionClass,
-					Priority:        priority,
-					Status:          store.WorkUnitStatusQueued,
-					MaxAttempts:     3,
-					UnitPayloadJSON: u.UnitPayload,
-					CreatedAt:       now,
-					UpdatedAt:       now,
-				}
-				skipUnit := !gateSatisfied || (u.FailFastGroup != "" && failedGroups[u.FailFastGroup])
-				if skipUnit {
-					row.Status = store.WorkUnitStatusSkipped
-					row.FinishedAt = &now
-				}
-				created, err := s.workUnits.CreateIdempotentTx(ctx, tx, row)
-				if err != nil {
-					return commitEffects{}, err
-				}
-				if created {
-					unitByKey[unitKey{st.StageID, u.UnitID}] = row
-					if !skipUnit {
-						effects.enqueueIDs = append(effects.enqueueIDs, newID)
-					}
-				}
-			}
-		}
-		if !progressed {
-			break
-		}
-	}
-
-	// If every planned stage is now settled (every unit Succeeded or Skipped), idempotently create implicit Aggregate.
-	allSettled := true
-	for _, st := range plan.Stages {
-		settled, _, _ := evalStageState(&st, unitByKey)
-		if !settled {
-			allSettled = false
-			break
-		}
-	}
-	if allSettled {
+	if decision.CreateAggregate {
 		aggID := uuidv7.NewAt(now)
 		created, err := s.workUnits.CreateIdempotentTx(ctx, tx, store.WorkUnit{
 			ID:              aggID,
@@ -534,114 +314,6 @@ func (s *Scheduler) advanceDAGTx(ctx context.Context, tx pgx.Tx, evalID uuid.UUI
 	}
 
 	return effects, nil
-}
-
-func findStage(plan *stageddag.ExecutionPlan, stageID string) *stageddag.StageSpec {
-	for i := range plan.Stages {
-		if plan.Stages[i].StageID == stageID {
-			return &plan.Stages[i]
-		}
-	}
-	return nil
-}
-
-func evalStageState[K ~struct{ stageID, unitID string }](st *stageddag.StageSpec, unitByKey map[K]store.WorkUnit) (settled, allPassed, anyPassed bool) {
-	allPassed = true
-	for _, u := range st.Units {
-		row, exists := unitByKey[K{st.StageID, u.UnitID}]
-		if !exists {
-			return false, false, false
-		}
-		switch row.Status {
-		case store.WorkUnitStatusSucceeded:
-			if row.UnitOutcome != nil && *row.UnitOutcome == store.UnitOutcomePassed {
-				anyPassed = true
-			} else {
-				allPassed = false
-			}
-		case store.WorkUnitStatusSkipped:
-			allPassed = false
-		default:
-			return false, false, false
-		}
-	}
-	return true, allPassed, anyPassed
-}
-
-// applyStagedAttemptAttributionTx enforces authoritative upstream ExecuteUnit attempt numbers on
-// Aggregate's Grade Report: each Case Run keeps its originating ExecuteUnit's dispatch_attempt
-// (never overwritten by Aggregate's attempt_no), and each StageReport records max(attempt_no).
-func (s *Scheduler) applyStagedAttemptAttributionTx(ctx context.Context, tx pgx.Tx, evalID uuid.UUID, report *gradereport.GradeReport) error {
-	units, err := s.workUnits.ListByEvaluationTx(ctx, tx, evalID)
-	if err != nil {
-		return err
-	}
-
-	stageMaxAttempt := make(map[string]int32)
-	byStageCase := make(map[string]map[string]int32)
-	byCaseAttempt := make(map[string]int32)
-	caseAmbiguous := make(map[string]bool)
-
-	for _, wu := range units {
-		if wu.Kind != store.WorkUnitKindExecuteUnit {
-			continue
-		}
-		attempt := int32(wu.AttemptNo)
-		if attempt > stageMaxAttempt[wu.StageID] {
-			stageMaxAttempt[wu.StageID] = attempt
-		}
-		if wu.Status != store.WorkUnitStatusSucceeded || len(wu.UnitResultJSON) == 0 {
-			continue
-		}
-		cases, err := stageddag.ExtractUnitCaseRuns(wu.UnitResultJSON)
-		if err != nil {
-			continue
-		}
-		if byStageCase[wu.StageID] == nil {
-			byStageCase[wu.StageID] = make(map[string]int32)
-		}
-		for _, cr := range cases {
-			crAttempt := cr.DispatchAttempt
-			if crAttempt <= 0 {
-				crAttempt = attempt
-			}
-			byStageCase[wu.StageID][cr.CaseID] = crAttempt
-			if prev, exists := byCaseAttempt[cr.CaseID]; exists && prev != crAttempt {
-				caseAmbiguous[cr.CaseID] = true
-			} else {
-				byCaseAttempt[cr.CaseID] = crAttempt
-			}
-		}
-	}
-
-	for i := range report.Stages {
-		st := &report.Stages[i]
-		var maxFromCases int32
-		for j := range st.CaseRuns {
-			cr := &st.CaseRuns[j]
-			switch {
-			case byStageCase[st.StageID] != nil && byStageCase[st.StageID][cr.CaseID] > 0:
-				cr.DispatchAttempt = byStageCase[st.StageID][cr.CaseID]
-			case cr.Verdict == gradereport.VerdictSkipped:
-				cr.DispatchAttempt = 0
-			case !caseAmbiguous[cr.CaseID] && byCaseAttempt[cr.CaseID] > 0:
-				cr.DispatchAttempt = byCaseAttempt[cr.CaseID]
-			case stageMaxAttempt[st.StageID] > 0:
-				cr.DispatchAttempt = stageMaxAttempt[st.StageID]
-			default:
-				cr.DispatchAttempt = 0
-			}
-			if cr.DispatchAttempt > maxFromCases {
-				maxFromCases = cr.DispatchAttempt
-			}
-		}
-		if stMax, ok := stageMaxAttempt[st.StageID]; ok {
-			st.MaxAttemptNo = stMax
-		} else {
-			st.MaxAttemptNo = maxFromCases
-		}
-	}
-	return nil
 }
 
 func protoArtifactToReport(a *simulsysv1.ArtifactRef) gradereport.ArtifactRefReport {
@@ -736,12 +408,12 @@ func (s *Scheduler) restoreStagedDAGs(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if !executionOpen(meta.Status) {
+		if !evaluation.ExecutionOpen(meta.Status) {
 			continue
 		}
 		if err := store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-			_, eval, err := s.lockEvaluation(ctx, tx, meta.SubmissionID, meta.ID)
-			if err != nil || !executionOpen(eval.Status) {
+			_, eval, err := s.lifecycle.LockTx(ctx, tx, meta.SubmissionID, meta.ID)
+			if err != nil || !evaluation.ExecutionOpen(eval.Status) {
 				return err
 			}
 			units, err := s.workUnits.ListByEvaluationTx(ctx, tx, eval.ID)

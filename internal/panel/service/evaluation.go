@@ -6,10 +6,10 @@ import (
 	"errors"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"simulsys/internal/panel/auth"
 	"simulsys/internal/panel/blobstore"
+	"simulsys/internal/panel/evaluation"
 	"simulsys/internal/panel/rbac"
 	"simulsys/internal/panel/store"
 	"simulsys/internal/shared/gradereport"
@@ -17,19 +17,21 @@ import (
 )
 
 type evaluationCanceler interface {
-	CancelEvaluation(context.Context, uuid.UUID, func(context.Context, pgx.Tx) error) (store.Evaluation, error)
+	CancelEvaluation(context.Context, uuid.UUID, auth.AuditEntry) (store.Evaluation, error)
 	LiveProgress(uuid.UUID) *stageddag.LiveProgressSnapshot
 }
 
 type evaluationSupport struct {
+	lifecycle *evaluation.Lifecycle
 	canceler  evaluationCanceler
 	artifacts *blobstore.Service
 	audit     *auth.AuditService
 }
 
-// SetEvaluationSupport wires execution cancellation and access to server-owned report artifacts.
-func (s *SubmissionService) SetEvaluationSupport(canceler evaluationCanceler, artifacts *blobstore.Service, audit *auth.AuditService) {
-	s.execution = evaluationSupport{canceler: canceler, artifacts: artifacts, audit: audit}
+// SetEvaluationSupport wires the shared Evaluation Lifecycle, execution cancellation,
+// server-owned report artifacts, and fail-closed audit service.
+func (s *SubmissionService) SetEvaluationSupport(lifecycle *evaluation.Lifecycle, canceler evaluationCanceler, artifacts *blobstore.Service, audit *auth.AuditService) {
+	s.execution = evaluationSupport{lifecycle: lifecycle, canceler: canceler, artifacts: artifacts, audit: audit}
 }
 
 const failedEvaluationMessage = "An internal evaluation error occurred."
@@ -58,11 +60,13 @@ func (s *SubmissionService) CancelEvaluation(ctx context.Context, actor *auth.Pr
 		return EvaluationView{}, ErrForbidden
 	}
 	actorID, actorType := auth.ActorFromPrincipal(actor)
-	canceled, err := s.execution.canceler.CancelEvaluation(ctx, evaluationID, func(ctx context.Context, tx pgx.Tx) error {
-		return s.execution.audit.RecordTx(ctx, tx, auth.AuditEntry{
-			ActorUserID: actorID, ActorType: actorType, Action: auth.AuditActionEvaluationCanceled,
-			TargetType: "evaluation", TargetID: evaluationID.String(), IPAddress: ip,
-		})
+	canceled, err := s.execution.canceler.CancelEvaluation(ctx, evaluationID, auth.AuditEntry{
+		ActorUserID: actorID,
+		ActorType:   actorType,
+		Action:      auth.AuditActionEvaluationCanceled,
+		TargetType:  "evaluation",
+		TargetID:    evaluationID.String(),
+		IPAddress:   ip,
 	})
 	if errors.Is(err, store.ErrConflict) {
 		return EvaluationView{}, ErrConflict
