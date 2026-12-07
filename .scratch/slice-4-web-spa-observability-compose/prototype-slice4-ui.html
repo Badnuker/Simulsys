@@ -1,0 +1,3882 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PROTOTYPE — Simulsys Slice 4 Web SPA UI Variants (?variant=A|B|C)</title>
+  <!--
+    PROTOTYPE — THROWAWAY UI EXPLORATION (NOT PRODUCTION CODE)
+    Question: What should the Simulsys Slice 4 Web SPA look like across its 4 core workspaces?
+    Plan: Three structurally different UI/IA variants of the Simulsys Slice 4 Web SPA,
+          switchable via ?variant=A|B|C and the floating bottom switcher bar (← / →):
+      - Variant A: Classic Structured Sidebar Shell (232px left rail + multi-pane IDE/dashboard)
+      - Variant B: Focused Top-Nav & Full-Bleed Split Canvas (zero sidebar, 50/50 canvas & steppers)
+      - Variant C: Command-Dense Icon Dock & Master-Detail / SRE NOC Wall (56px dock + dense tables)
+    Covers all 4 workspaces:
+      1. Student Answering & Grade Report (3 real Problem Plugins + ui_schema + REAL sandbox="allow-scripts" Plugin UI Slot)
+      2. Problem Authoring (Problem Revision draft + ui_schema preview + read-only Dataset Manifest summary + x-student-visible diff)
+      3. Grader Review Workspace (AwaitingReview queue + Grade Report + host-owned Review Record Rubric form)
+      4. Admin Ops & Troubleshooting (5 red flags + Execution Class queues + Judge Node table + Work Unit DiagnosticSummary timeline)
+  -->
+  <style>
+    :root, [data-theme="light"] {
+      --bg: #f4f6f9;
+      --bg-elevated: #eef2f7;
+      --surface: #ffffff;
+      --surface-subtle: #f8fafc;
+      --surface-hover: #f1f5f9;
+      --border: #dce3ed;
+      --border-strong: #c2cedf;
+      --text: #0f172a;
+      --text-muted: #475569;
+      --text-soft: #64748b;
+      --accent: #2563eb;
+      --accent-hover: #1d4ed8;
+      --accent-soft: #eff6ff;
+      --accent-border: #bfdbfe;
+      --ok: #15803d;
+      --ok-bg: #f0fdf4;
+      --ok-border: #bbf7d0;
+      --warn: #b45309;
+      --warn-bg: #fffbeb;
+      --warn-border: #fde68a;
+      --err: #b91c1c;
+      --err-bg: #fef2f2;
+      --err-border: #fecaca;
+      --purple: #6d28d9;
+      --purple-bg: #f5f3ff;
+      --purple-border: #ddd6fe;
+      --code-bg: #0f172a;
+      --code-text: #e2e8f0;
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+      --shadow-md: 0 6px 20px rgba(15, 23, 42, 0.08);
+      --shadow-float: 0 10px 30px rgba(15, 23, 42, 0.22);
+      --radius: 8px;
+      --radius-sm: 5px;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    }
+
+    [data-theme="dark"] {
+      --bg: #0b101b;
+      --bg-elevated: #111827;
+      --surface: #151e2e;
+      --surface-subtle: #1b263b;
+      --surface-hover: #22304a;
+      --border: #26344d;
+      --border-strong: #374b6e;
+      --text: #f1f5f9;
+      --text-muted: #cbd5e1;
+      --text-soft: #94a3b8;
+      --accent: #60a5fa;
+      --accent-hover: #3b82f6;
+      --accent-soft: rgba(59, 130, 246, 0.16);
+      --accent-border: rgba(96, 165, 250, 0.35);
+      --ok: #4ade80;
+      --ok-bg: rgba(34, 197, 94, 0.14);
+      --ok-border: rgba(74, 222, 128, 0.32);
+      --warn: #fbbf24;
+      --warn-bg: rgba(245, 158, 11, 0.14);
+      --warn-border: rgba(251, 191, 36, 0.32);
+      --err: #f87171;
+      --err-bg: rgba(239, 68, 68, 0.16);
+      --err-border: rgba(248, 113, 113, 0.36);
+      --purple: #c4b5fd;
+      --purple-bg: rgba(139, 92, 246, 0.16);
+      --purple-border: rgba(196, 181, 253, 0.32);
+      --code-bg: #070b14;
+      --code-text: #e2e8f0;
+      --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+      --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.45);
+      --shadow-float: 0 12px 32px rgba(0, 0, 0, 0.65);
+    }
+
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; padding: 0; }
+    body {
+      font-family: var(--sans);
+      background: var(--bg);
+      color: var(--text);
+      font-size: 15px;
+      line-height: 1.6;
+      overflow-x: hidden;
+    }
+
+    button, input, select, textarea {
+      font-family: inherit;
+      font-size: inherit;
+      color: inherit;
+    }
+
+    code, pre, .mono { font-family: var(--mono); }
+
+    /* Shared micro-primitives (no shared Layout — each variant owns its layout) */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      padding: 8px 14px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 13.5px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 0.12s, border-color 0.12s, opacity 0.12s;
+      white-space: nowrap;
+    }
+    .btn:hover:not(:disabled) { background: var(--surface-hover); }
+    .btn:disabled { opacity: 0.48; cursor: not-allowed; }
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+    }
+    .btn-primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+    .btn-danger {
+      background: var(--err-bg);
+      border-color: var(--err-border);
+      color: var(--err);
+    }
+    .btn-warn {
+      background: var(--warn-bg);
+      border-color: var(--warn-border);
+      color: var(--warn);
+    }
+    .btn-ok {
+      background: var(--ok-bg);
+      border-color: var(--ok-border);
+      color: var(--ok);
+    }
+    .btn-sm { padding: 5px 11px; font-size: 13px; }
+    .btn-xs { padding: 4px 9px; font-size: 12px; }
+    .btn-ghost { background: transparent; border-color: transparent; }
+    .btn-ghost:hover:not(:disabled) { background: var(--surface-hover); border-color: var(--border); }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      color: var(--text-muted);
+      white-space: nowrap;
+    }
+    .badge-accent { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent); }
+    .badge-ok { background: var(--ok-bg); border-color: var(--ok-border); color: var(--ok); }
+    .badge-warn { background: var(--warn-bg); border-color: var(--warn-border); color: var(--warn); }
+    .badge-err { background: var(--err-bg); border-color: var(--err-border); color: var(--err); }
+    .badge-purple { background: var(--purple-bg); border-color: var(--purple-border); color: var(--purple); }
+
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      display: inline-block;
+      flex-shrink: 0;
+    }
+    .dot-ok { background: var(--ok); }
+    .dot-warn { background: var(--warn); }
+    .dot-err { background: var(--err); }
+    .dot-accent { background: var(--accent); }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow-sm);
+    }
+    .card-pad { padding: 18px 20px; }
+    .card-head {
+      padding: 12px 18px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .card-title {
+      font-size: 15.5px;
+      font-weight: 700;
+      margin: 0;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .field { display: flex; flex-direction: column; gap: 5px; margin-bottom: 12px; }
+    .field label { font-size: 13px; font-weight: 600; color: var(--text-muted); display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .input, select.input, textarea.input {
+      width: 100%;
+      padding: 8px 11px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 14px;
+    }
+    .input:focus { outline: 2px solid var(--accent-border); border-color: var(--accent); }
+
+    .table-wrap { width: 100%; overflow-x: auto; }
+    table.tbl { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+    table.tbl th, table.tbl td {
+      padding: 9px 12px;
+      border-bottom: 1px solid var(--border);
+      text-align: left;
+      vertical-align: middle;
+    }
+    table.tbl th {
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--text-soft);
+      background: var(--surface-subtle);
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    table.tbl tr:hover td { background: var(--surface-hover); }
+    table.tbl tr.is-selected td { background: var(--accent-soft); }
+
+    .code-editor-shell {
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      overflow: hidden;
+      background: var(--code-bg);
+      color: var(--code-text);
+    }
+    .code-editor-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 12px;
+      background: rgba(255,255,255,0.05);
+      border-bottom: 1px solid rgba(255,255,255,0.12);
+      font-size: 13px;
+      color: #cbd5e1;
+      flex-wrap: wrap;
+    }
+    .code-editor-body {
+      display: grid;
+      grid-template-columns: 44px 1fr;
+      min-height: 290px;
+    }
+    .code-gutter {
+      padding: 12px 8px;
+      text-align: right;
+      font-family: var(--mono);
+      font-size: 13.5px;
+      line-height: 1.6;
+      color: #64748b;
+      user-select: none;
+      border-right: 1px solid rgba(255,255,255,0.08);
+      background: rgba(0,0,0,0.2);
+    }
+    .code-textarea {
+      width: 100%;
+      min-height: 290px;
+      border: 0;
+      resize: vertical;
+      padding: 12px 14px;
+      background: transparent;
+      color: #e2e8f0;
+      font-family: var(--mono);
+      font-size: 13.5px;
+      line-height: 1.6;
+      outline: none;
+    }
+
+    .md-split {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+    }
+    @media (max-width: 900px) { .md-split { grid-template-columns: 1fr; } }
+    .md-preview {
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 12px 14px;
+      background: var(--surface-subtle);
+      font-size: 14.5px;
+      min-height: 160px;
+    }
+    .stmt-body { font-size: 15px; line-height: 1.72; }
+    .stmt-body h3 { margin: 16px 0 6px; font-size: 15.5px; font-weight: 700; color: var(--text); border-bottom: 1px solid var(--border); padding-bottom: 4px; }
+    .stmt-body h3:first-child { margin-top: 4px; }
+    .stmt-body ul { margin: 6px 0 10px; padding-left: 20px; }
+    .stmt-body li { margin-bottom: 4px; }
+    .stmt-body pre.stmt-code {
+      margin: 8px 0 12px;
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      background: var(--code-bg);
+      color: var(--code-text);
+      font-family: var(--mono);
+      font-size: 13px;
+      line-height: 1.55;
+      overflow-x: auto;
+    }
+    .math-chip {
+      font-family: Georgia, "Times New Roman", serif;
+      font-style: italic;
+      background: var(--accent-soft);
+      color: var(--accent);
+      padding: 1px 6px;
+      border-radius: 4px;
+    }
+
+    .diff-viewer {
+      background: var(--code-bg);
+      color: var(--code-text);
+      font-family: var(--mono);
+      font-size: 13px;
+      padding: 12px 14px;
+      border-radius: var(--radius-sm);
+      overflow-x: auto;
+      line-height: 1.55;
+      max-height: 210px;
+      overflow-y: auto;
+    }
+    .diff-add { color: #4ade80; }
+    .diff-del { color: #f87171; }
+    .diff-meta { color: #94a3b8; }
+
+    /* Sandboxed Plugin UI Slot Shell */
+    .slot-shell {
+      border: 1.5px dashed var(--accent-border);
+      border-radius: var(--radius);
+      background: var(--surface-subtle);
+      overflow: hidden;
+      margin-top: 12px;
+    }
+    .slot-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding: 8px 12px;
+      background: var(--accent-soft);
+      border-bottom: 1px solid var(--accent-border);
+      font-size: 12px;
+    }
+    .slot-iframe {
+      width: 100%;
+      border: 0;
+      display: block;
+      background: transparent;
+      transition: height 0.15s ease;
+    }
+    .slot-fallback {
+      padding: 14px 16px;
+      background: var(--warn-bg);
+      border-top: 1px solid var(--warn-border);
+      color: var(--text);
+    }
+    .progress-bar {
+      height: 6px;
+      border-radius: 999px;
+      background: var(--border);
+      overflow: hidden;
+      width: 100%;
+    }
+    .progress-fill {
+      height: 100%;
+      background: var(--accent);
+      transition: width 0.1s linear;
+    }
+    .progress-fill-warn { background: var(--warn); }
+    .progress-fill-err { background: var(--err); }
+    .progress-fill-ok { background: var(--ok); }
+
+    .red-flag-banner {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 9px 12px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--err-border);
+      background: var(--err-bg);
+      color: var(--err);
+      font-size: 12.5px;
+      margin-bottom: 7px;
+    }
+
+    .muted { color: var(--text-muted); }
+    .soft { color: var(--text-soft); }
+    .small { font-size: 13px; }
+    .flex { display: flex; }
+    .items-center { align-items: center; }
+    .justify-between { justify-content: space-between; }
+    .gap-1 { gap: 8px; }
+    .gap-2 { gap: 12px; }
+    .gap-3 { gap: 16px; }
+    .wrap { flex-wrap: wrap; }
+    .mt-1 { margin-top: 8px; }
+    .mt-2 { margin-top: 14px; }
+    .mb-1 { margin-bottom: 8px; }
+    .mb-2 { margin-bottom: 14px; }
+
+    /* =====================================================================
+       VARIANT A: Classic Structured Sidebar Shell (256px left rail + full-width panes)
+       ===================================================================== */
+    .va-shell {
+      display: grid;
+      grid-template-columns: 256px 1fr;
+      min-height: 100vh;
+      padding-bottom: 84px;
+    }
+    .va-sidebar {
+      background: var(--surface);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      padding: 16px 14px;
+      position: sticky;
+      top: 0;
+      height: 100vh;
+      overflow-y: auto;
+    }
+    .va-brand {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 4px 6px 14px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 14px;
+    }
+    .va-nav-group { margin-bottom: 16px; }
+    .va-nav-label {
+      font-size: 11.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--text-soft);
+      padding: 0 10px 6px;
+    }
+    .va-nav-item {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 9px 11px;
+      border: 0;
+      border-radius: var(--radius-sm);
+      background: transparent;
+      color: var(--text-muted);
+      font-size: 14.5px;
+      font-weight: 500;
+      cursor: pointer;
+      text-align: left;
+      margin-bottom: 3px;
+    }
+    .va-nav-item:hover { background: var(--surface-hover); color: var(--text); }
+    .va-nav-item.active { background: var(--accent-soft); color: var(--accent); font-weight: 700; }
+    .va-main { display: flex; flex-direction: column; min-width: 0; width: 100%; }
+    .va-topbar {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+    .va-content { padding: 20px 24px; width: 100%; max-width: none; }
+    .va-grid-2 { display: grid; grid-template-columns: minmax(420px, 1fr) minmax(480px, 1.12fr); gap: 20px; align-items: stretch; }
+    .va-grid-sheet { display: grid; grid-template-columns: minmax(520px, 1.65fr) minmax(300px, 0.75fr); gap: 20px; align-items: stretch; }
+    .va-grid-3-author { display: grid; grid-template-columns: minmax(280px, 22%) minmax(420px, 1fr) minmax(360px, 29%); gap: 18px; align-items: stretch; }
+    .va-grid-3-review { display: grid; grid-template-columns: minmax(280px, 22%) minmax(420px, 1fr) minmax(380px, 30%); gap: 18px; align-items: stretch; }
+    .va-grid-metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-bottom: 16px; }
+    .va-subtabs {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 16px;
+      padding-bottom: 0;
+    }
+    .va-subtab-list { display: flex; align-items: center; gap: 4px; }
+    .va-subtab {
+      border: 0;
+      border-bottom: 2.5px solid transparent;
+      background: transparent;
+      padding: 10px 16px;
+      font-size: 14.5px;
+      font-weight: 600;
+      color: var(--text-muted);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      margin-bottom: -1px;
+    }
+    .va-subtab:hover { color: var(--text); background: var(--surface-hover); border-radius: 6px 6px 0 0; }
+    .va-subtab.active { color: var(--accent); border-bottom-color: var(--accent); }
+    .va-pane-locked {
+      height: calc(100vh - 246px);
+      min-height: 520px;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .va-pane-locked-tall {
+      height: calc(100vh - 196px);
+      min-height: 540px;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .va-pane-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 18px 20px;
+      min-height: 0;
+    }
+    .va-pane-foot {
+      padding: 12px 18px;
+      border-top: 1px solid var(--border);
+      background: var(--surface-subtle);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      flex-shrink: 0;
+    }
+    @media (max-width: 1220px) {
+      .va-grid-3-author, .va-grid-3-review, .va-grid-2, .va-grid-sheet { grid-template-columns: 1fr; }
+      .va-grid-metrics { grid-template-columns: 1fr; }
+      .va-pane-locked, .va-pane-locked-tall { height: auto; min-height: 0; overflow: visible; }
+      .va-pane-body { overflow: visible; }
+    }
+
+    /* =====================================================================
+       VARIANT B: Focused Top-Nav & Full-Bleed Split Canvas (Zero Sidebar)
+       ===================================================================== */
+    .vb-shell {
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      padding-bottom: 84px;
+    }
+    .vb-header {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 0 26px;
+      height: 62px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      position: sticky;
+      top: 0;
+      z-index: 25;
+    }
+    .vb-seg-tabs {
+      display: inline-flex;
+      background: var(--bg-elevated);
+      padding: 4px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      gap: 3px;
+    }
+    .vb-seg-tab {
+      border: 0;
+      background: transparent;
+      padding: 6px 14px;
+      border-radius: 6px;
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--text-muted);
+      cursor: pointer;
+    }
+    .vb-seg-tab.active {
+      background: var(--surface);
+      color: var(--accent);
+      box-shadow: var(--shadow-sm);
+    }
+    .vb-subbar {
+      background: var(--surface-subtle);
+      border-bottom: 1px solid var(--border);
+      padding: 10px 26px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+    .vb-canvas {
+      flex: 1;
+      padding: 18px 26px;
+      width: 100%;
+      max-width: none;
+    }
+    .vb-split-50 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 20px;
+      align-items: start;
+    }
+    .vb-pane-scroll {
+      max-height: calc(100vh - 170px);
+      overflow-y: auto;
+    }
+    .vb-split-60-40 {
+      display: grid;
+      grid-template-columns: 1.45fr 1fr;
+      gap: 20px;
+      align-items: start;
+    }
+    .vb-stepper {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 16px;
+      flex-wrap: wrap;
+    }
+    .vb-step {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 8px 15px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      font-size: 13.5px;
+      font-weight: 600;
+      cursor: pointer;
+      color: var(--text-muted);
+    }
+    .vb-step.active {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+    .vb-health-ticker {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 18px;
+      border-radius: var(--radius);
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      margin-bottom: 16px;
+      flex-wrap: wrap;
+    }
+    .vb-health-ticker.has-alert {
+      border-color: var(--err-border);
+      background: var(--err-bg);
+    }
+    @media (max-width: 1080px) {
+      .vb-split-50, .vb-split-60-40 { grid-template-columns: 1fr; }
+      .vb-pane-scroll { max-height: none; }
+    }
+
+    /* =====================================================================
+       VARIANT C: Command-Dense Icon Dock + Master-Detail & SRE NOC Wall
+       ===================================================================== */
+    .vc-shell {
+      display: grid;
+      grid-template-columns: 68px 1fr;
+      min-height: 100vh;
+      padding-bottom: 84px;
+    }
+    .vc-dock {
+      background: var(--bg-elevated);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 12px 0;
+      gap: 10px;
+      position: sticky;
+      top: 0;
+      height: 100vh;
+    }
+    .vc-dock-btn {
+      width: 48px;
+      height: 48px;
+      border-radius: 9px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-muted);
+      font-size: 17px;
+      font-weight: 700;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+    }
+    .vc-dock-btn:hover { background: var(--surface-hover); color: var(--text); }
+    .vc-dock-btn.active {
+      background: var(--accent);
+      color: #fff;
+      box-shadow: var(--shadow-sm);
+    }
+    .vc-dock-tag {
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      margin-top: 2px;
+    }
+    .vc-main { display: flex; flex-direction: column; min-width: 0; }
+    .vc-cmdstrip {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 10px 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+    .vc-cmd-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 12px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      font-family: var(--mono);
+      font-size: 12.5px;
+      color: var(--text-muted);
+    }
+    .vc-body { padding: 16px 18px; }
+    .vc-doc-rail {
+      display: grid;
+      grid-template-columns: 1fr minmax(380px, 28%);
+      gap: 16px;
+      align-items: start;
+    }
+    .vc-noc-grid {
+      display: grid;
+      grid-template-columns: minmax(320px, 24%) 1fr minmax(420px, 32%);
+      gap: 14px;
+      align-items: start;
+    }
+    .vc-led-bar {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .vc-led-pill {
+      padding: 9px 12px;
+      border-radius: 7px;
+      border: 1px solid var(--ok-border);
+      background: var(--ok-bg);
+      color: var(--ok);
+      font-size: 12.5px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      cursor: pointer;
+    }
+    .vc-led-pill.tripped {
+      border-color: var(--err-border);
+      background: var(--err-bg);
+      color: var(--err);
+    }
+    @media (max-width: 1260px) {
+      .vc-noc-grid, .vc-doc-rail { grid-template-columns: 1fr; }
+      .vc-led-bar { grid-template-columns: repeat(2, 1fr); }
+    }
+
+    /* =====================================================================
+       STATE & BRIDGE INSPECTOR DRAWER (Rule #5: Surface the State)
+       ===================================================================== */
+    .inspector-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.35);
+      z-index: 9990;
+    }
+    .inspector-drawer {
+      position: fixed;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      width: min(520px, 94vw);
+      background: var(--surface);
+      border-left: 1px solid var(--border-strong);
+      box-shadow: var(--shadow-float);
+      z-index: 9995;
+      display: flex;
+      flex-direction: column;
+    }
+    .inspector-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 14px 16px 84px;
+    }
+    .log-row {
+      font-family: var(--mono);
+      font-size: 11px;
+      padding: 5px 8px;
+      border-bottom: 1px solid var(--border);
+      display: grid;
+      grid-template-columns: 62px 76px 1fr;
+      gap: 6px;
+      align-items: start;
+    }
+
+    /* =====================================================================
+       FLOATING BOTTOM PROTOTYPE SWITCHER (UI.md #4)
+       ===================================================================== */
+    .proto-switcher {
+      position: fixed;
+      bottom: 18px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 9999;
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 14px;
+      border-radius: 999px;
+      background: #0f172a;
+      color: #f8fafc;
+      border: 1px solid #334155;
+      box-shadow: var(--shadow-float);
+      font-size: 13.5px;
+      user-select: none;
+    }
+    .proto-switcher button {
+      border: 1px solid #334155;
+      background: #1e293b;
+      color: #f8fafc;
+      border-radius: 999px;
+      padding: 5px 12px;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .proto-switcher button:hover { background: #334155; }
+    .proto-switcher .proto-tag {
+      background: #2563eb;
+      color: #ffffff;
+      font-family: var(--mono);
+      font-size: 10px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 999px;
+      letter-spacing: 0.04em;
+    }
+    .proto-switcher .proto-label {
+      font-weight: 700;
+      padding: 0 4px;
+      white-space: nowrap;
+    }
+    .proto-switcher .proto-hint {
+      color: #94a3b8;
+      font-size: 11px;
+      font-family: var(--mono);
+    }
+
+    .toast {
+      position: fixed;
+      top: 16px;
+      right: 16px;
+      z-index: 9998;
+      background: #0f172a;
+      color: #f8fafc;
+      border: 1px solid #334155;
+      border-radius: 7px;
+      padding: 9px 14px;
+      font-size: 12.5px;
+      box-shadow: var(--shadow-float);
+      max-width: 420px;
+    }
+  </style>
+</head>
+<body>
+  <div id="app"></div>
+  <div id="toast-root"></div>
+  <div id="inspector-root"></div>
+  <div id="switcher-root"></div>
+
+  <script>
+  (function () {
+    'use strict';
+
+    // =========================================================================
+    // 1. I18N DICTIONARY (zh-CN default + en-US toggle)
+    // =========================================================================
+    const I18N = {
+      'zh-CN': {
+        brand: 'Simulsys 面板',
+        protoTag: '原型',
+        wsStudent: '考生作答与报告',
+        wsAuthor: '题目编辑工作台',
+        wsGrader: '评阅工作台',
+        wsAdmin: '运维与排障',
+        navGroupStudent: '考生端',
+        navGroupStaff: '出题与评阅',
+        navGroupAdmin: '系统运维',
+        roleLabels: {
+          'Student': '考生',
+          'Problem Maintainer': '题目维护者',
+          'Assessment Grader': '测评评阅人',
+          'Admin': '管理员'
+        },
+        assessmentName: '2026 秋季系统综合期中测评',
+        themeLight: '亮色',
+        themeDark: '暗色',
+        inspector: '状态与桥接日志',
+        assessmentCountdown: '测评活动倒计时',
+        submitAnswer: '提交作答',
+        resubmit: '重新提交',
+        submitting: '评测中...',
+        backToSolve: '← 返回作答',
+        subSolve: '题目与作答',
+        subReport: '评测报告',
+        subSubmissions: '提交历史',
+        subTabsHint: '所有题型统一三子页结构 · 左右面板等高底对齐',
+        uiSlotBadge: '插件槽位',
+        answerAreaTitle: '作答区',
+        viewLatestReport: '查看最新评测报告 →',
+        viewFullReport: '查看完整评测报告 →',
+        viewReport: '查看评测报告 →',
+        latestResult: '最近结果',
+        latestEvalResult: '最近一次评测结果',
+        pendingReview: '待人工评阅',
+        answerSheetTitle: '答题卡进度',
+        answerSheetHint: '核对下方各题作答状态，提交后自动跳转至「评测报告」查看逐项得分。',
+        answered: '已答',
+        unanswered: '未答',
+        pointsUnit: '分',
+        probCountSuffix: '3 题型',
+        probPillOI: 'P-1042 · 交互编程题（含插件槽位）',
+        probPillObj: 'P-1008 · 客观题（零自定义前端）',
+        probPillSA: 'P-1025 · 简答题（公式与附件）',
+        studentVisibleTitle: '考生可见字段投影',
+        studentVisibleSummary: '服务端默认拒绝，已剥离 {n} 项敏感字段（点击展开）',
+        studentVisibleHint: '面板服务端已按默认拒绝策略剥离以下隐藏配置字段，永不下发至考生浏览器：',
+        defaultDenyBadge: '默认拒绝已生效',
+        gradeReportTitle: '评测报告',
+        reportSubpageHint: '独立全宽评测报告页：完整展示得分明细、编译日志与沙箱插件扩展视图。',
+        submissionsTitle: '本题提交历史',
+        colSubId: '提交编号',
+        colProblem: '题目',
+        colRevision: '题目版本',
+        colVerdict: '判定结论',
+        colScore: '得分',
+        colTime: '提交时间',
+        colAction: '操作',
+        colScoreItem: '评分项',
+        colNote: '说明',
+        colStageCase: '评测阶段 / 用例运行',
+        colAttempt: '尝试次数',
+        colPath: '相对路径',
+        colSize: '大小',
+        hostArtifactsTitle: '原始产物下载列表（宿主始终保留）',
+        viewRawLog: '查看原始日志',
+        slotTitle: '插件前端槽位 · 交互对局回放',
+        switchBasic: '切换基础视图',
+        retrySlot: '重试加载',
+        simTimeout: '模拟 5 秒超时',
+        simNormal: '恢复正常加载',
+        waitingHandshake: '正在等待沙箱框架建立点对点通道握手（超时阈值 5.0 秒）...',
+        fbTimeoutTitle: '握手超过 5 秒超时 — 已自动降级',
+        fbErrorTitle: '插件槽位上报致命错误 — 已卸载异常视图',
+        fbManualTitle: '已手动切换至宿主基础视图',
+        fbDesc: '宿主完整保留上方标准评测报告、用例明细与原始产物下载入口，绝不阻断查看与评阅。',
+        wordCountLabel: '字词计数',
+        mdSourceLabel: 'Markdown 与 LaTeX 源码',
+        mdPreviewLabel: '公式与富文本安全预览',
+        attachmentsTitle: '托管附件上传器',
+        uploadMockBtn: '+ 上传示例附件',
+        noAttachments: '暂无附件',
+        removeBtn: '移除',
+        fillPlaceholder: '输入填空答案...',
+        codeEditorLabel: '内置代码编辑器',
+        langLabel: '编程语言',
+        linesUnit: '行',
+        bytesUnit: '字节',
+        zeroFrontendHint: '零自定义前端 · 纯声明式渲染',
+        datasetSummaryTitle: '数据包清单只读摘要',
+        datasetMetaHint: '仅返回文件元数据，不触发原始数据包下载审计',
+        noDatasetNeeded: '该题型（轻量执行）无需测试数据包。',
+        validatePublish: '校验并发布新版本',
+        switchToForm: '切回表单视图',
+        switchToJson: '切换源码校验视图',
+        authorDraftTitle: '题目草稿与配置编辑',
+        authorPreviewTitle: '考生侧实时预览',
+        authorStrippedBadge: '已裁剪敏感字段',
+        authorClientConfigLabel: '考生浏览器实际收到的公开配置：',
+        fieldTitle: '题目标题',
+        fieldAnswerKey: '标准答案（仅服务端保留）',
+        fieldPartialCredit: '多选部分分',
+        fieldRefSolution: '参考答案（仅服务端保留）',
+        reviewQueueTitle: '待评阅队列',
+        submittedAt: '提交于',
+        attachmentsLabel: '附件',
+        reviewFormTitle: '评阅记录表单（宿主独占）',
+        hostOwnedBadge: '宿主独占',
+        reviewHostNote: '依据前端隔离架构，评阅表单永不交由沙箱插件托管，确保评分写入由宿主强鉴权。',
+        reviewTypeLabel: '评阅记录类型',
+        reviewInitial: '首次人工评阅（待评阅 → 已评阅）',
+        reviewOverride: '事后人工改分（分数覆写）',
+        effectiveScoreLabel: '归一化有效得分',
+        reviewCommentLabel: '评阅评语',
+        submitReview: '写入不可变评阅记录',
+        reviewHistoryTitle: '不可变评阅记录历史',
+        noReviewHistory: '尚无历史评阅记录',
+        redFlagsTitle: '5 类高危故障红灯',
+        flagsActiveSuffix: '/ 5 红灯触发',
+        telemetryHint: '5 秒心跳内存遥测 · 零数据库写放大',
+        allFlagsOkBanner: '全部 5 类高危状态均正常，所有测评节点与对象存储回收运行平稳。',
+        simRecover: '模拟恢复',
+        simFiveFlags: '模拟 5 红灯：',
+        allHealthy: '全部健康',
+        allFiveFlags: '触发全部 5 红灯',
+        queuesTitle: '执行资源分级队列与等待',
+        nodesTitle: '测评节点实时遥测与熔断',
+        pollingHint: '5 秒轮询实时刷新',
+        colNode: '测评节点',
+        colState: '状态',
+        colDisk: '磁盘水位',
+        colSidecar: '沙箱边车',
+        colCredits: '可用额度（轻 / 独占 / 重）',
+        colCircuit: '插件熔断状态',
+        stateOnline: '在线',
+        stateDraining: '排空中',
+        sidecarOk: '健康',
+        sidecarDown: '失活',
+        btnDrain: '排空',
+        btnResume: '恢复调度',
+        diagTitle: '工作单元诊断排障时间线',
+        redactionViewLabel: '三级脱敏视角：',
+        redactionRoles: { Admin: '管理员', Maintainer: '题目维护者', Student: '考生' },
+        diagStudentMsg: '系统评测遇到内部异常，请联系教师或管理员并提供评测编号：',
+        diagStudentNote: '（考生视角：已剥离节点标识、租约编号、宿主机路径、调用栈与错误输出）',
+        diagMaintainerInfra: '基础设施级系统故障。仅暴露脱敏故障类别与评测编号，隐藏节点拓扑与底层日志。',
+        diagOverflowLabel: '诊断溢出附件：',
+        ttlDays: '天过期',
+        inspectorTitle: '实时状态与通道桥接日志',
+        inspectorClose: '关闭 ✕',
+        inspectorStateTitle: '当前内存原型状态',
+        inspectorLogTitle: '点对点通道桥接帧日志',
+        inspectorClear: '清空',
+        inspectorEmpty: '暂无桥接帧（进入 P-1042 的「评测报告」子页即可观察真实沙箱握手）',
+        vaDescTitle: '布局特征（变体 A）',
+        vaDescBody: '256px 左侧角色导航栏 + 满宽响应三子页 + 等高底对齐工作区。',
+        vbBannerHint: '无侧边栏 50/50 沉浸双栏画布',
+        vcBannerHint: '变体 C · 极简图标坞 + 高密度主从表与运维监控墙',
+        prevItem: '◀ 上一份',
+        nextItem: '下一份 ▶',
+        variantNames: {
+          A: 'A · 经典侧栏与三子页工作台',
+          B: 'B · 聚焦顶栏与沉浸双栏',
+          C: 'C · 图标指令坞与运维监控墙'
+        },
+        verdicts: {
+          AwaitingReview: '待评阅',
+          Accepted: '通过',
+          Partial: '部分通过',
+          WrongAnswer: '答案错误',
+          CompileError: '编译错误',
+          TimeLimitExceeded: '运行超时',
+          MemoryLimitExceeded: '内存超限',
+          RuntimeError: '运行错误',
+          SystemError: '系统故障',
+          Skipped: '已跳过',
+          Graded: '已评阅'
+        }
+      },
+      'en-US': {
+        brand: 'Simulsys Panel',
+        protoTag: 'PROTOTYPE',
+        wsStudent: 'Student Workspace',
+        wsAuthor: 'Problem Authoring',
+        wsGrader: 'Grader Review',
+        wsAdmin: 'Admin Ops & Debug',
+        navGroupStudent: 'Student',
+        navGroupStaff: 'Authoring & Grading',
+        navGroupAdmin: 'Operations',
+        roleLabels: {
+          'Student': 'Student',
+          'Problem Maintainer': 'Problem Maintainer',
+          'Assessment Grader': 'Assessment Grader',
+          'Admin': 'Admin'
+        },
+        assessmentName: '2026 Fall Systems Midterm Assessment',
+        themeLight: 'Light',
+        themeDark: 'Dark',
+        inspector: 'State & Bridge Log',
+        assessmentCountdown: 'Assessment Timer',
+        submitAnswer: 'Submit Answer',
+        resubmit: 'Resubmit',
+        submitting: 'Evaluating...',
+        backToSolve: '← Back to Solve',
+        subSolve: 'Solve',
+        subReport: 'Grade Report',
+        subSubmissions: 'Submissions',
+        subTabsHint: 'Unified 3 sub-pages across all plugins · equal-height aligned panes',
+        uiSlotBadge: 'UI Slot',
+        answerAreaTitle: 'Answer Payload',
+        viewLatestReport: 'View Latest Grade Report →',
+        viewFullReport: 'Open Full Grade Report →',
+        viewReport: 'Open Grade Report →',
+        latestResult: 'Latest',
+        latestEvalResult: 'Latest Evaluation Result',
+        pendingReview: 'Awaiting Review',
+        answerSheetTitle: 'Answer Sheet Progress',
+        answerSheetHint: 'Check your completion progress below; submitting opens the Grade Report tab automatically.',
+        answered: 'Done',
+        unanswered: 'Empty',
+        pointsUnit: 'pts',
+        probCountSuffix: '3 Types',
+        probPillOI: 'P-1042 · OI Coding (Interactive + UI Slot)',
+        probPillObj: 'P-1008 · Objective (Zero Custom UI)',
+        probPillSA: 'P-1025 · Short Answer (Math + Attachments)',
+        studentVisibleTitle: 'Student-Visible Projection',
+        studentVisibleSummary: 'Default deny active — {n} hidden fields stripped server-side (expand)',
+        studentVisibleHint: 'Panel stripped the following non-annotated fields before sending config to the browser:',
+        defaultDenyBadge: 'Default Deny Active',
+        gradeReportTitle: 'Grade Report',
+        reportSubpageHint: 'Full-width Grade Report sub-page with compiler diff, score breakdown, and sandboxed Plugin UI Slot.',
+        submissionsTitle: 'Problem Submission History',
+        colSubId: 'Submission ID',
+        colProblem: 'Problem',
+        colRevision: 'Revision',
+        colVerdict: 'Verdict',
+        colScore: 'Score',
+        colTime: 'Submitted At',
+        colAction: 'Action',
+        colScoreItem: 'Score Item',
+        colNote: 'Note',
+        colStageCase: 'Stage / Case Run',
+        colAttempt: 'Attempt',
+        colPath: 'Relative Path',
+        colSize: 'Size',
+        hostArtifactsTitle: 'Raw Artifact Downloads (Always Host-Preserved)',
+        viewRawLog: 'Preview Raw Log',
+        slotTitle: 'Plugin UI Slot · Interactive Replay',
+        switchBasic: 'Basic View',
+        retrySlot: 'Retry Load',
+        simTimeout: 'Simulate 5s Timeout',
+        simNormal: 'Normal Handshake',
+        waitingHandshake: 'Waiting for sandboxed iframe MessageChannel READY handshake (5.0s timeout)...',
+        fbTimeoutTitle: 'Handshake Timed Out (> 5s) — Deterministic Fallback Active',
+        fbErrorTitle: 'Plugin UI Slot Emitted Fatal ERROR — Unmounted',
+        fbManualTitle: 'Switched to Host Basic View',
+        fbDesc: 'Host retains the full Grade Report, Case Runs, and raw ArtifactRef downloads without blocking grading.',
+        wordCountLabel: 'Word Count',
+        mdSourceLabel: 'Markdown & LaTeX Source',
+        mdPreviewLabel: 'Safe Math & Markdown Preview',
+        attachmentsTitle: 'Managed Attachment Uploader',
+        uploadMockBtn: '+ Upload Sample Attachment',
+        noAttachments: 'No attachments uploaded',
+        removeBtn: 'Remove',
+        fillPlaceholder: 'Enter answer...',
+        codeEditorLabel: 'Built-in Code Editor',
+        langLabel: 'Language',
+        linesUnit: 'lines',
+        bytesUnit: 'bytes',
+        zeroFrontendHint: 'Zero Custom Frontend · Schema-Driven',
+        datasetSummaryTitle: 'Dataset Manifest Summary',
+        datasetMetaHint: 'Metadata only (FP-6) — does not trigger raw dataset download audit',
+        noDatasetNeeded: 'No test dataset required for this lightweight plugin.',
+        validatePublish: 'Validate & Publish Revision',
+        switchToForm: 'Form View',
+        switchToJson: 'JSON Schema View',
+        authorDraftTitle: 'Problem Draft & Config Editor',
+        authorPreviewTitle: 'Live Student Preview',
+        authorStrippedBadge: 'Secrets Stripped',
+        authorClientConfigLabel: 'Projected public_problem_config sent to student browsers:',
+        fieldTitle: 'Problem Title',
+        fieldAnswerKey: 'Answer Key (Server-Only)',
+        fieldPartialCredit: 'Partial Credit',
+        fieldRefSolution: 'Reference Solution (Server-Only)',
+        reviewQueueTitle: 'Review Queue',
+        submittedAt: 'Submitted',
+        attachmentsLabel: 'Attachments',
+        reviewFormTitle: 'Review Record Form (Host-Owned)',
+        hostOwnedBadge: 'Host-Owned',
+        reviewHostNote: 'Per ADR-0008, Review Record forms never run inside plugin iframes so score mutations stay strictly host-authenticated.',
+        reviewTypeLabel: 'Review Record Kind',
+        reviewInitial: 'Initial Human Review (AwaitingReview → Graded)',
+        reviewOverride: 'Score Override',
+        effectiveScoreLabel: 'Effective Normalized Score',
+        reviewCommentLabel: 'Grader Comment',
+        submitReview: 'Append Immutable Review Record',
+        reviewHistoryTitle: 'Immutable Review Record Ledger',
+        noReviewHistory: 'No Review Records yet',
+        redFlagsTitle: '5 High-Severity Red Flags',
+        flagsActiveSuffix: '/ 5 Red Flags Active',
+        telemetryHint: '5s Heartbeat In-Memory Telemetry · Zero DB Write Amplification',
+        allFlagsOkBanner: 'All 5 operational red flags are clear. Judge Nodes and BlobStore GC are healthy.',
+        simRecover: 'Resolve',
+        simFiveFlags: 'Simulate Flags:',
+        allHealthy: 'All Healthy',
+        allFiveFlags: 'Trip All 5',
+        queuesTitle: 'Execution Class Queues & Wait',
+        nodesTitle: 'Judge Node Live Telemetry & Circuit Breakers',
+        pollingHint: '5s polling',
+        colNode: 'Judge Node',
+        colState: 'State',
+        colDisk: 'Disk Watermark',
+        colSidecar: 'go-judge Sidecar',
+        colCredits: 'Credits (LW / Iso / Heavy)',
+        colCircuit: 'Plugin Circuit',
+        stateOnline: 'Online',
+        stateDraining: 'Draining',
+        sidecarOk: 'Healthy',
+        sidecarDown: 'Unhealthy',
+        btnDrain: 'Drain',
+        btnResume: 'Resume',
+        diagTitle: 'Work Unit Diagnostic Timeline',
+        redactionViewLabel: 'Redaction Tier:',
+        redactionRoles: { Admin: 'Admin', Maintainer: 'Maintainer', Student: 'Student' },
+        diagStudentMsg: 'An internal evaluation error occurred. Please share this Evaluation ID with staff:',
+        diagStudentNote: '(Student view: node_id, lease_id, host paths, stack traces, and stderr are stripped)',
+        diagMaintainerInfra: 'Infrastructure SystemError. Only redacted error category and evaluation_id are exposed.',
+        diagOverflowLabel: 'Overflow Diagnostic Artifact:',
+        ttlDays: 'd TTL',
+        inspectorTitle: 'Live State & Bridge Inspector',
+        inspectorClose: 'Close ✕',
+        inspectorStateTitle: 'In-Memory Prototype State',
+        inspectorLogTitle: 'MessageChannel Frame Log',
+        inspectorClear: 'Clear',
+        inspectorEmpty: 'No frames yet (open P-1042 Grade Report tab to observe live sandbox handshake)',
+        vaDescTitle: 'Layout Profile (Variant A)',
+        vaDescBody: '256px role sidebar + full-width 3 sub-pages + equal-height aligned panes.',
+        vbBannerHint: 'Zero-Sidebar 50/50 Split Canvas',
+        vcBannerHint: 'Variant C · Slim Icon Dock + Master-Detail & SRE NOC Wall',
+        prevItem: '◀ Prev',
+        nextItem: 'Next ▶',
+        variantNames: {
+          A: 'A · Sidebar & 3-Subpage Shell',
+          B: 'B · Focused Top-Nav & Split Canvas',
+          C: 'C · Icon Dock & SRE NOC Wall'
+        },
+        verdicts: {
+          AwaitingReview: 'AwaitingReview',
+          Accepted: 'Accepted',
+          Partial: 'Partial',
+          WrongAnswer: 'WrongAnswer',
+          CompileError: 'CompileError',
+          TimeLimitExceeded: 'TimeLimitExceeded',
+          MemoryLimitExceeded: 'MemoryLimitExceeded',
+          RuntimeError: 'RuntimeError',
+          SystemError: 'SystemError',
+          Skipped: 'Skipped',
+          Graded: 'Graded'
+        }
+      }
+    };
+
+    function t(key) {
+      return (I18N[state.locale] && I18N[state.locale][key]) || key;
+    }
+    function tRole(r) {
+      return (I18N[state.locale].roleLabels && I18N[state.locale].roleLabels[r]) || r;
+    }
+    function tVerdict(v) {
+      const k = v || 'AwaitingReview';
+      return (I18N[state.locale].verdicts && I18N[state.locale].verdicts[k]) || k;
+    }
+
+    // =========================================================================
+    // 2. CANONICAL MOCK DOMAIN DATA (Aligned with Slices 1-3 + Slice 4 Decisions)
+    // =========================================================================
+    const INTERACTIVE_LOG_TEXT = [
+      '# Simulsys plugin.oi_coding interactive transcript (case_01)',
+      '# exit_order: solution_first | interactor_exit_order: 2 | clock_limit_ms: 4000',
+      '00:00.004 I->S  10',
+      '00:00.011 S->I  ? 1 5',
+      '00:00.015 I->S  3',
+      '00:00.022 S->I  ? 5 9',
+      '00:00.027 I->S  4',
+      '00:00.039 S->I  ? 1 9',
+      '00:00.044 I->S  5',
+      '00:00.056 S->I  ! 1 9 5',
+      '00:00.061 I->S  OK diameter=5 queries=3/12',
+      '00:00.064 META  solution_exit=0 interactor_exit=0 verdict=Accepted'
+    ].join('\n');
+
+    const PROBLEMS = {
+      'oi_coding': {
+        id: 'P-1042',
+        slug: 'interactive-tree-diameter',
+        title: '隐藏树直径交互猜数 (Interactive Tree Diameter)',
+        pluginId: 'plugin.oi_coding',
+        pluginVersion: '1.0.0',
+        revision: 3,
+        executionMode: 'staged_dag',
+        hasCustomReportSlot: true,
+        statement: [
+          '### 题目背景与描述',
+          '在分布式测评集群拓扑排查中，网络监控系统掌握了一棵含 $n$ 个节点的无向无权连通树 $T = (V, E)$（节点编号为 $1, 2, \\dots, n$），但树的边集对你的程序完全隐藏。',
+          '你需要在严格受限的交互次数内，通过向交互器发起两点最短路距离询问，定位这棵隐藏树的一条**直径**（即距离最远的一对端点 $u, v$ 以及它们之间的边数距离 $d = \\text{dist}(u, v)$）。若存在多条等长直径，输出任意一条即可。',
+          '',
+          '### 交互协议 (Interactive Protocol)',
+          '- 评测开始时，交互器首先向你的标准输入（`stdin`）输出一行单个整数 $n$（$2 \\le n \\le 1000$）。',
+          '- 随后你可以循环向标准输出（`stdout`）发起以下两类指令，**每次输出后必须立即刷新缓冲区**（例如 C++ `cout << endl` / `fflush(stdout)`，Python `sys.stdout.flush()`）：',
+          '- **询问距离**：输出 `? u v`（满足 $1 \\le u, v \\le n$）。交互器将返回一行整数 $d$，表示树上节点 $u$ 与 $v$ 之间的最短路径边数；若询问非法或超过上限，交互器将返回 `-1` 并立刻终止，此时你的程序应立即退出以避免 `TimeLimitExceeded` 或 `RuntimeError`。',
+          '- **提交答案**：输出 `! u v d`，表示你确认节点 $u$ 与 $v$ 构成一条长度为 $d$ 的树直径。输出答案后你的程序必须正常返回退出码 `0`（评测器将记录 `exit_order` 与 `interactor_exit_order`）。',
+          '',
+          '### 样例交互',
+          '```',
+          'Interactor -> Solution : 10',
+          'Solution   -> Interactor : ? 1 5',
+          'Interactor -> Solution : 3',
+          'Solution   -> Interactor : ? 5 9',
+          'Interactor -> Solution : 4',
+          'Solution   -> Interactor : ? 1 9',
+          'Interactor -> Solution : 5',
+          'Solution   -> Interactor : ! 1 9 5',
+          '```',
+          '',
+          '### 数据范围、询问限制与 Subtask',
+          '- **Subtask 1（40 分，公开）**：$2 \\le n \\le 10$，允许至多 $2n$ 次询问，计分模式 `min`（全通过得分）。',
+          '- **Subtask 2（60 分，依赖 Subtask 1）**：$2 \\le n \\le 1000$，允许至多 $2n$ 次询问，计分模式 `min`，启用 `fail_fast`。',
+          '- 交互器为**非自适应（non-adaptive）**：隐藏树在交互开始前已由测试数据包固定，不会根据你的询问动态改树。',
+          '- 约束提示：本题禁用 `#pragma GCC optimize`（`forbid_pragma_optimize: true`），单测试点 CPU 时间限制 `2000ms`、内存限制 `512 MiB`。',
+          '',
+          '### 调试与交互回放说明',
+          '- 公开用例 `case_01` 的完整双进程交互日志将由 `plugin.oi_coding` 以 `report_attachment`（`interactive-case_01.log`）形式附着在 `Grade Report` 中。',
+          '- 若启用沙箱 `Plugin UI Slot`（`report_viewer`, `mode: "augment"`），可在评测报告区逐步回放每轮 `I->S` / `S->I` 对局；若沙箱超时或切换基础视图，仍可通过宿主原始 `ArtifactRef` 下载完整文本日志。'
+        ].join('\n'),
+        uiSchema: {
+          answer_input: { widget: 'code_editor', workspace_layout: 'split', language_field: 'language', code_field: 'source_code' },
+          problem_editor: { widget: 'form', sections: ['基础限制', 'Subtasks', 'Checker / Interactor'] },
+          report_viewer: { widget: 'grade_report', augment_slot: 'plugin.oi_coding@1.0.0/web/report-viewer.html' }
+        },
+        publicConfig: {
+          judge_mode: 'interactive',
+          allowed_languages: ['cpp20', 'python3', 'rust'],
+          time_limit_ms: 2000,
+          memory_limit_mb: 512,
+          io_mode: 'stdio',
+          forbid_pragma_optimize: true,
+          subtasks: [
+            { id: 'sub1', label: 'Subtask 1 (n <= 10)', points: 40, scoring_mode: 'min' },
+            { id: 'sub2', label: 'Subtask 2 (n <= 1000)', points: 60, scoring_mode: 'min', depends_on: ['sub1'] }
+          ]
+        },
+        strippedSecretFields: ['interactor.source_path', 'interactor.clock_limit_ms', 'checker.kind', 'batch_size', 'subtasks[*].cases'],
+        datasetSummary: [
+          { path: 'interactor/interactor.cpp', size: 4820, sha256: 'a91f4c82e3d0...81bc', mode: '0644' },
+          { path: 'cases/sub1_01.in', size: 128, sha256: '3f88d109aa42...110e', mode: '0644' },
+          { path: 'cases/sub2_01.in', size: 6420, sha256: '9c01b527e0f9...72fa', mode: '0644' },
+          { path: 'cases/sub2_02.in', size: 6512, sha256: '5e29f083d21a...c409', mode: '0644' }
+        ],
+        defaultAnswer: {
+          language: 'cpp20',
+          source_code: '#include <iostream>\nusing namespace std;\n\nint ask(int u, int v) {\n  cout << "? " << u << " " << v << endl;\n  int d; cin >> d; return d;\n}\n\nint main() {\n  int n; if (!(cin >> n)) return 0;\n  int d1 = ask(1, 5), d2 = ask(5, 9), d3 = ask(1, 9);\n  cout << "! 1 9 " << d3 << endl;\n  return 0;\n}'
+        },
+        gradeReport: {
+          evaluation_id: 'eval-8841',
+          status: 'Completed',
+          verdict: 'Partial',
+          normalized_score: 0.4,
+          raw_score: 40,
+          raw_max_score: 100,
+          summary: 'Partial (40 / 100) — Subtask 1 Accepted, Subtask 2 TimeLimitExceeded',
+          compiler_log: '[g++ -O2 -std=c++20] Compiled successfully in 412ms (0 warnings)',
+          stages: [
+            {
+              stage_id: 'compile', kind: 'build', verdict: 'Accepted', max_attempt_no: 1,
+              case_runs: [{ case_id: 'compile_solution', verdict: 'Accepted', visibility: 'public', dispatch_attempt: 1, note: '412ms / 68 MiB' }]
+            },
+            {
+              stage_id: 'run_interactive', kind: 'run', verdict: 'Partial', max_attempt_no: 1,
+              case_runs: [
+                { case_id: 'case_01', verdict: 'Accepted', visibility: 'public', dispatch_attempt: 1, note: '3 queries · 18ms · 4.2 MiB', metrics: { exit_order: 'solution_first', interactor_exit_order: 2 } },
+                { case_id: 'case_02', verdict: 'TimeLimitExceeded', visibility: 'public', dispatch_attempt: 1, note: '2004ms > 2000ms (Subtask 2 fail_fast)' },
+                { case_id: 'case_03', verdict: 'Skipped', visibility: 'public', dispatch_attempt: 0, note: 'Skipped by fail_fast_group=sub2' }
+              ]
+            }
+          ],
+          score_items: [
+            { id: 'sub1', label: 'Subtask 1 (n <= 10)', score: 40, max_score: 40, verdict: 'Accepted', comment: 'All public cases passed', visibility: 'public' },
+            { id: 'sub2', label: 'Subtask 2 (n <= 1000)', score: 0, max_score: 60, verdict: 'TimeLimitExceeded', comment: 'min() aggregation on fail_fast', visibility: 'public' }
+          ],
+          artifacts: [
+            { artifact_id: 'art-interactive-01', name: 'interactive-case_01.log', sha256: '7c4e91f0b238a4c6e91d88a12f0c4391a8e27d66b51209ef41a9c3217d8810aa', size_bytes: INTERACTIVE_LOG_TEXT.length, kind: 'blob', purpose: 'report_attachment', visibility: 'public', media_type: 'text/plain', label: 'case_01 交互对局日志' }
+          ]
+        }
+      },
+
+      'objective': {
+        id: 'P-1008',
+        slug: 'os-arch-concepts',
+        title: '操作系统与体系结构概念测验',
+        pluginId: 'builtin.objective',
+        pluginVersion: '1.0.0',
+        revision: 2,
+        executionMode: 'single_shot',
+        hasCustomReportSlot: false,
+        statement: '本题由 `builtin.objective@1.0.0` 驱动，**零自定义前端代码**，完全依靠 `Plugin Manifest` 中的 `problem_config_schema` + `ui_schema`（`form` 内置 Widget）渲染单选、多选与填空题。',
+        uiSchema: {
+          answer_input: { widget: 'form', workspace_layout: 'inline_sheet', layout: 'item_cards' },
+          problem_editor: { widget: 'form', sections: ['题项列表', '分值与部分分规则'] },
+          report_viewer: { widget: 'grade_report' }
+        },
+        publicConfig: {
+          items: [
+            { item_id: 'q1', kind: 'single_choice', prompt: '在 cgroup v2 沙箱隔离中，Panel 与 Judge Node 之间的控制面协议采用？', options: ['REST 短轮询', 'gRPC 双向流', 'Redis Pub/Sub', 'SSH 隧道'], points: 30 },
+            { item_id: 'q2', kind: 'multi_choice', prompt: '以下哪些属于 Simulsys 沙箱 iframe (Plugin UI Slot) 的强制安全基线？（多选，开启部分分）', options: ['禁用 allow-same-origin', '下发 connect-src \'none\'', '使用 MessageChannel 点对点通信', '允许 Access-Control-Allow-Credentials'], points: 40, partial_credit: true },
+            { item_id: 'q3', kind: 'fill_blank', prompt: '控制面服务端用于裁剪考生可见题目配置字段的 JSON Schema 注解键名为？（忽略大小写）', points: 30, case_insensitive: true }
+          ]
+        },
+        strippedSecretFields: ['items[*].answer_key', 'items[*].visibility'],
+        datasetSummary: [],
+        defaultAnswer: {
+          q1: 'gRPC 双向流',
+          q2: ['禁用 allow-same-origin', '下发 connect-src \'none\''],
+          q3: 'x-student-visible'
+        },
+        gradeReport: {
+          evaluation_id: 'eval-8812',
+          status: 'Completed',
+          verdict: 'Partial',
+          normalized_score: 0.8667,
+          raw_score: 86.67,
+          raw_max_score: 100,
+          summary: 'Partial (86.67 / 100)',
+          stages: [
+            {
+              stage_id: 'single_shot', kind: 'run', verdict: 'Partial', max_attempt_no: 1,
+              case_runs: [
+                { case_id: 'q1', verdict: 'Accepted', visibility: 'public', dispatch_attempt: 1, note: 'correct' },
+                { case_id: 'q2', verdict: 'Partial', visibility: 'public', dispatch_attempt: 1, note: 'partial credit (2/3)' },
+                { case_id: 'q3', verdict: 'Accepted', visibility: 'public', dispatch_attempt: 1, note: 'correct' }
+              ]
+            }
+          ],
+          score_items: [
+            { id: 'q1', label: 'q1 · 单选题', score: 30, max_score: 30, verdict: 'Accepted', comment: 'correct', visibility: 'public' },
+            { id: 'q2', label: 'q2 · 多选题 (partial_credit)', score: 26.67, max_score: 40, verdict: 'Partial', comment: 'partial credit (2/3)', visibility: 'public' },
+            { id: 'q3', label: 'q3 · 填空题', score: 30, max_score: 30, verdict: 'Accepted', comment: 'correct', visibility: 'public' }
+          ],
+          artifacts: []
+        }
+      },
+
+      'short_answer': {
+        id: 'P-1025',
+        slug: 'vm-tlb-miss-analysis',
+        title: '虚拟内存页表与 TLB 缺失分析',
+        pluginId: 'builtin.short_answer',
+        pluginVersion: '1.0.0',
+        revision: 1,
+        executionMode: 'single_shot',
+        hasCustomReportSlot: false,
+        statement: '请结合多级页表遍历开销与局部性原理，推导有效访存时间公式 $EAT = \\alpha (t_{TLB} + t_{mem}) + (1 - \\alpha)(t_{TLB} + (k+1)t_{mem})$，并上传你的实验曲线图（可选附件）。预检通过后将进入 `AwaitingReview` 状态等待 `Assessment Grader` 人工评阅。',
+        uiSchema: {
+          answer_input: { widget: 'markdown_editor', workspace_layout: 'split', attachments_widget: 'attachment_uploader' },
+          problem_editor: { widget: 'form', sections: ['字数与附件限制', 'Rubric 评分细则', '参考答案（隐藏）'] },
+          report_viewer: { widget: 'grade_report' }
+        },
+        publicConfig: {
+          min_words: 30,
+          max_words: 500,
+          allow_attachments: true,
+          max_attachments: 2,
+          rubric: [
+            { id: 'r1', label: '公式推导与参数定义', max_points: 40 },
+            { id: 'r2', label: '局部性与大页优化分析', max_points: 40 },
+            { id: 'r3', label: '图表与表达清晰度', max_points: 20 }
+          ]
+        },
+        strippedSecretFields: ['reference_solution', 'grading_notes'],
+        datasetSummary: [],
+        defaultAnswer: {
+          text: '当 TLB 命中率为 $\\alpha$ 时，命中路径仅需一次 TLB 查询与一次主存访问；若发生 TLB 缺失，在 $k$ 级页表下需进行 $k$ 次页表访存与 1 次目标数据访存。采用 2MiB 大页可显著扩大 TLB 覆盖范围，降低随机访存下的缺失率。',
+          attachments: [
+            { name: 'tlb-latency-curve.png', sha256: '4a9f0c2e8b1d77a3f9041c2b8e5a7731d9f012ab4409c8e12f77a0123b89c0de', size_bytes: 184320, kind: 'blob' }
+          ]
+        },
+        gradeReport: {
+          evaluation_id: 'eval-8859',
+          status: 'AwaitingReview',
+          verdict: null,
+          normalized_score: null,
+          summary: 'Short-answer preflight passed. Awaiting Assessment Grader Review Record.',
+          stages: [
+            {
+              stage_id: 'preflight', kind: 'run', verdict: 'Accepted', max_attempt_no: 1,
+              case_runs: [
+                { case_id: 'format', verdict: 'Accepted', visibility: 'public', dispatch_attempt: 1, note: 'UTF-8 valid' },
+                { case_id: 'word_count', verdict: 'Accepted', visibility: 'public', dispatch_attempt: 1, note: '104 units within [30, 500]' },
+                { case_id: 'attachments', verdict: 'Accepted', visibility: 'public', dispatch_attempt: 1, note: '1 / 2 managed blob refs verified' }
+              ]
+            }
+          ],
+          score_items: [
+            { id: 'r1', label: '公式推导与参数定义', score: null, max_score: 40, verdict: null, visibility: 'public' },
+            { id: 'r2', label: '局部性与大页优化分析', score: null, max_score: 40, verdict: null, visibility: 'public' },
+            { id: 'r3', label: '图表与表达清晰度', score: null, max_score: 20, verdict: null, visibility: 'public' }
+          ],
+          artifacts: []
+        }
+      }
+    };
+
+    const REVIEW_QUEUE_INITIAL = [
+      {
+        submission_id: 'sub-5011',
+        evaluation_id: 'eval-8859',
+        student: '20240108 · 林致远',
+        problem_key: 'short_answer',
+        problem_title: 'P-1025 虚拟内存页表与 TLB 缺失分析',
+        status: 'AwaitingReview',
+        submitted_at: '15:42:18',
+        wait_min: 23,
+        answer_text: PROBLEMS.short_answer.defaultAnswer.text,
+        attachments: PROBLEMS.short_answer.defaultAnswer.attachments,
+        preflight: '3/3 Passed (104 units, 1 attachment)',
+        rubric: [
+          { id: 'r1', label: '公式推导与参数定义', max_score: 40, draft_score: 36 },
+          { id: 'r2', label: '局部性与大页优化分析', max_score: 40, draft_score: 34 },
+          { id: 'r3', label: '图表与表达清晰度', max_score: 20, draft_score: 18 }
+        ],
+        comment: '公式推导准确，建议补充 ASID/PCID 对上下文切换 TLB 刷新的影响。',
+        review_kind: 'initial_review',
+        records: []
+      },
+      {
+        submission_id: 'sub-5014',
+        evaluation_id: 'eval-8864',
+        student: '20240119 · 周明曦',
+        problem_key: 'short_answer',
+        problem_title: 'P-1025 虚拟内存页表与 TLB 缺失分析',
+        status: 'AwaitingReview',
+        submitted_at: '15:51:04',
+        wait_min: 14,
+        answer_text: 'TLB 是页表项的高速缓存。当访问命中 TLB 时，直接得到物理页帧号，有效访存时间接近单次内存延迟；若未命中，需要查多级页表。使用 2MiB 大页可以减少页表级数和 TLB 项占用。',
+        attachments: [],
+        preflight: '3/3 Passed (81 units, 0 attachments)',
+        rubric: [
+          { id: 'r1', label: '公式推导与参数定义', max_score: 40, draft_score: 24 },
+          { id: 'r2', label: '局部性与大页优化分析', max_score: 40, draft_score: 32 },
+          { id: 'r3', label: '图表与表达清晰度', max_score: 20, draft_score: 12 }
+        ],
+        comment: '缺少显式 EAT 数学公式与实验曲线佐证。',
+        review_kind: 'initial_review',
+        records: []
+      },
+      {
+        submission_id: 'sub-4998',
+        evaluation_id: 'eval-8841',
+        student: '20240103 · 陈嘉禾',
+        problem_key: 'oi_coding',
+        problem_title: 'P-1042 隐藏树直径交互猜数',
+        status: 'Completed',
+        submitted_at: '15:18:40',
+        wait_min: 47,
+        answer_text: PROBLEMS.oi_coding.defaultAnswer.source_code,
+        attachments: [],
+        preflight: 'Auto Grade Report: Partial (40/100)',
+        rubric: [
+          { id: 'sub1', label: 'Subtask 1 (n <= 10)', max_score: 40, draft_score: 40 },
+          { id: 'sub2', label: 'Subtask 2 (n <= 1000) — Score Override', max_score: 60, draft_score: 20 }
+        ],
+        comment: '人工复核：算法思路正确，仅因未使用快读触发边界超时，按课程规则追加部分过程分。',
+        review_kind: 'score_override',
+        records: [
+          { id: 'rev-rec-101', actor: 'grader_wang', kind: 'score_override', normalized_score: 0.60, at: '15:30:12', comment: '初审复核记录（示例只读）' }
+        ]
+      }
+    ];
+
+    const ADMIN_EVALUATIONS = [
+      {
+        evaluation_id: 'eval-9081',
+        submission_id: 'sub-5029',
+        problem: 'P-1042 plugin.oi_coding@1.0.0',
+        status: 'Failed',
+        verdict: 'SystemError',
+        error_category: 'PLUGIN_CRASH',
+        updated_at: '16:02:11',
+        attempts: [
+          {
+            work_unit_id: 'wu-7712-run1',
+            stage_id: 'run_interactive',
+            attempt_no: 1,
+            lease_id: 'lease-4a91d8e0',
+            node_id: 'node-lab-01',
+            execution_class: 'isolated_single',
+            exit_code: 139,
+            signal: 'SIGSEGV',
+            duration_ms: 842,
+            error_category: 'PLUGIN_CRASH',
+            stderr_tail: 'fatal error: unexpected signal during runtime execution\n[signal SIGSEGV: segmentation violation code=0x1 addr=0x0]\nplugin.oi_coding/interactor_pipe.go:194 +0x7c\n[redacted: Authorization=*** Cookie=***]',
+            overflow_artifact: { artifact_id: 'diag-ovf-9081-a1', name: 'wu-7712-attempt1-stderr.log', size_bytes: 28412, ttl_days: 14 }
+          },
+          {
+            work_unit_id: 'wu-7712-run1',
+            stage_id: 'run_interactive',
+            attempt_no: 2,
+            lease_id: 'lease-9c02f1b7',
+            node_id: 'node-lab-01',
+            execution_class: 'isolated_single',
+            exit_code: 139,
+            signal: 'SIGSEGV',
+            duration_ms: 790,
+            error_category: 'PLUGIN_CRASH',
+            stderr_tail: 'circuit breaker tripped: plugin.oi_coding@1.0.0 reached 3 consecutive crashes on node-lab-01 -> Circuit Open',
+            overflow_artifact: null
+          }
+        ]
+      },
+      {
+        evaluation_id: 'eval-9074',
+        submission_id: 'sub-5018',
+        problem: 'P-1049 plugin.oi_coding@1.0.0',
+        status: 'Failed',
+        verdict: 'SystemError',
+        error_category: 'PROBLEM_CONFIG_INVALID',
+        updated_at: '15:54:03',
+        attempts: [
+          {
+            work_unit_id: 'wu-7690-plan',
+            stage_id: 'plan',
+            attempt_no: 1,
+            lease_id: 'lease-2b71a411',
+            node_id: 'node-lab-02',
+            execution_class: 'lightweight',
+            exit_code: 0,
+            signal: '',
+            duration_ms: 48,
+            error_category: 'PROBLEM_CONFIG_INVALID',
+            stderr_tail: 'dataset file "cases/sub3_01.in" referenced by problem_config.subtasks[2].cases[0].input not found in Dataset Manifest (digest sha256:9f0a...31c)',
+            overflow_artifact: null
+          }
+        ]
+      },
+      {
+        evaluation_id: 'eval-9069',
+        submission_id: 'sub-5007',
+        problem: 'P-1042 plugin.oi_coding@1.0.0',
+        status: 'Failed',
+        verdict: 'SystemError',
+        error_category: 'SANDBOX_INTERNAL',
+        updated_at: '15:39:42',
+        attempts: [
+          {
+            work_unit_id: 'wu-7641-run2',
+            stage_id: 'run_interactive',
+            attempt_no: 1,
+            lease_id: 'lease-7e110c9a',
+            node_id: 'node-gpu-03',
+            execution_class: 'isolated_single',
+            exit_code: -1,
+            signal: 'ECONNREFUSED',
+            duration_ms: 1205,
+            error_category: 'SANDBOX_INTERNAL',
+            stderr_tail: 'Host Sandbox Broker: go-judge sidecar dial tcp 127.0.0.1:5050: connect: connection refused (sidecar_healthy=false)',
+            overflow_artifact: null
+          }
+        ]
+      }
+    ];
+
+    // =========================================================================
+    // 3. APPLICATION STATE (In-Memory Only — Rule #3)
+    // =========================================================================
+    function readInitialVariant() {
+      try {
+        const sp = new URLSearchParams(window.location.search);
+        const v = (sp.get('variant') || 'A').toUpperCase();
+        if (v === 'A' || v === 'B' || v === 'C') return v;
+      } catch (_) {}
+      return 'A';
+    }
+
+    const state = {
+      variant: readInitialVariant(),
+      locale: 'zh-CN',
+      theme: 'light',
+      role: 'Student', // Student | Problem Maintainer | Assessment Grader | Admin
+      workspace: 'student', // student | author | grader | admin
+      inspectorOpen: false,
+
+      // Student workspace state
+      activeProblemKey: 'oi_coding',
+      studentSubPage: 'solve', // Variant A unified sub-pages: solve | report | submissions
+      studentLeftTab: 'statement', // for Variant B (statement | report | history)
+      answers: {
+        oi_coding: Object.assign({}, PROBLEMS.oi_coding.defaultAnswer),
+        objective: JSON.parse(JSON.stringify(PROBLEMS.objective.defaultAnswer)),
+        short_answer: JSON.parse(JSON.stringify(PROBLEMS.short_answer.defaultAnswer))
+      },
+      evalLiveStatus: 'Completed', // Completed | Pending | Running
+      evalProgressText: '',
+      countdownSec: 47 * 60 + 18,
+      submissionHistory: [
+        { id: 'sub-4998', problem: 'P-1042', verdict: 'Partial', score: '40/100', time: '15:18:40' },
+        { id: 'sub-4972', problem: 'P-1008', verdict: 'Partial', score: '86.7/100', time: '14:52:05' }
+      ],
+
+      // Sandboxed Plugin UI Slot state
+      slotMode: 'ready', // loading | ready | timeout_fallback | error_fallback | manual_basic_view
+      slotSimulateTimeout: false,
+      slotTimeoutLeftMs: 5000,
+      slotHeightPx: 300,
+      slotLastRawHeight: 300,
+      slotBudgetUsedBytes: 0,
+      slotBudgetMaxBytes: 64 * 1024 * 1024,
+      slotInstanceSeq: 1,
+      bridgeLog: [],
+
+      // Problem Authoring state
+      authorProblemKey: 'oi_coding',
+      authorStep: 1, // Variant B stepper (1 | 2 | 3)
+      authorJsonMode: false,
+      authorValidationMsg: '',
+      authorDrafts: {
+        oi_coding: {
+          title: PROBLEMS.oi_coding.title,
+          revision: 3,
+          time_limit_ms: 2000,
+          memory_limit_mb: 512,
+          judge_mode: 'interactive',
+          batch_size: 4,
+          interactor_source: 'interactor/interactor.cpp',
+          clock_limit_ms: 4000
+        },
+        objective: {
+          title: PROBLEMS.objective.title,
+          revision: 2,
+          item_count: 3,
+          partial_credit: true,
+          answer_key_q1: 'gRPC 双向流'
+        },
+        short_answer: {
+          title: PROBLEMS.short_answer.title,
+          revision: 1,
+          min_words: 30,
+          max_words: 500,
+          allow_attachments: true,
+          reference_solution: 'EAT = α(t_TLB + t_mem) + (1 - α)(t_TLB + (k+1)t_mem)'
+        }
+      },
+
+      // Grader Review state
+      reviewQueue: JSON.parse(JSON.stringify(REVIEW_QUEUE_INITIAL)),
+      selectedReviewIdx: 0,
+
+      // Admin Ops state
+      redFlags: {
+        pendingUnmatchable: true,
+        diskRedline: false,
+        circuitOpen: true,
+        sidecarOffline: false,
+        blobGcStorage: false
+      },
+      adminFlagExpanded: true,
+      nodes: [
+        { id: 'node-lab-01', online: true, draining: false, cpu: 64, mem: 58, diskFreeGb: 42.6, watermark: 'ok', sidecarHealthy: true, lwUsed: 4, lwTot: 8, isoUsed: 3, isoTot: 4, heavyUsed: 0, heavyTot: 0, plugins: [{ id: 'builtin.objective@1.0.0', circuit: 'closed' }, { id: 'plugin.oi_coding@1.0.0', circuit: 'open', err: 'PLUGIN_CRASH' }] },
+        { id: 'node-lab-02', online: true, draining: false, cpu: 31, mem: 44, diskFreeGb: 0.7, watermark: 'hard_stop', sidecarHealthy: true, lwUsed: 0, lwTot: 8, isoUsed: 0, isoTot: 4, heavyUsed: 0, heavyTot: 0, plugins: [{ id: 'builtin.objective@1.0.0', circuit: 'closed' }, { id: 'plugin.oi_coding@1.0.0', circuit: 'closed' }] },
+        { id: 'node-gpu-03', online: true, draining: true, cpu: 12, mem: 29, diskFreeGb: 118.4, watermark: 'ok', sidecarHealthy: false, lwUsed: 0, lwTot: 4, isoUsed: 0, isoTot: 2, heavyUsed: 2, heavyTot: 8, plugins: [{ id: 'plugin.oi_coding@1.0.0', circuit: 'half_open' }] },
+        { id: 'node-bare-04', online: true, draining: false, cpu: 52, mem: 49, diskFreeGb: 210.0, watermark: 'ok', sidecarHealthy: true, lwUsed: 2, lwTot: 8, isoUsed: 2, isoTot: 4, heavyUsed: 4, heavyTot: 16, plugins: [{ id: 'builtin.short_answer@1.0.0', circuit: 'closed' }, { id: 'plugin.oi_coding@1.0.0', circuit: 'closed' }] }
+      ],
+      selectedAdminEvalIdx: 0,
+      diagRedactionView: 'Admin' // Admin | Maintainer | Student
+    };
+
+    // =========================================================================
+    // 4. HELPERS (Escaping, Word Count, Markdown+Math Preview, Toast, URL Sync)
+    // =========================================================================
+    function esc(str) {
+      return String(str == null ? '' : str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    // Mirrors internal/plugins/shortanswer/shortanswer.go validateText()
+    function countUnits(text) {
+      let count = 0, inWord = false;
+      for (const ch of String(text || '')) {
+        if (/[\u4E00-\u9FFF]/.test(ch)) {
+          count++;
+          inWord = false;
+          continue;
+        }
+        const isWord = !/\s/.test(ch);
+        if (isWord && !inWord) count++;
+        inWord = isWord;
+      }
+      return count;
+    }
+
+    function renderSafeMarkdownPreview(text) {
+      // Prototype-safe escaped preview with ### headings, bullet lists, ``` code fences, inline $...$ LaTeX & `code`
+      const lines = String(text || '').split('\n');
+      const out = [];
+      let inCode = false;
+      let codeBuf = [];
+      let inList = false;
+
+      function renderMiniLatex(escapedExpr) {
+        let s = escapedExpr;
+        s = s.replace(/\\text\{([^}]+)\}/g, '<span style="font-style:normal;font-family:var(--sans);">$1</span>');
+        const symbols = [
+          [/\\alpha\b/g, 'α'], [/\\beta\b/g, 'β'], [/\\gamma\b/g, 'γ'], [/\\delta\b/g, 'δ'],
+          [/\\lambda\b/g, 'λ'], [/\\mu\b/g, 'μ'], [/\\pi\b/g, 'π'], [/\\sigma\b/g, 'σ'], [/\\omega\b/g, 'ω'],
+          [/\\le\b/g, '≤'], [/\\ge\b/g, '≥'], [/\\neq\b/g, '≠'], [/\\approx\b/g, '≈'],
+          [/\\dots\b/g, '…'], [/\\cdots\b/g, '⋯'], [/\\times\b/g, '×'], [/\\cdot\b/g, '·'], [/\\infty\b/g, '∞']
+        ];
+        for (const [re, rep] of symbols) s = s.replace(re, rep);
+        s = s.replace(/_\{([^}]+)\}/g, '<sub>$1</sub>').replace(/_([A-Za-z0-9])/g, '<sub>$1</sub>');
+        s = s.replace(/\^\{([^}]+)\}/g, '<sup>$1</sup>').replace(/\^([A-Za-z0-9])/g, '<sup>$1</sup>');
+        return '<span class="math-chip">' + s + '</span>';
+      }
+
+      function inlineFmt(s) {
+        let h = esc(s);
+        h = h.replace(/\$([^$]+)\$/g, (_, expr) => renderMiniLatex(expr));
+        h = h.replace(/`([^`]+)`/g, '<code style="background:var(--surface-hover);padding:1px 5px;border-radius:4px;">$1</code>');
+        h = h.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+        return h;
+      }
+
+      for (const raw of lines) {
+        if (raw.trim().startsWith('```')) {
+          if (inList) { out.push('</ul>'); inList = false; }
+          if (!inCode) { inCode = true; codeBuf = []; }
+          else { out.push('<pre class="stmt-code">' + esc(codeBuf.join('\n')) + '</pre>'); inCode = false; }
+          continue;
+        }
+        if (inCode) { codeBuf.push(raw); continue; }
+        if (raw.startsWith('### ')) {
+          if (inList) { out.push('</ul>'); inList = false; }
+          out.push('<h3>' + inlineFmt(raw.slice(4)) + '</h3>');
+          continue;
+        }
+        if (raw.startsWith('- ')) {
+          if (!inList) { out.push('<ul>'); inList = true; }
+          out.push('<li>' + inlineFmt(raw.slice(2)) + '</li>');
+          continue;
+        }
+        if (inList) { out.push('</ul>'); inList = false; }
+        if (raw.trim() === '') continue;
+        out.push('<p style="margin:0 0 8px;">' + inlineFmt(raw) + '</p>');
+      }
+      if (inList) out.push('</ul>');
+      if (inCode) out.push('<pre class="stmt-code">' + esc(codeBuf.join('\n')) + '</pre>');
+      return '<div class="stmt-body">' + out.join('') + '</div>';
+    }
+
+    function verdictBadge(v) {
+      if (!v) return '<span class="badge badge-purple">' + esc(tVerdict(null)) + '</span>';
+      if (v === 'Accepted' || v === 'Graded') return '<span class="badge badge-ok">' + esc(tVerdict(v)) + '</span>';
+      if (v === 'Partial') return '<span class="badge badge-warn">' + esc(tVerdict(v)) + '</span>';
+      if (v === 'Skipped') return '<span class="badge">' + esc(tVerdict(v)) + '</span>';
+      return '<span class="badge badge-err">' + esc(tVerdict(v)) + '</span>';
+    }
+
+    let toastTimer = null;
+    function showToast(msg) {
+      const root = document.getElementById('toast-root');
+      root.innerHTML = '<div class="toast">' + esc(msg) + '</div>';
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { root.innerHTML = ''; }, 3200);
+    }
+
+    function pushBridgeLog(dir, type, detail) {
+      const now = new Date();
+      const ts = [now.getHours(), now.getMinutes(), now.getSeconds()].map(n => String(n).padStart(2, '0')).join(':');
+      state.bridgeLog.unshift({ ts, dir, type, detail });
+      if (state.bridgeLog.length > 40) state.bridgeLog.length = 40;
+      if (state.inspectorOpen) renderInspector();
+    }
+
+    function syncVariantUrl(variant) {
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.set('variant', variant);
+        window.history.replaceState(null, '', url.toString());
+      } catch (_) {
+        // Fallback when file:// restricts search modification in some environments
+      }
+    }
+
+    function getThemeTokens() {
+      const cs = getComputedStyle(document.documentElement);
+      const keys = ['--bg', '--surface', '--surface-subtle', '--border', '--text', '--text-muted', '--accent', '--accent-soft', '--ok', '--ok-bg', '--warn', '--warn-bg', '--err', '--err-bg', '--code-bg', '--code-text'];
+      const out = {};
+      for (const k of keys) out[k] = cs.getPropertyValue(k).trim();
+      return out;
+    }
+
+    // =========================================================================
+    // 5. REAL SANDBOXED PLUGIN UI SLOT CONTROLLER (sandbox="allow-scripts" + MessageChannel)
+    // =========================================================================
+    const slotController = {
+      channel: null,
+      handshakeTimer: null,
+      tickTimer: null,
+      instanceId: null,
+      mountedIframe: null,
+
+      cleanup() {
+        if (this.handshakeTimer) { clearTimeout(this.handshakeTimer); this.handshakeTimer = null; }
+        if (this.tickTimer) { clearInterval(this.tickTimer); this.tickTimer = null; }
+        if (this.channel) {
+          try { this.channel.port1.close(); } catch (_) {}
+          this.channel = null;
+        }
+        this.mountedIframe = null;
+      },
+
+      buildPluginSrcdoc(simulateTimeout) {
+        // Self-contained zero-network plugin.oi_coding report_viewer (mode: "augment")
+        // Enforces strict CSP with connect-src 'none' inside sandbox="allow-scripts" (Origin: null)
+        return `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; form-action 'none';" />
+  <style>
+    :root {
+      --bg: #f8fafc; --surface: #ffffff; --surface-subtle: #f1f5f9;
+      --border: #dce3ed; --text: #0f172a; --text-muted: #475569;
+      --accent: #2563eb; --accent-soft: #eff6ff; --ok: #15803d; --ok-bg: #f0fdf4;
+      --warn: #b45309; --warn-bg: #fffbeb; --err: #b91c1c; --err-bg: #fef2f2;
+      --code-bg: #0f172a; --code-text: #e2e8f0;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 14px 16px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+      background: var(--surface-subtle); color: var(--text); font-size: 14px;
+    }
+    .hdr { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+    .pill { display: inline-block; padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--accent-soft); color: var(--accent); border: 1px solid var(--border); }
+    .pill-ok { background: var(--ok-bg); color: var(--ok); }
+    .box { background: var(--surface); border: 1px solid var(--border); border-radius: 7px; padding: 12px 14px; margin-bottom: 10px; }
+    .turn { display: grid; grid-template-columns: 82px 72px 1fr; gap: 10px; padding: 6px 8px; border-radius: 5px; font-family: ui-monospace, Consolas, monospace; font-size: 13px; margin-bottom: 4px; border: 1px solid transparent; }
+    .turn.active { background: var(--accent-soft); border-color: var(--accent); font-weight: 700; }
+    .dir-is { color: var(--accent); font-weight: 700; }
+    .dir-si { color: var(--ok); font-weight: 700; }
+    .dir-meta { color: var(--warn); font-weight: 700; }
+    .controls { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+    button {
+      padding: 5px 10px; border-radius: 5px; border: 1px solid var(--border);
+      background: var(--surface); color: var(--text); font-size: 12.5px; font-weight: 600; cursor: pointer;
+    }
+    button:hover { opacity: 0.85; }
+    button.danger { background: var(--err-bg); color: var(--err); border-color: var(--err); }
+    .probe-out { font-family: ui-monospace, Consolas, monospace; font-size: 11px; padding: 7px 9px; border-radius: 5px; background: var(--code-bg); color: var(--code-text); margin-top: 8px; white-space: pre-wrap; }
+  </style>
+</head>
+<body>
+  <div class="hdr">
+    <div>
+      <strong id="title">Interactive Replay · plugin.oi_coding@1.0.0</strong>
+      <span class="pill" id="origin-pill">origin: ...</span>
+      <span class="pill pill-ok" id="theme-pill">theme: light</span>
+    </div>
+    <div class="controls">
+      <button id="btn-prev">◀ Step</button>
+      <span id="step-label" style="font-family:monospace;font-weight:700;">0/0</span>
+      <button id="btn-next">Step ▶</button>
+      <button id="btn-resize-big">RESIZE 9999px</button>
+      <button id="btn-resize-small">RESIZE 30px</button>
+      <button id="btn-probe">Probe CSP &amp; Origin</button>
+      <button id="btn-crash" class="danger">Emit Fatal ERROR</button>
+    </div>
+  </div>
+  <div class="box">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:8px;flex-wrap:wrap;">
+      <span id="artifact-meta" style="font-size:11.5px;color:var(--text-muted);">Waiting for MessageChannel INIT...</span>
+      <span id="exit-meta" class="pill">exit_order: -</span>
+    </div>
+    <div id="timeline"></div>
+  </div>
+  <div id="probe-box" class="probe-out" style="display:none;"></div>
+
+  <script>
+    (function() {
+      const SIMULATE_TIMEOUT = ${simulateTimeout ? 'true' : 'false'};
+      let port = null;
+      let reqSeq = 1;
+      const pending = new Map();
+      let turns = [];
+      let activeStep = 0;
+
+      document.getElementById('origin-pill').textContent = 'window.origin: ' + String(window.origin);
+
+      function applyTokens(theme, tokens, locale) {
+        if (tokens) {
+          for (const [k, v] of Object.entries(tokens)) {
+            if (v) document.documentElement.style.setProperty(k, v);
+          }
+        }
+        document.getElementById('theme-pill').textContent = (locale === 'zh-CN' ? '主题: ' : 'theme: ') + theme + ' · ' + locale;
+        document.getElementById('title').textContent = locale === 'en-US'
+          ? 'Interactive Replay · plugin.oi_coding@1.0.0'
+          : '交互对局回放 · plugin.oi_coding@1.0.0';
+        document.getElementById('btn-prev').textContent = locale === 'en-US' ? '◀ Step' : '◀ 上一步';
+        document.getElementById('btn-next').textContent = locale === 'en-US' ? 'Step ▶' : '下一步 ▶';
+        document.getElementById('btn-probe').textContent = locale === 'en-US' ? 'Probe CSP & Origin' : '检测隔离边界';
+        document.getElementById('btn-crash').textContent = locale === 'en-US' ? 'Emit Fatal ERROR' : '模拟致命故障';
+      }
+
+      function reportHeight(explicitPx) {
+        if (!port) return;
+        const h = typeof explicitPx === 'number' ? explicitPx : Math.ceil(document.body.scrollHeight + 8);
+        port.postMessage({ type: 'RESIZE', height: h });
+      }
+
+      function readArtifact(artifactId, offset, length) {
+        return new Promise((resolve, reject) => {
+          const request_id = 'req-' + (reqSeq++);
+          pending.set(request_id, { resolve, reject });
+          port.postMessage({ type: 'READ_ARTIFACT', request_id, artifact_id: artifactId, offset, length });
+        });
+      }
+
+      function renderTimeline() {
+        const el = document.getElementById('timeline');
+        if (!turns.length) {
+          el.textContent = 'No interactive turns parsed.';
+          return;
+        }
+        document.getElementById('step-label').textContent = (activeStep + 1) + '/' + turns.length;
+        el.innerHTML = turns.map((tr, idx) => {
+          const cls = tr.dir === 'I->S' ? 'dir-is' : (tr.dir === 'S->I' ? 'dir-si' : 'dir-meta');
+          return '<div class="turn' + (idx === activeStep ? ' active' : '') + '">'
+            + '<span>' + tr.ts + '</span>'
+            + '<span class="' + cls + '">' + tr.dir + '</span>'
+            + '<span>' + tr.payload.replace(/</g, '&lt;') + '</span>'
+            + '</div>';
+        }).join('');
+        reportHeight();
+      }
+
+      window.addEventListener('message', (ev) => {
+        if (!ev.data || ev.data.type !== 'BRIDGE_HANDSHAKE' || !ev.ports || !ev.ports[0]) return;
+        port = ev.ports[0];
+        port.onmessage = async (pev) => {
+          const msg = pev.data || {};
+          if (msg.type === 'INIT') {
+            applyTokens(msg.theme, msg.tokens, msg.locale);
+            const c0 = msg.gradeReport && msg.gradeReport.stages && msg.gradeReport.stages[1] && msg.gradeReport.stages[1].case_runs[0];
+            if (c0 && c0.metrics) {
+              document.getElementById('exit-meta').textContent =
+                'exit_order: ' + c0.metrics.exit_order + ' · interactor_exit_order: ' + c0.metrics.interactor_exit_order;
+            }
+            const art = msg.gradeReport && msg.gradeReport.artifacts && msg.gradeReport.artifacts[0];
+            if (art) {
+              try {
+                const res = await readArtifact(art.artifact_id, 0, 4096);
+                const text = new TextDecoder().decode(res.buffer);
+                document.getElementById('artifact-meta').textContent =
+                  'readArtifact("' + art.artifact_id + '") -> ' + res.buffer.byteLength + ' bytes (Transferable ArrayBuffer, zero-copy)';
+                turns = text.split('\\n').filter(l => l && !l.startsWith('#')).map(line => {
+                  const m = line.match(/^(\\S+)\\s+(\\S+)\\s+(.*)$/);
+                  return m ? { ts: m[1], dir: m[2], payload: m[3] } : { ts: '-', dir: 'META', payload: line };
+                });
+                activeStep = Math.max(0, turns.length - 1);
+                renderTimeline();
+              } catch (e) {
+                document.getElementById('artifact-meta').textContent = 'readArtifact failed: ' + e;
+              }
+            }
+          } else if (msg.type === 'UPDATE_CONTEXT') {
+            applyTokens(msg.theme, msg.tokens, msg.locale);
+            reportHeight();
+          } else if (msg.type === 'ARTIFACT_DATA') {
+            const p = pending.get(msg.request_id);
+            if (p) { pending.delete(msg.request_id); p.resolve(msg); }
+          } else if (msg.type === 'ARTIFACT_ERROR') {
+            const p = pending.get(msg.request_id);
+            if (p) { pending.delete(msg.request_id); p.reject(msg.error); }
+          }
+        };
+
+        if (!SIMULATE_TIMEOUT) {
+          port.postMessage({ type: 'READY', bridge_protocol_version: '1', instance_id: ev.data.instance_id });
+        }
+      });
+
+      document.getElementById('btn-prev').onclick = () => { if (turns.length) { activeStep = (activeStep - 1 + turns.length) % turns.length; renderTimeline(); } };
+      document.getElementById('btn-next').onclick = () => { if (turns.length) { activeStep = (activeStep + 1) % turns.length; renderTimeline(); } };
+      document.getElementById('btn-resize-big').onclick = () => reportHeight(9999);
+      document.getElementById('btn-resize-small').onclick = () => reportHeight(30);
+      document.getElementById('btn-crash').onclick = () => {
+        if (port) port.postMessage({ type: 'ERROR', code: 'PLUGIN_RENDER_CRASH', message: 'Simulated unrecoverable exception inside sandboxed report_viewer' });
+      };
+      document.getElementById('btn-probe').onclick = async () => {
+        const lines = [];
+        lines.push('[1] window.origin = ' + JSON.stringify(window.origin) + ' (opaque null origin)');
+        try {
+          const d = window.parent.document.title;
+          lines.push('[2] UNEXPECTED: parent.document readable: ' + d);
+        } catch (e) {
+          lines.push('[2] BLOCKED parent DOM access: ' + e.name + ': ' + e.message);
+        }
+        try {
+          await fetch('/api/v1/admin/users', { credentials: 'include' });
+          lines.push('[3] UNEXPECTED: fetch succeeded');
+        } catch (e) {
+          lines.push('[3] BLOCKED fetch(/api/v1/admin/users) by connect-src none / opaque origin: ' + e.name + ': ' + e.message);
+        }
+        const pb = document.getElementById('probe-box');
+        pb.style.display = 'block';
+        pb.textContent = lines.join('\\n');
+        reportHeight();
+      };
+    })();
+  <\/script>
+</body>
+</html>`;
+      },
+
+      mount(containerEl) {
+        this.cleanup();
+        if (!containerEl) return;
+        if (state.slotMode === 'manual_basic_view' || state.slotMode === 'timeout_fallback' || state.slotMode === 'error_fallback') {
+          return;
+        }
+
+        const iframe = document.createElement('iframe');
+        iframe.className = 'slot-iframe';
+        // ADR-0008 MANDATORY: sandbox="allow-scripts" ONLY (NO allow-same-origin)
+        iframe.setAttribute('sandbox', 'allow-scripts');
+        iframe.setAttribute('title', 'Sandboxed Plugin UI Slot: plugin.oi_coding report_viewer');
+        iframe.style.height = state.slotHeightPx + 'px';
+
+        const instanceId = 'slot-oi-' + (state.slotInstanceSeq++);
+        this.instanceId = instanceId;
+        this.mountedIframe = iframe;
+
+        const channel = new MessageChannel();
+        this.channel = channel;
+        state.slotMode = 'loading';
+        state.slotTimeoutLeftMs = 5000;
+        const startedAt = Date.now();
+
+        channel.port1.onmessage = (ev) => {
+          const msg = ev.data || {};
+          if (msg.type === 'READY') {
+            if (this.handshakeTimer) { clearTimeout(this.handshakeTimer); this.handshakeTimer = null; }
+            if (this.tickTimer) { clearInterval(this.tickTimer); this.tickTimer = null; }
+            state.slotMode = 'ready';
+            pushBridgeLog('plugin→host', 'READY', 'instance=' + msg.instance_id + ' proto=v' + msg.bridge_protocol_version);
+            const initPayload = {
+              type: 'INIT',
+              slot: 'report_viewer',
+              mode: 'augment',
+              theme: state.theme,
+              tokens: getThemeTokens(),
+              locale: state.locale,
+              gradeReport: PROBLEMS.oi_coding.gradeReport,
+              publicProblemConfig: PROBLEMS.oi_coding.publicConfig
+            };
+            channel.port1.postMessage(initPayload);
+            pushBridgeLog('host→plugin', 'INIT', 'theme=' + state.theme + ' locale=' + state.locale + ' artifacts=1');
+            updateSlotStatusBar();
+          } else if (msg.type === 'RESIZE') {
+            const raw = Number(msg.height) || 300;
+            const clamped = Math.max(80, Math.min(4000, Math.round(raw)));
+            state.slotLastRawHeight = raw;
+            state.slotHeightPx = clamped;
+            if (this.mountedIframe) {
+              // In prototype viewport cap visual preview at 560px only if explicitly > 560, while logging real [80, 4000] clamp
+              this.mountedIframe.style.height = Math.min(clamped, 520) + 'px';
+            }
+            pushBridgeLog('plugin→host', 'RESIZE', 'raw=' + raw + 'px -> clamped [80,4000]=' + clamped + 'px');
+            if (raw !== clamped) {
+              showToast('RESIZE 护栏生效：插件自报 ' + raw + 'px，已钳制为 ' + clamped + 'px [80px, 4000px]');
+            }
+            updateSlotStatusBar();
+          } else if (msg.type === 'READ_ARTIFACT') {
+            const allowed = PROBLEMS.oi_coding.gradeReport.artifacts.find(a => a.artifact_id === msg.artifact_id);
+            if (!allowed) {
+              channel.port1.postMessage({ type: 'ARTIFACT_ERROR', request_id: msg.request_id, error: 'ARTIFACT_NOT_IN_REDACTED_REPORT' });
+              pushBridgeLog('host→plugin', 'ARTIFACT_ERR', 'Denied unknown artifact_id=' + msg.artifact_id);
+              return;
+            }
+            const enc = new TextEncoder().encode(INTERACTIVE_LOG_TEXT);
+            const off = Math.max(0, Number(msg.offset) || 0);
+            const len = Math.min(4 * 1024 * 1024, Math.max(0, Number(msg.length) || enc.byteLength));
+            const slice = enc.slice(off, off + len);
+            const buf = slice.buffer;
+            const transferredBytes = buf.byteLength;
+            state.slotBudgetUsedBytes += transferredBytes;
+            // Zero-copy Transferable ArrayBuffer transfer!
+            channel.port1.postMessage({ type: 'ARTIFACT_DATA', request_id: msg.request_id, artifact_id: msg.artifact_id, buffer: buf }, [buf]);
+            pushBridgeLog('host→plugin', 'ARTIFACT_DATA', 'id=' + msg.artifact_id + ' bytes=' + transferredBytes + ' postTransferHostBuf=' + buf.byteLength + 'B (zero-copy)');
+            updateSlotStatusBar();
+          } else if (msg.type === 'ERROR') {
+            pushBridgeLog('plugin→host', 'ERROR', msg.code + ': ' + msg.message);
+            state.slotMode = 'error_fallback';
+            this.cleanup();
+            showToast('Plugin UI Slot 上报致命错误，已按确定性降级折叠扩展区');
+            renderApp();
+          }
+        };
+
+        this.tickTimer = setInterval(() => {
+          const left = Math.max(0, 5000 - (Date.now() - startedAt));
+          state.slotTimeoutLeftMs = left;
+          const bar = document.getElementById('slot-timeout-bar');
+          const lbl = document.getElementById('slot-timeout-lbl');
+          if (bar) bar.style.width = ((left / 5000) * 100) + '%';
+          if (lbl) lbl.textContent = (left / 1000).toFixed(1) + 's';
+        }, 100);
+
+        this.handshakeTimer = setTimeout(() => {
+          pushBridgeLog('host', 'TIMEOUT_5S', 'Handshake exceeded 5000ms for ' + instanceId + ' -> fallback');
+          state.slotMode = 'timeout_fallback';
+          this.cleanup();
+          showToast('Plugin UI Slot 握手超过 5s，已自动卸载 iframe 并降级为宿主基础报告');
+          renderApp();
+        }, 5000);
+
+        iframe.onload = () => {
+          if (!this.channel) return;
+          pushBridgeLog('host→plugin', 'HANDSHAKE', 'Transfer MessagePort2 -> opaque iframe (' + instanceId + ')');
+          iframe.contentWindow.postMessage(
+            { type: 'BRIDGE_HANDSHAKE', bridge_protocol_version: '1', instance_id: instanceId },
+            '*',
+            [channel.port2]
+          );
+        };
+
+        iframe.srcdoc = this.buildPluginSrcdoc(state.slotSimulateTimeout);
+        containerEl.innerHTML = '';
+        containerEl.appendChild(iframe);
+      },
+
+      pushContextUpdate() {
+        if (!this.channel || state.slotMode !== 'ready') return;
+        this.channel.port1.postMessage({
+          type: 'UPDATE_CONTEXT',
+          theme: state.theme,
+          tokens: getThemeTokens(),
+          locale: state.locale
+        });
+        pushBridgeLog('host→plugin', 'UPDATE_CONTEXT', 'theme=' + state.theme + ' locale=' + state.locale + ' (live, zero reload)');
+      }
+    };
+
+    function updateSlotStatusBar() {
+      const el = document.getElementById('slot-live-metrics');
+      if (!el) return;
+      el.textContent = 'state=' + state.slotMode
+        + ' | height=' + state.slotHeightPx + 'px (raw ' + state.slotLastRawHeight + 'px)'
+        + ' | budget=' + state.slotBudgetUsedBytes + 'B / 64MiB';
+    }
+
+    // =========================================================================
+    // 6. SHARED DOMAIN WIDGET RENDERERS (6 Built-in Widgets + Domain Blocks)
+    // =========================================================================
+    function renderProblemSelectorPills() {
+      const items = [
+        { key: 'oi_coding', label: t('probPillOI') },
+        { key: 'objective', label: t('probPillObj') },
+        { key: 'short_answer', label: t('probPillSA') }
+      ];
+      return '<div class="flex gap-1 wrap">' + items.map(it =>
+        '<button class="btn btn-sm ' + (state.activeProblemKey === it.key ? 'btn-primary' : '') + '" data-action="select-problem" data-key="' + it.key + '">' + esc(it.label) + '</button>'
+      ).join('') + '</div>';
+    }
+
+    function renderStudentVisibleBanner(prob) {
+      const summaryText = t('studentVisibleSummary').replace('{n}', String(prob.strippedSecretFields.length));
+      return `
+        <details class="card mt-2" style="background:var(--surface-subtle);padding:10px 14px;">
+          <summary class="small" style="font-weight:700;cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:8px;list-style:none;">
+            <span>${esc(t('studentVisibleTitle'))} · ${esc(summaryText)}</span>
+            <span class="badge badge-ok">${esc(t('defaultDenyBadge'))}</span>
+          </summary>
+          <div class="small muted mt-1 mb-1">${esc(t('studentVisibleHint'))}</div>
+          <div class="flex gap-1 wrap">
+            ${prob.strippedSecretFields.map(f => '<span class="badge badge-err mono">✕ ' + esc(f) + '</span>').join('')}
+          </div>
+        </details>
+      `;
+    }
+
+    // Built-in Widgets 1-4: form, code_editor, markdown_editor, attachment_uploader
+    function renderAnswerInputWidget(prob) {
+      const ans = state.answers[state.activeProblemKey];
+      if (state.activeProblemKey === 'oi_coding') {
+        const lines = String(ans.source_code || '').split('\n');
+        const gutter = lines.map((_, i) => i + 1).join('<br/>');
+        return `
+          <div class="flex items-center justify-between wrap gap-1 mb-1">
+            <span class="badge badge-accent mono">code_editor</span>
+            <span class="small muted">${prob.publicConfig.time_limit_ms}ms · ${prob.publicConfig.memory_limit_mb}MiB · ${prob.publicConfig.judge_mode}</span>
+          </div>
+          <div class="code-editor-shell">
+            <div class="code-editor-toolbar">
+              <div class="flex items-center gap-2">
+                <label class="small">${esc(t('langLabel'))}:</label>
+                <select class="input" style="width:auto;padding:2px 8px;background:#1e293b;color:#f8fafc;border-color:#334155;" data-bind="oi-lang">
+                  ${prob.publicConfig.allowed_languages.map(l => '<option value="' + l + '"' + (ans.language === l ? ' selected' : '') + '>' + l + '</option>').join('')}
+                </select>
+                <span class="small" style="color:#94a3b8;">${esc(t('codeEditorLabel'))} (CodeMirror 6)</span>
+              </div>
+              <span class="mono small" id="oi-code-stats">${lines.length} ${esc(t('linesUnit'))} · ${ans.source_code.length} ${esc(t('bytesUnit'))}</span>
+            </div>
+            <div class="code-editor-body">
+              <div class="code-gutter" id="oi-code-gutter">${gutter}</div>
+              <textarea class="code-textarea" data-bind="oi-code" spellcheck="false">${esc(ans.source_code)}</textarea>
+            </div>
+          </div>
+        `;
+      }
+
+      if (state.activeProblemKey === 'objective') {
+        return `
+          <div class="flex items-center justify-between wrap gap-1 mb-2">
+            <span class="badge badge-accent mono">form</span>
+            <span class="small muted">${esc(t('zeroFrontendHint'))}</span>
+          </div>
+          ${prob.publicConfig.items.map((item, idx) => {
+            if (item.kind === 'single_choice') {
+              return `<div class="card card-pad mb-2" style="background:var(--surface-subtle);">
+                <div class="flex justify-between mb-1"><strong>${idx + 1}. ${esc(item.prompt)}</strong><span class="badge">${item.points} ${esc(t('pointsUnit'))}</span></div>
+                <div class="flex wrap gap-2 mt-1">
+                  ${item.options.map(opt => `
+                    <label class="btn btn-sm ${ans[item.item_id] === opt ? 'btn-primary' : ''}" style="cursor:pointer;">
+                      <input type="radio" name="obj_${item.item_id}" value="${esc(opt)}" ${ans[item.item_id] === opt ? 'checked' : ''} data-bind="obj-single" data-item="${item.item_id}" style="display:none;" />
+                      ${esc(opt)}
+                    </label>
+                  `).join('')}
+                </div>
+              </div>`;
+            }
+            if (item.kind === 'multi_choice') {
+              const cur = Array.isArray(ans[item.item_id]) ? ans[item.item_id] : [];
+              return `<div class="card card-pad mb-2" style="background:var(--surface-subtle);">
+                <div class="flex justify-between mb-1"><strong>${idx + 1}. ${esc(item.prompt)}</strong><span class="badge badge-warn">${item.points} ${esc(t('pointsUnit'))} · ${esc(t('fieldPartialCredit'))}</span></div>
+                <div class="flex wrap gap-2 mt-1">
+                  ${item.options.map(opt => {
+                    const checked = cur.includes(opt);
+                    return `<label class="btn btn-sm ${checked ? 'btn-primary' : ''}" style="cursor:pointer;">
+                      <input type="checkbox" value="${esc(opt)}" ${checked ? 'checked' : ''} data-bind="obj-multi" data-item="${item.item_id}" style="display:none;" />
+                      ${checked ? '☑ ' : '☐ '}${esc(opt)}
+                    </label>`;
+                  }).join('')}
+                </div>
+              </div>`;
+            }
+            return `<div class="card card-pad mb-2" style="background:var(--surface-subtle);">
+              <div class="flex justify-between mb-1"><strong>${idx + 1}. ${esc(item.prompt)}</strong><span class="badge">${item.points} ${esc(t('pointsUnit'))}</span></div>
+              <input class="input mono mt-1" value="${esc(ans[item.item_id] || '')}" data-bind="obj-fill" data-item="${item.item_id}" placeholder="${esc(t('fillPlaceholder'))}" />
+            </div>`;
+          }).join('')}
+        `;
+      }
+
+      // short_answer: markdown_editor + attachment_uploader
+      const units = countUnits(ans.text);
+      const wcOk = units >= prob.publicConfig.min_words && units <= prob.publicConfig.max_words;
+      return `
+        <div class="flex items-center justify-between wrap gap-1 mb-2">
+          <span class="badge badge-accent mono">markdown_editor + attachment_uploader</span>
+          <span class="badge ${wcOk ? 'badge-ok' : 'badge-err'}" id="sa-word-badge">${esc(t('wordCountLabel'))}: ${units} / [${prob.publicConfig.min_words}, ${prob.publicConfig.max_words}]</span>
+        </div>
+        <div class="md-split mb-2">
+          <div>
+            <div class="small muted mb-1">${esc(t('mdSourceLabel'))}</div>
+            <textarea class="input" rows="7" data-bind="sa-text">${esc(ans.text)}</textarea>
+          </div>
+          <div>
+            <div class="small muted mb-1">${esc(t('mdPreviewLabel'))}</div>
+            <div class="md-preview" id="sa-md-preview">${renderSafeMarkdownPreview(ans.text)}</div>
+          </div>
+        </div>
+        <div class="card card-pad" style="background:var(--surface-subtle);">
+          <div class="flex items-center justify-between wrap gap-1 mb-1">
+            <strong class="small">${esc(t('attachmentsTitle'))} (${ans.attachments.length}/${prob.publicConfig.max_attachments})</strong>
+            <button class="btn btn-xs" data-action="add-mock-attachment" ${ans.attachments.length >= prob.publicConfig.max_attachments ? 'disabled' : ''}>${esc(t('uploadMockBtn'))}</button>
+          </div>
+          ${ans.attachments.length === 0 ? '<div class="small soft">' + esc(t('noAttachments')) + '</div>' : ans.attachments.map((att, idx) => `
+            <div class="flex items-center justify-between gap-2 small mt-1" style="padding:5px 8px;background:var(--surface);border:1px solid var(--border);border-radius:5px;">
+              <span><strong class="mono">${esc(att.name)}</strong> · ${(att.size_bytes / 1024).toFixed(1)} KiB · <span class="mono soft">sha256:${att.sha256.slice(0, 10)}…</span></span>
+              <button class="btn btn-xs btn-danger" data-action="remove-attachment" data-idx="${idx}">${esc(t('removeBtn'))}</button>
+            </div>
+          `).join('')}
+        </div>
+      `;
+    }
+
+    // Built-in Widgets 5-6: diff_log_viewer, grade_report + REAL sandboxed Plugin UI Slot
+    function renderGradeReportAndSlot(prob) {
+      const rep = prob.gradeReport;
+      const scoreText = rep.normalized_score == null ? t('pendingReview') : (rep.raw_score + ' / ' + rep.raw_max_score + ' (' + Math.round(rep.normalized_score * 100) + '%)');
+
+      let slotHtml = '';
+      if (prob.hasCustomReportSlot) {
+        const isFallback = state.slotMode === 'timeout_fallback' || state.slotMode === 'error_fallback' || state.slotMode === 'manual_basic_view';
+        slotHtml = `
+          <div class="slot-shell">
+            <div class="slot-header">
+              <div class="flex items-center gap-2 wrap">
+                <strong>${esc(t('slotTitle'))}</strong>
+                <span class="badge badge-purple mono">sandbox="allow-scripts"</span>
+                <span class="badge mono" id="slot-live-metrics">state=${esc(state.slotMode)} | height=${state.slotHeightPx}px | budget=${state.slotBudgetUsedBytes}B/64MiB</span>
+              </div>
+              <div class="flex items-center gap-1 wrap">
+                <button class="btn btn-xs ${state.slotSimulateTimeout ? 'btn-warn' : ''}" data-action="toggle-slot-timeout">
+                  ${state.slotSimulateTimeout ? esc(t('simNormal')) : esc(t('simTimeout'))}
+                </button>
+                <button class="btn btn-xs" data-action="slot-basic-view">${esc(t('switchBasic'))}</button>
+                <button class="btn btn-xs btn-primary" data-action="slot-retry">${esc(t('retrySlot'))}</button>
+              </div>
+            </div>
+            ${state.slotMode === 'loading' ? `
+              <div style="padding:10px 14px;background:var(--surface);">
+                <div class="flex justify-between small mb-1">
+                  <span>${esc(t('waitingHandshake'))}</span>
+                  <strong class="mono" id="slot-timeout-lbl">${(state.slotTimeoutLeftMs / 1000).toFixed(1)}s</strong>
+                </div>
+                <div class="progress-bar"><div class="progress-fill progress-fill-warn" id="slot-timeout-bar" style="width:${(state.slotTimeoutLeftMs / 5000) * 100}%"></div></div>
+              </div>
+            ` : ''}
+            ${isFallback ? `
+              <div class="slot-fallback">
+                <div class="flex items-center justify-between wrap gap-2">
+                  <div>
+                    <strong>${state.slotMode === 'timeout_fallback' ? '' + esc(t('fbTimeoutTitle')) : state.slotMode === 'error_fallback' ? '' + esc(t('fbErrorTitle')) : '' + esc(t('fbManualTitle'))}</strong>
+                    <div class="small muted mt-1">${esc(t('fbDesc'))}</div>
+                  </div>
+                  <button class="btn btn-sm btn-primary" data-action="slot-retry">${esc(t('retrySlot'))}</button>
+                </div>
+              </div>
+            ` : '<div id="sandbox-slot-mount"></div>'}
+          </div>
+        `;
+      }
+
+      return `
+        <div class="card card-pad">
+          <div class="flex items-center justify-between wrap gap-2 mb-2">
+            <div>
+              <span class="card-title">${esc(t('gradeReportTitle'))} <span class="mono small soft">${esc(rep.evaluation_id)}</span></span>
+              <div class="small muted mt-1">${esc(state.evalLiveStatus === 'Running' ? state.evalProgressText : rep.summary)}</div>
+            </div>
+            <div class="flex items-center gap-2">
+              ${state.evalLiveStatus === 'Running' ? '<span class="badge badge-accent">' + esc(t('submitting')) + '</span>' : verdictBadge(rep.verdict)}
+              <strong class="mono">${esc(scoreText)}</strong>
+            </div>
+          </div>
+
+          ${rep.compiler_log ? `
+            <div class="mb-2">
+              <div class="small muted mb-1"><span class="mono">diff_log_viewer</span></div>
+              <div class="diff-viewer">
+                <div class="diff-meta">${esc(rep.compiler_log)}</div>
+                <div class="diff-add">+ case_01: OK diameter=5 queries=3/12</div>
+                <div class="diff-del">- case_02: TimeLimitExceeded (2004ms &gt; 2000ms)</div>
+              </div>
+            </div>
+          ` : ''}
+
+          <div class="table-wrap mb-2">
+            <table class="tbl">
+              <thead><tr><th>${esc(t('colScoreItem'))}</th><th>${esc(t('colScore'))}</th><th>${esc(t('colVerdict'))}</th><th>${esc(t('colNote'))}</th></tr></thead>
+              <tbody>
+                ${rep.score_items.map(si => `
+                  <tr>
+                    <td><strong>${esc(si.label)}</strong> <span class="mono small soft">${esc(si.id)}</span></td>
+                    <td class="mono">${si.score == null ? '—' : si.score} / ${si.max_score}</td>
+                    <td>${verdictBadge(si.verdict)}</td>
+                    <td class="small muted">${esc(si.comment || t('pendingReview'))}</td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+
+          <div class="table-wrap">
+            <table class="tbl">
+              <thead><tr><th>${esc(t('colStageCase'))}</th><th>${esc(t('colVerdict'))}</th><th>${esc(t('colAttempt'))}</th><th>${esc(t('colNote'))}</th></tr></thead>
+              <tbody>
+                ${rep.stages.flatMap(st => st.case_runs.map(cr => `
+                  <tr>
+                    <td class="mono">${esc(st.stage_id)} / <strong>${esc(cr.case_id)}</strong></td>
+                    <td>${verdictBadge(cr.verdict)}</td>
+                    <td class="mono">#${cr.dispatch_attempt}</td>
+                    <td class="small muted">${esc(cr.note)}</td>
+                  </tr>
+                `)).join('')}
+              </tbody>
+            </table>
+          </div>
+
+          ${rep.artifacts.length ? `
+            <div class="mt-2 pt-1" style="border-top:1px solid var(--border);padding-top:8px;">
+              <div class="small" style="font-weight:700;">${esc(t('hostArtifactsTitle'))}</div>
+              ${rep.artifacts.map(a => `
+                <div class="flex items-center justify-between wrap gap-2 small mt-1" style="padding:6px 9px;background:var(--surface-subtle);border:1px solid var(--border);border-radius:5px;">
+                  <span><strong class="mono">${esc(a.name)}</strong> (${a.size_bytes} B · ${esc(a.media_type)}) · <span class="mono soft">GET /data/v1/submissions/.../artifacts/${a.sha256.slice(0, 12)}…</span></span>
+                  <button class="btn btn-xs" data-action="download-raw-artifact">${esc(t('viewRawLog'))}</button>
+                </div>
+              `).join('')}
+            </div>
+          ` : ''}
+
+          ${slotHtml}
+        </div>
+      `;
+    }
+
+    // Problem Authoring reusable blocks
+    function renderAuthorDatasetCard(prob) {
+      return `
+        <div class="card card-pad">
+          <div class="flex items-center justify-between gap-1 mb-2">
+            <strong class="small">${esc(t('datasetSummaryTitle'))}</strong>
+            <span class="badge mono">${prob.datasetSummary.length}</span>
+          </div>
+          <div class="small soft mb-2">GET /api/v1/problems/${prob.id}/dataset/summary · ${esc(t('datasetMetaHint'))}</div>
+          ${prob.datasetSummary.length === 0
+            ? '<div class="small muted" style="padding:10px;background:var(--surface-subtle);border-radius:5px;">' + esc(t('noDatasetNeeded')) + '</div>'
+            : `<div class="table-wrap"><table class="tbl"><thead><tr><th>${esc(t('colPath'))}</th><th>${esc(t('colSize'))}</th><th>SHA-256</th></tr></thead><tbody>
+                ${prob.datasetSummary.map(f => `<tr><td class="mono small">${esc(f.path)}</td><td class="mono small">${f.size}B</td><td class="mono small soft">${esc(f.sha256)}</td></tr>`).join('')}
+              </tbody></table></div>`
+          }
+        </div>
+      `;
+    }
+
+    function renderAuthorConfigEditor() {
+      const k = state.authorProblemKey;
+      const d = state.authorDrafts[k];
+      const prob = PROBLEMS[k];
+      if (state.authorJsonMode) {
+        return `
+          <div class="field">
+            <label><span>problem_config JSON</span><span class="badge badge-accent mono">${prob.pluginId}@${prob.pluginVersion}</span></label>
+            <textarea class="input mono" rows="12" readonly>${esc(JSON.stringify(d, null, 2))}</textarea>
+          </div>
+        `;
+      }
+      if (k === 'oi_coding') {
+        return `
+          <div class="field"><label><span>${esc(t('fieldTitle'))}</span><span class="badge badge-ok">x-student-visible: true</span></label><input class="input" data-author="title" value="${esc(d.title)}" /></div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+            <div class="field"><label><span>time_limit_ms</span><span class="badge badge-ok">visible</span></label><input class="input mono" type="number" data-author="time_limit_ms" value="${d.time_limit_ms}" /></div>
+            <div class="field"><label><span>memory_limit_mb</span><span class="badge badge-ok">visible</span></label><input class="input mono" type="number" data-author="memory_limit_mb" value="${d.memory_limit_mb}" /></div>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+            <div class="field"><label><span>interactor.source_path</span><span class="badge badge-err">hidden</span></label><input class="input mono" data-author="interactor_source" value="${esc(d.interactor_source)}" /></div>
+            <div class="field"><label><span>batch_size</span><span class="badge badge-err">hidden</span></label><input class="input mono" type="number" data-author="batch_size" value="${d.batch_size}" /></div>
+          </div>
+        `;
+      }
+      if (k === 'objective') {
+        return `
+          <div class="field"><label><span>${esc(t('fieldTitle'))}</span><span class="badge badge-ok">visible</span></label><input class="input" data-author="title" value="${esc(d.title)}" /></div>
+          <div class="field"><label><span>${esc(t('fieldAnswerKey'))}</span><span class="badge badge-err">hidden</span></label><input class="input" data-author="answer_key_q1" value="${esc(d.answer_key_q1)}" /></div>
+          <div class="field"><label><span>${esc(t('fieldPartialCredit'))}</span><span class="badge badge-ok">visible</span></label>
+            <select class="input" data-author="partial_credit"><option value="true" ${d.partial_credit ? 'selected' : ''}>true</option><option value="false" ${!d.partial_credit ? 'selected' : ''}>false</option></select>
+          </div>
+        `;
+      }
+      return `
+        <div class="field"><label><span>${esc(t('fieldTitle'))}</span><span class="badge badge-ok">visible</span></label><input class="input" data-author="title" value="${esc(d.title)}" /></div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+          <div class="field"><label><span>min_words</span><span class="badge badge-ok">visible</span></label><input class="input mono" type="number" data-author="min_words" value="${d.min_words}" /></div>
+          <div class="field"><label><span>max_words</span><span class="badge badge-ok">visible</span></label><input class="input mono" type="number" data-author="max_words" value="${d.max_words}" /></div>
+        </div>
+        <div class="field"><label><span>${esc(t('fieldRefSolution'))}</span><span class="badge badge-err">hidden</span></label><textarea class="input" rows="3" data-author="reference_solution">${esc(d.reference_solution)}</textarea></div>
+      `;
+    }
+
+    function renderAuthorPreviewCard() {
+      const k = state.authorProblemKey;
+      const prob = PROBLEMS[k];
+      const d = state.authorDrafts[k];
+      return `
+        <div class="card card-pad">
+          <div class="flex items-center justify-between gap-1 mb-2">
+            <strong class="small">${esc(t('authorPreviewTitle'))}</strong>
+            <span class="badge badge-ok">${esc(t('authorStrippedBadge'))}</span>
+          </div>
+          <div class="small mb-2"><strong id="author-preview-title">${esc(d.title)}</strong> <span class="badge mono">rev-${d.revision}</span></div>
+          <div class="small muted mb-2">${renderSafeMarkdownPreview(prob.statement)}</div>
+          <div class="small" style="padding:8px 10px;background:var(--surface-subtle);border:1px solid var(--border);border-radius:6px;">
+            <div style="font-weight:700;margin-bottom:4px;">${esc(t('authorClientConfigLabel'))}</div>
+            <pre class="mono small" id="author-preview-json" style="margin:0;white-space:pre-wrap;color:var(--text-muted);">${esc(JSON.stringify(
+              k === 'oi_coding' ? { judge_mode: d.judge_mode, time_limit_ms: Number(d.time_limit_ms), memory_limit_mb: Number(d.memory_limit_mb), allowed_languages: prob.publicConfig.allowed_languages }
+              : k === 'objective' ? { item_count: d.item_count, partial_credit: d.partial_credit, answer_key: '/* STRIPPED */' }
+              : { min_words: Number(d.min_words), max_words: Number(d.max_words), allow_attachments: d.allow_attachments, reference_solution: '/* STRIPPED */' },
+              null, 2
+            ))}</pre>
+          </div>
+          ${state.authorValidationMsg ? '<div class="badge badge-ok mt-2" style="display:block;border-radius:6px;padding:7px 10px;">' + esc(state.authorValidationMsg) + '</div>' : ''}
+        </div>
+      `;
+    }
+
+    // Grader Review reusable Rubric Form (Host-Owned)
+    function renderReviewRubricPanel(item) {
+      const total = item.rubric.reduce((s, r) => s + Number(r.draft_score || 0), 0);
+      const maxTotal = item.rubric.reduce((s, r) => s + Number(r.max_score || 0), 0);
+      const norm = maxTotal > 0 ? (total / maxTotal) : 0;
+      return `
+        <div class="card card-pad">
+          <div class="flex items-center justify-between gap-1 mb-2">
+            <strong class="small">${esc(t('reviewFormTitle'))}</strong>
+            <span class="badge badge-accent">${esc(t('hostOwnedBadge'))}</span>
+          </div>
+          <div class="small soft mb-2">${esc(t('reviewHostNote'))}</div>
+
+          <div class="field">
+            <label><span>${esc(t('reviewTypeLabel'))}</span></label>
+            <select class="input" data-review="kind">
+              <option value="initial_review" ${item.review_kind === 'initial_review' ? 'selected' : ''}>${esc(t('reviewInitial'))}</option>
+              <option value="score_override" ${item.review_kind === 'score_override' ? 'selected' : ''}>${esc(t('reviewOverride'))}</option>
+            </select>
+          </div>
+
+          ${item.rubric.map((r, idx) => `
+            <div class="field" style="padding:8px 10px;background:var(--surface-subtle);border:1px solid var(--border);border-radius:6px;">
+              <label><span>${esc(r.label)} <span class="mono soft">(${esc(r.id)})</span></span><span class="mono">${r.draft_score} / ${r.max_score}</span></label>
+              <div class="flex items-center gap-2">
+                <input type="range" min="0" max="${r.max_score}" step="1" value="${r.draft_score}" data-review-rubric="${idx}" style="flex:1;" />
+                <input class="input mono" type="number" min="0" max="${r.max_score}" value="${r.draft_score}" data-review-rubric="${idx}" style="width:68px;padding:3px 6px;" />
+              </div>
+            </div>
+          `).join('')}
+
+          <div class="flex items-center justify-between card card-pad mb-2" style="background:var(--accent-soft);border-color:var(--accent-border);">
+            <span class="small" style="font-weight:700;">${esc(t('effectiveScoreLabel'))}</span>
+            <strong class="mono" style="font-size:15px;color:var(--accent);">${total} / ${maxTotal} (${(norm * 100).toFixed(1)}%)</strong>
+          </div>
+
+          <div class="field">
+            <label><span>${esc(t('reviewCommentLabel'))}</span></label>
+            <textarea class="input" rows="3" data-review="comment">${esc(item.comment)}</textarea>
+          </div>
+
+          <button class="btn btn-primary" style="width:100%;" data-action="submit-review">${esc(t('submitReview'))}</button>
+
+          <div class="mt-2 pt-1" style="border-top:1px solid var(--border);padding-top:8px;">
+            <div class="small" style="font-weight:700;">${esc(t('reviewHistoryTitle'))} (${item.records.length})</div>
+            ${item.records.length === 0
+              ? '<div class="small soft mt-1">' + esc(t('noReviewHistory')) + '</div>'
+              : item.records.map(rec => `
+                <div class="small mt-1" style="padding:6px 8px;background:var(--surface-subtle);border:1px solid var(--border);border-radius:5px;">
+                  <div class="flex justify-between"><strong class="mono">${esc(rec.id)}</strong><span class="badge badge-ok">${(rec.normalized_score * 100).toFixed(1)}% · ${esc(rec.kind)}</span></div>
+                  <div class="muted">${esc(rec.actor)} @ ${esc(rec.at)} — ${esc(rec.comment)}</div>
+                </div>
+              `).join('')}
+          </div>
+        </div>
+      `;
+    }
+
+    // Admin Ops helpers
+    function getActiveRedFlagList() {
+      const f = state.redFlags;
+      const zh = state.locale === 'zh-CN';
+      return [
+        { key: 'pendingUnmatchable', active: f.pendingUnmatchable, code: 'RF-1',
+          title: zh ? '无匹配节点滞留超过 60 秒' : 'Unmatchable Pending Evaluations > 60s',
+          detail: zh ? '2 个评测运行请求 toolchain:verilator@5.0，当前无在线测评节点具备该节点能力（最老等待 142 秒）' : '2 Evaluations require toolchain:verilator@5.0 with no matching online Judge Node (oldest wait 142s)' },
+        { key: 'diskRedline', active: f.diskRedline, code: 'RF-2',
+          title: zh ? '测评节点触及磁盘硬红线' : 'Judge Node Disk Hard Redline',
+          detail: zh ? 'node-lab-02 磁盘水位 hard_stop（剩余 0.7 GiB），可用额度已强制归零' : 'node-lab-02 reached disk_watermark=hard_stop (0.7 GiB free), available credits forced to 0' },
+        { key: 'circuitOpen', active: f.circuitOpen, code: 'RF-3',
+          title: zh ? '外置题型插件触发熔断' : 'External Problem Plugin Circuit Open',
+          detail: zh ? 'node-lab-01 上 plugin.oi_coding@1.0.0 处于熔断打开态（最近错误码 PLUGIN_CRASH）' : 'plugin.oi_coding@1.0.0 on node-lab-01 is Circuit Open (last error PLUGIN_CRASH)' },
+        { key: 'sidecarOffline', active: f.sidecarOffline, code: 'RF-4',
+          title: zh ? '沙箱边车失活或节点失联' : 'go-judge Sidecar Unhealthy / Node Offline',
+          detail: zh ? 'node-gpu-03 心跳上报 go-judge 边车异常，已停止接收隔离执行任务' : 'node-gpu-03 reported sidecar_healthy=false over 5s heartbeat' },
+        { key: 'blobGcStorage', active: f.blobGcStorage, code: 'RF-5',
+          title: zh ? '对象存储回收连续失败或空间不足' : 'BlobStore GC Failures / Low Storage',
+          detail: zh ? '中央对象存储回收连续失败 3 次，storage/ 剩余空间 0.82 GiB (7.8% < 10%)' : 'Central BlobStore GC failed 3 consecutive runs; storage/ free 0.82 GiB (7.8% < 10%)' }
+      ];
+    }
+
+    function renderRedFlagSimControls() {
+      const flags = getActiveRedFlagList();
+      return `
+        <div class="flex items-center gap-1 wrap">
+          <span class="small muted">${esc(t('simFiveFlags'))}</span>
+          ${flags.map(fl => `<button class="btn btn-xs ${fl.active ? 'btn-danger' : ''}" data-action="toggle-flag" data-flag="${fl.key}">${fl.code}${fl.active ? ' ●' : ' ○'}</button>`).join('')}
+          <button class="btn btn-xs btn-ok" data-action="flags-none">${esc(t('allHealthy'))}</button>
+          <button class="btn btn-xs btn-danger" data-action="flags-all">${esc(t('allFiveFlags'))}</button>
+        </div>
+      `;
+    }
+
+    function renderExecutionClassQueues() {
+      const f = state.redFlags;
+      const zh = state.locale === 'zh-CN';
+      return [
+        { cls: 'lightweight', label: zh ? '轻量共享 (lightweight)' : 'Lightweight Shared', depth: 3, oldest: 4, used: 6, total: f.diskRedline ? 20 : 28 },
+        { cls: 'isolated_single', label: zh ? '独占核精准计时 (isolated_single)' : 'Isolated Single-Core', depth: f.circuitOpen ? 9 : 2, oldest: f.circuitOpen ? 38 : 6, used: 5, total: f.diskRedline ? 10 : 14 },
+        { cls: 'heavy_parallel', label: zh ? '重型多核并行 (heavy_parallel)' : 'Heavy Multi-Core Parallel', depth: f.pendingUnmatchable ? 2 : 0, oldest: f.pendingUnmatchable ? 142 : 0, used: 6, total: 24 }
+      ];
+    }
+
+    function renderDiagnosticTimelineBlock() {
+      const ev = ADMIN_EVALUATIONS[state.selectedAdminEvalIdx];
+      const view = state.diagRedactionView;
+      return `
+        <div>
+          <div class="flex items-center justify-between wrap gap-2 mb-2">
+            <div class="flex items-center gap-1 wrap">
+              ${ADMIN_EVALUATIONS.map((item, idx) => `
+                <button class="btn btn-xs ${idx === state.selectedAdminEvalIdx ? 'btn-primary' : ''}" data-action="select-admin-eval" data-idx="${idx}">
+                  ${esc(item.evaluation_id)} · ${esc(item.error_category)}
+                </button>
+              `).join('')}
+            </div>
+            <div class="flex items-center gap-1">
+              <span class="small muted">${esc(t('redactionViewLabel'))}</span>
+              ${['Admin', 'Maintainer', 'Student'].map(r => `
+                <button class="btn btn-xs ${view === r ? 'btn-primary' : ''}" data-action="set-diag-view" data-view="${r}">${esc(I18N[state.locale].redactionRoles[r])}</button>
+              `).join('')}
+            </div>
+          </div>
+
+          ${view === 'Student' ? `
+            <div class="card card-pad" style="background:var(--surface-subtle);">
+              <div class="flex items-center gap-2 mb-1">${verdictBadge('SystemError')} <strong class="mono">${esc(ev.evaluation_id)}</strong></div>
+              <div class="small">${esc(t('diagStudentMsg'))} <code class="mono">${esc(ev.evaluation_id)}</code></div>
+              <div class="small soft mt-1">${esc(t('diagStudentNote'))}</div>
+            </div>
+          ` : view === 'Maintainer' ? `
+            <div class="card card-pad" style="background:var(--surface-subtle);">
+              <div class="flex items-center gap-2 mb-1">${verdictBadge('SystemError')} <span class="badge badge-warn mono">${esc(ev.error_category)}</span> <strong class="mono">${esc(ev.evaluation_id)}</strong></div>
+              ${ev.error_category === 'PROBLEM_CONFIG_INVALID'
+                ? '<div class="small">' + esc(ev.attempts[0].stderr_tail) + '</div>'
+                : '<div class="small muted">' + esc(t('diagMaintainerInfra')) + ' (' + esc(ev.error_category) + ')</div>'
+              }
+            </div>
+          ` : `
+            ${ev.attempts.map(att => `
+              <div class="card card-pad mb-1" style="background:var(--surface-subtle);">
+                <div class="flex items-center justify-between wrap gap-1 mb-1">
+                  <div class="flex items-center gap-1 wrap">
+                    <span class="badge badge-err mono">#${att.attempt_no}</span>
+                    <strong class="mono small">${esc(att.work_unit_id)}</strong>
+                    <span class="badge mono">${esc(att.node_id)}</span>
+                    <span class="badge mono">${esc(att.lease_id)}</span>
+                    <span class="badge mono">${esc(att.execution_class)}</span>
+                  </div>
+                  <span class="mono small soft">exit=${att.exit_code} ${att.signal ? '(' + att.signal + ')' : ''} · ${att.duration_ms}ms</span>
+                </div>
+                <div class="diff-viewer" style="max-height:110px;">${esc(att.stderr_tail)}</div>
+                ${att.overflow_artifact ? `<div class="small muted mt-1">${esc(t('diagOverflowLabel'))}<span class="mono">${esc(att.overflow_artifact.name)}</span> (${(att.overflow_artifact.size_bytes / 1024).toFixed(1)} KiB · ${att.overflow_artifact.ttl_days}${esc(t('ttlDays'))})</div>` : ''}
+              </div>
+            `).join('')}
+          `}
+        </div>
+      `;
+    }
+
+    function renderSharedUtilityButtons() {
+      const mm = String(Math.floor(state.countdownSec / 60)).padStart(2, '0');
+      const ss = String(state.countdownSec % 60).padStart(2, '0');
+      const clockSvg = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>';
+      const moonSvg = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
+      const sunSvg = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>';
+      const powerSvg = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>';
+      const flag = state.locale === 'zh-CN' ? '🇨🇳' : '🇺🇸';
+      const logoutLabel = state.locale === 'zh-CN' ? '退出登录' : 'Sign Out';
+      return `
+        <div class="flex items-center gap-1 wrap">
+          <span class="badge badge-warn mono" title="${esc(t('assessmentCountdown'))}">${clockSvg} ${mm}:${ss}</span>
+          <button class="btn btn-sm" data-action="toggle-theme">${state.theme === 'light' ? moonSvg + ' ' + esc(t('themeDark')) : sunSvg + ' ' + esc(t('themeLight'))}</button>
+          <button class="btn btn-sm mono" data-action="toggle-locale">${flag} ${state.locale}</button>
+          <button class="btn btn-sm btn-primary" data-action="toggle-inspector">${esc(t('inspector'))} (${state.bridgeLog.length})</button>
+          <button class="btn btn-sm" data-action="mock-logout" title="${esc(logoutLabel)}">${powerSvg}</button>
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // 7. VARIANT A — Classic Structured Sidebar Shell (232px Left Rail + Panes)
+    // =========================================================================
+    function renderVariantA() {
+      const prob = PROBLEMS[state.activeProblemKey];
+      const activeFlags = getActiveRedFlagList().filter(f => f.active);
+
+      let contentHtml = '';
+      if (state.workspace === 'student') {
+        const isInlineSheet = prob.uiSchema.answer_input.workspace_layout === 'inline_sheet';
+        const sub = state.studentSubPage;
+        const rep = prob.gradeReport;
+        const subTabsBar = `
+          <div class="flex items-center justify-between wrap gap-2 mb-2">
+            ${renderProblemSelectorPills()}
+            <div class="flex items-center gap-2">
+              <span class="badge badge-accent mono">${esc(prob.pluginId)}@${esc(prob.pluginVersion)}</span>
+              <span class="badge mono">rev-${prob.revision}</span>
+            </div>
+          </div>
+          <div class="va-subtabs">
+            <div class="va-subtab-list">
+              <button class="va-subtab ${sub === 'solve' ? 'active' : ''}" data-action="va-subpage" data-sub="solve">
+                ${esc(t('subSolve'))}
+              </button>
+              <button class="va-subtab ${sub === 'report' ? 'active' : ''}" data-action="va-subpage" data-sub="report">
+                ${esc(t('subReport'))} ${prob.hasCustomReportSlot ? '<span class="badge badge-purple">' + esc(t('uiSlotBadge')) + '</span>' : ''} ${verdictBadge(rep.verdict)}
+              </button>
+              <button class="va-subtab ${sub === 'submissions' ? 'active' : ''}" data-action="va-subpage" data-sub="submissions">
+                ${esc(t('subSubmissions'))} <span class="badge">${state.submissionHistory.length}</span>
+              </button>
+            </div>
+            <div class="flex items-center gap-2" style="padding-bottom:6px;">
+              <span class="small soft">${esc(t('subTabsHint'))}</span>
+            </div>
+          </div>
+        `;
+
+        if (sub === 'solve') {
+          if (isInlineSheet) {
+            const ansObj = state.answers.objective;
+            const items = prob.publicConfig.items;
+            const answeredCount = items.filter(it => {
+              const v = ansObj[it.item_id];
+              return Array.isArray(v) ? v.length > 0 : String(v || '').trim().length > 0;
+            }).length;
+            contentHtml = subTabsBar + `
+              <div class="va-grid-sheet">
+                <div class="card va-pane-locked">
+                  <div class="card-head">
+                    <div>
+                      <span class="card-title">${esc(prob.id)} · ${esc(prob.title)}</span>
+                      <div class="small soft">${items.length} · ${items.reduce((s, i) => s + i.points, 0)} ${esc(t('pointsUnit'))}</div>
+                    </div>
+                    <span class="badge badge-accent mono">inline_sheet</span>
+                  </div>
+                  <div class="va-pane-body">
+                    <div class="small muted mb-2" style="padding:10px 14px;background:var(--surface-subtle);border-radius:6px;border:1px solid var(--border);">${renderSafeMarkdownPreview(prob.statement)}</div>
+                    ${renderAnswerInputWidget(prob)}
+                    ${renderStudentVisibleBanner(prob)}
+                  </div>
+                </div>
+                <div class="card va-pane-locked">
+                  <div class="card-head">
+                    <span class="card-title">${esc(t('answerSheetTitle'))}</span>
+                    <span class="badge ${answeredCount === items.length ? 'badge-ok' : 'badge-warn'}">${answeredCount} / ${items.length}</span>
+                  </div>
+                  <div class="va-pane-body">
+                    <div class="small muted mb-2">${esc(t('answerSheetHint'))}</div>
+                    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:16px;">
+                      ${items.map((it, idx) => {
+                        const v = ansObj[it.item_id];
+                        const done = Array.isArray(v) ? v.length > 0 : String(v || '').trim().length > 0;
+                        return `<div class="card card-pad" style="padding:10px;text-align:center;background:${done ? 'var(--ok-bg)' : 'var(--surface-subtle)'};border-color:${done ? 'var(--ok-border)' : 'var(--border)'};">
+                          <div style="font-weight:700;">Q${idx + 1}</div>
+                          <div class="small muted">${it.points} ${esc(t('pointsUnit'))} · ${done ? esc(t('answered')) + ' ✓' : esc(t('unanswered'))}</div>
+                        </div>`;
+                      }).join('')}
+                    </div>
+                    <div class="card card-pad" style="background:var(--surface-subtle);">
+                      <div class="small" style="font-weight:700;margin-bottom:6px;">${esc(t('latestEvalResult'))}</div>
+                      <div class="flex items-center justify-between mb-1">
+                        <span>${esc(t('colVerdict'))}</span>${verdictBadge(rep.verdict)}
+                      </div>
+                      <div class="flex items-center justify-between mb-2">
+                        <span>${esc(t('colScore'))}</span><strong class="mono">${rep.raw_score} / ${rep.raw_max_score}</strong>
+                      </div>
+                      <button class="btn btn-sm" style="width:100%;" data-action="va-subpage" data-sub="report">${esc(t('viewFullReport'))}</button>
+                    </div>
+                  </div>
+                  <div class="va-pane-foot">
+                    <span class="small muted mono">JSON Schema</span>
+                    <button class="btn btn-primary" data-action="submit-answer">${state.evalLiveStatus === 'Running' ? esc(t('submitting')) : '▶ ' + esc(t('submitAnswer'))}</button>
+                  </div>
+                </div>
+              </div>
+            `;
+          } else {
+            contentHtml = subTabsBar + `
+              <div class="va-grid-2">
+                <div class="card va-pane-locked">
+                  <div class="card-head">
+                    <div>
+                      <span class="card-title">${esc(prob.id)} · ${esc(prob.title)}</span>
+                      <div class="small soft mono">${esc(prob.executionMode)}</div>
+                    </div>
+                    <span class="badge mono">split</span>
+                  </div>
+                  <div class="va-pane-body">
+                    ${renderSafeMarkdownPreview(prob.statement)}
+                    ${renderStudentVisibleBanner(prob)}
+                  </div>
+                </div>
+                <div class="card va-pane-locked">
+                  <div class="card-head">
+                    <span class="card-title">${esc(t('answerAreaTitle'))}</span>
+                    <button class="btn btn-xs" data-action="va-subpage" data-sub="report">${esc(t('viewLatestReport'))}</button>
+                  </div>
+                  <div class="va-pane-body">
+                    ${renderAnswerInputWidget(prob)}
+                  </div>
+                  <div class="va-pane-foot">
+                    <span class="small muted">${esc(t('latestResult'))}: ${verdictBadge(rep.verdict)} <span class="mono">${rep.normalized_score == null ? esc(t('pendingReview')) : rep.raw_score + '/' + rep.raw_max_score}</span></span>
+                    <button class="btn btn-primary" data-action="submit-answer">${state.evalLiveStatus === 'Running' ? esc(t('submitting')) : '▶ ' + esc(t('submitAnswer'))}</button>
+                  </div>
+                </div>
+              </div>
+            `;
+          }
+        } else if (sub === 'report') {
+          contentHtml = subTabsBar + `
+            <div style="display:flex;flex-direction:column;gap:14px;">
+              <div class="flex items-center justify-between wrap gap-2">
+                <span class="small muted">${esc(t('reportSubpageHint'))}</span>
+                <div class="flex gap-2">
+                  <button class="btn btn-sm" data-action="va-subpage" data-sub="solve">${esc(t('backToSolve'))}</button>
+                  <button class="btn btn-sm btn-primary" data-action="submit-answer">▶ ${esc(t('resubmit'))}</button>
+                </div>
+              </div>
+              ${renderGradeReportAndSlot(prob)}
+            </div>
+          `;
+        } else {
+          contentHtml = subTabsBar + `
+            <div class="card">
+              <div class="card-head">
+                <span class="card-title">${esc(t('submissionsTitle'))}</span>
+                <button class="btn btn-sm" data-action="va-subpage" data-sub="solve">${esc(t('backToSolve'))}</button>
+              </div>
+              <div class="table-wrap">
+                <table class="tbl">
+                  <thead><tr><th>${esc(t('colSubId'))}</th><th>${esc(t('colProblem'))}</th><th>${esc(t('colRevision'))}</th><th>${esc(t('colVerdict'))}</th><th>${esc(t('colScore'))}</th><th>${esc(t('colTime'))}</th><th>${esc(t('colAction'))}</th></tr></thead>
+                  <tbody>
+                    ${state.submissionHistory.map(s => `
+                      <tr>
+                        <td class="mono"><strong>${esc(s.id)}</strong></td>
+                        <td class="mono">${esc(s.problem)}</td>
+                        <td class="mono small soft">rev-${prob.revision}</td>
+                        <td>${verdictBadge(s.verdict)}</td>
+                        <td class="mono">${esc(s.score)}</td>
+                        <td class="mono small soft">${esc(s.time)}</td>
+                        <td><button class="btn btn-xs btn-primary" data-action="va-subpage" data-sub="report">${esc(t('viewReport'))}</button></td>
+                      </tr>
+                    `).join('')}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          `;
+        }
+      } else if (state.workspace === 'author') {
+        const aProb = PROBLEMS[state.authorProblemKey];
+        contentHtml = `
+          <div class="flex items-center justify-between wrap gap-2 mb-2">
+            <div class="flex gap-1 wrap">
+              ${Object.keys(PROBLEMS).map(k => `<button class="btn btn-sm ${state.authorProblemKey === k ? 'btn-primary' : ''}" data-action="select-author-prob" data-key="${k}">${esc(PROBLEMS[k].id)} · ${esc(PROBLEMS[k].pluginId)}</button>`).join('')}
+            </div>
+            <div class="flex gap-1">
+              <button class="btn btn-sm" data-action="toggle-author-json">${state.authorJsonMode ? esc(t('switchToForm')) : esc(t('switchToJson'))}</button>
+              <button class="btn btn-sm btn-primary" data-action="publish-revision">✓ ${esc(t('validatePublish'))}</button>
+            </div>
+          </div>
+          <div class="va-grid-3-author">
+            <div class="card va-pane-locked-tall"><div class="va-pane-body" style="padding:14px;">${renderAuthorDatasetCard(aProb)}</div></div>
+            <div class="card va-pane-locked-tall">
+              <div class="card-head"><span class="card-title">${esc(t('authorDraftTitle'))}</span></div>
+              <div class="va-pane-body">${renderAuthorConfigEditor()}</div>
+            </div>
+            <div class="card va-pane-locked-tall"><div class="va-pane-body" style="padding:14px;">${renderAuthorPreviewCard()}</div></div>
+          </div>
+        `;
+      } else if (state.workspace === 'grader') {
+        const item = state.reviewQueue[state.selectedReviewIdx];
+        contentHtml = `
+          <div class="va-grid-3-review">
+            <div class="card va-pane-locked-tall">
+              <div class="card-head"><span class="card-title">${esc(t('reviewQueueTitle'))} (${state.reviewQueue.length})</span><span class="badge badge-purple">${esc(tVerdict(null))}</span></div>
+              <div class="va-pane-body" style="padding:10px;">
+                ${state.reviewQueue.map((q, idx) => `
+                  <button class="va-nav-item ${idx === state.selectedReviewIdx ? 'active' : ''}" style="flex-direction:column;align-items:flex-start;border:1px solid var(--border);margin-bottom:8px;" data-action="select-review" data-idx="${idx}">
+                    <div class="flex justify-between" style="width:100%;"><strong>${esc(q.student)}</strong><span class="mono small">${q.wait_min}m</span></div>
+                    <div class="small muted">${esc(q.problem_title)}</div>
+                    <div class="flex gap-1 mt-1">${verdictBadge(q.status === 'AwaitingReview' ? null : 'Graded')} <span class="mono small soft">${esc(q.submission_id)}</span></div>
+                  </button>
+                `).join('')}
+              </div>
+            </div>
+            <div class="card va-pane-locked-tall">
+              <div class="card-head">
+                <div><span class="card-title">${esc(item.student)} · ${esc(item.problem_title)}</span><div class="small muted mono">${esc(item.submission_id)} / ${esc(item.evaluation_id)} · ${esc(item.preflight)}</div></div>
+                <span class="badge">${esc(t('submittedAt'))} ${esc(item.submitted_at)}</span>
+              </div>
+              <div class="va-pane-body">
+                <div class="md-preview mb-2">${item.problem_key === 'oi_coding' ? '<pre class="mono small" style="margin:0;white-space:pre-wrap;">' + esc(item.answer_text) + '</pre>' : renderSafeMarkdownPreview(item.answer_text)}</div>
+                ${item.attachments.length ? '<div class="small muted">' + esc(t('attachmentsLabel')) + ': ' + item.attachments.map(a => '<span class="badge mono">' + esc(a.name) + '</span>').join(' ') + '</div>' : ''}
+              </div>
+            </div>
+            <div class="card va-pane-locked-tall"><div class="va-pane-body" style="padding:14px;">${renderReviewRubricPanel(item)}</div></div>
+          </div>
+        `;
+      } else {
+        const queues = renderExecutionClassQueues();
+        contentHtml = `
+          <div class="flex items-center justify-between wrap gap-2 mb-2">
+            <div class="flex items-center gap-2"><span class="badge ${activeFlags.length ? 'badge-err' : 'badge-ok'}">${activeFlags.length} ${esc(t('flagsActiveSuffix'))}</span><span class="small muted">${esc(t('telemetryHint'))}</span></div>
+            ${renderRedFlagSimControls()}
+          </div>
+          ${activeFlags.length === 0
+            ? '<div class="card card-pad mb-2" style="background:var(--ok-bg);border-color:var(--ok-border);color:var(--ok);">' + esc(t('allFlagsOkBanner')) + '</div>'
+            : activeFlags.map(fl => `<div class="red-flag-banner"><div><strong>[${fl.code}] ${esc(fl.title)}</strong> — ${esc(fl.detail)}</div><button class="btn btn-xs" data-action="toggle-flag" data-flag="${fl.key}">${esc(t('simRecover'))}</button></div>`).join('')
+          }
+          <div class="va-grid-metrics">
+            ${queues.map(q => `
+              <div class="card card-pad">
+                <div class="flex justify-between mb-1"><strong class="small">${esc(q.label)}</strong><span class="badge ${q.oldest > 60 ? 'badge-err' : 'badge-ok'}">${q.oldest}s</span></div>
+                <div class="flex items-center justify-between mt-1 mb-1"><span style="font-size:20px;font-weight:800;" class="mono">${q.depth}</span><span class="small muted">Credits ${q.used}/${q.total}</span></div>
+                <div class="progress-bar"><div class="progress-fill ${q.oldest > 60 ? 'progress-fill-err' : ''}" style="width:${Math.min(100, Math.round((q.used / Math.max(1, q.total)) * 100))}%"></div></div>
+              </div>
+            `).join('')}
+          </div>
+          <div class="card mb-2">
+            <div class="card-head"><span class="card-title">${esc(t('nodesTitle'))}</span><span class="small soft">GET /api/v1/admin/ops/status (${esc(t('pollingHint'))})</span></div>
+            <div class="table-wrap"><table class="tbl">
+              <thead><tr><th>${esc(t('colNode'))}</th><th>${esc(t('colState'))}</th><th>CPU / Mem</th><th>${esc(t('colDisk'))}</th><th>${esc(t('colSidecar'))}</th><th>${esc(t('colCredits'))}</th><th>${esc(t('colCircuit'))}</th><th>${esc(t('colAction'))}</th></tr></thead>
+              <tbody>
+                ${state.nodes.map((n, idx) => {
+                  const diskRed = state.redFlags.diskRedline && n.id === 'node-lab-02';
+                  const sidecarBad = state.redFlags.sidecarOffline && n.id === 'node-gpu-03';
+                  return `<tr>
+                    <td class="mono"><strong>${esc(n.id)}</strong></td>
+                    <td>${n.draining ? '<span class="badge badge-warn">' + esc(t('stateDraining')) + '</span>' : '<span class="badge badge-ok">' + esc(t('stateOnline')) + '</span>'}</td>
+                    <td class="mono small">${n.cpu}% / ${n.mem}%</td>
+                    <td><span class="badge ${diskRed ? 'badge-err' : 'badge-ok'} mono">${diskRed ? 'hard_stop · 0.7G' : 'ok · ' + n.diskFreeGb + 'G'}</span></td>
+                    <td><span class="badge ${sidecarBad ? 'badge-err' : 'badge-ok'}">${sidecarBad ? esc(t('sidecarDown')) : esc(t('sidecarOk'))}</span></td>
+                    <td class="mono small">${diskRed ? '0/0 · 0/0 · 0/0' : `${n.lwUsed}/${n.lwTot} · ${n.isoUsed}/${n.isoTot} · ${n.heavyUsed}/${n.heavyTot}`}</td>
+                    <td>${n.plugins.map(p => {
+                      const isOpen = state.redFlags.circuitOpen && n.id === 'node-lab-01' && p.id.startsWith('plugin.oi_coding');
+                      return '<span class="badge ' + (isOpen ? 'badge-err' : 'badge-ok') + ' mono">' + esc(p.id) + ':' + (isOpen ? 'open' : 'closed') + '</span> ';
+                    }).join('')}</td>
+                    <td><button class="btn btn-xs" data-action="toggle-drain" data-idx="${idx}">${n.draining ? esc(t('btnResume')) : esc(t('btnDrain'))}</button></td>
+                  </tr>`;
+                }).join('')}
+              </tbody>
+            </table></div>
+          </div>
+          <div class="card card-pad">
+            <div class="card-title mb-2">${esc(t('diagTitle'))}</div>
+            ${renderDiagnosticTimelineBlock()}
+          </div>
+        `;
+      }
+
+      return `
+        <div class="va-shell">
+          <aside class="va-sidebar">
+            <div class="va-brand">
+              <div>
+                <div style="font-weight:800;font-size:16px;">${esc(t('brand'))}</div>
+                <div class="mono small soft">Slice 4 · Variant A</div>
+              </div>
+              <span class="badge badge-accent">${esc(t('protoTag'))}</span>
+            </div>
+            <div class="va-nav-group">
+              <div class="va-nav-label">${esc(t('navGroupStudent'))}</div>
+              <button class="va-nav-item ${state.workspace === 'student' ? 'active' : ''}" data-action="switch-ws" data-ws="student" data-role="Student"><span>${esc(t('wsStudent'))}</span><span class="badge">${esc(t('probCountSuffix'))}</span></button>
+            </div>
+            <div class="va-nav-group">
+              <div class="va-nav-label">${esc(t('navGroupStaff'))}</div>
+              <button class="va-nav-item ${state.workspace === 'author' ? 'active' : ''}" data-action="switch-ws" data-ws="author" data-role="Problem Maintainer"><span>${esc(t('wsAuthor'))}</span></button>
+              <button class="va-nav-item ${state.workspace === 'grader' ? 'active' : ''}" data-action="switch-ws" data-ws="grader" data-role="Assessment Grader"><span>${esc(t('wsGrader'))}</span><span class="badge badge-purple">${state.reviewQueue.filter(q => q.status === 'AwaitingReview').length}</span></button>
+            </div>
+            <div class="va-nav-group">
+              <div class="va-nav-label">${esc(t('navGroupAdmin'))}</div>
+              <button class="va-nav-item ${state.workspace === 'admin' ? 'active' : ''}" data-action="switch-ws" data-ws="admin" data-role="Admin"><span>${esc(t('wsAdmin'))}</span><span class="badge ${activeFlags.length ? 'badge-err' : 'badge-ok'}">${activeFlags.length}</span></button>
+            </div>
+            <div style="margin-top:auto;padding-top:12px;border-top:1px solid var(--border);" class="small muted">
+              <div><strong>${esc(t('vaDescTitle'))}</strong></div>
+              <div>${esc(t('vaDescBody'))}</div>
+            </div>
+          </aside>
+          <div class="va-main">
+            <header class="va-topbar">
+              <div class="flex items-center gap-2 wrap">
+                <span class="badge badge-accent">${esc(tRole(state.role))}</span>
+                <strong>${state.workspace === 'student' ? esc(t('wsStudent')) : state.workspace === 'author' ? esc(t('wsAuthor')) : state.workspace === 'grader' ? esc(t('wsGrader')) : esc(t('wsAdmin'))}</strong>
+                <span class="small soft">· ${esc(t('assessmentName'))}</span>
+              </div>
+              ${renderSharedUtilityButtons()}
+            </header>
+            <main class="va-content">${contentHtml}</main>
+          </div>
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // 8. VARIANT B — Focused Top-Nav & Full-Bleed Split Canvas (Zero Sidebar)
+    // =========================================================================
+    function renderVariantB() {
+      const prob = PROBLEMS[state.activeProblemKey];
+      const activeFlags = getActiveRedFlagList().filter(f => f.active);
+
+      let subbarHtml = '';
+      let bodyHtml = '';
+
+      if (state.workspace === 'student') {
+        subbarHtml = `
+          ${renderProblemSelectorPills()}
+          <div class="flex items-center gap-2">
+            <span class="small muted">${esc(t('vbBannerHint'))}</span>
+            <button class="btn btn-primary" data-action="submit-answer">${state.evalLiveStatus === 'Running' ? esc(t('submitting')) : '▶ ' + esc(t('submitAnswer'))}</button>
+          </div>
+        `;
+        bodyHtml = `
+          <div class="vb-split-50">
+            <div class="card card-pad vb-pane-scroll">
+              <div class="flex items-center justify-between wrap gap-2 mb-2" style="border-bottom:1px solid var(--border);padding-bottom:10px;">
+                <div class="vb-seg-tabs">
+                  <button class="vb-seg-tab ${state.studentLeftTab === 'statement' ? 'active' : ''}" data-action="student-left-tab" data-tab="statement">${esc(t('subSolve'))}</button>
+                  <button class="vb-seg-tab ${state.studentLeftTab === 'report' ? 'active' : ''}" data-action="student-left-tab" data-tab="report">${esc(t('subReport'))}</button>
+                  <button class="vb-seg-tab ${state.studentLeftTab === 'history' ? 'active' : ''}" data-action="student-left-tab" data-tab="history">${esc(t('subSubmissions'))} (${state.submissionHistory.length})</button>
+                </div>
+                <span class="badge badge-accent mono">${esc(prob.pluginId)}@${esc(prob.pluginVersion)}</span>
+              </div>
+              ${state.studentLeftTab === 'statement' ? `
+                <h2 style="margin:0 0 10px;font-size:20px;">${esc(prob.id)} · ${esc(prob.title)}</h2>
+                <div>${renderSafeMarkdownPreview(prob.statement)}</div>
+                ${renderStudentVisibleBanner(prob)}
+              ` : state.studentLeftTab === 'report' ? renderGradeReportAndSlot(prob) : `
+                <table class="tbl">
+                  <thead><tr><th>${esc(t('colSubId'))}</th><th>${esc(t('colProblem'))}</th><th>${esc(t('colVerdict'))}</th><th>${esc(t('colScore'))}</th><th>${esc(t('colTime'))}</th></tr></thead>
+                  <tbody>${state.submissionHistory.map(s => `<tr><td class="mono">${esc(s.id)}</td><td class="mono">${esc(s.problem)}</td><td>${verdictBadge(s.verdict)}</td><td class="mono">${esc(s.score)}</td><td class="mono small soft">${esc(s.time)}</td></tr>`).join('')}</tbody>
+                </table>
+              `}
+            </div>
+            <div class="card card-pad vb-pane-scroll">
+              <div class="flex items-center justify-between mb-2">
+                <span class="card-title">${esc(t('answerAreaTitle'))}</span>
+              </div>
+              ${renderAnswerInputWidget(prob)}
+            </div>
+          </div>
+        `;
+      } else if (state.workspace === 'author') {
+        const aProb = PROBLEMS[state.authorProblemKey];
+        subbarHtml = `
+          <div class="flex gap-1 wrap">
+            ${Object.keys(PROBLEMS).map(k => `<button class="btn btn-sm ${state.authorProblemKey === k ? 'btn-primary' : ''}" data-action="select-author-prob" data-key="${k}">${esc(PROBLEMS[k].id)} · ${esc(PROBLEMS[k].pluginId)}</button>`).join('')}
+          </div>
+          <button class="btn btn-sm btn-primary" data-action="publish-revision">✓ ${esc(t('validatePublish'))}</button>
+        `;
+        bodyHtml = `
+          <div class="vb-stepper">
+            <button class="vb-step ${state.authorStep === 1 ? 'active' : ''}" data-action="author-step" data-step="1">① 插件与题目配置 (ui_schema)</button>
+            <button class="vb-step ${state.authorStep === 2 ? 'active' : ''}" data-action="author-step" data-step="2">② Dataset Manifest 摘要 (${aProb.datasetSummary.length})</button>
+            <button class="vb-step ${state.authorStep === 3 ? 'active' : ''}" data-action="author-step" data-step="3">③ JSON Schema 源码与发布检查</button>
+          </div>
+          <div class="vb-split-50">
+            <div class="card card-pad">
+              ${state.authorStep === 1 ? `<div class="card-title mb-2">① 题目配置表单（带 x-student-visible 标签）</div>${renderAuthorConfigEditor()}`
+              : state.authorStep === 2 ? renderAuthorDatasetCard(aProb)
+              : `<div class="card-title mb-2">③ 规范化 JSON Schema 快照与发布检查</div><pre class="diff-viewer" style="max-height:300px;">${esc(JSON.stringify(state.authorDrafts[state.authorProblemKey], null, 2))}</pre>`}
+            </div>
+            <div>${renderAuthorPreviewCard()}</div>
+          </div>
+        `;
+      } else if (state.workspace === 'grader') {
+        const item = state.reviewQueue[state.selectedReviewIdx];
+        subbarHtml = `
+          <div class="flex items-center gap-2 wrap">
+            <button class="btn btn-sm" data-action="review-prev">◀ 上一份</button>
+            <strong class="mono">[${state.selectedReviewIdx + 1} / ${state.reviewQueue.length}] ${esc(item.student)}</strong>
+            <button class="btn btn-sm" data-action="review-next">下一份 ▶</button>
+            <span class="badge badge-purple">${esc(item.status)}</span>
+          </div>
+          <span class="small muted">全屏沉浸评阅模式（隐藏队列列表，单手键盘/步进快速批改）</span>
+        `;
+        bodyHtml = `
+          <div class="vb-split-60-40">
+            <div class="card card-pad">
+              <div class="flex justify-between wrap gap-2 mb-2">
+                <div><h2 style="margin:0;font-size:16px;">${esc(item.problem_title)}</h2><div class="small muted mono">${esc(item.submission_id)} · ${esc(item.evaluation_id)} · ${esc(item.preflight)}</div></div>
+                <span class="badge">等待 ${item.wait_min} 分钟</span>
+              </div>
+              <div class="md-preview" style="min-height:260px;">${item.problem_key === 'oi_coding' ? '<pre class="mono small" style="margin:0;white-space:pre-wrap;">' + esc(item.answer_text) + '</pre>' : renderSafeMarkdownPreview(item.answer_text)}</div>
+            </div>
+            <div>${renderReviewRubricPanel(item)}</div>
+          </div>
+        `;
+      } else {
+        const queues = renderExecutionClassQueues();
+        subbarHtml = `
+          <span class="small muted">事件优先 Ops Deck · 仅展开激活告警，左卡片遥测 + 右诊断面板</span>
+          ${renderRedFlagSimControls()}
+        `;
+        bodyHtml = `
+          <div class="vb-health-ticker ${activeFlags.length ? 'has-alert' : ''}">
+            <div class="flex items-center gap-2">
+              <span class="dot ${activeFlags.length ? 'dot-err' : 'dot-ok'}"></span>
+              <strong>${activeFlags.length ? activeFlags.length + ' 项高危红灯激活' : '集群健康 · 0 红灯'}</strong>
+              <span class="small muted">${activeFlags.map(f => f.code + ' ' + f.title).join(' · ') || '全部 5 项运维指标正常'}</span>
+            </div>
+            ${activeFlags.length ? `<button class="btn btn-xs" data-action="toggle-flag-expand">${state.adminFlagExpanded ? '收起告警详情' : '展开告警详情'}</button>` : ''}
+          </div>
+          ${activeFlags.length && state.adminFlagExpanded ? activeFlags.map(fl => `<div class="red-flag-banner"><div><strong>[${fl.code}] ${esc(fl.title)}</strong> — ${esc(fl.detail)}</div><button class="btn btn-xs" data-action="toggle-flag" data-flag="${fl.key}">标记已处理</button></div>`).join('') : ''}
+          <div class="vb-split-60-40">
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
+              ${state.nodes.map((n, idx) => {
+                const diskRed = state.redFlags.diskRedline && n.id === 'node-lab-02';
+                const sidecarBad = state.redFlags.sidecarOffline && n.id === 'node-gpu-03';
+                return `
+                  <div class="card card-pad">
+                    <div class="flex justify-between items-center mb-1">
+                      <strong class="mono">${esc(n.id)}</strong>
+                      <div class="flex gap-1">
+                        <span class="badge ${n.draining ? 'badge-warn' : 'badge-ok'}">${n.draining ? 'Draining' : 'Online'}</span>
+                        <button class="btn btn-xs" data-action="toggle-drain" data-idx="${idx}">${n.draining ? '恢复' : 'Drain'}</button>
+                      </div>
+                    </div>
+                    <div class="small muted mono mb-1">CPU ${n.cpu}% · MEM ${n.mem}% · Disk ${diskRed ? '0.7G (HARD_STOP)' : n.diskFreeGb + 'G'}</div>
+                    <div class="flex gap-1 wrap mb-1">
+                      <span class="badge ${sidecarBad ? 'badge-err' : 'badge-ok'}">go-judge: ${sidecarBad ? 'DOWN' : 'OK'}</span>
+                      ${n.plugins.map(p => {
+                        const isOpen = state.redFlags.circuitOpen && n.id === 'node-lab-01' && p.id.startsWith('plugin.oi_coding');
+                        return '<span class="badge ' + (isOpen ? 'badge-err' : '') + ' mono">' + esc(p.id.split('@')[0]) + ':' + (isOpen ? 'OPEN' : 'OK') + '</span>';
+                      }).join('')}
+                    </div>
+                    <div class="small soft mono">Credits: LW ${diskRed ? 0 : n.lwUsed}/${n.lwTot} · Iso ${diskRed ? 0 : n.isoUsed}/${n.isoTot} · Heavy ${diskRed ? 0 : n.heavyUsed}/${n.heavyTot}</div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+            <div style="display:flex;flex-direction:column;gap:12px;">
+              <div class="card card-pad">
+                <div class="card-title mb-2">${esc(t('queuesTitle'))}</div>
+                ${queues.map(q => `
+                  <div class="mb-2">
+                    <div class="flex justify-between small mb-1"><span>${esc(q.label)}</span><span class="mono">depth=${q.depth} · oldest=${q.oldest}s</span></div>
+                    <div class="progress-bar"><div class="progress-fill ${q.oldest > 60 ? 'progress-fill-err' : ''}" style="width:${Math.min(100, Math.round((q.used / Math.max(1, q.total)) * 100))}%"></div></div>
+                  </div>
+                `).join('')}
+              </div>
+              <div class="card card-pad">
+                <div class="card-title mb-2">${esc(t('diagTitle'))}</div>
+                ${renderDiagnosticTimelineBlock()}
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      return `
+        <div class="vb-shell">
+          <header class="vb-header">
+            <div class="flex items-center gap-2">
+              <strong style="font-size:15px;">${esc(t('brand'))}</strong>
+              <span class="badge badge-accent">Variant B</span>
+            </div>
+            <nav class="vb-seg-tabs">
+              <button class="vb-seg-tab ${state.workspace === 'student' ? 'active' : ''}" data-action="switch-ws" data-ws="student" data-role="Student">${esc(t('wsStudent'))}</button>
+              <button class="vb-seg-tab ${state.workspace === 'author' ? 'active' : ''}" data-action="switch-ws" data-ws="author" data-role="Problem Maintainer">${esc(t('wsAuthor'))}</button>
+              <button class="vb-seg-tab ${state.workspace === 'grader' ? 'active' : ''}" data-action="switch-ws" data-ws="grader" data-role="Assessment Grader">${esc(t('wsGrader'))} (${state.reviewQueue.filter(q => q.status === 'AwaitingReview').length})</button>
+              <button class="vb-seg-tab ${state.workspace === 'admin' ? 'active' : ''}" data-action="switch-ws" data-ws="admin" data-role="Admin">${esc(t('wsAdmin'))} ${activeFlags.length ? '' + activeFlags.length : ''}</button>
+            </nav>
+            ${renderSharedUtilityButtons()}
+          </header>
+          <div class="vb-subbar">${subbarHtml}</div>
+          <main class="vb-canvas">${bodyHtml}</main>
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // 9. VARIANT C — Command-Dense Icon Dock + Master-Detail & SRE NOC Wall
+    // =========================================================================
+    function renderVariantC() {
+      const prob = PROBLEMS[state.activeProblemKey];
+      const flags = getActiveRedFlagList();
+      const activeFlags = flags.filter(f => f.active);
+
+      let bodyHtml = '';
+      if (state.workspace === 'student') {
+        bodyHtml = `
+          <div class="flex items-center justify-between wrap gap-2 mb-2">
+            ${renderProblemSelectorPills()}
+            <button class="btn btn-sm btn-primary" data-action="submit-answer">${state.evalLiveStatus === 'Running' ? esc(t('submitting')) : '▶ ' + esc(t('submitAnswer'))}</button>
+          </div>
+          <div class="vc-doc-rail">
+            <div style="display:flex;flex-direction:column;gap:12px;">
+              <div class="card card-pad">
+                <div class="flex justify-between items-center mb-1">
+                  <strong style="font-size:15px;">${esc(prob.id)} · ${esc(prob.title)}</strong>
+                  <span class="badge mono">${esc(prob.pluginId)}@${esc(prob.pluginVersion)} · rev-${prob.revision}</span>
+                </div>
+                <div class="small">${renderSafeMarkdownPreview(prob.statement)}</div>
+              </div>
+              <div class="card card-pad">${renderAnswerInputWidget(prob)}</div>
+              ${renderGradeReportAndSlot(prob)}
+            </div>
+            <aside style="position:sticky;top:54px;display:flex;flex-direction:column;gap:10px;">
+              <div class="card card-pad">
+                <div class="card-title mb-1">实时评测与上下文护栏</div>
+                <div class="small muted mb-2">单栏流畅作答 + 右侧常驻上下文轨（适合综合测验与长题面）</div>
+                <div class="flex justify-between small mb-1"><span>Evaluation 状态</span>${verdictBadge(prob.gradeReport.verdict)}</div>
+                <div class="flex justify-between small mb-1"><span>SSE 通道</span><span class="badge badge-ok mono">Connected (fallback: poll)</span></div>
+                <div class="flex justify-between small"><span>UI 渲染路径</span><span class="badge badge-purple mono">${prob.hasCustomReportSlot ? 'Hybrid + Sandbox Slot' : 'Zero-JS Built-in'}</span></div>
+                ${renderStudentVisibleBanner(prob)}
+              </div>
+              <div class="card card-pad">
+                <div class="card-title mb-1">历史 Submission</div>
+                <table class="tbl">
+                  <thead><tr><th>ID</th><th>Verdict</th><th>得分</th></tr></thead>
+                  <tbody>${state.submissionHistory.map(s => `<tr><td class="mono small">${esc(s.id)}</td><td>${verdictBadge(s.verdict)}</td><td class="mono small">${esc(s.score)}</td></tr>`).join('')}</tbody>
+                </table>
+              </div>
+            </aside>
+          </div>
+        `;
+      } else if (state.workspace === 'author') {
+        const aProb = PROBLEMS[state.authorProblemKey];
+        bodyHtml = `
+          <div class="vc-doc-rail">
+            <div style="display:flex;flex-direction:column;gap:10px;">
+              <div class="card card-pad">
+                <div class="flex justify-between items-center wrap gap-2 mb-2">
+                  <div class="flex gap-1 wrap">${Object.keys(PROBLEMS).map(k => `<button class="btn btn-xs ${state.authorProblemKey === k ? 'btn-primary' : ''}" data-action="select-author-prob" data-key="${k}">${esc(PROBLEMS[k].id)} (${esc(PROBLEMS[k].pluginId)})</button>`).join('')}</div>
+                  <div class="flex gap-1">
+                    <button class="btn btn-xs" data-action="toggle-author-json">${state.authorJsonMode ? '表格视图' : 'JSON 视图'}</button>
+                    <button class="btn btn-xs btn-primary" data-action="publish-revision">✓ ${esc(t('validatePublish'))}</button>
+                  </div>
+                </div>
+                ${renderAuthorConfigEditor()}
+              </div>
+              ${renderAuthorDatasetCard(aProb)}
+            </div>
+            <aside style="position:sticky;top:54px;">${renderAuthorPreviewCard()}</aside>
+          </div>
+        `;
+      } else if (state.workspace === 'grader') {
+        const item = state.reviewQueue[state.selectedReviewIdx];
+        bodyHtml = `
+          <div class="card mb-2">
+            <div class="card-head"><span class="card-title">Master Queue · GET /api/v1/submissions?status=AwaitingReview</span><span class="small soft">点击任意行在下方详情区即时批改</span></div>
+            <div class="table-wrap"><table class="tbl">
+              <thead><tr><th>Submission</th><th>学生</th><th>题目</th><th>预检 / 自动结果</th><th>状态</th><th>等待</th></tr></thead>
+              <tbody>
+                ${state.reviewQueue.map((q, idx) => `
+                  <tr class="${idx === state.selectedReviewIdx ? 'is-selected' : ''}" style="cursor:pointer;" data-action="select-review" data-idx="${idx}">
+                    <td class="mono"><strong>${esc(q.submission_id)}</strong></td>
+                    <td>${esc(q.student)}</td>
+                    <td>${esc(q.problem_title)}</td>
+                    <td class="small muted">${esc(q.preflight)}</td>
+                    <td>${verdictBadge(q.status === 'AwaitingReview' ? null : 'Graded')}</td>
+                    <td class="mono">${q.wait_min}m</td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table></div>
+          </div>
+          <div class="vb-split-50">
+            <div class="card card-pad">
+              <div class="card-title mb-2">Answer Payload 审阅 · ${esc(item.student)} (${esc(item.submission_id)})</div>
+              <div class="md-preview" style="min-height:220px;">${item.problem_key === 'oi_coding' ? '<pre class="mono small" style="margin:0;white-space:pre-wrap;">' + esc(item.answer_text) + '</pre>' : renderSafeMarkdownPreview(item.answer_text)}</div>
+            </div>
+            <div>${renderReviewRubricPanel(item)}</div>
+          </div>
+        `;
+      } else {
+        const queues = renderExecutionClassQueues();
+        bodyHtml = `
+          <div class="vc-led-bar">
+            ${flags.map(fl => `
+              <button class="vc-led-pill ${fl.active ? 'tripped' : ''}" data-action="toggle-flag" data-flag="${fl.key}" title="${esc(fl.detail)}">
+                <span>${fl.code} · ${esc(fl.title.slice(0, 11))}…</span>
+                <span class="mono">${fl.active ? 'ALERT' : 'OK'}</span>
+              </button>
+            `).join('')}
+          </div>
+          <div class="vc-noc-grid">
+            <div class="card card-pad">
+              <div class="card-title mb-2">Execution Class &amp; Storage</div>
+              ${queues.map(q => `
+                <div style="padding:7px 9px;background:var(--surface-subtle);border:1px solid var(--border);border-radius:6px;margin-bottom:8px;">
+                  <div class="flex justify-between small"><strong class="mono">${esc(q.cls)}</strong><span class="badge ${q.oldest > 60 ? 'badge-err' : 'badge-ok'}">wait ${q.oldest}s</span></div>
+                  <div class="flex justify-between small muted mt-1"><span>Queue depth: <strong>${q.depth}</strong></span><span class="mono">Cred ${q.used}/${q.total}</span></div>
+                </div>
+              `).join('')}
+              <div style="padding:7px 9px;background:${state.redFlags.blobGcStorage ? 'var(--err-bg)' : 'var(--ok-bg)'};border:1px solid ${state.redFlags.blobGcStorage ? 'var(--err-border)' : 'var(--ok-border)'};border-radius:6px;" class="small">
+                <strong>BlobStore GC &amp; storage/</strong>
+                <div class="mono">${state.redFlags.blobGcStorage ? 'FAIL streak=3 · free 0.82GiB (7.8%)' : 'OK streak=0 · free 84.2GiB (68%)'}</div>
+              </div>
+              <div class="mt-2">${renderRedFlagSimControls()}</div>
+            </div>
+            <div class="card">
+              <div class="card-head"><span class="card-title">Judge Node Telemetry Matrix</span><span class="mono small soft">4 nodes</span></div>
+              <div class="table-wrap"><table class="tbl">
+                <thead><tr><th>Node</th><th>State</th><th>Disk / Sidecar</th><th>Credits</th><th>Circuit</th><th></th></tr></thead>
+                <tbody>
+                  ${state.nodes.map((n, idx) => {
+                    const diskRed = state.redFlags.diskRedline && n.id === 'node-lab-02';
+                    const sidecarBad = state.redFlags.sidecarOffline && n.id === 'node-gpu-03';
+                    const hasOpen = state.redFlags.circuitOpen && n.id === 'node-lab-01';
+                    return `<tr>
+                      <td class="mono"><strong>${esc(n.id)}</strong></td>
+                      <td>${n.draining ? '<span class="badge badge-warn">Drain</span>' : '<span class="badge badge-ok">Up</span>'}</td>
+                      <td class="mono small">${diskRed ? '<span class="badge badge-err">HARD</span>' : n.diskFreeGb + 'G'} / ${sidecarBad ? '<span class="badge badge-err">DOWN</span>' : 'OK'}</td>
+                      <td class="mono small">${diskRed ? '0' : (n.lwUsed + n.isoUsed + n.heavyUsed)}/${n.lwTot + n.isoTot + n.heavyTot}</td>
+                      <td>${hasOpen ? '<span class="badge badge-err mono">oi:OPEN</span>' : '<span class="badge badge-ok mono">closed</span>'}</td>
+                      <td><button class="btn btn-xs" data-action="toggle-drain" data-idx="${idx}">⇄</button></td>
+                    </tr>`;
+                  }).join('')}
+                </tbody>
+              </table></div>
+            </div>
+            <div class="card card-pad">
+              <div class="card-title mb-2">Work Unit 诊断瀑布流</div>
+              ${renderDiagnosticTimelineBlock()}
+            </div>
+          </div>
+        `;
+      }
+
+      return `
+        <div class="vc-shell">
+          <aside class="vc-dock">
+            <div class="badge badge-accent mono" style="padding:4px 6px;">S4</div>
+            <button class="vc-dock-btn ${state.workspace === 'student' ? 'active' : ''}" data-action="switch-ws" data-ws="student" data-role="Student" title="${esc(t('wsStudent'))}"><span class="vc-dock-tag">STU</span></button>
+            <button class="vc-dock-btn ${state.workspace === 'author' ? 'active' : ''}" data-action="switch-ws" data-ws="author" data-role="Problem Maintainer" title="${esc(t('wsAuthor'))}"><span class="vc-dock-tag">AUT</span></button>
+            <button class="vc-dock-btn ${state.workspace === 'grader' ? 'active' : ''}" data-action="switch-ws" data-ws="grader" data-role="Assessment Grader" title="${esc(t('wsGrader'))}"><span class="vc-dock-tag">GRD</span></button>
+            <button class="vc-dock-btn ${state.workspace === 'admin' ? 'active' : ''}" data-action="switch-ws" data-ws="admin" data-role="Admin" title="${esc(t('wsAdmin'))}"><span class="vc-dock-tag">OPS</span></button>
+          </aside>
+          <div class="vc-main">
+            <header class="vc-cmdstrip">
+              <div class="flex items-center gap-2 wrap">
+                <span class="vc-cmd-pill">simulsys / <strong>${esc(state.workspace)}</strong> / role=${esc(state.role)}</span>
+                <span class="badge ${activeFlags.length ? 'badge-err' : 'badge-ok'} mono">RF:${activeFlags.length}/5</span>
+                <span class="small soft">Variant C · 56px 指令坞 + 主从表/NOC 高密度流</span>
+              </div>
+              ${renderSharedUtilityButtons()}
+            </header>
+            <main class="vc-body">${bodyHtml}</main>
+          </div>
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // 10. INSPECTOR DRAWER & FLOATING PROTOTYPE SWITCHER (UI.md #4 & Rule #5)
+    // =========================================================================
+    function renderInspector() {
+      const root = document.getElementById('inspector-root');
+      if (!state.inspectorOpen) { root.innerHTML = ''; return; }
+      const snapshot = {
+        variant: state.variant,
+        locale: state.locale,
+        theme: state.theme,
+        role: state.role,
+        workspace: state.workspace,
+        activeProblem: state.activeProblemKey,
+        sandboxSlot: {
+          mode: state.slotMode,
+          simulateTimeout: state.slotSimulateTimeout,
+          heightPx: state.slotHeightPx,
+          lastRawHeightPx: state.slotLastRawHeight,
+          budgetUsedBytes: state.slotBudgetUsedBytes
+        },
+        activeRedFlags: getActiveRedFlagList().filter(f => f.active).map(f => f.code + ':' + f.key)
+      };
+      root.innerHTML = `
+        <div class="inspector-backdrop" data-action="close-inspector"></div>
+        <div class="inspector-drawer">
+          <div class="card-head">
+            <span class="card-title">${esc(t('inspectorTitle'))}</span>
+            <button class="btn btn-xs" data-action="close-inspector">${esc(t('inspectorClose'))}</button>
+          </div>
+          <div class="inspector-body">
+            <div class="small" style="font-weight:700;margin-bottom:6px;">${esc(t('inspectorStateTitle'))}</div>
+            <pre class="diff-viewer" style="max-height:210px;">${esc(JSON.stringify(snapshot, null, 2))}</pre>
+            <div class="flex items-center justify-between mt-2 mb-1">
+              <span class="small" style="font-weight:700;">${esc(t('inspectorLogTitle'))} (${state.bridgeLog.length})</span>
+              <button class="btn btn-xs" data-action="clear-bridge-log">${esc(t('inspectorClear'))}</button>
+            </div>
+            <div class="card">
+              ${state.bridgeLog.length === 0 ? '<div class="small soft" style="padding:10px;">' + esc(t('inspectorEmpty')) + '</div>'
+                : state.bridgeLog.map(l => `<div class="log-row"><span class="soft">${esc(l.ts)}</span><span class="badge">${esc(l.dir)}</span><span><strong>${esc(l.type)}</strong> ${esc(l.detail)}</span></div>`).join('')}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderSwitcher() {
+      const root = document.getElementById('switcher-root');
+      const label = I18N[state.locale].variantNames[state.variant];
+      root.innerHTML = `
+        <div class="proto-switcher" role="region" aria-label="Prototype Variant Switcher">
+          <span class="proto-tag">${esc(t('protoTag'))}</span>
+          <button data-action="variant-prev" title="Previous variant (←)">←</button>
+          <span class="proto-label">${esc(label)}</span>
+          <button data-action="variant-next" title="Next variant (→)">→</button>
+          <span class="proto-hint">?variant=${state.variant} · ←/→</span>
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // 11. MAIN RENDER & EVENT DELEGATION
+    // =========================================================================
+    function renderApp() {
+      document.documentElement.setAttribute('data-theme', state.theme);
+      document.documentElement.setAttribute('lang', state.locale);
+
+      const app = document.getElementById('app');
+      if (state.variant === 'A') app.innerHTML = renderVariantA();
+      else if (state.variant === 'B') app.innerHTML = renderVariantB();
+      else app.innerHTML = renderVariantC();
+
+      renderSwitcher();
+      renderInspector();
+
+      // Mount real sandboxed iframe if visible on current screen
+      const mountEl = document.getElementById('sandbox-slot-mount');
+      if (mountEl) {
+        slotController.mount(mountEl);
+      } else {
+        slotController.cleanup();
+      }
+    }
+
+    function cycleVariant(delta) {
+      const order = ['A', 'B', 'C'];
+      const next = order[(order.indexOf(state.variant) + delta + order.length) % order.length];
+      state.variant = next;
+      syncVariantUrl(next);
+      renderApp();
+      showToast('已切换 UI 变体：' + I18N[state.locale].variantNames[next]);
+    }
+
+    document.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-action]');
+      if (!btn) return;
+      const act = btn.getAttribute('data-action');
+
+      if (act === 'variant-prev') { cycleVariant(-1); return; }
+      if (act === 'variant-next') { cycleVariant(1); return; }
+
+      if (act === 'switch-ws') {
+        state.workspace = btn.getAttribute('data-ws');
+        state.role = btn.getAttribute('data-role') || state.role;
+        renderApp();
+        return;
+      }
+      if (act === 'toggle-theme') {
+        state.theme = state.theme === 'light' ? 'dark' : 'light';
+        document.documentElement.setAttribute('data-theme', state.theme);
+        // Update theme button label in-place so the sandboxed iframe is NOT reloaded,
+        // proving live zero-reload UPDATE_CONTEXT theme token sync over MessageChannel!
+        const moonSvg = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
+        const sunSvg = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>';
+        document.querySelectorAll('[data-action="toggle-theme"]').forEach(el => {
+          el.innerHTML = state.theme === 'light' ? moonSvg + ' ' + esc(t('themeDark')) : sunSvg + ' ' + esc(t('themeLight'));
+        });
+        slotController.pushContextUpdate();
+        if (state.inspectorOpen) renderInspector();
+        showToast(state.locale === 'zh-CN'
+          ? '主题已切换为 ' + state.theme + '（已通过 MessageChannel UPDATE_CONTEXT 实时同步至沙箱 iframe，零重载）'
+          : 'Theme switched to ' + state.theme + ' (synced live to sandboxed iframe via UPDATE_CONTEXT, zero reload)');
+        return;
+      }
+      if (act === 'mock-logout') {
+        showToast(state.locale === 'zh-CN' ? '演示动作：调用 POST /api/v1/auth/logout 清理 HumanSession Cookie' : 'Prototype stub: POST /api/v1/auth/logout clears HumanSession Cookie');
+        return;
+      }
+      if (act === 'toggle-locale') {
+        state.locale = state.locale === 'zh-CN' ? 'en-US' : 'zh-CN';
+        slotController.pushContextUpdate();
+        renderApp();
+        return;
+      }
+      if (act === 'toggle-inspector') { state.inspectorOpen = !state.inspectorOpen; renderInspector(); return; }
+      if (act === 'close-inspector') { state.inspectorOpen = false; renderInspector(); return; }
+      if (act === 'clear-bridge-log') { state.bridgeLog = []; renderInspector(); return; }
+
+      if (act === 'select-problem') {
+        state.activeProblemKey = btn.getAttribute('data-key');
+        renderApp();
+        return;
+      }
+      if (act === 'va-subpage') {
+        state.studentSubPage = btn.getAttribute('data-sub');
+        renderApp();
+        return;
+      }
+      if (act === 'student-left-tab') {
+        state.studentLeftTab = btn.getAttribute('data-tab');
+        renderApp();
+        return;
+      }
+      if (act === 'submit-answer') {
+        state.evalLiveStatus = 'Running';
+        state.evalProgressText = 'SSE Event: Stage compile -> run_interactive (1/3 Case Runs)...';
+        if (state.variant === 'A') state.studentSubPage = 'report';
+        if (state.variant === 'B') state.studentLeftTab = 'report';
+        renderApp();
+        setTimeout(() => {
+          state.evalLiveStatus = 'Completed';
+          const prob = PROBLEMS[state.activeProblemKey];
+          const now = new Date();
+          const ts = [now.getHours(), now.getMinutes(), now.getSeconds()].map(n => String(n).padStart(2, '0')).join(':');
+          state.submissionHistory.unshift({
+            id: 'sub-' + (5030 + state.submissionHistory.length),
+            problem: prob.id,
+            verdict: prob.gradeReport.verdict,
+            score: prob.gradeReport.normalized_score == null ? 'Pending Review' : (prob.gradeReport.raw_score + '/' + prob.gradeReport.raw_max_score),
+            time: ts
+          });
+          showToast('已提交 Answer Payload 并完成模拟 SSE 评测刷新');
+          renderApp();
+        }, 700);
+        return;
+      }
+      if (act === 'add-mock-attachment') {
+        const atts = state.answers.short_answer.attachments;
+        atts.push({
+          name: 'page-table-walk-diagram.pdf',
+          sha256: 'c2e7b104fa99d312e4b088a1c6f43219aa02bc88e1f04731a9c28104ee9012ff',
+          size_bytes: 94210,
+          kind: 'blob'
+        });
+        showToast('已通过 /data/v1/uploads/attachments 登记托管附件引用');
+        renderApp();
+        return;
+      }
+      if (act === 'remove-attachment') {
+        const idx = Number(btn.getAttribute('data-idx'));
+        state.answers.short_answer.attachments.splice(idx, 1);
+        renderApp();
+        return;
+      }
+      if (act === 'download-raw-artifact') {
+        showToast('原始 ArtifactRef 内容预览：共 ' + INTERACTIVE_LOG_TEXT.split('\n').length + ' 行（已在真实场景经 /data/v1/.../artifacts/{sha256} Range 鉴权下载）');
+        return;
+      }
+
+      // Sandbox Plugin UI Slot actions
+      if (act === 'toggle-slot-timeout') {
+        state.slotSimulateTimeout = !state.slotSimulateTimeout;
+        state.slotMode = 'loading';
+        slotController.cleanup();
+        showToast(state.slotSimulateTimeout ? '已开启 5s 超时模拟：iframe 将不回复 READY，5 秒后触发确定性降级' : '已恢复正常握手模式');
+        renderApp();
+        return;
+      }
+      if (act === 'slot-basic-view') {
+        state.slotMode = 'manual_basic_view';
+        slotController.cleanup();
+        pushBridgeLog('host', 'FALLBACK', 'User manually switched to basic view');
+        renderApp();
+        return;
+      }
+      if (act === 'slot-retry') {
+        state.slotMode = 'loading';
+        slotController.cleanup();
+        pushBridgeLog('host', 'RETRY', 'Re-mounting sandboxed Plugin UI Slot');
+        renderApp();
+        return;
+      }
+
+      // Authoring actions
+      if (act === 'select-author-prob') { state.authorProblemKey = btn.getAttribute('data-key'); state.authorValidationMsg = ''; renderApp(); return; }
+      if (act === 'toggle-author-json') { state.authorJsonMode = !state.authorJsonMode; renderApp(); return; }
+      if (act === 'author-step') { state.authorStep = Number(btn.getAttribute('data-step')); renderApp(); return; }
+      if (act === 'publish-revision') {
+        const d = state.authorDrafts[state.authorProblemKey];
+        d.revision += 1;
+        state.authorValidationMsg = 'ValidateProblem 通过！已发布不可变 Problem Revision rev-' + d.revision + '（x-student-visible 策略校验通过）';
+        showToast(state.authorValidationMsg);
+        renderApp();
+        return;
+      }
+
+      // Grader Review actions
+      if (act === 'select-review') { state.selectedReviewIdx = Number(btn.getAttribute('data-idx')); renderApp(); return; }
+      if (act === 'review-prev') { state.selectedReviewIdx = (state.selectedReviewIdx - 1 + state.reviewQueue.length) % state.reviewQueue.length; renderApp(); return; }
+      if (act === 'review-next') { state.selectedReviewIdx = (state.selectedReviewIdx + 1) % state.reviewQueue.length; renderApp(); return; }
+      if (act === 'submit-review') {
+        const item = state.reviewQueue[state.selectedReviewIdx];
+        const total = item.rubric.reduce((s, r) => s + Number(r.draft_score || 0), 0);
+        const maxTotal = item.rubric.reduce((s, r) => s + Number(r.max_score || 0), 0);
+        const now = new Date();
+        const ts = [now.getHours(), now.getMinutes(), now.getSeconds()].map(n => String(n).padStart(2, '0')).join(':');
+        item.status = 'Completed';
+        item.records.unshift({
+          id: 'rev-rec-' + (200 + item.records.length + 1),
+          actor: 'grader_you',
+          kind: item.review_kind,
+          normalized_score: maxTotal > 0 ? total / maxTotal : 0,
+          at: ts,
+          comment: item.comment || '已评阅'
+        });
+        showToast('已写入不可变 Review Record（' + total + '/' + maxTotal + '），Verdict -> Graded');
+        renderApp();
+        return;
+      }
+
+      // Admin Ops actions
+      if (act === 'toggle-flag') {
+        const k = btn.getAttribute('data-flag');
+        state.redFlags[k] = !state.redFlags[k];
+        renderApp();
+        return;
+      }
+      if (act === 'flags-none') {
+        for (const k of Object.keys(state.redFlags)) state.redFlags[k] = false;
+        renderApp();
+        return;
+      }
+      if (act === 'flags-all') {
+        for (const k of Object.keys(state.redFlags)) state.redFlags[k] = true;
+        renderApp();
+        return;
+      }
+      if (act === 'toggle-flag-expand') { state.adminFlagExpanded = !state.adminFlagExpanded; renderApp(); return; }
+      if (act === 'toggle-drain') {
+        const n = state.nodes[Number(btn.getAttribute('data-idx'))];
+        n.draining = !n.draining;
+        showToast(n.id + (n.draining ? ' 已进入 Draining（停止新任务派发）' : ' 已恢复正常调度'));
+        renderApp();
+        return;
+      }
+      if (act === 'select-admin-eval') { state.selectedAdminEvalIdx = Number(btn.getAttribute('data-idx')); renderApp(); return; }
+      if (act === 'set-diag-view') { state.diagRedactionView = btn.getAttribute('data-view'); renderApp(); return; }
+    });
+
+    // Live inputs / form bindings (in-place DOM updates preserve caret focus)
+    document.addEventListener('input', (e) => {
+      const el = e.target;
+      const bind = el.getAttribute('data-bind');
+      if (bind === 'oi-code') {
+        state.answers.oi_coding.source_code = el.value;
+        const lines = String(el.value || '').split('\n');
+        const gutter = document.getElementById('oi-code-gutter');
+        const stats = document.getElementById('oi-code-stats');
+        if (gutter) gutter.innerHTML = lines.map((_, i) => i + 1).join('<br/>');
+        if (stats) stats.textContent = lines.length + ' ' + t('linesUnit') + ' · ' + el.value.length + ' ' + t('bytesUnit');
+        return;
+      }
+      if (bind === 'obj-fill') { state.answers.objective[el.getAttribute('data-item')] = el.value; return; }
+      if (bind === 'sa-text') {
+        state.answers.short_answer.text = el.value;
+        const units = countUnits(el.value);
+        const cfg = PROBLEMS.short_answer.publicConfig;
+        const wcOk = units >= cfg.min_words && units <= cfg.max_words;
+        const badge = document.getElementById('sa-word-badge');
+        const prev = document.getElementById('sa-md-preview');
+        if (badge) {
+          badge.className = 'badge ' + (wcOk ? 'badge-ok' : 'badge-err');
+          badge.textContent = t('wordCountLabel') + ': ' + units + ' / [' + cfg.min_words + ', ' + cfg.max_words + ']';
+        }
+        if (prev) prev.innerHTML = renderSafeMarkdownPreview(el.value);
+        return;
+      }
+
+      const authField = el.getAttribute('data-author');
+      if (authField) {
+        const k = state.authorProblemKey;
+        const d = state.authorDrafts[k];
+        d[authField] = el.value;
+        const titleEl = document.getElementById('author-preview-title');
+        const jsonEl = document.getElementById('author-preview-json');
+        if (titleEl) titleEl.textContent = d.title;
+        if (jsonEl) {
+          const prob = PROBLEMS[k];
+          const projected = k === 'oi_coding'
+            ? { judge_mode: d.judge_mode, time_limit_ms: Number(d.time_limit_ms), memory_limit_mb: Number(d.memory_limit_mb), allowed_languages: prob.publicConfig.allowed_languages }
+            : k === 'objective'
+            ? { item_count: d.item_count, partial_credit: d.partial_credit, answer_key: '/* STRIPPED */' }
+            : { min_words: Number(d.min_words), max_words: Number(d.max_words), allow_attachments: d.allow_attachments, reference_solution: '/* STRIPPED */' };
+          jsonEl.textContent = JSON.stringify(projected, null, 2);
+        }
+        return;
+      }
+
+      const rubIdx = el.getAttribute('data-review-rubric');
+      if (rubIdx != null) {
+        const item = state.reviewQueue[state.selectedReviewIdx];
+        const r = item.rubric[Number(rubIdx)];
+        r.draft_score = Math.max(0, Math.min(r.max_score, Number(el.value) || 0));
+        renderApp();
+        return;
+      }
+      if (el.getAttribute('data-review') === 'comment') {
+        state.reviewQueue[state.selectedReviewIdx].comment = el.value;
+        return;
+      }
+    });
+
+    document.addEventListener('change', (e) => {
+      const el = e.target;
+      const bind = el.getAttribute('data-bind');
+      if (bind === 'oi-lang') { state.answers.oi_coding.language = el.value; renderApp(); return; }
+      if (bind === 'obj-single') { state.answers.objective[el.getAttribute('data-item')] = el.value; renderApp(); return; }
+      if (bind === 'obj-multi') {
+        const key = el.getAttribute('data-item');
+        const cur = new Set(state.answers.objective[key] || []);
+        if (el.checked) cur.add(el.value); else cur.delete(el.value);
+        state.answers.objective[key] = Array.from(cur);
+        renderApp();
+        return;
+      }
+      if (el.getAttribute('data-author') === 'partial_credit') {
+        state.authorDrafts.objective.partial_credit = el.value === 'true';
+        renderApp();
+        return;
+      }
+      if (el.getAttribute('data-review') === 'kind') {
+        state.reviewQueue[state.selectedReviewIdx].review_kind = el.value;
+        renderApp();
+        return;
+      }
+    });
+
+    // Keyboard ← / → variant switching (strictly ignores focused inputs/textareas/contenteditable)
+    document.addEventListener('keydown', (e) => {
+      const tag = (e.target && e.target.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return;
+      if (e.key === 'ArrowLeft') { e.preventDefault(); cycleVariant(-1); }
+      else if (e.key === 'ArrowRight') { e.preventDefault(); cycleVariant(1); }
+    });
+
+    // Live Assessment countdown ticker
+    setInterval(() => {
+      if (state.countdownSec > 0) state.countdownSec--;
+    }, 1000);
+
+    // Initial render
+    renderApp();
+  })();
+  </script>
+</body>
+</html>
