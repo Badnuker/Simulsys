@@ -12,47 +12,9 @@ import (
 
 	v1 "simulsys/gen/proto/simulsys/v1"
 	"simulsys/internal/node/pluginhost"
+	"simulsys/internal/shared/builtinmanifests"
 	"simulsys/internal/shared/gradereport"
 )
-
-const manifest = `{
-  "plugin_id": "builtin.short_answer",
-  "version": "1.0.0",
-  "plugin_api_version": "v1",
-  "execution_mode": "single_shot",
-  "display_name": "Short Answer",
-  "base_capabilities": ["plugin:builtin.short_answer@^1.0"],
-  "problem_config_schema": {
-    "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "type": "object",
-    "additionalProperties": false,
-    "properties": {
-      "min_words": {"type":"integer", "minimum":0, "x-student-visible":true},
-      "max_words": {"type":"integer", "minimum":1, "x-student-visible":true},
-      "allow_attachments": {"type":"boolean", "x-student-visible":true},
-      "max_attachments": {"type":"integer", "minimum":0, "x-student-visible":true},
-      "rubric": {
-        "type":"array", "x-student-visible":true,
-        "items": {
-          "type":"object", "additionalProperties":false,
-          "required":["id","label","max_points"],
-          "properties": {
-            "id": {"type":"string", "minLength":1, "x-student-visible":true},
-            "label": {"type":"string", "x-student-visible":true},
-            "max_points": {"type":"number", "exclusiveMinimum":0, "x-student-visible":true}
-          }
-        }
-      },
-      "reference_solution": {"type":"string"},
-      "grading_notes": {"type":"string"}
-    }
-  },
-  "answer_payload_schema": {
-    "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "type":"object", "required":["text"], "additionalProperties":false,
-    "properties": {"text":{"type":"string"}}
-  }
-}`
 
 // Plugin implements Tier 0 short-answer preflight using the ProblemPluginService contract.
 type Plugin struct {
@@ -69,7 +31,7 @@ func (*Plugin) ExecutionMode() string      { return "single_shot" }
 func (*Plugin) BaseCapabilities() []string { return []string{"plugin:builtin.short_answer@^1.0"} }
 
 func (*Plugin) GetManifest(context.Context, *v1.GetManifestRequest) (*v1.GetManifestResponse, error) {
-	return &v1.GetManifestResponse{ManifestJson: []byte(manifest)}, nil
+	return &v1.GetManifestResponse{ManifestJson: builtinmanifests.ShortAnswerJSON()}, nil
 }
 
 type problemConfig struct {

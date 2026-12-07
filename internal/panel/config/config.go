@@ -59,6 +59,7 @@ type PanelConfig struct {
 	DisableBackgroundGC      bool
 	BootstrapAdmin           BootstrapAdminConfig
 	BootstrapEnrollmentToken string
+	BootstrapPluginsDir      string
 	UnmatchableWaitTimeout      time.Duration
 }
 
@@ -148,6 +149,9 @@ func LoadPanelConfigFromEnv() PanelConfig {
 	}
 	if v := strings.TrimSpace(os.Getenv("SIMULSYS_BOOTSTRAP_ENROLLMENT_TOKEN")); v != "" {
 		cfg.BootstrapEnrollmentToken = v
+	}
+	if v := strings.TrimSpace(os.Getenv("SIMULSYS_BOOTSTRAP_PLUGINS_DIR")); v != "" {
+		cfg.BootstrapPluginsDir = v
 	}
 	return cfg
 }
