@@ -1,0 +1,8 @@
+packages:
+  - 'web/spa'
+  - 'web/plugin-bridge-sdk'
+  - 'web/plugin-slots/*'
+  - 'web/e2e'
+
+allowBuilds:
+  esbuild: true

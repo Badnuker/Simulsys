@@ -1,0 +1,243 @@
+import type { ReactNode } from 'react';
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { AppShell } from './components/layout/AppShell';
+import { AuthProvider, useAuth } from './contexts/AuthContext';
+import { LocaleProvider, useLocale } from './contexts/LocaleContext';
+import { ThemeProvider } from './contexts/ThemeContext';
+import { LoginPage } from './pages/LoginPage';
+import { ProfilePage } from './pages/ProfilePage';
+import { RegisterPage } from './pages/RegisterPage';
+import { WorkspacePlaceholderPage } from './pages/WorkspacePlaceholderPage';
+import type { GlobalRole } from './types/api';
+
+function LoadingScreen() {
+  const { t } = useLocale();
+  return (
+    <div
+      style={{
+        minHeight: '100vh',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        color: 'var(--text-muted)',
+      }}
+    >
+      {t('common.loading')}
+    </div>
+  );
+}
+
+function RequireAuth({
+  children,
+  allowedRoles,
+}: {
+  children: ReactNode;
+  allowedRoles?: readonly GlobalRole[];
+}) {
+  const { status, user } = useAuth();
+  const { t } = useLocale();
+  const location = useLocation();
+
+  if (status === 'loading') {
+    return <LoadingScreen />;
+  }
+  if (status !== 'authenticated' || !user) {
+    return <Navigate to="/login" replace state={{ from: location.pathname }} />;
+  }
+
+  if (allowedRoles && !allowedRoles.includes(user.global_role)) {
+    return (
+      <AppShell>
+        <section className="card card-pad">
+          <h1 style={{ margin: '0 0 8px', fontSize: '18px' }}>{t('common.accessDeniedTitle')}</h1>
+          <p style={{ margin: 0, color: 'var(--text-muted)' }}>{t('common.accessDeniedBody')}</p>
+        </section>
+      </AppShell>
+    );
+  }
+
+  return <AppShell>{children}</AppShell>;
+}
+
+function GuestOnly({ children }: { children: ReactNode }) {
+  const { status } = useAuth();
+  if (status === 'loading') {
+    return <LoadingScreen />;
+  }
+  if (status === 'authenticated') {
+    return <Navigate to="/profile" replace />;
+  }
+  return <>{children}</>;
+}
+
+const STAFF_ROLES: readonly GlobalRole[] = ['instructor', 'admin'];
+const ADMIN_ROLES: readonly GlobalRole[] = ['admin'];
+
+export function AppRoutes() {
+  return (
+    <Routes>
+      <Route
+        path="/login"
+        element={
+          <GuestOnly>
+            <LoginPage />
+          </GuestOnly>
+        }
+      />
+      <Route
+        path="/register"
+        element={
+          <GuestOnly>
+            <RegisterPage />
+          </GuestOnly>
+        }
+      />
+
+      <Route
+        path="/profile"
+        element={
+          <RequireAuth>
+            <ProfilePage />
+          </RequireAuth>
+        }
+      />
+      <Route
+        path="/problems"
+        element={
+          <RequireAuth>
+            <WorkspacePlaceholderPage
+              groupKey="nav.groups.learning"
+              titleKey="nav.items.problems"
+            />
+          </RequireAuth>
+        }
+      />
+      <Route
+        path="/assessments"
+        element={
+          <RequireAuth>
+            <WorkspacePlaceholderPage
+              groupKey="nav.groups.learning"
+              titleKey="nav.items.assessments"
+            />
+          </RequireAuth>
+        }
+      />
+      <Route
+        path="/submissions"
+        element={
+          <RequireAuth>
+            <WorkspacePlaceholderPage
+              groupKey="nav.groups.learning"
+              titleKey="nav.items.submissions"
+            />
+          </RequireAuth>
+        }
+      />
+
+      <Route
+        path="/authoring/problems"
+        element={
+          <RequireAuth allowedRoles={STAFF_ROLES}>
+            <WorkspacePlaceholderPage
+              groupKey="nav.groups.authoring"
+              titleKey="nav.items.authoringProblems"
+            />
+          </RequireAuth>
+        }
+      />
+      <Route
+        path="/authoring/assessments"
+        element={
+          <RequireAuth allowedRoles={STAFF_ROLES}>
+            <WorkspacePlaceholderPage
+              groupKey="nav.groups.authoring"
+              titleKey="nav.items.authoringAssessments"
+            />
+          </RequireAuth>
+        }
+      />
+      <Route
+        path="/review"
+        element={
+          <RequireAuth allowedRoles={STAFF_ROLES}>
+            <WorkspacePlaceholderPage groupKey="nav.groups.authoring" titleKey="nav.items.review" />
+          </RequireAuth>
+        }
+      />
+
+      <Route
+        path="/admin/ops"
+        element={
+          <RequireAuth allowedRoles={ADMIN_ROLES}>
+            <WorkspacePlaceholderPage
+              groupKey="nav.groups.operations"
+              titleKey="nav.items.adminOps"
+            />
+          </RequireAuth>
+        }
+      />
+      <Route
+        path="/admin/nodes"
+        element={
+          <RequireAuth allowedRoles={ADMIN_ROLES}>
+            <WorkspacePlaceholderPage
+              groupKey="nav.groups.operations"
+              titleKey="nav.items.adminNodes"
+            />
+          </RequireAuth>
+        }
+      />
+      <Route
+        path="/admin/users"
+        element={
+          <RequireAuth allowedRoles={ADMIN_ROLES}>
+            <WorkspacePlaceholderPage
+              groupKey="nav.groups.operations"
+              titleKey="nav.items.adminUsers"
+            />
+          </RequireAuth>
+        }
+      />
+      <Route
+        path="/admin/audit"
+        element={
+          <RequireAuth allowedRoles={ADMIN_ROLES}>
+            <WorkspacePlaceholderPage
+              groupKey="nav.groups.operations"
+              titleKey="nav.items.adminAudit"
+            />
+          </RequireAuth>
+        }
+      />
+      <Route
+        path="/admin/diagnostics"
+        element={
+          <RequireAuth allowedRoles={ADMIN_ROLES}>
+            <WorkspacePlaceholderPage
+              groupKey="nav.groups.operations"
+              titleKey="nav.items.adminDiagnostics"
+            />
+          </RequireAuth>
+        }
+      />
+
+      <Route path="/" element={<Navigate to="/profile" replace />} />
+      <Route path="*" element={<Navigate to="/profile" replace />} />
+    </Routes>
+  );
+}
+
+export function App() {
+  return (
+    <BrowserRouter>
+      <ThemeProvider>
+        <LocaleProvider>
+          <AuthProvider>
+            <AppRoutes />
+          </AuthProvider>
+        </LocaleProvider>
+      </ThemeProvider>
+    </BrowserRouter>
+  );
+}
