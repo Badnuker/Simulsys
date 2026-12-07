@@ -243,11 +243,23 @@ func (h *AuthHandler) SetRateLimiter(rl auth.RateLimiter) {
 
 // RegisterRoutes mounts the auth endpoints on the business ServeMux.
 func (h *AuthHandler) RegisterRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/v1/auth/config", h.handleAuthConfig)
 	mux.HandleFunc("POST /api/v1/auth/login", h.handleLogin)
 	mux.HandleFunc("POST /api/v1/auth/register", h.handleRegister)
 	mux.Handle("POST /api/v1/auth/logout", h.middleware.RequireAuth(http.HandlerFunc(h.handleLogout)))
 	mux.Handle("GET /api/v1/auth/me", h.middleware.RequireAuth(http.HandlerFunc(h.handleMe)))
 	mux.Handle("POST /api/v1/auth/change-password", h.middleware.RequireAuth(http.HandlerFunc(h.handleChangePassword)))
+}
+
+func (h *AuthHandler) handleAuthConfig(w http.ResponseWriter, r *http.Request) {
+	enabled, err := h.authSvc.GetSelfRegistrationEnabled(r.Context())
+	if err != nil {
+		WriteError(w, r, http.StatusInternalServerError, CodeInternalError, "failed to load auth config", nil)
+		return
+	}
+	WriteJSON(w, http.StatusOK, map[string]bool{
+		"self_registration_enabled": enabled,
+	})
 }
 
 type userResponse struct {

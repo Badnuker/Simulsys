@@ -1,0 +1,2 @@
+This placeholder file keeps internal/panel/webui/dist/ embeddable when no Vite build has been run.
+Run `pnpm --filter @simulsys/spa build` to emit the production Web SPA bundle into this directory.

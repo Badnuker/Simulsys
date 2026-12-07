@@ -1,0 +1,164 @@
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router-dom';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { clearCsrfToken } from '../api/client';
+import { AppRoutes } from '../App';
+import { AuthProvider } from '../contexts/AuthContext';
+import { LocaleProvider } from '../contexts/LocaleContext';
+import { ThemeProvider } from '../contexts/ThemeContext';
+
+function jsonRes(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+function renderApp(initialEntries: string[]) {
+  render(
+    <MemoryRouter initialEntries={initialEntries}>
+      <ThemeProvider>
+        <LocaleProvider>
+          <AuthProvider>
+            <AppRoutes />
+          </AuthProvider>
+        </LocaleProvider>
+      </ThemeProvider>
+    </MemoryRouter>,
+  );
+}
+
+describe('Auth flows (Login & Controlled Self-Registration)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    clearCsrfToken();
+  });
+
+  it('hides self-registration link on /login when self_registration_enabled is false', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/v1/auth/me') {
+        return jsonRes({ error: { code: 'UNAUTHORIZED', message: 'auth required' } }, 401);
+      }
+      if (url === '/api/v1/auth/config') {
+        return jsonRes({ self_registration_enabled: false });
+      }
+      return jsonRes({}, 404);
+    });
+
+    renderApp(['/login']);
+
+    await screen.findByRole('heading', { name: '登录账号' });
+    await waitFor(() => {
+      expect(screen.queryByRole('link', { name: '前往自注册' })).not.toBeInTheDocument();
+    });
+  });
+
+  it('shows self-registration link when enabled, registers a new student, and navigates to /login with banner', async () => {
+    const user = userEvent.setup();
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/v1/auth/me') {
+        return jsonRes({ error: { code: 'UNAUTHORIZED', message: 'auth required' } }, 401);
+      }
+      if (url === '/api/v1/auth/config') {
+        return jsonRes({ self_registration_enabled: true });
+      }
+      if (url === '/api/v1/auth/register') {
+        return jsonRes(
+          {
+            user: {
+              id: 'u-new',
+              username: 'alice',
+              email: 'alice@example.edu',
+              display_name: 'Alice',
+              global_role: 'student',
+              is_active: true,
+            },
+          },
+          201,
+        );
+      }
+      return jsonRes({}, 404);
+    });
+
+    renderApp(['/login']);
+
+    const registerLink = await screen.findByRole('link', { name: '前往自注册' });
+    await user.click(registerLink);
+
+    await screen.findByRole('heading', { name: '注册新账号' });
+    await user.type(screen.getByLabelText('用户名'), 'alice');
+    await user.type(screen.getByLabelText('邮箱'), 'alice@example.edu');
+    await user.type(screen.getByLabelText('显示名称'), 'Alice');
+    await user.type(screen.getByLabelText('密码'), 'StrongPass123!');
+    await user.type(screen.getByLabelText('确认密码'), 'StrongPass123!');
+    await user.click(screen.getByRole('button', { name: '创建账号' }));
+
+    await screen.findByText('账号创建成功，请使用刚注册的凭据登录。');
+    expect(fetchSpy).toHaveBeenCalledWith(
+      '/api/v1/auth/register',
+      expect.objectContaining({ method: 'POST', credentials: 'include' }),
+    );
+  });
+
+  it('blocks /register form when self_registration_enabled is false', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/v1/auth/me') {
+        return jsonRes({ error: { code: 'UNAUTHORIZED', message: 'auth required' } }, 401);
+      }
+      if (url === '/api/v1/auth/config') {
+        return jsonRes({ self_registration_enabled: false });
+      }
+      return jsonRes({}, 404);
+    });
+
+    renderApp(['/register']);
+
+    await screen.findByText('当前未开放自注册');
+    expect(screen.queryByRole('button', { name: '创建账号' })).not.toBeInTheDocument();
+  });
+
+  it('logs in via POST /api/v1/auth/login and lands inside the authenticated Variant A shell', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/v1/auth/me') {
+        return jsonRes({ error: { code: 'UNAUTHORIZED', message: 'auth required' } }, 401);
+      }
+      if (url === '/api/v1/auth/config') {
+        return jsonRes({ self_registration_enabled: false });
+      }
+      if (url === '/api/v1/auth/login') {
+        return jsonRes({
+          user: {
+            id: 'u-admin',
+            username: 'admin',
+            email: 'admin@simulsys.local',
+            display_name: 'Admin User',
+            global_role: 'admin',
+            is_active: true,
+          },
+          csrf_token: 'csrf-from-login',
+          expires_at: '2026-12-14T00:00:00Z',
+        });
+      }
+      if (url === '/api/v1/tokens') {
+        return jsonRes({ api_tokens: [] });
+      }
+      return jsonRes({}, 404);
+    });
+
+    renderApp(['/login']);
+
+    await screen.findByRole('heading', { name: '登录账号' });
+    await user.type(screen.getByLabelText('用户名或邮箱'), 'admin');
+    await user.type(screen.getByLabelText('密码'), 'AdminPass123!');
+    await user.click(screen.getByRole('button', { name: '登录' }));
+
+    await screen.findByText('个人中心与安全设置');
+    expect(screen.getByRole('complementary')).toBeInTheDocument();
+  });
+});

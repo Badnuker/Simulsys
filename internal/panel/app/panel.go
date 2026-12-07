@@ -28,6 +28,7 @@ import (
 	"simulsys/internal/panel/scheduler"
 	"simulsys/internal/panel/service"
 	"simulsys/internal/panel/store"
+	"simulsys/internal/panel/webui"
 	"simulsys/internal/shared/clock"
 	"simulsys/internal/shared/gradereport"
 )
@@ -500,6 +501,7 @@ func (p *Panel) Start(ctx context.Context) error {
 	registrars = append(registrars, p.extraRouteRegistrars...)
 
 	p.router = httpapi.NewRouter(p.clk, registrars...)
+	p.router.SetFallback(webui.NewEmbeddedHandler())
 	p.httpServer = &http.Server{
 		Handler:           p.router,
 		ReadHeaderTimeout: 10 * time.Second,
