@@ -23,6 +23,8 @@ const (
 	DefaultOpsAddr          = "127.0.0.1:2080"
 	DefaultDrainTimeout     = 60 * time.Second
 	DefaultMinFreeDiskBytes = 100 * 1024 * 1024 // 100 MiB
+	DefaultLogLevel         = "info"
+	DefaultLogFormat        = "json"
 )
 
 var (
@@ -62,6 +64,9 @@ type NodeConfig struct {
 	TLSKeyFile                  string
 	TLSServerName               string
 	TLSConfig                   *tls.Config
+	OpsBearerToken              string
+	LogLevel                    string
+	LogFormat                   string
 }
 
 // DefaultNodeConfig returns NodeConfig populated with ADR-0010 defaults.
@@ -75,6 +80,8 @@ func DefaultNodeConfig() NodeConfig {
 		PoolCapacity:     pool.DefaultCapacity(),
 		DrainTimeout:     DefaultDrainTimeout,
 		MinFreeDiskBytes: DefaultMinFreeDiskBytes,
+		LogLevel:         DefaultLogLevel,
+		LogFormat:        DefaultLogFormat,
 	}
 }
 
@@ -187,6 +194,15 @@ func LoadNodeConfigFromEnv() NodeConfig {
 		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n >= 0 {
 			cfg.PoolCapacity.HeavyParallelMemoryMB = n
 		}
+	}
+	if v := strings.TrimSpace(os.Getenv("SIMULSYS_OPS_BEARER_TOKEN")); v != "" {
+		cfg.OpsBearerToken = v
+	}
+	if v := strings.TrimSpace(os.Getenv("SIMULSYS_LOG_LEVEL")); v != "" {
+		cfg.LogLevel = v
+	}
+	if v := strings.TrimSpace(os.Getenv("SIMULSYS_LOG_FORMAT")); v != "" {
+		cfg.LogFormat = v
 	}
 	return cfg
 }

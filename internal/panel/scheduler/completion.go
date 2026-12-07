@@ -86,6 +86,9 @@ func (s *Scheduler) HandleWorkUnitCompleted(streamCtx context.Context, nodeID uu
 		s.removeLease(id)
 		if effects.evalTerminal && evalID != uuid.Nil {
 			s.liveProgress.Delete(evalID)
+			if obs := s.metricsObserver(); obs != nil {
+				obs.RecordEvaluation(s.resolvePluginIDForSubmission(ctx, effects.revisionID), effects.verdict, effects.evalDuration)
+			}
 		}
 		if len(effects.canceledUnits) > 0 {
 			reason := effects.cancelReason
@@ -220,7 +223,24 @@ func (s *Scheduler) commitGradeReportTx(ctx context.Context, tx pgx.Tx, sub stor
 	if completed.GetCompletionMode() == simulsysv1.CompletionMode_COMPLETION_MODE_AWAITING_REVIEW {
 		status = gradereport.StatusAwaitingReview
 	}
-	return commitEffects{evalTerminal: true}, s.lifecycle.FinalizeAutoTx(ctx, tx, sub, eval, status, report.Verdict, report.NormalizedScore, inlineSummary, now)
+	verdictLabel := status
+	if report.Verdict != nil && strings.TrimSpace(*report.Verdict) != "" {
+		verdictLabel = strings.TrimSpace(*report.Verdict)
+	}
+	return commitEffects{
+		evalTerminal: true,
+		revisionID:   sub.ProblemRevisionID,
+		verdict:      verdictLabel,
+		evalDuration: now.Sub(eval.CreatedAt),
+	}, s.lifecycle.FinalizeAutoTx(ctx, tx, sub, eval, status, report.Verdict, report.NormalizedScore, inlineSummary, now)
+}
+
+func (s *Scheduler) resolvePluginIDForSubmission(ctx context.Context, revisionID uuid.UUID) string {
+	rev, err := s.problems.GetRevision(ctx, revisionID)
+	if err != nil {
+		return "unknown"
+	}
+	return rev.PluginID
 }
 
 func buildWorkUnitArtifactRequest(
@@ -358,5 +378,12 @@ func (s *Scheduler) failAttemptTx(ctx context.Context, tx pgx.Tx, sub store.Subm
 		return commitEffects{}, err
 	}
 	verdict := gradereport.VerdictSystemError
-	return commitEffects{canceledUnits: canceledUnits, cancelReason: "evaluation_failed", evalTerminal: true}, s.lifecycle.FinalizeAutoTx(ctx, tx, sub, eval, gradereport.StatusFailed, &verdict, nil, safeFailureMessage, now)
+	return commitEffects{
+		canceledUnits: canceledUnits,
+		cancelReason:  "evaluation_failed",
+		evalTerminal:  true,
+		revisionID:    sub.ProblemRevisionID,
+		verdict:       verdict,
+		evalDuration:  now.Sub(eval.CreatedAt),
+	}, s.lifecycle.FinalizeAutoTx(ctx, tx, sub, eval, gradereport.StatusFailed, &verdict, nil, safeFailureMessage, now)
 }

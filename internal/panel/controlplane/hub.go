@@ -20,6 +20,7 @@ import (
 	simulsysv1 "simulsys/gen/proto/simulsys/v1"
 	"simulsys/internal/panel/auth"
 	"simulsys/internal/panel/store"
+	"simulsys/internal/shared/diskspace"
 )
 
 var (
@@ -113,23 +114,42 @@ type NodeTelemetryView struct {
 	Plugins           []PluginInfoView `json:"plugins"`
 }
 
+// QueueClassStatus reports live in-memory scheduling queue depth and oldest wait duration per Execution Class.
+type QueueClassStatus struct {
+	Depth             int     `json:"depth"`
+	OldestWaitSeconds float64 `json:"oldest_wait_seconds"`
+}
+
+// BlobGCStatus reports recent background/manual BlobStore Mark-and-Sweep GC health telemetry.
+type BlobGCStatus struct {
+	LastRunAt           *time.Time `json:"last_run_at,omitempty"`
+	LastOutcome         string     `json:"last_outcome"`
+	ConsecutiveFailures int        `json:"consecutive_failures"`
+}
+
 // OpsStatusSummary represents Panel's live in-memory operational overview and 5 red-flag buckets.
 type OpsStatusSummary struct {
-	OnlineNodes      int              `json:"online_nodes"`
-	DrainingNodes    int              `json:"draining_nodes"`
-	RevokedNodes     int              `json:"revoked_nodes"`
-	OfflineNodes     int              `json:"offline_nodes"`
-	TotalCapacity    PoolCapacityView `json:"total_capacity"`
-	AvailableCredits PoolCreditsView  `json:"available_credits"`
-	RedFlags         OpsRedFlags      `json:"red_flags"`
+	OnlineNodes        int                         `json:"online_nodes"`
+	DrainingNodes      int                         `json:"draining_nodes"`
+	RevokedNodes       int                         `json:"revoked_nodes"`
+	OfflineNodes       int                         `json:"offline_nodes"`
+	TotalCapacity      PoolCapacityView            `json:"total_capacity"`
+	AvailableCredits   PoolCreditsView             `json:"available_credits"`
+	Queues             map[string]QueueClassStatus `json:"queues"`
+	BlobGC             BlobGCStatus                `json:"blob_gc"`
+	StorageFreeBytes   uint64                      `json:"storage_free_bytes"`
+	StorageFreePercent float64                     `json:"storage_free_percent"`
+	RedFlags           OpsRedFlags                 `json:"red_flags"`
 }
 
 type OpsRedFlags struct {
-	DiskRedlineNodes       []string `json:"disk_redline_nodes"`
-	SidecarUnhealthyNodes  []string `json:"sidecar_unhealthy_nodes"`
-	OpenCircuitPlugins     []string `json:"open_circuit_plugins"`
-	OfflineActiveNodes     []string `json:"offline_active_nodes"`
-	UnmatchableWorkUnits   int      `json:"unmatchable_work_units"`
+	DiskRedlineNodes      []string `json:"disk_redline_nodes"`
+	SidecarUnhealthyNodes []string `json:"sidecar_unhealthy_nodes"`
+	OpenCircuitPlugins    []string `json:"open_circuit_plugins"`
+	OfflineActiveNodes    []string `json:"offline_active_nodes"`
+	UnmatchableWorkUnits  int      `json:"unmatchable_work_units"`
+	BlobGCFailing         bool     `json:"blob_gc_failing"`
+	PanelStorageLowSpace  bool     `json:"panel_storage_low_space"`
 }
 
 // CapabilitiesSummary is the read-only capability summary exposed to Instructors and Admins.
@@ -214,6 +234,12 @@ type nodeHub struct {
 	sessions           map[uuid.UUID]*nodeSession
 	hooks              StreamHooks
 	unmatchableCount   func(context.Context) (int, error)
+	queueStatusFn      func() map[string]QueueClassStatus
+	blobGCStatusFn     func() BlobGCStatus
+	storageDir         string
+	minFreeStorage     uint64
+	minFreePercent     float64
+	freeDiskFn         diskspace.StatFunc
 	shuttingDown       bool
 	pendingValidations map[string]*pendingValidation
 	dataTokenIssuer    DatasetTokenIssuer
@@ -238,6 +264,33 @@ func (s *Service) SetStreamHooks(hooks StreamHooks) {
 func (s *Service) SetUnmatchableWorkUnitCounter(fn func(context.Context) (int, error)) {
 	s.hub.mu.Lock()
 	s.hub.unmatchableCount = fn
+	s.hub.mu.Unlock()
+}
+
+// SetQueueStatusProvider attaches Panel's real-time per-Execution-Class queue depth & oldest wait snapshot.
+func (s *Service) SetQueueStatusProvider(fn func() map[string]QueueClassStatus) {
+	s.hub.mu.Lock()
+	s.hub.queueStatusFn = fn
+	s.hub.mu.Unlock()
+}
+
+// SetBlobGCStatusProvider attaches Panel's BlobStore GC health telemetry provider for OpsStatus and 5th red flag.
+func (s *Service) SetBlobGCStatusProvider(fn func() BlobGCStatus) {
+	s.hub.mu.Lock()
+	s.hub.blobGCStatusFn = fn
+	s.hub.mu.Unlock()
+}
+
+// SetStorageSpaceProvider configures Panel storage disk space monitoring and 5th red-flag thresholds.
+func (s *Service) SetStorageSpaceProvider(storageDir string, minFreeBytes uint64, minFreePercent float64, statFn diskspace.StatFunc) {
+	if statFn == nil {
+		statFn = diskspace.Stat
+	}
+	s.hub.mu.Lock()
+	s.hub.storageDir = storageDir
+	s.hub.minFreeStorage = minFreeBytes
+	s.hub.minFreePercent = minFreePercent
+	s.hub.freeDiskFn = statFn
 	s.hub.mu.Unlock()
 }
 
@@ -741,6 +794,14 @@ func (s *Service) OpsStatus(ctx context.Context) (OpsStatusSummary, error) {
 	}
 
 	summary := OpsStatusSummary{
+		Queues: map[string]QueueClassStatus{
+			store.ExecutionClassLightweight:    {},
+			store.ExecutionClassIsolatedSingle: {},
+			store.ExecutionClassHeavyParallel:  {},
+		},
+		BlobGC: BlobGCStatus{
+			LastOutcome: "never",
+		},
 		RedFlags: OpsRedFlags{
 			DiskRedlineNodes:      []string{},
 			SidecarUnhealthyNodes: []string{},
@@ -794,6 +855,12 @@ func (s *Service) OpsStatus(ctx context.Context) (OpsStatusSummary, error) {
 
 	s.hub.mu.RLock()
 	counter := s.hub.unmatchableCount
+	queueFn := s.hub.queueStatusFn
+	gcFn := s.hub.blobGCStatusFn
+	storageDir := s.hub.storageDir
+	minFreeBytes := s.hub.minFreeStorage
+	minFreePct := s.hub.minFreePercent
+	freeDiskFn := s.hub.freeDiskFn
 	s.hub.mu.RUnlock()
 	if counter != nil {
 		count, err := counter(ctx)
@@ -801,6 +868,30 @@ func (s *Service) OpsStatus(ctx context.Context) (OpsStatusSummary, error) {
 			return OpsStatusSummary{}, err
 		}
 		summary.RedFlags.UnmatchableWorkUnits = count
+	}
+	if queueFn != nil {
+		for cls, st := range queueFn() {
+			summary.Queues[cls] = st
+		}
+	}
+	if gcFn != nil {
+		summary.BlobGC = gcFn()
+		if summary.BlobGC.LastOutcome == "" {
+			summary.BlobGC.LastOutcome = "never"
+		}
+		summary.RedFlags.BlobGCFailing = summary.BlobGC.ConsecutiveFailures >= 2
+	}
+	if freeDiskFn != nil && storageDir != "" {
+		st, err := freeDiskFn(storageDir)
+		if err != nil {
+			summary.RedFlags.PanelStorageLowSpace = true
+		} else {
+			summary.StorageFreeBytes = st.FreeBytes
+			summary.StorageFreePercent = st.FreePercent()
+			lowBytes := minFreeBytes > 0 && st.FreeBytes < minFreeBytes
+			lowPct := minFreePct > 0 && summary.StorageFreePercent < minFreePct
+			summary.RedFlags.PanelStorageLowSpace = lowBytes || lowPct
+		}
 	}
 
 	return summary, nil

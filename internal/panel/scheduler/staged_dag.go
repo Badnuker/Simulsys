@@ -26,6 +26,9 @@ type commitEffects struct {
 	canceledUnits []store.WorkUnit
 	cancelReason  string
 	evalTerminal  bool
+	revisionID    uuid.UUID
+	verdict       string
+	evalDuration  time.Duration
 }
 
 func workUnitKindToProto(kind string) simulsysv1.WorkUnitKind {
@@ -373,7 +376,7 @@ func reportArtifactToProto(a gradereport.ArtifactRefReport) *simulsysv1.Artifact
 
 func (s *Scheduler) applyCanceledUnitsPostCommit(units []store.WorkUnit, reason string) {
 	for _, unit := range units {
-		delete(s.queue, unit.ID)
+		s.deleteQueuedWork(unit.ID)
 		s.mu.Lock()
 		delete(s.pendingEnqueues, unit.ID)
 		s.mu.Unlock()

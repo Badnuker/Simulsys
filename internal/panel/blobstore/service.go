@@ -239,13 +239,13 @@ func (s *Service) HasLiveUserUpload(ctx context.Context, userID uuid.UUID, diges
 }
 
 // HasVisibleSubmissionArtifact checks whether digest is an active, visible artifact belonging
-// to submissionID or one of its evaluations.
-func (s *Service) HasVisibleSubmissionArtifact(ctx context.Context, submissionID uuid.UUID, digest string, now time.Time, privileged, afterClose bool) (bool, error) {
+// to submissionID or one of its evaluations (and diagnostic_overflow work-unit artifacts when allowDiagnostic is true).
+func (s *Service) HasVisibleSubmissionArtifact(ctx context.Context, submissionID uuid.UUID, digest string, now time.Time, privileged, afterClose, allowDiagnostic bool) (bool, error) {
 	norm, err := NormalizeSHA256(digest)
 	if err != nil {
 		return false, nil
 	}
-	return s.dbStore.HasVisibleSubmissionArtifact(ctx, submissionID, norm, now.UTC(), privileged, afterClose)
+	return s.dbStore.HasVisibleSubmissionArtifact(ctx, submissionID, norm, now.UTC(), privileged, afterClose, allowDiagnostic)
 }
 
 // IsReportOverflow reports whether digest is referenced as an internal report_overflow blob.

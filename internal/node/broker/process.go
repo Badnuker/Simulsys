@@ -59,22 +59,30 @@ func (b *Broker) runProcess(ctx context.Context, req *simulsysv1.RunProcessReque
 		Cmd:       []*pb.Request_CmdType{prep.cmd},
 	}.Build()
 
+	execStart := time.Now()
+	profile := effectiveSandboxProfile(spec.GetSandboxProfile())
 	gjResp, err := b.cfg.Sidecar.Exec(callCtx, gjReq)
+	execDur := time.Since(execStart)
 	if err != nil {
+		b.recordSandboxExec(profile, "error", execDur)
 		return nil, mapSidecarError("RunProcess", err)
 	}
 	if gjResp.GetError() != "" {
+		b.recordSandboxExec(profile, "error", execDur)
 		return nil, status.Errorf(codes.Internal, "go-judge error: %s", gjResp.GetError())
 	}
 	results := gjResp.GetResults()
 	if len(results) != 1 {
+		b.recordSandboxExec(profile, "error", execDur)
 		return nil, status.Errorf(codes.Internal, "go-judge returned %d results for RunProcess, expected 1", len(results))
 	}
 
 	procRes, err := b.finalizeProcessResult(st, prep, results[0])
 	if err != nil {
+		b.recordSandboxExec(profile, "error", execDur)
 		return nil, err
 	}
+	b.recordSandboxExec(profile, sandboxOutcomeLabel(procRes.GetStatus()), execDur)
 	return &simulsysv1.RunProcessResponse{
 		Result: procRes,
 	}, nil
@@ -216,15 +224,21 @@ func (b *Broker) runProcessGroup(ctx context.Context, req *simulsysv1.RunProcess
 		PipeMapping: pipeMappings,
 	}.Build()
 
+	execStart := time.Now()
+	groupProfile := effectiveSandboxProfile(procs[0].GetSandboxProfile())
 	gjResp, err := b.cfg.Sidecar.Exec(callCtx, gjReq)
+	execDur := time.Since(execStart)
 	if err != nil {
+		b.recordSandboxExec(groupProfile, "error", execDur)
 		return nil, mapSidecarError("RunProcessGroup", err)
 	}
 	if gjResp.GetError() != "" {
+		b.recordSandboxExec(groupProfile, "error", execDur)
 		return nil, status.Errorf(codes.Internal, "go-judge error: %s", gjResp.GetError())
 	}
 	rawResults := gjResp.GetResults()
 	if len(rawResults) != len(procs) {
+		b.recordSandboxExec(groupProfile, "error", execDur)
 		return nil, status.Errorf(codes.Internal, "go-judge returned %d results for RunProcessGroup, expected %d", len(rawResults), len(procs))
 	}
 
@@ -232,8 +246,10 @@ func (b *Broker) runProcessGroup(ctx context.Context, req *simulsysv1.RunProcess
 	for i, raw := range rawResults {
 		procRes, err := b.finalizeProcessResult(st, preps[i], raw)
 		if err != nil {
+			b.recordSandboxExec(effectiveSandboxProfile(procs[i].GetSandboxProfile()), "error", execDur)
 			return nil, err
 		}
+		b.recordSandboxExec(effectiveSandboxProfile(procs[i].GetSandboxProfile()), sandboxOutcomeLabel(procRes.GetStatus()), execDur)
 		outResults[i] = procRes
 	}
 	return &simulsysv1.RunProcessGroupResponse{
@@ -599,5 +615,42 @@ func normalizeProcessResult(name string, raw *pb.Response_Result, cachedHandles 
 		ExitOrder:         raw.GetExitOrder(),
 		CachedFileHandles: cachedHandles,
 		ErrorMessage:      errMsg,
+	}
+}
+
+func (b *Broker) recordSandboxExec(profile, outcome string, duration time.Duration) {
+	if b.cfg.OnSandboxExec != nil {
+		b.cfg.OnSandboxExec(profile, outcome, duration)
+	}
+}
+
+func effectiveSandboxProfile(raw string) string {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return "precision_sandbox"
+	}
+	return p
+}
+
+func sandboxOutcomeLabel(st simulsysv1.ProcessStatus) string {
+	switch st {
+	case simulsysv1.ProcessStatus_PROCESS_STATUS_OK:
+		return "ok"
+	case simulsysv1.ProcessStatus_PROCESS_STATUS_TIME_LIMIT_EXCEEDED:
+		return "tle"
+	case simulsysv1.ProcessStatus_PROCESS_STATUS_MEMORY_LIMIT_EXCEEDED:
+		return "mle"
+	case simulsysv1.ProcessStatus_PROCESS_STATUS_OUTPUT_LIMIT_EXCEEDED:
+		return "ole"
+	case simulsysv1.ProcessStatus_PROCESS_STATUS_RUNTIME_ERROR:
+		return "runtime_error"
+	case simulsysv1.ProcessStatus_PROCESS_STATUS_NONZERO_EXIT:
+		return "nonzero_exit"
+	case simulsysv1.ProcessStatus_PROCESS_STATUS_SIGNALED:
+		return "signaled"
+	case simulsysv1.ProcessStatus_PROCESS_STATUS_DANGEROUS_SYSCALL:
+		return "dangerous_syscall"
+	default:
+		return "internal_error"
 	}
 }

@@ -4,12 +4,21 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"simulsys/internal/panel/store"
 )
+
+// GCHealthSnapshot captures thread-safe in-memory telemetry of recent BlobStore GC runs
+// for Panel's OpsStatus API and 5th red-flag alerting (ADR-0010).
+type GCHealthSnapshot struct {
+	LastRunAt           *time.Time `json:"last_run_at,omitempty"`
+	LastOutcome         string     `json:"last_outcome"`
+	ConsecutiveFailures int        `json:"consecutive_failures"`
+}
 
 // GCSweepStats summarizes the result of a single two-phase Mark-and-Sweep GC cycle.
 type GCSweepStats struct {
@@ -24,6 +33,12 @@ type GC struct {
 	svc         *Service
 	gracePeriod time.Duration
 	batchSize   int
+
+	mu                  sync.RWMutex
+	lastRunAt           *time.Time
+	lastOutcome         string
+	consecutiveFailures int
+	onRun               func(outcome string)
 }
 
 // NewGC constructs a two-phase GC runner for svc with the specified orphan grace period (default 1h).
@@ -35,12 +50,65 @@ func NewGC(svc *Service, gracePeriod time.Duration) *GC {
 		svc:         svc,
 		gracePeriod: gracePeriod,
 		batchSize:   200,
+		lastOutcome: "never",
+	}
+}
+
+// SetOnRun registers an optional callback invoked after each RunSweep with outcome ("ok", "error", "skipped_locked").
+func (g *GC) SetOnRun(fn func(outcome string)) {
+	g.mu.Lock()
+	g.onRun = fn
+	g.mu.Unlock()
+}
+
+// HealthSnapshot returns the latest thread-safe GC health telemetry.
+func (g *GC) HealthSnapshot() GCHealthSnapshot {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	var ts *time.Time
+	if g.lastRunAt != nil {
+		t := *g.lastRunAt
+		ts = &t
+	}
+	return GCHealthSnapshot{
+		LastRunAt:           ts,
+		LastOutcome:         g.lastOutcome,
+		ConsecutiveFailures: g.consecutiveFailures,
+	}
+}
+
+func (g *GC) recordRun(outcome string) {
+	now := g.svc.clk.Now().UTC()
+	g.mu.Lock()
+	g.lastRunAt = &now
+	g.lastOutcome = outcome
+	switch outcome {
+	case "ok":
+		g.consecutiveFailures = 0
+	case "error":
+		g.consecutiveFailures++
+	}
+	cb := g.onRun
+	g.mu.Unlock()
+	if cb != nil {
+		cb(outcome)
 	}
 }
 
 // RunSweep executes both Phase 1 (Mark -> 'deleting') and Phase 2 (idempotent disk delete -> DB delete),
 // serialized across the database via PostgreSQL advisory lock BlobGCLockKey.
-func (g *GC) RunSweep(ctx context.Context) (GCSweepStats, error) {
+func (g *GC) RunSweep(ctx context.Context) (stats GCSweepStats, retErr error) {
+	defer func() {
+		switch {
+		case retErr != nil || stats.FailedDeletes > 0:
+			g.recordRun("error")
+		case stats.SkippedLocked:
+			g.recordRun("skipped_locked")
+		default:
+			g.recordRun("ok")
+		}
+	}()
+
 	conn, err := g.svc.pool.Acquire(ctx)
 	if err != nil {
 		return GCSweepStats{}, fmt.Errorf("gc acquire conn: %w", err)

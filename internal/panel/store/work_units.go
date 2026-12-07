@@ -363,6 +363,17 @@ func (s *WorkUnitStore) ListByEvaluation(ctx context.Context, evaluationID uuid.
 	return scanWorkUnits(rows)
 }
 
+// ListByEvaluationTimeline returns all Work Units for evaluationID ordered by stage_id, unit_id, attempt_no ASC
+// for Admin troubleshooting timelines.
+func (s *WorkUnitStore) ListByEvaluationTimeline(ctx context.Context, evaluationID uuid.UUID) ([]WorkUnit, error) {
+	rows, err := s.pool.Query(ctx, selectWorkUnitCols+` WHERE evaluation_id = $1 ORDER BY stage_id ASC, unit_id ASC, attempt_no ASC, created_at ASC, id ASC`, evaluationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanWorkUnits(rows)
+}
+
 // ListByEvaluationTx returns all Work Units belonging to evaluationID within an active transaction.
 func (s *WorkUnitStore) ListByEvaluationTx(ctx context.Context, tx pgx.Tx, evaluationID uuid.UUID) ([]WorkUnit, error) {
 	rows, err := tx.Query(ctx, selectWorkUnitCols+` WHERE evaluation_id = $1 ORDER BY created_at ASC, id ASC`, evaluationID)

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -16,8 +17,12 @@ const (
 	DefaultSessionTTL      = 7 * 24 * time.Hour
 	DefaultSessionCacheTTL = 60 * time.Second
 	DefaultSessionDebounce = 15 * time.Minute
-	DefaultGCInterval      = 10 * time.Minute
-	DefaultGCGracePeriod   = time.Hour
+	DefaultGCInterval            = 10 * time.Minute
+	DefaultGCGracePeriod         = time.Hour
+	DefaultMinFreeStorageBytes   = uint64(1 << 30) // 1 GiB
+	DefaultMinFreeStoragePercent = 10.0
+	DefaultLogLevel              = "info"
+	DefaultLogFormat             = "json"
 )
 
 // BootstrapAdminConfig specifies credentials for idempotent first-start Admin creation.
@@ -59,8 +64,12 @@ type PanelConfig struct {
 	DisableBackgroundGC      bool
 	BootstrapAdmin           BootstrapAdminConfig
 	BootstrapEnrollmentToken string
-	BootstrapPluginsDir      string
+	BootstrapPluginsDir         string
 	UnmatchableWaitTimeout      time.Duration
+	OpsBearerToken              string
+	LogLevel                    string
+	LogFormat                   string
+	MinFreeStorageBytes         uint64
 }
 
 // DefaultPanelConfig returns PanelConfig populated with ADR-0010 defaults.
@@ -73,8 +82,11 @@ func DefaultPanelConfig() PanelConfig {
 		SessionTTL:      DefaultSessionTTL,
 		SessionCacheTTL: DefaultSessionCacheTTL,
 		SessionDebounce: DefaultSessionDebounce,
-		GCInterval:      DefaultGCInterval,
-		GCGracePeriod:   DefaultGCGracePeriod,
+		GCInterval:          DefaultGCInterval,
+		GCGracePeriod:       DefaultGCGracePeriod,
+		LogLevel:            DefaultLogLevel,
+		LogFormat:           DefaultLogFormat,
+		MinFreeStorageBytes: DefaultMinFreeStorageBytes,
 	}
 }
 
@@ -152,6 +164,20 @@ func LoadPanelConfigFromEnv() PanelConfig {
 	}
 	if v := strings.TrimSpace(os.Getenv("SIMULSYS_BOOTSTRAP_PLUGINS_DIR")); v != "" {
 		cfg.BootstrapPluginsDir = v
+	}
+	if v := strings.TrimSpace(os.Getenv("SIMULSYS_OPS_BEARER_TOKEN")); v != "" {
+		cfg.OpsBearerToken = v
+	}
+	if v := strings.TrimSpace(os.Getenv("SIMULSYS_LOG_LEVEL")); v != "" {
+		cfg.LogLevel = v
+	}
+	if v := strings.TrimSpace(os.Getenv("SIMULSYS_LOG_FORMAT")); v != "" {
+		cfg.LogFormat = v
+	}
+	if v := strings.TrimSpace(os.Getenv("SIMULSYS_MIN_FREE_STORAGE_BYTES")); v != "" {
+		if n, err := strconv.ParseUint(v, 10, 64); err == nil {
+			cfg.MinFreeStorageBytes = n
+		}
 	}
 	return cfg
 }
