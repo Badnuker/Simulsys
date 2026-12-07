@@ -66,6 +66,7 @@ func runServe(ctx context.Context, args []string, onStarted func(opsAddr string)
 	fs.StringVar(&cfg.ControlTLSKeyFile, "control-tls-key", cfg.ControlTLSKeyFile, "Control-plane gRPC TLS private key PEM file")
 	fs.StringVar(&cfg.ControlTLSClientCAFile, "control-tls-client-ca", cfg.ControlTLSClientCAFile, "Optional client CA PEM file to require mTLS for Judge Nodes")
 	fs.StringVar(&cfg.BootstrapEnrollmentToken, "bootstrap-enrollment-token", cfg.BootstrapEnrollmentToken, "Optional one-time first-start bootstrap Enrollment Token")
+	fs.StringVar(&cfg.BootstrapPluginsDir, "bootstrap-plugins-dir", cfg.BootstrapPluginsDir, "Optional directory scanned on startup to idempotently bootstrap built-in and packaged Plugin Manifests and web/ assets")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}

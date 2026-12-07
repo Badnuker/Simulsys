@@ -205,5 +205,27 @@
         "maxLength": 262144
       }
     }
+  },
+  "ui_schema": {
+    "answer_input": {
+      "widget": "code_editor",
+      "workspace_layout": "split",
+      "language_field": "language",
+      "code_field": "source_code",
+      "allowed_languages_from": "public_problem_config.allowed_languages"
+    },
+    "problem_editor": {
+      "widget": "form"
+    },
+    "report_viewer": {
+      "widget": "grade_report"
+    }
+  },
+  "ui_slots": {
+    "report_viewer": {
+      "entry": "report-viewer/index.html",
+      "mode": "augment",
+      "needs_wasm": false
+    }
   }
 }

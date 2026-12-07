@@ -429,6 +429,13 @@ func (p *Panel) Start(ctx context.Context) error {
 	p.authMW = httpapi.NewAuthMiddleware(p.authSvc, tokenAuth, p.trustedProxies)
 	p.userAdminSvc = auth.NewUserAdminService(pool, p.sessionCache, p.auditSvc, p.patSvc, p.clk)
 	p.pluginSvc = service.NewPluginService(pool, p.auditSvc, p.clk)
+	p.pluginSvc.SetBlobService(p.blobSvc)
+	if p.cfg.BootstrapPluginsDir != "" {
+		if err := p.pluginSvc.BootstrapFromDir(ctx, p.cfg.BootstrapPluginsDir); err != nil {
+			cleanupOnError()
+			return fmt.Errorf("bootstrap plugins failed: %w", err)
+		}
+	}
 	p.problemSvc = service.NewProblemService(pool, p.pluginSvc, p.blobSvc, p.nodeControl, p.auditSvc, p.clk)
 	p.assessmentSvc = service.NewAssessmentService(pool, p.problemSvc, p.auditSvc, p.clk)
 	p.submissionSvc = service.NewSubmissionService(service.SubmissionConfig{
@@ -453,6 +460,7 @@ func (p *Panel) Start(ctx context.Context) error {
 	adminHandler := httpapi.NewAdminHandler(p.authSvc, p.userAdminSvc, p.auditSvc, p.authMW, p.trustedProxies)
 	nodeHandler := httpapi.NewNodeHandler(p.nodeControl, p.authMW, p.trustedProxies)
 	pluginHandler := httpapi.NewPluginHandler(p.pluginSvc, p.authMW, p.trustedProxies)
+	pluginAssetHandler := httpapi.NewPluginAssetHandler(p.pluginSvc, p.blobSvc, p.authMW, p.cfg.PublicBaseURL, p.trustedProxies)
 	problemHandler := httpapi.NewProblemHandler(p.problemSvc, p.authMW, p.trustedProxies)
 	submissionHandler := httpapi.NewSubmissionHandler(p.submissionSvc, p.authMW)
 	assessmentHandler := httpapi.NewAssessmentHandler(p.assessmentSvc, p.submissionSvc, p.authMW, p.trustedProxies)
@@ -495,8 +503,8 @@ func (p *Panel) Start(ctx context.Context) error {
 	p.opsListener = opsLn
 
 	// 6. Wire routers and servers.
-	registrars := make([]httpapi.RouteRegistrar, 0, 9+len(p.extraRouteRegistrars))
-	registrars = append(registrars, authHandler.RegisterRoutes, tokenHandler.RegisterRoutes, adminHandler.RegisterRoutes, nodeHandler.RegisterRoutes, pluginHandler.RegisterRoutes, problemHandler.RegisterRoutes, submissionHandler.RegisterRoutes, assessmentHandler.RegisterRoutes, p.dataHandler.RegisterRoutes)
+	registrars := make([]httpapi.RouteRegistrar, 0, 10+len(p.extraRouteRegistrars))
+	registrars = append(registrars, authHandler.RegisterRoutes, tokenHandler.RegisterRoutes, adminHandler.RegisterRoutes, nodeHandler.RegisterRoutes, pluginHandler.RegisterRoutes, pluginAssetHandler.RegisterRoutes, problemHandler.RegisterRoutes, submissionHandler.RegisterRoutes, assessmentHandler.RegisterRoutes, p.dataHandler.RegisterRoutes)
 	registrars = append(registrars, p.extraRouteRegistrars...)
 
 	p.router = httpapi.NewRouter(p.clk, registrars...)

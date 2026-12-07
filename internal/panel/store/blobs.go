@@ -28,6 +28,7 @@ const (
 	BlobOwnerReportOverflow       = "report_overflow"
 	BlobOwnerDiagnosticOverflow   = "diagnostic_overflow"
 	BlobOwnerLeaseUpload          = "lease_upload"
+	BlobOwnerPluginAsset          = "plugin_asset"
 )
 
 // Canonical blob_references visibility tags.
@@ -184,6 +185,18 @@ func (s *BlobStore) HasVisibleSubmissionArtifact(ctx context.Context, sub uuid.U
 					SELECT 1 FROM evaluations e WHERE e.submission_id=$1 AND e.id::text=r.owner_id))))`,
 		sub, digest, now, privileged, afterClose).Scan(&allowed)
 	return allowed, err
+}
+
+// DeleteReferencesByOwnerTx removes all blob_references rows for (owner_type, owner_id) inside a transaction.
+func (s *BlobStore) DeleteReferencesByOwnerTx(ctx context.Context, tx pgx.Tx, ownerType, ownerID string) (int64, error) {
+	tag, err := tx.Exec(ctx, `
+		DELETE FROM blob_references
+		WHERE owner_type = $1 AND owner_id = $2
+	`, ownerType, ownerID)
+	if err != nil {
+		return 0, fmt.Errorf("delete blob_references by owner: %w", err)
+	}
+	return tag.RowsAffected(), nil
 }
 
 // ListReferencesByOwner returns all blob_references rows for a given (owner_type, owner_id).

@@ -100,6 +100,28 @@ func (s *PluginStore) List(ctx context.Context, onlyEnabled bool) ([]Plugin, err
 	return out, rows.Err()
 }
 
+// ListEnabledByPluginID returns all enabled versions of pluginID.
+func (s *PluginStore) ListEnabledByPluginID(ctx context.Context, pluginID string) ([]Plugin, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT `+pluginCols+`
+		FROM plugins
+		WHERE plugin_id = $1 AND enabled = TRUE
+		ORDER BY version`, pluginID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Plugin
+	for rows.Next() {
+		p, err := scanPlugin(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
 func (s *PluginStore) SetEnabledTx(ctx context.Context, tx pgx.Tx, pluginID, version string, enabled bool, now time.Time) (Plugin, error) {
 	return scanPlugin(tx.QueryRow(ctx, `
 		UPDATE plugins SET enabled = $3, updated_at = $4

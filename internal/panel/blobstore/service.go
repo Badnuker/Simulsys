@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sort"
 	"strings"
 	"time"
 
@@ -92,7 +93,8 @@ func DefaultExpiresAt(ownerType string, now time.Time) *time.Time {
 	case store.BlobOwnerDatasetManifest,
 		store.BlobOwnerSubmissionAttachment,
 		store.BlobOwnerReportAttachment,
-		store.BlobOwnerReportOverflow:
+		store.BlobOwnerReportOverflow,
+		store.BlobOwnerPluginAsset:
 		return nil
 	default:
 		return nil
@@ -152,6 +154,72 @@ func (s *Service) Quotas() Quotas     { return s.quotas }
 // ListReferencesByOwner returns all blob_references rows for (ownerType, ownerID).
 func (s *Service) ListReferencesByOwner(ctx context.Context, ownerType, ownerID string) ([]store.BlobReference, error) {
 	return s.dbStore.ListReferencesByOwner(ctx, ownerType, ownerID)
+}
+
+// DeleteReferencesByOwnerTx removes all blob_references rows owned by (ownerType, ownerID) inside tx.
+func (s *Service) DeleteReferencesByOwnerTx(ctx context.Context, tx pgx.Tx, ownerType, ownerID string) (int64, error) {
+	return s.dbStore.DeleteReferencesByOwnerTx(ctx, tx, ownerType, ownerID)
+}
+
+// StageStream streams r into a verified temporary file without opening a DB transaction.
+// Callers must always invoke Cleanup() on the returned StagedTemp.
+func (s *Service) StageStream(ctx context.Context, r io.Reader, opts PutOptions) (*StagedTemp, error) {
+	return s.backend.StageStream(ctx, r, opts)
+}
+
+// StagedBlobSpec pairs a pre-staged CAS temp file with its MIME media type for batch transactional commit.
+type StagedBlobSpec struct {
+	Temp      *StagedTemp
+	MediaType string
+}
+
+// CommitStagedBlobsWithOwnerTx promotes all unique staged blobs into CAS and registers synchronous
+// blob_references for (ownerType, ownerID) inside tx, acquiring row-level FOR UPDATE locks in
+// lexicographical digest order to prevent deadlocks with GC Phase 1 and concurrent uploads.
+func (s *Service) CommitStagedBlobsWithOwnerTx(ctx context.Context, tx pgx.Tx, items []StagedBlobSpec, ownerType, ownerID, visibility string, permanent bool) error {
+	if len(items) == 0 {
+		return nil
+	}
+	uniqueTemps := make(map[string]*StagedTemp, len(items))
+	uniqueMedia := make(map[string]string, len(items))
+	for _, it := range items {
+		if it.Temp == nil {
+			continue
+		}
+		if _, exists := uniqueTemps[it.Temp.SHA256]; !exists {
+			uniqueTemps[it.Temp.SHA256] = it.Temp
+			uniqueMedia[it.Temp.SHA256] = normalizeMediaType(it.MediaType)
+		}
+	}
+	sortedDigests := make([]string, 0, len(uniqueTemps))
+	for d := range uniqueTemps {
+		sortedDigests = append(sortedDigests, d)
+	}
+	sort.Strings(sortedDigests)
+
+	now := s.clk.Now().UTC()
+	for _, digest := range sortedDigests {
+		tmp := uniqueTemps[digest]
+		_, promote, err := s.lockOrInsertBlobTx(ctx, tx, digest, tmp.SizeBytes, uniqueMedia[digest], now)
+		if err != nil {
+			return err
+		}
+		if promote {
+			if _, err := s.backend.PromoteTemp(ctx, tmp); err != nil {
+				return err
+			}
+		}
+		if _, err := s.insertRefLockedTx(ctx, tx, ReferenceSpec{
+			BlobSHA256: digest,
+			OwnerType:  ownerType,
+			OwnerID:    ownerID,
+			Visibility: visibility,
+			Permanent:  permanent,
+		}, now); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ExpireEvaluationIntermediatesTx stamps the 24-hour intermediate artifact TTL onto every

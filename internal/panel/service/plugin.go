@@ -1,10 +1,12 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"strings"
 	"time"
@@ -14,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"simulsys/internal/panel/auth"
+	"simulsys/internal/panel/blobstore"
 	"simulsys/internal/panel/rbac"
 	"simulsys/internal/panel/store"
 	"simulsys/internal/shared/clock"
@@ -32,6 +35,55 @@ var (
 
 var pluginIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{1,63}$`)
 
+// Canonical custom Plugin UI Slot names and report_viewer rendering modes.
+const (
+	UISlotProblemEditor = "problem_editor"
+	UISlotAnswerInput   = "answer_input"
+	UISlotReportViewer  = "report_viewer"
+
+	UISlotModeAugment = "augment"
+	UISlotModeReplace = "replace"
+)
+
+// UISlotSpec declares a single sandboxed custom frontend slot in Plugin Manifest ui_slots.
+type UISlotSpec struct {
+	Entry     string `json:"entry"`
+	Mode      string `json:"mode,omitempty"`
+	NeedsWASM bool   `json:"needs_wasm,omitempty"`
+}
+
+// UISlotsManifest represents the validated set of custom frontend slots in a Plugin Manifest.
+type UISlotsManifest struct {
+	ProblemEditor *UISlotSpec `json:"problem_editor,omitempty"`
+	AnswerInput   *UISlotSpec `json:"answer_input,omitempty"`
+	ReportViewer  *UISlotSpec `json:"report_viewer,omitempty"`
+}
+
+// All returns a map of non-nil slot names to their UISlotSpec.
+func (u UISlotsManifest) All() map[string]*UISlotSpec {
+	out := make(map[string]*UISlotSpec)
+	if u.ProblemEditor != nil {
+		out[UISlotProblemEditor] = u.ProblemEditor
+	}
+	if u.AnswerInput != nil {
+		out[UISlotAnswerInput] = u.AnswerInput
+	}
+	if u.ReportViewer != nil {
+		out[UISlotReportViewer] = u.ReportViewer
+	}
+	return out
+}
+
+// NeedsWASMForEntry reports whether any declared slot targeting entry sets needs_wasm=true.
+func (u UISlotsManifest) NeedsWASMForEntry(assetPath string) bool {
+	for _, spec := range u.All() {
+		if spec.Entry == assetPath && spec.NeedsWASM {
+			return true
+		}
+	}
+	return false
+}
+
 // PluginManifest is the immutable declarative metadata registered on Panel for a Problem Plugin.
 type PluginManifest struct {
 	PluginID                   string          `json:"plugin_id"`
@@ -46,7 +98,13 @@ type PluginManifest struct {
 	AnswerPayloadSchema        json.RawMessage `json:"answer_payload_schema"`
 	GradeReportExtensionSchema json.RawMessage `json:"grade_report_extension_schema,omitempty"`
 	DefaultScoring             json.RawMessage `json:"default_scoring,omitempty"`
+	UISchema                   json.RawMessage `json:"ui_schema,omitempty"`
 	UISlots                    json.RawMessage `json:"ui_slots,omitempty"`
+}
+
+// ParsedUISlots parses and validates the manifest's ui_slots JSON block.
+func (m PluginManifest) ParsedUISlots() (UISlotsManifest, error) {
+	return parseAndValidateUISlots(m.UISlots)
 }
 
 // EffectiveRequiredCapabilities returns the deduplicated union of base_capabilities and required_capabilities.
@@ -83,12 +141,14 @@ type PluginView struct {
 }
 
 // PluginService manages Panel-side Plugin Manifest registration, enable/disable, uninstall,
-// and schema compilation (Panel NEVER executes plugin backend code).
+// Plugin Package asset ingestion, and schema compilation (Panel NEVER executes plugin backend code).
 type PluginService struct {
-	pool     *pgxpool.Pool
-	plugins  *store.PluginStore
-	auditSvc *auth.AuditService
-	clk      clock.Clock
+	pool         *pgxpool.Pool
+	plugins      *store.PluginStore
+	pluginAssets *store.PluginAssetStore
+	blobSvc      *blobstore.Service
+	auditSvc     *auth.AuditService
+	clk          clock.Clock
 }
 
 func NewPluginService(pool *pgxpool.Pool, auditSvc *auth.AuditService, clk clock.Clock) *PluginService {
@@ -96,11 +156,17 @@ func NewPluginService(pool *pgxpool.Pool, auditSvc *auth.AuditService, clk clock
 		clk = clock.NewReal()
 	}
 	return &PluginService{
-		pool:     pool,
-		plugins:  store.NewPluginStore(pool),
-		auditSvc: auditSvc,
-		clk:      clk,
+		pool:         pool,
+		plugins:      store.NewPluginStore(pool),
+		pluginAssets: store.NewPluginAssetStore(pool),
+		auditSvc:     auditSvc,
+		clk:          clk,
 	}
+}
+
+// SetBlobService attaches the central CAS BlobStore service used for Plugin Package static assets.
+func (s *PluginService) SetBlobService(blobSvc *blobstore.Service) {
+	s.blobSvc = blobSvc
 }
 
 // ParseAndValidateManifest validates a declarative Plugin Manifest including plugin_api_version,
@@ -138,12 +204,95 @@ func ParseAndValidateManifest(raw []byte) (PluginManifest, semver.Version, error
 	if _, err := jsonschema.CompileDraft202012(m.AnswerPayloadSchema); err != nil {
 		return PluginManifest{}, semver.Version{}, fmt.Errorf("%w: answer_payload_schema: %v", ErrInvalidInput, err)
 	}
-	if len(m.GradeReportExtensionSchema) > 0 && string(m.GradeReportExtensionSchema) != "null" {
+	if len(m.GradeReportExtensionSchema) > 0 && string(bytes.TrimSpace(m.GradeReportExtensionSchema)) != "null" {
 		if _, err := jsonschema.CompileDraft202012(m.GradeReportExtensionSchema); err != nil {
 			return PluginManifest{}, semver.Version{}, fmt.Errorf("%w: grade_report_extension_schema: %v", ErrInvalidInput, err)
 		}
 	}
+	if err := validateUISchema(m.UISchema); err != nil {
+		return PluginManifest{}, semver.Version{}, err
+	}
+	if len(bytes.TrimSpace(m.UISchema)) == 0 || bytes.Equal(bytes.TrimSpace(m.UISchema), []byte("null")) {
+		m.UISchema = nil
+	}
+	if _, err := parseAndValidateUISlots(m.UISlots); err != nil {
+		return PluginManifest{}, semver.Version{}, err
+	}
+	if len(bytes.TrimSpace(m.UISlots)) == 0 || bytes.Equal(bytes.TrimSpace(m.UISlots), []byte("null")) {
+		m.UISlots = nil
+	}
 	return m, ver, nil
+}
+
+func validateUISchema(raw json.RawMessage) error {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &obj); err != nil || obj == nil {
+		return fmt.Errorf("%w: ui_schema must be a JSON object", ErrInvalidInput)
+	}
+	for slotKey, slotVal := range obj {
+		slotTrimmed := bytes.TrimSpace(slotVal)
+		if len(slotTrimmed) == 0 || bytes.Equal(slotTrimmed, []byte("null")) {
+			continue
+		}
+		var slotObj map[string]any
+		if err := json.Unmarshal(slotTrimmed, &slotObj); err != nil || slotObj == nil {
+			return fmt.Errorf("%w: ui_schema.%s must be a JSON object", ErrInvalidInput, slotKey)
+		}
+		if slotKey == UISlotAnswerInput {
+			if wl, ok := slotObj["workspace_layout"]; ok {
+				wlStr, isStr := wl.(string)
+				if !isStr || (wlStr != "split" && wlStr != "inline_sheet") {
+					return fmt.Errorf("%w: ui_schema.answer_input.workspace_layout must be \"split\" or \"inline_sheet\"", ErrInvalidInput)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func parseAndValidateUISlots(raw json.RawMessage) (UISlotsManifest, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return UISlotsManifest{}, nil
+	}
+	var slots UISlotsManifest
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&slots); err != nil {
+		return UISlotsManifest{}, fmt.Errorf("%w: invalid ui_slots: %v", ErrInvalidInput, err)
+	}
+	if err := dec.Decode(new(json.RawMessage)); !errors.Is(err, io.EOF) {
+		return UISlotsManifest{}, fmt.Errorf("%w: invalid ui_slots: trailing data", ErrInvalidInput)
+	}
+
+	validateSlot := func(name string, spec *UISlotSpec) error {
+		if spec == nil {
+			return nil
+		}
+		cleanEntry, err := blobstore.ValidateRelativePath(spec.Entry)
+		if err != nil {
+			return fmt.Errorf("%w: ui_slots.%s.entry %q is invalid: %v", ErrInvalidInput, name, spec.Entry, err)
+		}
+		spec.Entry = cleanEntry
+		if spec.Mode != "" && spec.Mode != UISlotModeAugment && spec.Mode != UISlotModeReplace {
+			return fmt.Errorf("%w: ui_slots.%s.mode %q must be %q or %q", ErrInvalidInput, name, spec.Mode, UISlotModeAugment, UISlotModeReplace)
+		}
+		return nil
+	}
+	if err := validateSlot(UISlotProblemEditor, slots.ProblemEditor); err != nil {
+		return UISlotsManifest{}, err
+	}
+	if err := validateSlot(UISlotAnswerInput, slots.AnswerInput); err != nil {
+		return UISlotsManifest{}, err
+	}
+	if err := validateSlot(UISlotReportViewer, slots.ReportViewer); err != nil {
+		return UISlotsManifest{}, err
+	}
+	return slots, nil
 }
 
 // Register persists an immutable Plugin Manifest on Panel (Admin only) and records plugin.registered in Audit Log.
@@ -298,6 +447,17 @@ func (s *PluginService) Uninstall(ctx context.Context, actor *auth.Principal, pl
 		}
 		if referenced {
 			return ErrPluginInUse
+		}
+		deletedAssets, err := s.pluginAssets.DeleteByPluginTx(ctx, tx, pluginID, version)
+		if err != nil {
+			return err
+		}
+		if s.blobSvc != nil {
+			if _, err := s.blobSvc.DeleteReferencesByOwnerTx(ctx, tx, store.BlobOwnerPluginAsset, pluginID+"@"+version); err != nil {
+				return err
+			}
+		} else if deletedAssets > 0 {
+			return errors.New("blob service unavailable while uninstalling plugin with static assets")
 		}
 		if _, err := s.plugins.DeleteTx(ctx, tx, pluginID, version); err != nil {
 			return err

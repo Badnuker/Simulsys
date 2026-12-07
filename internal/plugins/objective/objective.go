@@ -10,6 +10,7 @@ import (
 
 	simulsysv1 "simulsys/gen/proto/simulsys/v1"
 	"simulsys/internal/node/pluginhost"
+	"simulsys/internal/shared/builtinmanifests"
 	"simulsys/internal/shared/gradereport"
 )
 
@@ -48,90 +49,8 @@ func (p *Plugin) BaseCapabilities() []string { return []string{BaseCapability} }
 
 // ManifestJSON returns the canonical immutable Plugin Manifest JSON for builtin.objective v1.0.0.
 func ManifestJSON() []byte {
-	return []byte(manifestJSONString)
+	return builtinmanifests.ObjectiveJSON()
 }
-
-const manifestJSONString = `{
-  "plugin_id": "builtin.objective",
-  "version": "1.0.0",
-  "plugin_api_version": "v1",
-  "execution_mode": "single_shot",
-  "display_name": "Objective Questions",
-  "description": "Built-in single-choice, multi-choice, and fill-in-the-blank objective question plugin",
-  "base_capabilities": ["plugin:builtin.objective@^1.0"],
-  "problem_config_schema": {
-    "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "type": "object",
-    "required": ["items"],
-    "additionalProperties": false,
-    "properties": {
-      "items": {
-        "type": "array",
-        "minItems": 1,
-        "x-student-visible": true,
-        "items": {
-          "type": "object",
-          "required": ["item_id", "kind", "prompt", "points", "answer_key"],
-          "additionalProperties": false,
-          "properties": {
-            "item_id": {
-              "type": "string",
-              "minLength": 1,
-              "x-student-visible": true
-            },
-            "kind": {
-              "type": "string",
-              "enum": ["single_choice", "multi_choice", "fill_blank"],
-              "x-student-visible": true
-            },
-            "prompt": {
-              "type": "string",
-              "x-student-visible": true
-            },
-            "options": {
-              "type": "array",
-              "x-student-visible": true,
-              "items": { "type": "string" }
-            },
-            "points": {
-              "type": "number",
-              "exclusiveMinimum": 0,
-              "x-student-visible": true
-            },
-            "partial_credit": {
-              "type": "boolean",
-              "x-student-visible": true
-            },
-            "case_insensitive": {
-              "type": "boolean",
-              "x-student-visible": true
-            },
-            "visibility": {
-              "type": "string",
-              "enum": ["public", "hidden", "after_close"]
-            },
-            "answer_key": {
-              "oneOf": [
-                { "type": "string" },
-                { "type": "array", "items": { "type": "string" } }
-              ]
-            }
-          }
-        }
-      }
-    }
-  },
-  "answer_payload_schema": {
-    "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "type": "object",
-    "additionalProperties": {
-      "oneOf": [
-        { "type": "string" },
-        { "type": "array", "items": { "type": "string" } }
-      ]
-    }
-  }
-}`
 
 type problemConfig struct {
 	Items []problemItem `json:"items"`

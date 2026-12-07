@@ -113,8 +113,9 @@ curl -s -X POST http://127.0.0.1:2077/api/v1/admin/nodes/enrollment-tokens \
 | `--control-tls-key` | `SIMULSYS_CONTROL_TLS_KEY_FILE` | — | 控制面 TLS 服务端私钥 PEM 路径 |
 | `--control-tls-client-ca` | `SIMULSYS_CONTROL_TLS_CLIENT_CA_FILE` | — | 可选 mTLS 客户端 CA PEM 路径 |
 | `--bootstrap-enrollment-token` | `SIMULSYS_BOOTSTRAP_ENROLLMENT_TOKEN` | — | 首启一次性节点引导令牌（须以 `sim_enroll_` 开头） |
+| `--bootstrap-plugins-dir` | `SIMULSYS_BOOTSTRAP_PLUGINS_DIR` | — | 首启幂等插件引导目录：配置后在获取单活锁并完成迁移后自动注册内置 `builtin.objective`、`builtin.short_answer`，并扫描 `<plugin_id>/<version>/{manifest.json, web/}` 导入未注册插件及静态资产（硬性忽略 `runtime.json`） |
 | — | `SIMULSYS_BOOTSTRAP_ADMIN_USERNAME` / `SIMULSYS_BOOTSTRAP_ADMIN_EMAIL` / `SIMULSYS_BOOTSTRAP_ADMIN_DISPLAY_NAME` / `SIMULSYS_BOOTSTRAP_ADMIN_PASSWORD` | — | 首启自动创建管理员（同时设置用户名与密码时生效） |
-| — | `PUBLIC_BASE_URL` | — | *预留配置项*（当前版本仅读入配置，暂未用于对外链接生成） |
+| — | `PUBLIC_BASE_URL` | — | 对外访问基址（优先用于 `/plugin-assets/` 沙箱 HTML 入口 CSP 的版本前缀 Origin 构造；未设置时经 `TRUSTED_PROXIES` 校验后的请求推导） |
 | — | `INTERNAL_DATA_BASE_URL` | — | *预留配置项*（当前版本仅读入配置，发往节点的数据面基址当前由 `--http-addr` 自动推导） |
 | — | `TRUSTED_PROXIES` | — | 受信任反向代理 IP 或 CIDR（逗号分隔） |
 | — | `SIMULSYS_DATA_TOKEN_SECRET` | 自动随机生成 | 数据面短时签名令牌密钥（建议生产固定） |
