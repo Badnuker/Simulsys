@@ -126,7 +126,8 @@ stateDiagram-v2
 │   │   ├── rbac/                  # 全局角色、资源协作策略、PAT 作用域矩阵与可见性裁剪
 │   │   ├── scheduler/             # 公平优先级队列、staged_dag 引擎、租约账本、诊断与重启对账
 │   │   ├── service/               # 领域业务服务（插件、题库、活动、提交、评阅、重测）
-│   │   └── store/                 # 基于 pgx/v5 的强类型 SQL-first 持久化层
+│   │   ├── store/                 # 基于 pgx/v5 的强类型 SQL-first 持久化层
+│   │   └── webui/                 # go:embed 静态内嵌 Web SPA 资产、占位回退与路由/404 边界处理
 │   ├── node/
 │   │   ├── agent/                 # 控制流客户端、心跳与幂等终态缓存
 │   │   ├── app/                   # Judge Node 组装、生命周期与 lang:* 工具链探测
