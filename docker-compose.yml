@@ -93,6 +93,7 @@ services:
       - KILL
     security_opt:
       - apparmor:unconfined
+      - systempaths=unconfined
       - seccomp:unconfined
     cgroup: private
     shm_size: 256m

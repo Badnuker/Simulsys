@@ -62,7 +62,7 @@ python -m venv sdk\python\.venv; .\sdk\python\.venv\Scripts\pip install -e "./sd
 docker build -t simulsys-go-judge-ci:local .\docker\go-judge
 
 # 2. 以私有 cgroup namespace 与最小能力集启动边车（禁用 --privileged；确保 simulsys-pg16 同时运行）
-docker run -d --name simulsys-go-judge-e2e --cap-add SYS_ADMIN --cap-add SYS_PTRACE --cap-add SYS_CHROOT --cap-add SETUID --cap-add SETGID --cap-add DAC_OVERRIDE --cap-add MKNOD --cap-add SYS_RESOURCE --cap-add KILL --security-opt apparmor=unconfined --security-opt seccomp=unconfined --cgroupns=private --shm-size=256m -p 127.0.0.1:5051:5051 -p 127.0.0.1:5050:5050 simulsys-go-judge-ci:local
+docker run -d --name simulsys-go-judge-e2e --cap-add SYS_ADMIN --cap-add SYS_PTRACE --cap-add SYS_CHROOT --cap-add SETUID --cap-add SETGID --cap-add DAC_OVERRIDE --cap-add MKNOD --cap-add SYS_RESOURCE --cap-add KILL --security-opt apparmor=unconfined --security-opt seccomp=unconfined --security-opt systempaths=unconfined --cgroupns=private --shm-size=256m -p 127.0.0.1:5051:5051 -p 127.0.0.1:5050:5050 simulsys-go-judge-ci:local
 # 3. 指向真实边车运行 Linux Tier 1 E2E（置 SIMULSYS_STRICT_GO_JUDGE=1 杜绝静默跳过）
 $env:TEST_DATABASE_URL = "postgres://simulsys:simulsys@127.0.0.1:55432/simulsys_test?sslmode=disable"
 $env:SIMULSYS_GO_JUDGE_ADDR = "127.0.0.1:5051"
