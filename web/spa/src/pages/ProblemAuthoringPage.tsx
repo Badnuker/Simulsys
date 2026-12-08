@@ -3,6 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { authoringApi } from '../api/authoring';
 import { ApiError } from '../api/client';
 import { problemsApi } from '../api/problems';
+import { FirstPublishChecklist } from '../components/authoring/FirstPublishChecklist';
 import { PluginSlotFrame } from '../components/plugin/PluginSlotFrame';
 import { FormWidget } from '../components/widgets/FormWidget';
 import { SafeMarkdown } from '../components/widgets/SafeMarkdown';
@@ -105,9 +106,6 @@ export function ProblemAuthoringPage() {
       setProblems(maintainable);
       const plugList = plugRes.plugins ?? [];
       setPlugins(plugList);
-      if (plugList.length > 0 && !createPluginKey) {
-        setCreatePluginKey(`${plugList[0].plugin_id}@${plugList[0].version}`);
-      }
       if (routeProblemId) {
         setSelectedId(routeProblemId);
       } else if (!selectedId && maintainable.length > 0) {
@@ -217,6 +215,23 @@ export function ProblemAuthoringPage() {
     [problemConfigSchema, configObj],
   );
 
+
+  // Navigation handlers for FirstPublishChecklist
+  function handleNavigateToStatement() {
+    // Statement is in column 3, no special navigation needed
+  }
+
+  function handleNavigateToConfig() {
+    // Config is in column 2, no special navigation needed
+  }
+
+  function handleNavigateToDataset() {
+    // Dataset is in column 1, no special navigation needed
+  }
+
+  function handleNavigateToPreview() {
+    // Preview is at bottom of statement column, no special navigation needed
+  }
   function handleFormConfigChange(next: Record<string, unknown>) {
     setConfigObj(next);
     setConfigJsonText(JSON.stringify(next, null, 2));
@@ -396,13 +411,17 @@ export function ProblemAuthoringPage() {
 
   async function handleUploadArchive(file: File | undefined) {
     if (!detail || !file) return;
+    const capturedVersion = detail.draft_version;
     setUploadingDataset(true);
     setError(null);
     setNotice(null);
     try {
       const uploadResult = await authoringApi.uploadDatasetArchive(detail.id, file);
       // Update draft_version and dataset state without resetting unsaved form edits
-      setDetail((prev) => (prev ? { ...prev, draft_version: uploadResult.draft_version } : prev));
+      setDetail((prev) => {
+        if (!prev || prev.draft_version !== capturedVersion) return prev;
+        return { ...prev, draft_version: uploadResult.draft_version };
+      });
       setDataset({
         dataset_digest: uploadResult.dataset_digest,
         file_count: uploadResult.file_count,
@@ -419,6 +438,7 @@ export function ProblemAuthoringPage() {
 
   async function handleQuickAddFile() {
     if (!detail || !quickFilePath.trim()) return;
+    const capturedVersion = detail.draft_version;
     setUploadingDataset(true);
     setError(null);
     try {
@@ -426,7 +446,10 @@ export function ProblemAuthoringPage() {
         { path: quickFilePath.trim(), content: quickFileContent, mode: '0644' },
       ]);
       // Update draft_version and dataset state without resetting unsaved form edits
-      setDetail((prev) => (prev ? { ...prev, draft_version: uploadResult.draft_version } : prev));
+      setDetail((prev) => {
+        if (!prev || prev.draft_version !== capturedVersion) return prev;
+        return { ...prev, draft_version: uploadResult.draft_version };
+      });
       setDataset({
         dataset_digest: uploadResult.dataset_digest,
         file_count: uploadResult.file_count,
@@ -919,6 +942,21 @@ export function ProblemAuthoringPage() {
       )}
 
       {loading && <div className="card card-pad">{t('common.loading')}</div>}
+
+      {/* FirstPublishChecklist Component */}
+      {!loading && detail && (
+        <FirstPublishChecklist
+          statementMd={statementMd}
+          configErrors={clientSchemaErrors}
+          jsonError={jsonError}
+          dataset={dataset}
+          activePlugin={activePlugin}
+          onNavigateToStatement={handleNavigateToStatement}
+          onNavigateToConfig={handleNavigateToConfig}
+          onNavigateToDataset={handleNavigateToDataset}
+          onNavigateToPreview={handleNavigateToPreview}
+        />
+      )}
 
       {/* 3-Column Equal-Height Authoring Workbench */}
       {!loading && detail && (

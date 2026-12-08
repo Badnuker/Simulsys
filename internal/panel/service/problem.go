@@ -1345,12 +1345,6 @@ func validateDraftConfig(configJSON []byte) error {
 		return nil // normalizeJSONObject will convert to {}
 	}
 	
-	var obj map[string]any
-	if err := json.Unmarshal(trimmed, &obj); err != nil {
-		return fmt.Errorf("%w: draft_config must be valid JSON object: %v", ErrInvalidInput, err)
-	}
-	
-	// Ensure it's actually an object (not array, null, etc)
 	var raw any
 	if err := json.Unmarshal(trimmed, &raw); err != nil {
 		return fmt.Errorf("%w: draft_config must be valid JSON: %v", ErrInvalidInput, err)
