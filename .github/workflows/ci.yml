@@ -25,17 +25,19 @@ jobs:
           --health-retries=10
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
-      - uses: bufbuild/buf-setup-action@v1
+      - uses: bufbuild/buf-action@v1
+        with:
+          setup_only: true
 
       - name: Install Protobuf Go codegen plugins
         run: |
@@ -131,11 +133,11 @@ jobs:
   web-unit:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: "24"
           cache: "pnpm"
@@ -156,6 +158,10 @@ jobs:
 
   web-e2e:
     runs-on: ubuntu-latest
+    container:
+      # Match @playwright/test in pnpm-lock.yaml so the bundled browser revision is used.
+      image: mcr.microsoft.com/playwright:v1.65.2-noble
+      options: --init --shm-size=256m
     services:
       postgres:
         image: postgres:16-alpine
@@ -163,23 +169,21 @@ jobs:
           POSTGRES_USER: simulsys
           POSTGRES_PASSWORD: simulsys
           POSTGRES_DB: simulsys_test
-        ports:
-          - 5432:5432
         options: >-
           --health-cmd="pg_isready -U simulsys -d simulsys_test"
           --health-interval=5s
           --health-timeout=5s
           --health-retries=10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: "24"
           cache: "pnpm"
@@ -190,17 +194,14 @@ jobs:
       - name: Build offline SPA and plugin UI slots
         run: pnpm -r build
 
-      - name: Install Playwright Chromium browser
-        run: pnpm --filter @simulsys/e2e exec playwright install --with-deps chromium
-
       - name: Run real-browser Playwright Chromium E2E suite
         env:
-          TEST_DATABASE_URL: postgres://simulsys:simulsys@127.0.0.1:5432/simulsys_test?sslmode=disable
+          TEST_DATABASE_URL: postgres://simulsys:simulsys@postgres:5432/simulsys_test?sslmode=disable
         run: pnpm --filter @simulsys/e2e test:e2e
 
       - name: Upload Playwright report and traces on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: playwright-e2e-artifacts
           path: |
@@ -212,7 +213,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Run Docker Compose black-box E2E smoke test
         run: bash ./scripts/compose-smoke.sh
