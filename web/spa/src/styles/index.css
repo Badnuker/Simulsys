@@ -555,6 +555,32 @@ table.tbl tbody tr:hover td {
   background: var(--surface-hover);
 }
 
+
+/* 3-Column Equal-Height Workbench (Authoring & Review) */
+.va-grid-3 {
+  display: grid;
+  grid-template-columns: minmax(260px, 0.9fr) minmax(360px, 1.35fr) minmax(300px, 1fr);
+  gap: 16px;
+  align-items: stretch;
+}
+
+@media (max-width: 1380px) {
+  .va-grid-3 {
+    grid-template-columns: 1fr;
+  }
+}
+
+.countdown-expired {
+  background: var(--err-bg);
+  border-color: var(--err-border);
+  color: var(--err);
+}
+
+.countdown-active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
 @media (max-width: 1220px) {
   .va-grid-2,
   .va-grid-sheet {

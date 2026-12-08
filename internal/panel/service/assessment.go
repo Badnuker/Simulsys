@@ -46,6 +46,16 @@ type AddAssessmentItemInput struct {
 	PolicyOverrides json.RawMessage `json:"policy_overrides"`
 }
 
+type AssessmentView struct {
+	store.Assessment
+	MyRoles []string `json:"my_roles"`
+}
+
+type ListAssessmentsInput struct {
+	After *uuid.UUID
+	Limit int
+}
+
 type latePenalty struct {
 	Kind        string  `json:"kind"`
 	Ratio       float64 `json:"ratio"`
@@ -380,6 +390,72 @@ func (s *AssessmentService) Get(ctx context.Context, actor *auth.Principal, id u
 	}
 	items, err := s.assessments.Items(ctx, id)
 	return a, items, err
+}
+
+func (s *AssessmentService) List(ctx context.Context, actor *auth.Principal, in ListAssessmentsInput) ([]AssessmentView, *uuid.UUID, error) {
+	if actor == nil || !actor.AllowsScope(rbac.ScopeAssessmentsRead) {
+		return nil, nil, ErrForbidden
+	}
+	limit := in.Limit
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	isAdmin := actor.User.GlobalRole == rbac.RoleAdmin
+	rows, err := s.assessments.ListVisible(ctx, actor.User.ID, isAdmin, in.After, limit+1)
+	if err != nil {
+		return nil, nil, err
+	}
+	var next *uuid.UUID
+	if len(rows) > limit {
+		rows = rows[:limit]
+		cursor := rows[len(rows)-1].ID
+		next = &cursor
+	}
+	ids := make([]uuid.UUID, len(rows))
+	for i, a := range rows {
+		ids[i] = a.ID
+	}
+	roleMap, err := s.assessments.UserRolesForAssessments(ctx, actor.User.ID, ids)
+	if err != nil {
+		return nil, nil, err
+	}
+	views := make([]AssessmentView, 0, len(rows))
+	for _, a := range rows {
+		roles := roleMap[a.ID]
+		if roles == nil {
+			roles = []string{}
+		}
+		views = append(views, AssessmentView{
+			Assessment: a,
+			MyRoles:    roles,
+		})
+	}
+	return views, next, nil
+}
+
+func (s *AssessmentService) MyRolesAndAttempt(ctx context.Context, actor *auth.Principal, id uuid.UUID) ([]string, *store.AssessmentAttempt, error) {
+	if actor == nil {
+		return []string{}, nil, nil
+	}
+	roleMap, err := s.assessments.UserRolesForAssessments(ctx, actor.User.ID, []uuid.UUID{id})
+	if err != nil {
+		return nil, nil, err
+	}
+	roles := roleMap[id]
+	if roles == nil {
+		roles = []string{}
+	}
+	attempt, err := s.assessments.GetAttempt(ctx, id, actor.User.ID)
+	if errors.Is(err, store.ErrNotFound) {
+		return roles, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	return roles, &attempt, nil
 }
 
 func (s *AssessmentService) ItemRevision(ctx context.Context, actor *auth.Principal, id, itemID uuid.UUID) (any, error) {

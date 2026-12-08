@@ -186,6 +186,22 @@ type PublishRevisionResult struct {
 	DerivedSummary      json.RawMessage    `json:"derived_summary,omitempty"`
 }
 
+// DatasetSummaryFile describes a single file entry in a read-only Dataset Manifest summary (no file contents).
+type DatasetSummaryFile struct {
+	Path      string `json:"path"`
+	SizeBytes int64  `json:"size_bytes"`
+	Mode      string `json:"mode"`
+	SHA256    string `json:"sha256"`
+}
+
+// DatasetSummaryView is the read-only metadata summary returned by GET /api/v1/problems/{problem_id}/dataset/summary.
+type DatasetSummaryView struct {
+	DatasetDigest string               `json:"dataset_digest"`
+	FileCount     int                  `json:"file_count"`
+	TotalBytes    int64                `json:"total_bytes"`
+	Files         []DatasetSummaryFile `json:"files"`
+}
+
 // ProblemService coordinates Problem drafts, Problem Maintainer RBAC, CAS dataset binding/download,
 // ValidateProblem (FP-1) publishing, immutable Problem Revisions, archive/delete protection, and x-student-visible projection.
 type ProblemService struct {
@@ -705,6 +721,77 @@ func (s *ProblemService) bindDraftDatasetDigest(ctx context.Context, problemID u
 		return 0, ErrNotFound
 	}
 	return draftVer, err
+}
+
+// GetDatasetSummary returns the canonical Dataset Manifest file listing and totals for a Problem's
+// draft or a specific Problem Revision without returning file contents or emitting a download audit event.
+// Strict FP-6: ONLY Admin and Problem Maintainers of problemID are authorized.
+func (s *ProblemService) GetDatasetSummary(ctx context.Context, actor *auth.Principal, problemID uuid.UUID, revisionID *uuid.UUID) (DatasetSummaryView, error) {
+	if actor == nil || !actor.AllowsScope(rbac.ScopeProblemsRead) {
+		return DatasetSummaryView{}, ErrForbidden
+	}
+	prob, err := s.problems.GetProblem(ctx, problemID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return DatasetSummaryView{}, ErrNotFound
+		}
+		return DatasetSummaryView{}, err
+	}
+	ok, err := s.isAdminOrMaintainer(ctx, actor, problemID)
+	if err != nil {
+		return DatasetSummaryView{}, err
+	}
+	if !ok {
+		return DatasetSummaryView{}, ErrForbidden
+	}
+
+	var digest string
+	if revisionID != nil {
+		rev, err := s.problems.GetRevision(ctx, *revisionID)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return DatasetSummaryView{}, ErrNotFound
+			}
+			return DatasetSummaryView{}, err
+		}
+		if rev.ProblemID != problemID {
+			return DatasetSummaryView{}, ErrNotFound
+		}
+		if rev.DatasetDigest != nil {
+			digest = *rev.DatasetDigest
+		}
+	} else if prob.DraftDatasetDigest != nil {
+		digest = *prob.DraftDatasetDigest
+	}
+	if digest == "" {
+		return DatasetSummaryView{Files: []DatasetSummaryFile{}}, nil
+	}
+
+	manifest, _, err := s.blobSvc.GetDatasetManifest(ctx, digest)
+	if err != nil {
+		if errors.Is(err, blobstore.ErrNotFound) {
+			return DatasetSummaryView{}, ErrNotFound
+		}
+		return DatasetSummaryView{}, err
+	}
+
+	files := make([]DatasetSummaryFile, 0, len(manifest.Entries))
+	var totalBytes int64
+	for _, entry := range manifest.Entries {
+		files = append(files, DatasetSummaryFile{
+			Path:      entry.Path,
+			SizeBytes: entry.Size,
+			Mode:      entry.Mode,
+			SHA256:    entry.SHA256,
+		})
+		totalBytes += entry.Size
+	}
+	return DatasetSummaryView{
+		DatasetDigest: digest,
+		FileCount:     len(files),
+		TotalBytes:    totalBytes,
+		Files:         files,
+	}, nil
 }
 
 // WriteProblemDatasetTar authorizes Admin/Problem Maintainer in authoring context, appends a mandatory
