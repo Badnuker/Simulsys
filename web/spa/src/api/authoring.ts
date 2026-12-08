@@ -66,7 +66,7 @@ export const authoringApi = {
     apiClient.post<{ problem: ProblemAuthoringDetail }>('/api/v1/problems', body),
 
   updateDraft: (problemId: string, body: UpdateProblemDraftRequest) =>
-    apiClient.patch<{ problem: ProblemAuthoringDetail }>(
+    apiClient.patch<{ problem: ProblemAuthoringDetail & { draft_version: number } }>(
       `/api/v1/problems/${encodeURIComponent(problemId)}`,
       body,
     ),
@@ -112,10 +112,10 @@ export const authoringApi = {
     return `/api/v1/problems/${encodeURIComponent(problemId)}/dataset${qs}`;
   },
 
-  publishRevision: (problemId: string, defaultScoring?: Record<string, unknown>) =>
+  publishRevision: (problemId: string, expectedDraftVersion: number) =>
     apiClient.post<PublishRevisionResponse>(
       `/api/v1/problems/${encodeURIComponent(problemId)}/publish`,
-      defaultScoring ? { default_scoring: defaultScoring } : {},
+      { expected_draft_version: expectedDraftVersion },
     ),
 
   listRevisions: (problemId: string) =>

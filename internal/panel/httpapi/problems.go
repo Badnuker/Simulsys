@@ -420,8 +420,9 @@ func (h *ProblemHandler) handlePublish(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		DefaultScoring json.RawMessage `json:"default_scoring"`
-		DeadlineMs     int64           `json:"deadline_ms"`
+		DefaultScoring       json.RawMessage `json:"default_scoring"`
+		DeadlineMs           int64           `json:"deadline_ms"`
+		ExpectedDraftVersion *int64          `json:"expected_draft_version"`
 	}
 	if err := decodeJSONBody(w, r, defaultJSONBodyMaxBytes, &req); err != nil && !errors.Is(err, io.EOF) {
 		WriteError(w, r, http.StatusBadRequest, CodeBadRequest, "invalid JSON body", nil)
@@ -434,8 +435,9 @@ func (h *ProblemHandler) handlePublish(w http.ResponseWriter, r *http.Request) {
 
 	ip := ExtractClientIP(r, h.trustedProxies)
 	res, err := h.problems.PublishRevision(r.Context(), p, probID, service.PublishRevisionInput{
-		DefaultScoring: req.DefaultScoring,
-		Deadline:       time.Duration(req.DeadlineMs) * time.Millisecond,
+		DefaultScoring:       req.DefaultScoring,
+		Deadline:             time.Duration(req.DeadlineMs) * time.Millisecond,
+		ExpectedDraftVersion: req.ExpectedDraftVersion,
 	}, ip)
 	if err != nil {
 		writeServiceError(w, r, "problem", err)
