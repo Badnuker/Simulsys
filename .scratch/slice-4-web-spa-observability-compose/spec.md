@@ -1,6 +1,6 @@
 # Slice 4 可测实现规格：Web SPA、沙箱 `Plugin UI Slot`、可观测性与 `Docker Compose` 一键包
 
-Status: ready-for-agent
+Status: resolved
 
 > **来源基线**：本规格从总架构规格（`.scratch/universal-assessment-platform/spec.md` v1.0）切分并细化 **Slice 4（Web SPA、沙箱 `Plugin UI Slot`、可观测性与 `Docker Compose` 一键包）**，融合已通过交互原型（`.scratch/slice-4-web-spa-observability-compose/prototype-slice4-ui.html`）确认的 Variant A 界面与布局结论，衔接已完成并合入的 Slice 1–3 垂直主干，用于直接拆票编码与自动化验收。  
 > **权威词汇表**：`GLOSSARY.md`（全文严格遵循既定术语）  
@@ -301,3 +301,7 @@ type PluginToHostMessage =
 - **原型文件生命周期**：`.scratch/slice-4-web-spa-observability-compose/prototype-slice4-ui.html` 仅为设计验证期一次性交互原型，供拆票与前端实现参考其确认的 Variant A 视觉与交互结论，不纳入生产构建产物。
 - **跨平台本地开发与 CI 协同**：保留 `go:embed` 无阻断占位回退，确保纯后端修改在未安装 Node/pnpm 的环境下仍可执行 `go test ./...`；前端与完整发布构建使用 `pnpm` workspace 统一锁定版本与类型检查，CI 分别运行 Go 集成测试、Vitest、Playwright 真实浏览器 E2E 与 Linux `docker compose` 一键包冒烟。
 - **领域文档零冲突**：本规格全部术语严格对齐 `GLOSSARY.md`，全部架构决策严格遵循 `ADR-0001` ～ `ADR-0010`，无需新增词汇表条目或新立 ADR。
+
+## Comments
+
+- **2026-12-08**: All 9 Slice 4 tickets (`01`–`09`) implemented and merged on integration branch `slice-4-web-spa-observability-compose`, followed by two-axis Standards + Spec code review and fixes (`c97f8e5`). Verified end-to-end with `pnpm -r build`, `pnpm -r typecheck`, `pnpm -r test` (64/64 Vitest), `pnpm --filter @simulsys/e2e test:e2e` (2/2 real Chromium specs), `bash ./scripts/compose-smoke.sh`, and `.\scripts\check.ps1 -ProtoCheck`.

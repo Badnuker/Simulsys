@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [ ] **双端独立 Registry Prometheus `/metrics`**：引入 `prometheus/client_golang` 并在 `Panel` 与 `Judge Node` 各自创建独立 `prometheus.Registry`（不污染全局默认 Registry），挂载于双端运维端口 `GET /metrics`：
   - `Panel` 导出：`simulsys_queue_depth{execution_class}`、`simulsys_queue_wait_seconds{execution_class}`、`simulsys_evaluations_total{plugin_id, verdict}`、`simulsys_evaluation_duration_seconds{plugin_id}`、`simulsys_node_credits_available{node_id, execution_class}`、`simulsys_node_credits_used{node_id, execution_class}`、`simulsys_node_online{node_id, state}`、`simulsys_pending_unmatchable_evaluations`、`simulsys_blob_gc_runs_total{outcome}` 与 `simulsys_db_pool_*`（通过连接池实时 Collector 采集）；
@@ -18,3 +18,7 @@
   - `red_flags` 补齐 `blob_gc_failing`（连续失败 `≥ 2` 点亮、一次成功清零）与 `panel_storage_low_space`（低于 `SIMULSYS_MIN_FREE_STORAGE_BYTES` 默认 `1 GiB` 或占比 `< 10%` 点亮），与既有 4 类红灯合齐 `ADR-0010` 全部 5 类红灯。
 - [ ] **管理员 `Work Unit` 排障时间线与溢出诊断附件下载**：新增 `GET /api/v1/admin/evaluations/{evaluation_id}/work-units`（仅 `Admin` 可访问，非 `Admin` 返 `403`），按 `stage_id`、`unit_id`、`attempt_no` 返回全部 `Work Unit` 尝试时间线（含 `work_unit_id`、`kind`、`execution_class`、`status`、`node_id`、`lease_id`、`attempt_no`、起止时间、脱敏后完整 `DiagnosticSummary` 及可选 14 天 TTL 溢出诊断 `ArtifactRef` 下载引用），并允许 `Admin` 经数据面下载对应溢出诊断附件（其他角色继续拒绝）。
 - [ ] **双端集成测试验收**：通过 `PanelHarness` + `NodeHarness`（含 `FreeDiskFn` 注入）端到端验证双端 `/metrics` 数值随真实评测/沙箱/熔断/GC 准确增长、低基数断言通过、Bearer Token 鉴权正确、第 5 类红灯点亮与自愈、以及排障时间线与三级脱敏边界。
+
+## Comments
+
+- **2026-12-08**: Resolved on `slice-4-web-spa-observability-compose` (merge `d755166`, review polish `c97f8e5`). Verified with `.\scripts\check.ps1 -ProtoCheck` and `bash ./scripts/compose-smoke.sh`.

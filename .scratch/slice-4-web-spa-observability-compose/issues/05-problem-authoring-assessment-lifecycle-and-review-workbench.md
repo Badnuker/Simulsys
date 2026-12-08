@@ -4,7 +4,7 @@
 
 **Blocked by:** 04: 学生统一三子页、ui_schema 6 类内置 Widget、SSE 实时进度与提交历史闭环
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [ ] **只读 `Dataset Manifest` 摘要与 `Assessment` 列表后端接口**：
   - 新增 `GET /api/v1/problems/{problem_id}/dataset/summary?revision_id=<optional>`：仅允许该题 `Problem Maintainer` 与 `Admin` 读取（严格遵循 `FP-6`，非该题维护者的 `Assessment Grader` 与 `Student` 返回 `403`），仅返回规范化文件清单 `{ path, size_bytes, mode, sha256 }` 与摘要统计，不含文件内容且不触发高危“原始数据包下载”审计；
@@ -15,3 +15,7 @@
   - 管理者视角（`Assessment Manager` / `Admin`）：创建与配置 `Assessment` 全部策略旋钮（时间窗口、个人限时、迟交模式、配额、聚合与双阶段可见性）、引用自维护 `private` 题或任意 `public` 题添加 `Assessment Item`、管理参与者与 `Assessment Manager`/`Assessment Grader` 协作者、关闭活动、查看与重建成绩册（Gradebook）以及发起单条、批量与强制 `Rejudge`（强制重测必填非空 `reason` 并提示已评阅保护）。
 - [ ] **等高三栏人工评阅工作台（`Assessment Grader` / `Assessment Manager`）**：按活动筛选 `AwaitingReview` 待评阅及全部提交队列（左栏）、查阅学生 `Answer Payload`、托管附件、自动预检 `Grade Report` 及按 `FP-6` 授权可见的 `reference_solution`/Rubric 参考（中栏），并在右栏呈现**宿主 SPA 独占掌控的 `Review Record` 表单**：支持 `initial_review` 逐项填写 Rubric `score_item_scores`（实时校验分项之和与归一化总分一致）、`score_override` 事后改分、公开评语、永不下发考生的 `internal_note`、仅 `Assessment Manager`/`Admin` 可见的迟交豁免 `waive_late_penalty`，以及对 `Assessment Grader` 本人提交的硬禁止自评保护。
 - [ ] **自动化验收**：Go 集成测试验证 `dataset/summary` 的 `FP-6` 权限隔离与零下载审计、`GET /api/v1/assessments` 角色可见性过滤；Vitest 验证三栏出题/评阅表单的 Rubric 总分一致性校验、迟交豁免权限显隐与倒计时截止自动切 `readonly` 行为。
+
+## Comments
+
+- **2026-12-08**: Resolved on `slice-4-web-spa-observability-compose` (merge `8ad80ce`, review polish `c97f8e5` adding `inline_sheet` + 3-subpages in `AssessmentDetailPage`). Verified with `pnpm -r test`, Playwright E2E, and `.\scripts\check.ps1 -ProtoCheck`.

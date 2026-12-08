@@ -4,7 +4,7 @@
 
 **Blocked by:** 01: Web SPA 骨架、Go 静态内嵌与认证/个人中心端到端探针闭环, 03: Plugin Package 前端资产托管、/plugin-assets/ 零外联 CSP/CORS、ui_schema 与 UI 描述符解析
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [ ] **分页提交列表接口**：新增 `GET /api/v1/submissions`（游标分页，支持按 `problem_id`、`assessment_id`、`status`、`verdict` 过滤）：普通用户仅返回本人提交；`Assessment Manager`/`Assessment Grader` 按其有权的 `assessment_id` 可筛选该活动提交；`Admin` 可全局筛选；所有返回项严格应用既有角色与可见性裁剪。
 - [ ] **受鉴权实时评测 SSE 端点与可见性守卫**：激活 `Panel` 既有 `EventBroker`，在调度器与评测状态机发生状态跃迁及内存 `live_progress` 更新时向 `evaluation:<id>` 主题发布轻量事件（零数据库写盘）；新增 `GET /api/v1/evaluations/{evaluation_id}/events`（`text/event-stream`），复用 `GetEvaluation` 权限校验与双阶段可见性裁剪，建连即推首帧裁剪后快照，随后增量推送允许字段（当 `during_assessment = none` 时绝不推送隐藏进度/日志/`Verdict`），周期发注释心跳防反代断连，终态推送末帧后关闭；前端遇 SSE 断流自动无缝退回短轮询直至终态。
@@ -14,3 +14,7 @@
   - `workspace_layout = "inline_sheet"`（用于 `builtin.objective`）：左侧宽栏连续呈现题干与题项卡片，右侧窄栏展示答题卡完成进度、最新结果与底部固定提交按钮；
   - 提交前客户端独立使用 `answer_payload_schema` 执行 JSON Schema 二次校验并在字段级提示错误；提交成功后自动跳转至全宽“评测报告”子页实时展示 SSE 进度并过渡到最终报告；“提交历史”子页与全局“我的提交”页面支持分页与一键打开任意历史 `Grade Report`。
 - [ ] **自动化验收**：Go 集成测试覆盖 `GET /api/v1/submissions` 权限过滤与 `GET /api/v1/evaluations/{id}/events` 实时状态/进度流、越权 `403` 及 `during_assessment = none` 防泄露；Vitest 覆盖 6 类内置 Widget 对 3 类现役题型 `ui_schema`（`split` 与 `inline_sheet`）的渲染、客户端 JSON Schema 拦错及 SSE 断线降级轮询逻辑。
+
+## Comments
+
+- **2026-12-08**: Resolved on `slice-4-web-spa-observability-compose` (merge `38fcf29`, review polish `c97f8e5`). Verified with `pnpm -r test`, Playwright E2E, and `.\scripts\check.ps1 -ProtoCheck`.

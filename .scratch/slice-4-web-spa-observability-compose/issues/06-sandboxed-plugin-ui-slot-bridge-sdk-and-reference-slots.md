@@ -4,7 +4,7 @@
 
 **Blocked by:** 05: 题库三栏编排、Assessment 全生命周期与宿主独占 Review Record 评阅工作台
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [ ] **零框架依赖 TypeScript Bridge SDK**：在 workspace 内交付独立无框架依赖的 Bridge SDK，完整实现 `bridge_protocol_version = "1"` 点对点 `MessageChannel` 握手与双向消息契约（支持 `READY`、`CHANGE` 防抖回传、`RESIZE`、`ERROR`、`INIT`、`UPDATE_CONTEXT`、`readArtifact`、`pickAndUploadFile` 与 `uploadBlob`），确保同页多个插件槽位实例之间绝不广播串音。以下源自交互原型沉淀的核心消息契约作为协议基准：
 
@@ -60,3 +60,7 @@ type PluginToHostMessage =
   - **`plugin.oi_coding@1.0.0` 真实 `report_viewer` 槽位（`mode: "augment"`）**：随 `plugin.oi_coding` `Plugin Package` 预构建离线前端静态文件，基于 Bridge SDK 展示交互题各 `Case Run` 的 `exit_order`/信号/耗时，并经 `readArtifact` Range 分块读取 `interactive-*.log` 呈现交互对局时间线（标准编程题无交互日志时保持紧凑折叠）；
   - **全槽位参考测试 `Plugin Package`**：离线构建覆盖 `problem_editor`（展示 `dataset_files_summary` + 回传 `CHANGE`）、`answer_input`（调用 `uploadBlob` 回传 `AttachmentRef`）与 `report_viewer`（`needs_wasm: true` 执行离线最小 WASM 模块、触发 `readArtifact` 分块、以及可控开关触发 `5s` 超时与 `ERROR` 降级）的测试夹具包。
 - [ ] **Vitest 协议与护栏验收**：编写完整 Vitest 单元测试覆盖 Bridge SDK 握手/多实例隔离/消息编解码、`readArtifact` 三重配额拦截与越权 `artifact_id` 拒收、`RESIZE` 钳制、`5s` 假定时器超时降级与双端 Schema 二次校验。
+
+## Comments
+
+- **2026-12-08**: Resolved on `slice-4-web-spa-observability-compose` (merge `489ce91`, review polish `c97f8e5`). Verified with `pnpm -r build`/`typecheck`/`test` (64/64 Vitest) and Playwright real Chromium sandbox/bridge E2E.
