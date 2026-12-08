@@ -1,4 +1,5 @@
 import type {
+  DatasetSummaryFile,
   DatasetSummaryView,
   PluginListItem,
   ProblemAuthoringDetail,
@@ -33,6 +34,21 @@ export interface DatasetFileUploadInput {
   path: string;
   content: string;
   mode?: '0644' | '0755';
+}
+
+interface DatasetUploadResponse extends Omit<DatasetSummaryView, 'files'> {
+  draft_version: number;
+  manifest: {
+    entries: Array<Omit<DatasetSummaryFile, 'size_bytes'> & { size: number }>;
+  };
+}
+
+function toDatasetUploadResult({ draft_version, manifest, ...summary }: DatasetUploadResponse) {
+  const dataset: DatasetSummaryView = {
+    ...summary,
+    files: manifest.entries.map(({ size, ...file }) => ({ ...file, size_bytes: size })),
+  };
+  return { draftVersion: draft_version, dataset };
 }
 
 export const authoringApi = {
@@ -81,21 +97,15 @@ export const authoringApi = {
   uploadDatasetArchive: (problemId: string, file: File) => {
     const form = new FormData();
     form.append('file', file, file.name);
-    return apiClient.post<{
-      dataset_digest: string;
-      file_count: number;
-      total_bytes: number;
-      draft_version: number;
-    }>(`/api/v1/problems/${encodeURIComponent(problemId)}/dataset`, form);
+    return apiClient
+      .post<DatasetUploadResponse>(`/api/v1/problems/${encodeURIComponent(problemId)}/dataset`, form)
+      .then(toDatasetUploadResult);
   },
 
   uploadDatasetFiles: (problemId: string, files: DatasetFileUploadInput[]) =>
-    apiClient.post<{
-      dataset_digest: string;
-      file_count: number;
-      total_bytes: number;
-      draft_version: number;
-    }>(`/api/v1/problems/${encodeURIComponent(problemId)}/dataset`, { files }),
+    apiClient
+      .post<DatasetUploadResponse>(`/api/v1/problems/${encodeURIComponent(problemId)}/dataset`, { files })
+      .then(toDatasetUploadResult),
 
   getDatasetDownloadUrl: (problemId: string, revisionId?: string) => {
     const qs = revisionId ? `?revision_id=${encodeURIComponent(revisionId)}` : '';

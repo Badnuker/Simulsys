@@ -416,18 +416,13 @@ export function ProblemAuthoringPage() {
     setError(null);
     setNotice(null);
     try {
-      const uploadResult = await authoringApi.uploadDatasetArchive(detail.id, file);
-      // Update draft_version and dataset state without resetting unsaved form edits
+      const { dataset, draftVersion } = await authoringApi.uploadDatasetArchive(detail.id, file);
+      // Keep the current form edits; only the persisted dataset and draft version changed.
       setDetail((prev) => {
-        if (!prev || prev.draft_version !== capturedVersion) return prev;
-        return { ...prev, draft_version: uploadResult.draft_version };
+        if (!prev || prev.id !== detail.id || prev.draft_version !== capturedVersion) return prev;
+        return { ...prev, draft_version: draftVersion };
       });
-      setDataset({
-        dataset_digest: uploadResult.dataset_digest,
-        file_count: uploadResult.file_count,
-        total_bytes: uploadResult.total_bytes,
-        files: [], // Files list will be fetched lazily when needed
-      });
+      setDataset(dataset);
     } catch (err) {
       setError(err instanceof Error ? err.message : t('common.unknownError'));
     } finally {
@@ -442,20 +437,14 @@ export function ProblemAuthoringPage() {
     setUploadingDataset(true);
     setError(null);
     try {
-      const uploadResult = await authoringApi.uploadDatasetFiles(detail.id, [
+      const { dataset, draftVersion } = await authoringApi.uploadDatasetFiles(detail.id, [
         { path: quickFilePath.trim(), content: quickFileContent, mode: '0644' },
       ]);
-      // Update draft_version and dataset state without resetting unsaved form edits
       setDetail((prev) => {
-        if (!prev || prev.draft_version !== capturedVersion) return prev;
-        return { ...prev, draft_version: uploadResult.draft_version };
+        if (!prev || prev.id !== detail.id || prev.draft_version !== capturedVersion) return prev;
+        return { ...prev, draft_version: draftVersion };
       });
-      setDataset({
-        dataset_digest: uploadResult.dataset_digest,
-        file_count: uploadResult.file_count,
-        total_bytes: uploadResult.total_bytes,
-        files: [], // Files list will be fetched lazily when needed
-      });
+      setDataset(dataset);
       setQuickFilePath('');
       setQuickFileContent('');
       setShowQuickFile(false);
