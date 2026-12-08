@@ -122,6 +122,7 @@ stateDiagram-v2
 │   │   ├── dataplane/             # /data/v1/ 鉴权数据面网关与短时数据令牌
 │   │   ├── evaluation/            # Evaluation 终态判定、结果汇总与评阅保护切换逻辑
 │   │   ├── httpapi/               # REST HTTP 路由、统一错误映射、中间件与运维探针
+│   │   ├── metrics/               # Panel 独立 Prometheus Registry 与低基数可观测性采集器
 │   │   ├── migrations/            # go:embed 前向 SQL 数据库迁移
 │   │   ├── rbac/                  # 全局角色、资源协作策略、PAT 作用域矩阵与可见性裁剪
 │   │   ├── scheduler/             # 公平优先级队列、staged_dag 引擎、租约账本、诊断与重启对账
@@ -135,7 +136,8 @@ stateDiagram-v2
 │   │   ├── broker/                # Host Sandbox Broker（HostService、task_token 鉴权与 go-judge 边车客户端）
 │   │   ├── config/                # 节点配置与 TLS 校验
 │   │   ├── fsguard/               # 节点路径安全隔离（防路径穿越、符号链接逃逸与归档炸弹）
-│   │   ├── ops/                   # 节点 /healthz、/readyz、边车健康与磁盘检查
+│   │   ├── metrics/               # Judge Node 独立 Prometheus Registry 与沙箱/缓存/熔断指标采集器
+│   │   ├── ops/                   # 节点 /healthz、/readyz、/metrics 鉴权、边车健康与磁盘检查
 │   │   ├── pluginhost/            # 插件注册表、ExternalSupervisor 进程监督器与三态熔断器
 │   │   ├── pool/                  # 三级 Execution Class 资源容量池与独占物理核（cpuset）分配
 │   │   └── runner/                # 任务执行器、生命周期治理、实时进度上报与输出不变量校验

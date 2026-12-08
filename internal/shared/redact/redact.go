@@ -9,6 +9,7 @@ const RedactedPlaceholder = "[REDACTED]"
 
 var (
 	tokenPattern          = regexp.MustCompile(`(sim_(?:pat|node|data|enroll)_[A-Za-z0-9_\-]+)`)
+	bearerPattern         = regexp.MustCompile(`(?i)\b(Bearer)\s+[A-Za-z0-9._\-+/=]+`)
 	sensitiveKeyFragments = []string{
 		"password",
 		"secret",
@@ -19,12 +20,13 @@ var (
 	}
 )
 
-// String masks known Simulsys credential prefixes inside arbitrary log or metadata strings.
+// String masks known Simulsys credential prefixes and Bearer tokens inside arbitrary log or metadata strings.
 func String(s string) string {
 	if s == "" {
 		return s
 	}
-	return tokenPattern.ReplaceAllString(s, RedactedPlaceholder)
+	s = tokenPattern.ReplaceAllString(s, RedactedPlaceholder)
+	return bearerPattern.ReplaceAllString(s, "$1 "+RedactedPlaceholder)
 }
 
 // Map recursively redacts sensitive keys and credential values in a JSON-compatible map.

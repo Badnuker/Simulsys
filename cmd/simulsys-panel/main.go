@@ -18,10 +18,12 @@ import (
 	"simulsys/internal/panel/migrations"
 	"simulsys/internal/panel/store"
 	"simulsys/internal/shared/clock"
+	"simulsys/internal/shared/logging"
 )
 
 func main() {
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	envCfg := config.LoadPanelConfigFromEnv()
+	logger := logging.NewLogger(os.Stdout, envCfg.LogLevel, envCfg.LogFormat)
 	slog.SetDefault(logger)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

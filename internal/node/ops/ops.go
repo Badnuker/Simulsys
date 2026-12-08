@@ -2,6 +2,7 @@ package ops
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,7 +12,7 @@ import (
 	"strings"
 )
 
-// ReadinessDeps provides live checks for Judge Node's /readyz probe.
+// ReadinessDeps provides live checks for Judge Node's /readyz probe and /metrics endpoint.
 type ReadinessDeps struct {
 	IsStreamConnected func() bool
 	IsDraining        func() bool
@@ -20,14 +21,15 @@ type ReadinessDeps struct {
 	ExtraReadDirs     []string
 	MinFreeDiskBytes  uint64
 	FreeDiskFn        func(dir string) (uint64, error)
+	MetricsHandler    http.Handler
+	OpsBearerToken    string
 }
 
-// Handler serves Judge Node's local-only ops listener (default 127.0.0.1:2080): /healthz and /readyz.
-// Note (ADR-0010 deferral): Prometheus /metrics export on the ops listener is explicitly
-// deferred to Slice 4 per .scratch/slice-1-2-core-loop/spec.md:327.
+// Handler serves Judge Node's local-only ops listener (default 127.0.0.1:2080): /healthz, /readyz, and /metrics.
 type Handler struct {
-	deps ReadinessDeps
-	mux  *http.ServeMux
+	deps        ReadinessDeps
+	bearerToken string
+	mux         *http.ServeMux
 }
 
 func NewHandler(deps ReadinessDeps) *Handler {
@@ -35,11 +37,13 @@ func NewHandler(deps ReadinessDeps) *Handler {
 		deps.FreeDiskFn = FreeDiskBytes
 	}
 	h := &Handler{
-		deps: deps,
-		mux:  http.NewServeMux(),
+		deps:        deps,
+		bearerToken: strings.TrimSpace(deps.OpsBearerToken),
+		mux:         http.NewServeMux(),
 	}
 	h.mux.HandleFunc("GET /healthz", h.handleHealthz)
 	h.mux.HandleFunc("GET /readyz", h.handleReadyz)
+	h.mux.HandleFunc("GET /metrics", h.handleMetrics)
 	return h
 }
 
@@ -111,6 +115,45 @@ func (h *Handler) handleReadyz(w http.ResponseWriter, _ *http.Request) {
 		"status": "ok",
 		"checks": checks,
 	})
+}
+
+func (h *Handler) handleMetrics(w http.ResponseWriter, r *http.Request) {
+	if h.bearerToken != "" {
+		got, ok := extractBearerToken(r)
+		if !ok || subtle.ConstantTimeCompare([]byte(got), []byte(h.bearerToken)) != 1 {
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			writeJSON(w, http.StatusUnauthorized, map[string]any{
+				"error": map[string]any{
+					"code":    "UNAUTHORIZED",
+					"message": "valid ops bearer token required",
+				},
+			})
+			return
+		}
+	}
+	if h.deps.MetricsHandler == nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{
+			"error": map[string]any{
+				"code":    "NOT_FOUND",
+				"message": "metrics endpoint not configured",
+			},
+		})
+		return
+	}
+	h.deps.MetricsHandler.ServeHTTP(w, r)
+}
+
+func extractBearerToken(r *http.Request) (string, bool) {
+	hdr := strings.TrimSpace(r.Header.Get("Authorization"))
+	if hdr == "" {
+		return "", false
+	}
+	parts := strings.SplitN(hdr, " ", 2)
+	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
+		return "", false
+	}
+	tok := strings.TrimSpace(parts[1])
+	return tok, tok != ""
 }
 
 func checkLocalDirs(workDir string, extraReadDirs []string) error {
