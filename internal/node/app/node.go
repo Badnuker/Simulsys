@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -18,6 +19,7 @@ import (
 	"simulsys/internal/node/artifact"
 	"simulsys/internal/node/broker"
 	nodeconfig "simulsys/internal/node/config"
+	nodemetrics "simulsys/internal/node/metrics"
 	"simulsys/internal/node/ops"
 	"simulsys/internal/node/pluginhost"
 	"simulsys/internal/node/pool"
@@ -132,6 +134,7 @@ type JudgeNode struct {
 	ownsSidecar bool
 	sidecarMon  *broker.SidecarMonitor
 	hostBroker  *broker.Broker
+	metricsReg  *nodemetrics.Registry
 
 	langProbe    func() []string
 	langProbeSet bool
@@ -187,6 +190,36 @@ func NewJudgeNode(cfg nodeconfig.NodeConfig, opts ...Option) (*JudgeNode, error)
 	n.pluginReg.SetClock(n.clk)
 	n.pluginReg.SetLogger(n.logger)
 
+	freeDiskFn := n.freeDiskFn
+	if freeDiskFn == nil {
+		freeDiskFn = ops.FreeDiskBytes
+	}
+	n.metricsReg = nodemetrics.NewRegistry(nodemetrics.Collectors{
+		CacheBytesUsed: func() uint64 {
+			return dirBytesUsed(cfg.WorkDir)
+		},
+		CacheBytesFree: func() uint64 {
+			free, err := freeDiskFn(cfg.WorkDir)
+			if err != nil {
+				return 0
+			}
+			return free
+		},
+		PluginCircuits: func() []nodemetrics.PluginCircuitSample {
+			infos := n.pluginReg.EnabledPluginInfos()
+			out := make([]nodemetrics.PluginCircuitSample, 0, len(infos))
+			for _, info := range infos {
+				out = append(out, nodemetrics.PluginCircuitSample{
+					PluginID:      info.GetPluginId(),
+					PluginVersion: info.GetVersion(),
+					CircuitState:  info.GetCircuitState(),
+				})
+			}
+			return out
+		},
+	})
+	n.pluginReg.SetPluginRestartCallbacks(n.metricsReg.InitPluginRestartCounter, n.metricsReg.IncPluginRestart)
+
 	if n.sidecar == nil && strings.TrimSpace(cfg.GoJudgeAddr) != "" {
 		sc, err := broker.NewGRPCSidecarClient(cfg.GoJudgeAddr)
 		if err != nil {
@@ -203,6 +236,7 @@ func NewJudgeNode(cfg nodeconfig.NodeConfig, opts ...Option) (*JudgeNode, error)
 			Clock:      n.clk,
 		})
 	}
+	n.artifactMgr.SetCacheMetricsCallbacks(n.metricsReg.IncCacheHit, n.metricsReg.IncCacheMiss)
 
 	hb, err := broker.New(broker.Config{
 		ListenAddr:                  cfg.HostServiceAddr,
@@ -212,6 +246,7 @@ func NewJudgeNode(cfg nodeconfig.NodeConfig, opts ...Option) (*JudgeNode, error)
 		PipeProxyCPU:                pipeProxyCPU,
 		MaxProcessGroupClockLimitMs: cfg.MaxProcessGroupClockLimitMs,
 		Clock:                       n.clk,
+		OnSandboxExec:               n.metricsReg.RecordSandboxExecution,
 	})
 	if err != nil {
 		if n.ownsSidecar && n.sidecar != nil {
@@ -364,6 +399,8 @@ func (n *JudgeNode) Start(ctx context.Context) error {
 		ExtraReadDirs:     extraDirs,
 		MinFreeDiskBytes:  n.cfg.MinFreeDiskBytes,
 		FreeDiskFn:        n.freeDiskFn,
+		MetricsHandler:    n.metricsReg.Handler(),
+		OpsBearerToken:    n.cfg.OpsBearerToken,
 	})
 	n.opsServer = &http.Server{
 		Handler:           opsHandler,
@@ -468,4 +505,25 @@ func (n *JudgeNode) HostServiceAddr() string {
 
 func (n *JudgeNode) Broker() *broker.Broker {
 	return n.hostBroker
+}
+
+func (n *JudgeNode) MetricsRegistry() *nodemetrics.Registry {
+	return n.metricsReg
+}
+
+func dirBytesUsed(root string) uint64 {
+	if strings.TrimSpace(root) == "" {
+		return 0
+	}
+	var total uint64
+	_ = filepath.WalkDir(root, func(_ string, d os.DirEntry, err error) error {
+		if err != nil || d == nil || d.IsDir() {
+			return nil
+		}
+		if fi, statErr := d.Info(); statErr == nil && fi.Mode().IsRegular() && fi.Size() > 0 {
+			total += uint64(fi.Size())
+		}
+		return nil
+	})
+	return total
 }

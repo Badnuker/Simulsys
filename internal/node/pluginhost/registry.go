@@ -166,15 +166,17 @@ func (h *ExecutionHandle) Release() {
 // Registry manages both compiled-in and supervised external Problem Plugins on Judge Node under
 // strict explicit-enablement semantics and a 3-state circuit breaker (closed/open/half_open).
 type Registry struct {
-	mu               sync.RWMutex
-	entries          map[string]*pluginEntry // key: pluginID + "@" + version
-	enabledSelectors []string
-	circuitThreshold int
-	circuitCooldown  time.Duration
-	clk              clock.Clock
-	logger           *slog.Logger
-	onStateChange    func()
-	supervisors      []*ExternalSupervisor
+	mu                   sync.RWMutex
+	entries              map[string]*pluginEntry // key: pluginID + "@" + version
+	enabledSelectors     []string
+	circuitThreshold     int
+	circuitCooldown      time.Duration
+	clk                  clock.Clock
+	logger               *slog.Logger
+	onStateChange        func()
+	onExternalRegistered func(pluginID, version string)
+	onPluginRestart      func(pluginID, version string)
+	supervisors          []*ExternalSupervisor
 }
 
 // NewRegistry creates a plugin Registry with explicit enabledSelectors (e.g. ["builtin.objective"] or ["builtin.objective@1.0.0"]).
@@ -216,6 +218,23 @@ func (r *Registry) SetOnStateChange(fn func()) {
 	r.mu.Lock()
 	r.onStateChange = fn
 	r.mu.Unlock()
+}
+
+// SetPluginRestartCallbacks attaches metric hooks invoked when an external plugin is registered or restarted.
+func (r *Registry) SetPluginRestartCallbacks(onRegistered, onRestart func(pluginID, version string)) {
+	r.mu.Lock()
+	r.onExternalRegistered = onRegistered
+	r.onPluginRestart = onRestart
+	r.mu.Unlock()
+}
+
+func (r *Registry) notifyPluginRestart(pluginID, version string) {
+	r.mu.RLock()
+	fn := r.onPluginRestart
+	r.mu.RUnlock()
+	if fn != nil {
+		fn(pluginID, version)
+	}
 }
 
 // SetCircuitConfig customizes the circuit breaker failure threshold and open cooldown duration.
@@ -291,7 +310,11 @@ func (r *Registry) registerExternalEntry(p BuiltinPlugin, ready bool, onCircuitO
 		circuitState:  CircuitStateClosed,
 		onCircuitOpen: onCircuitOpen,
 	}
+	onReg := r.onExternalRegistered
 	r.mu.Unlock()
+	if onReg != nil {
+		onReg(p.PluginID(), p.Version())
+	}
 	if ready {
 		r.notifyStateChange()
 	}

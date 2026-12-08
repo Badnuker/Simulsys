@@ -12,10 +12,12 @@ import (
 
 	nodeapp "simulsys/internal/node/app"
 	nodeconfig "simulsys/internal/node/config"
+	"simulsys/internal/shared/logging"
 )
 
 func main() {
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	envCfg := nodeconfig.LoadNodeConfigFromEnv()
+	logger := logging.NewLogger(os.Stdout, envCfg.LogLevel, envCfg.LogFormat)
 	slog.SetDefault(logger)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

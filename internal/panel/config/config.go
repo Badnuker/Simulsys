@@ -5,19 +5,24 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
 
 const (
-	DefaultHTTPAddr        = ":2077"
-	DefaultControlAddr     = ":2078"
-	DefaultOpsAddr         = "127.0.0.1:2079"
-	DefaultSessionTTL      = 7 * 24 * time.Hour
-	DefaultSessionCacheTTL = 60 * time.Second
-	DefaultSessionDebounce = 15 * time.Minute
-	DefaultGCInterval      = 10 * time.Minute
-	DefaultGCGracePeriod   = time.Hour
+	DefaultHTTPAddr              = ":2077"
+	DefaultControlAddr           = ":2078"
+	DefaultOpsAddr               = "127.0.0.1:2079"
+	DefaultSessionTTL            = 7 * 24 * time.Hour
+	DefaultSessionCacheTTL       = 60 * time.Second
+	DefaultSessionDebounce       = 15 * time.Minute
+	DefaultGCInterval            = 10 * time.Minute
+	DefaultGCGracePeriod         = time.Hour
+	DefaultMinFreeStorageBytes   = uint64(1 << 30) // 1 GiB
+	DefaultMinFreeStoragePercent = 10.0
+	DefaultLogLevel              = "info"
+	DefaultLogFormat             = "json"
 )
 
 // BootstrapAdminConfig specifies credentials for idempotent first-start Admin creation.
@@ -35,12 +40,12 @@ func (b BootstrapAdminConfig) Enabled() bool {
 
 // PanelConfig holds runtime configuration for simulsys-panel.
 type PanelConfig struct {
-	DatabaseURL            string
-	HTTPAddr               string
-	ControlAddr            string
-	OpsAddr                string
-	StorageDir             string
-	PublicBaseURL          string
+	DatabaseURL                 string
+	HTTPAddr                    string
+	ControlAddr                 string
+	OpsAddr                     string
+	StorageDir                  string
+	PublicBaseURL               string
 	InternalDataBaseURL         string
 	LocalInsecureTransport      bool
 	ControlTLSCertFile          string
@@ -49,32 +54,39 @@ type PanelConfig struct {
 	ControlTLSConfig            *tls.Config
 	ControlInsecurePrivateCIDRs []string
 	SkipAutoMigrate             bool
-	TrustedProxies         []string
-	SessionTTL             time.Duration
-	SessionCacheTTL        time.Duration
-	SessionDebounce          time.Duration
-	DataTokenSecret          string
-	GCInterval               time.Duration
-	GCGracePeriod            time.Duration
-	DisableBackgroundGC      bool
-	BootstrapAdmin           BootstrapAdminConfig
-	BootstrapEnrollmentToken string
-	BootstrapPluginsDir      string
+	TrustedProxies              []string
+	SessionTTL                  time.Duration
+	SessionCacheTTL             time.Duration
+	SessionDebounce             time.Duration
+	DataTokenSecret             string
+	GCInterval                  time.Duration
+	GCGracePeriod               time.Duration
+	DisableBackgroundGC         bool
+	BootstrapAdmin              BootstrapAdminConfig
+	BootstrapEnrollmentToken    string
+	BootstrapPluginsDir         string
 	UnmatchableWaitTimeout      time.Duration
+	OpsBearerToken              string
+	LogLevel                    string
+	LogFormat                   string
+	MinFreeStorageBytes         uint64
 }
 
 // DefaultPanelConfig returns PanelConfig populated with the default deployment settings.
 func DefaultPanelConfig() PanelConfig {
 	return PanelConfig{
-		HTTPAddr:        DefaultHTTPAddr,
-		ControlAddr:     DefaultControlAddr,
-		OpsAddr:         DefaultOpsAddr,
-		StorageDir:      "./storage",
-		SessionTTL:      DefaultSessionTTL,
-		SessionCacheTTL: DefaultSessionCacheTTL,
-		SessionDebounce: DefaultSessionDebounce,
-		GCInterval:      DefaultGCInterval,
-		GCGracePeriod:   DefaultGCGracePeriod,
+		HTTPAddr:            DefaultHTTPAddr,
+		ControlAddr:         DefaultControlAddr,
+		OpsAddr:             DefaultOpsAddr,
+		StorageDir:          "./storage",
+		SessionTTL:          DefaultSessionTTL,
+		SessionCacheTTL:     DefaultSessionCacheTTL,
+		SessionDebounce:     DefaultSessionDebounce,
+		GCInterval:          DefaultGCInterval,
+		GCGracePeriod:       DefaultGCGracePeriod,
+		LogLevel:            DefaultLogLevel,
+		LogFormat:           DefaultLogFormat,
+		MinFreeStorageBytes: DefaultMinFreeStorageBytes,
 	}
 }
 
@@ -152,6 +164,20 @@ func LoadPanelConfigFromEnv() PanelConfig {
 	}
 	if v := strings.TrimSpace(os.Getenv("SIMULSYS_BOOTSTRAP_PLUGINS_DIR")); v != "" {
 		cfg.BootstrapPluginsDir = v
+	}
+	if v := strings.TrimSpace(os.Getenv("SIMULSYS_OPS_BEARER_TOKEN")); v != "" {
+		cfg.OpsBearerToken = v
+	}
+	if v := strings.TrimSpace(os.Getenv("SIMULSYS_LOG_LEVEL")); v != "" {
+		cfg.LogLevel = v
+	}
+	if v := strings.TrimSpace(os.Getenv("SIMULSYS_LOG_FORMAT")); v != "" {
+		cfg.LogFormat = v
+	}
+	if v := strings.TrimSpace(os.Getenv("SIMULSYS_MIN_FREE_STORAGE_BYTES")); v != "" {
+		if n, err := strconv.ParseUint(v, 10, 64); err == nil {
+			cfg.MinFreeStorageBytes = n
+		}
 	}
 	return cfg
 }

@@ -45,14 +45,15 @@ const (
 
 // Config configures the Judge Node Host Sandbox Broker and its local HostService gRPC server.
 type Config struct {
-	ListenAddr                 string
-	WorkDir                    string
-	Sidecar                    SidecarClient
-	ArtifactManager            *artifact.Manager
-	PipeProxyCPU               string
+	ListenAddr                  string
+	WorkDir                     string
+	Sidecar                     SidecarClient
+	ArtifactManager             *artifact.Manager
+	PipeProxyCPU                string
 	MaxProcessGroupClockLimitMs int64
-	MaxStageFileBytes          int64
-	Clock                      clock.Clock
+	MaxStageFileBytes           int64
+	Clock                       clock.Clock
+	OnSandboxExec               func(profile, outcome string, duration time.Duration)
 }
 
 // TaskRegistration binds an active Work Unit's opaque task_token to its filesystem whitelist,
@@ -71,10 +72,10 @@ type TaskRegistration struct {
 }
 
 type taskState struct {
-	reg       TaskRegistration
-	guard     *fsguard.PathGuard
-	ctx       context.Context
-	cancel    context.CancelFunc
+	reg    TaskRegistration
+	guard  *fsguard.PathGuard
+	ctx    context.Context
+	cancel context.CancelFunc
 
 	mu         sync.Mutex
 	closed     bool

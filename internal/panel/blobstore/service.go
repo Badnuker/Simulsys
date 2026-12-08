@@ -25,15 +25,16 @@ var ErrInactiveUploadLease = errors.New("artifact upload lease is not active")
 // LeaseUpload identifies the dispatched Work Unit that owns bytes prior to publication.
 type LeaseUpload struct {
 	WorkUnitID, LeaseID, NodeID uuid.UUID
-	Active                    func() bool
+	Active                      func() bool
 }
 
 func (l LeaseUpload) reference(now time.Time) ReferenceSpec {
 	expires := now.Add(leaseUploadTTL)
-	return ReferenceSpec{OwnerType: store.BlobOwnerLeaseUpload, OwnerID: l.LeaseID.String(),
-		Visibility: store.BlobVisibilityHidden, ExpiresAt: &expires}
+	return ReferenceSpec{
+		OwnerType: store.BlobOwnerLeaseUpload, OwnerID: l.LeaseID.String(),
+		Visibility: store.BlobVisibilityHidden, ExpiresAt: &expires,
+	}
 }
-
 
 // Quotas defines enforced storage size and file count limits.
 type Quotas struct {
@@ -69,12 +70,12 @@ type ReferenceSpec struct {
 
 // StoredBlobResult is returned after uploading or committing a blob through Service.
 type StoredBlobResult struct {
-	SHA256          string
-	SizeBytes       int64
-	MediaType       string
-	Deduplicated    bool
-	FellBackToCopy  bool
-	ReferenceID     string
+	SHA256         string
+	SizeBytes      int64
+	MediaType      string
+	Deduplicated   bool
+	FellBackToCopy bool
+	ReferenceID    string
 }
 
 // DefaultExpiresAt computes the standard retention policy expiration timestamp for ownerType.
@@ -104,12 +105,12 @@ func DefaultExpiresAt(ownerType string, now time.Time) *time.Time {
 // Service coordinates BlobStore (LocalFS) with PostgreSQL blob_objects, blob_references,
 // and dataset_manifests under strict row-level concurrency exclusion with two-phase GC.
 type Service struct {
-	pool      *pgxpool.Pool
-	dbStore   *store.BlobStore
-	backend   BlobStore
-	localFS   *LocalFS
-	clk       clock.Clock
-	quotas    Quotas
+	pool    *pgxpool.Pool
+	dbStore *store.BlobStore
+	backend BlobStore
+	localFS *LocalFS
+	clk     clock.Clock
+	quotas  Quotas
 }
 
 // NewService creates a blobstore Service backed by PostgreSQL and a BlobStore implementation.
@@ -239,13 +240,13 @@ func (s *Service) HasLiveUserUpload(ctx context.Context, userID uuid.UUID, diges
 }
 
 // HasVisibleSubmissionArtifact checks whether digest is an active, visible artifact belonging
-// to submissionID or one of its evaluations.
-func (s *Service) HasVisibleSubmissionArtifact(ctx context.Context, submissionID uuid.UUID, digest string, now time.Time, privileged, afterClose bool) (bool, error) {
+// to submissionID or one of its evaluations (and diagnostic_overflow work-unit artifacts when allowDiagnostic is true).
+func (s *Service) HasVisibleSubmissionArtifact(ctx context.Context, submissionID uuid.UUID, digest string, now time.Time, privileged, afterClose, allowDiagnostic bool) (bool, error) {
 	norm, err := NormalizeSHA256(digest)
 	if err != nil {
 		return false, nil
 	}
-	return s.dbStore.HasVisibleSubmissionArtifact(ctx, submissionID, norm, now.UTC(), privileged, afterClose)
+	return s.dbStore.HasVisibleSubmissionArtifact(ctx, submissionID, norm, now.UTC(), privileged, afterClose, allowDiagnostic)
 }
 
 // IsReportOverflow reports whether digest is referenced as an internal report_overflow blob.

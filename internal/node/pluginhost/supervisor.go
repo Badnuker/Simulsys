@@ -503,6 +503,7 @@ func (s *ExternalSupervisor) superviseLoop(initial *liveProcess) {
 			}
 
 			s.restartCount.Add(1)
+			s.reg.notifyPluginRestart(s.pkg.Manifest.PluginID, s.pkg.Manifest.Version)
 			s.mu.Lock()
 			s.current = lp
 			s.mu.Unlock()

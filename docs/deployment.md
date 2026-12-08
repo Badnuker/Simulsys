@@ -31,8 +31,8 @@ Simulsys 将对外业务、节点控制与本机运维监控在网络端口上�
 | :--- | :--- | :--- | :--- |
 | `simulsys-panel` | `:2077`（`--http-addr`） | REST API 与文件数据面（`/api/v1/*`、`/data/v1/*`） | 对外经 Nginx / Caddy 等反向代理提供 HTTPS |
 | `simulsys-panel` | `:2078`（`--control-addr`） | 测评节点注册与 gRPC 双向控制流 | **不要暴露到公网**；仅对测评节点所在内网网段开放，跨主机必须启用 TLS |
-| `simulsys-panel` | `127.0.0.1:2079`（`--ops-addr`） | 面板存活与就绪探针（`/healthz`、`/readyz`） | 仅监听本机回环，不要对外暴露 |
-| `simulsys-node` | `127.0.0.1:2080`（`--ops-addr`） | 节点存活与就绪探针（`/healthz`、`/readyz`） | 仅监听本机回环，不要对外暴露 |
+| `simulsys-panel` | `127.0.0.1:2079`（`--ops-addr`） | 面板存活、就绪探针与低基数 Prometheus 指标（`/healthz`、`/readyz`、`/metrics`） | 默认仅监听本机回环；若绑定内网地址请配置 `SIMULSYS_OPS_BEARER_TOKEN` |
+| `simulsys-node` | `127.0.0.1:2080`（`--ops-addr`） | 节点存活、就绪探针与低基数 Prometheus 指标（`/healthz`、`/readyz`、`/metrics`） | 默认仅监听本机回环；若绑定内网地址请配置 `SIMULSYS_OPS_BEARER_TOKEN` |
 
 ### 反向代理配置提示
 
@@ -121,6 +121,10 @@ curl -s -X POST http://127.0.0.1:2077/api/v1/admin/nodes/enrollment-tokens \
 | — | `SIMULSYS_DATA_TOKEN_SECRET` | 自动随机生成 | 数据面短时签名令牌密钥（建议生产固定） |
 | — | `SIMULSYS_CONTROL_INSECURE_PRIVATE_CIDRS` | — | 面板侧允许明文监听的私有网段 CIDR 白名单（逗号分隔） |
 | — | `SIMULSYS_UNMATCHABLE_WAIT_TIMEOUT` | `10m` | 无匹配节点任务的排队兜底超时（Go duration 格式，如 `10m`） |
+| — | `SIMULSYS_OPS_BEARER_TOKEN` | — | 可选运维端口 `/metrics` Bearer Token；非空时强制常数时间比对校验 `Authorization: Bearer <token>`（`/healthz` 与 `/readyz` 保持免鉴权） |
+| — | `SIMULSYS_LOG_LEVEL` | `info` | 结构化日志级别（`debug` / `info` / `warn` / `error`） |
+| — | `SIMULSYS_LOG_FORMAT` | `json` | 结构化日志输出格式（`json` 默认 | `text`） |
+| — | `SIMULSYS_MIN_FREE_STORAGE_BYTES` | `1073741824` (1 GiB) | 面板 `storage/` 所在磁盘剩余字节低于该阈值（或占比 `< 10%`）时点亮 `OpsStatus` 第 5 类存储空间红灯 |
 
 ### 5.3 `simulsys-node` 启动参数与环境变量
 
@@ -154,6 +158,9 @@ curl -s -X POST http://127.0.0.1:2077/api/v1/admin/nodes/enrollment-tokens \
 | `--lightweight-slots` | `SIMULSYS_POOL_LIGHTWEIGHT_SLOTS` | `8` | 轻量任务并发槽位（客观题、主观预检、发布校验） |
 | `--isolated-slots` / `--isolated-memory-mb` | `SIMULSYS_POOL_ISOLATED_SLOTS` / `SIMULSYS_POOL_ISOLATED_MEMORY_MB` | `1` / `1024` | 独占核执行池槽位与内存上限（MB） |
 | `--heavy-cpu-cores` / `--heavy-memory-mb` | `SIMULSYS_POOL_HEAVY_CPU_CORES` / `SIMULSYS_POOL_HEAVY_MEMORY_MB` | `2` / `4096` | 重型并行执行池 CPU 核数与内存上限（MB） |
+| — | `SIMULSYS_OPS_BEARER_TOKEN` | — | 可选节点运维端口 `/metrics` Bearer Token；非空时校验 `Authorization: Bearer <token>`（`/healthz` 与 `/readyz` 保持免鉴权） |
+| — | `SIMULSYS_LOG_LEVEL` | `info` | 节点结构化日志级别（`debug` / `info` / `warn` / `error`） |
+| — | `SIMULSYS_LOG_FORMAT` | `json` | 节点结构化日志输出格式（`json` 默认 | `text`） |
 
 ### 5.4 Tier 1 沙箱边车：能力探测与尽力而为项
 
@@ -175,11 +182,11 @@ curl -s -X POST http://127.0.0.1:2077/api/v1/admin/nodes/enrollment-tokens \
 
 - **Tier 1 边车就绪**：配置 `SIMULSYS_GO_JUDGE_ADDR` 后，节点每 5 秒探测一次边车（`Executor.FileList`），`simulsys-node` 的 `/readyz` 会多出 `sidecar` 检查项；边车不可用时返回 `503`，并从心跳中撤回 `sandbox:precision_sandbox` 能力，恢复后自动补回。
 
-> 注：Prometheus `/metrics` 指标导出计划在后续版本提供。
+- **`GET /metrics`**：基于双端各自独立 `prometheus.Registry` 导出的标准低基数 OpenMetrics 指标（严格禁止任何高基数业务 ID 标签）。当配置了 `SIMULSYS_OPS_BEARER_TOKEN` 时强制校验 `Authorization: Bearer <token>`（缺省或错误返回 `401`），`/healthz` 与 `/readyz` 默认保持免鉴权。
 
 ### 6.2 日志
 
-两个二进制均以结构化 JSON 格式将日志输出至标准输出（`stdout`），可直接由 `systemd` / `journald` 或容器日志驱动采集轮转。
+两个二进制统一通过 Go `log/slog` 将结构化日志输出至标准输出（`stdout`），可通过 `SIMULSYS_LOG_LEVEL`（`debug`/`info`/`warn`/`error`，默认 `info`）与 `SIMULSYS_LOG_FORMAT`（`json` 默认 | `text`）配置，可直接由 `systemd` / `journald` 或容器日志驱动采集轮转。
 
 ### 6.3 优雅停机与重启恢复
 
