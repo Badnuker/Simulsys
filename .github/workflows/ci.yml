@@ -194,3 +194,12 @@ jobs:
             playwright-report/
             test-results/
           retention-days: 7
+
+  compose-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run Docker Compose black-box E2E smoke test
+        run: bash ./scripts/compose-smoke.sh

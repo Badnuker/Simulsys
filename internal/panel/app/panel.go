@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"strings"
 	"sync"
 	"time"
 
@@ -393,12 +394,7 @@ func (p *Panel) Start(ctx context.Context) error {
 		}
 	}
 
-	dataBaseURLFn := func() string {
-		if addr := p.HTTPAddr(); addr != "" {
-			return "http://" + addr
-		}
-		return ""
-	}
+	dataBaseURLFn := p.DataBaseURL
 	p.nodeControl = controlplane.NewService(pool, p.auditSvc, p.clk)
 	p.nodeControl.SetDataAccessConfig(
 		func(nodeID, requestID, datasetDigest string, ttl time.Duration) (string, error) {
@@ -866,6 +862,19 @@ func (p *Panel) HTTPAddr() string {
 		return ""
 	}
 	return p.httpListener.Addr().String()
+}
+
+// DataBaseURL returns the base URL advertised to Judge Nodes for data-plane requests.
+// Prefers InternalDataBaseURL (avoiding Hairpin NAT in Compose/reverse-proxy deployments)
+// and falls back to the bound HTTP listener address.
+func (p *Panel) DataBaseURL() string {
+	if base := strings.TrimRight(strings.TrimSpace(p.cfg.InternalDataBaseURL), "/"); base != "" {
+		return base
+	}
+	if addr := p.HTTPAddr(); addr != "" {
+		return "http://" + addr
+	}
+	return ""
 }
 
 // ControlAddr returns the bound address of the node control plane gRPC listener.

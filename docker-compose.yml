@@ -1,0 +1,200 @@
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    user: "70:70"
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-simulsys}
+      POSTGRES_USER: ${POSTGRES_USER:-simulsys}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-simulsys-change-me-db-password}
+    volumes:
+      - simulsys_pgdata:/var/lib/postgresql/data
+    networks:
+      - simulsys_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-simulsys} -d ${POSTGRES_DB:-simulsys}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 5s
+    logging: *default-logging
+
+  panel:
+    build:
+      context: .
+      dockerfile: docker/panel/Dockerfile
+    user: "10001:10001"
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      SIMULSYS_DATABASE_URL: postgres://${POSTGRES_USER:-simulsys}:${POSTGRES_PASSWORD:-simulsys-change-me-db-password}@postgres:5432/${POSTGRES_DB:-simulsys}?sslmode=disable
+      SIMULSYS_HTTP_ADDR: ":2077"
+      SIMULSYS_CONTROL_ADDR: "${SIMULSYS_PANEL_PRIVATE_IP:-172.30.0.10}:2078"
+      SIMULSYS_OPS_ADDR: "0.0.0.0:2079"
+      SIMULSYS_STORAGE_DIR: /var/lib/simulsys/storage
+      SIMULSYS_BOOTSTRAP_PLUGINS_DIR: /opt/simulsys/bootstrap-plugins
+      SIMULSYS_BOOTSTRAP_ADMIN_USERNAME: ${SIMULSYS_BOOTSTRAP_ADMIN_USERNAME:-admin}
+      SIMULSYS_BOOTSTRAP_ADMIN_EMAIL: ${SIMULSYS_BOOTSTRAP_ADMIN_EMAIL:-admin@simulsys.local}
+      SIMULSYS_BOOTSTRAP_ADMIN_DISPLAY_NAME: ${SIMULSYS_BOOTSTRAP_ADMIN_DISPLAY_NAME:-Simulsys Admin}
+      SIMULSYS_BOOTSTRAP_ADMIN_PASSWORD: ${SIMULSYS_BOOTSTRAP_ADMIN_PASSWORD:-ChangeMeAdmin123!}
+      SIMULSYS_BOOTSTRAP_ENROLLMENT_TOKEN: ${SIMULSYS_BOOTSTRAP_ENROLLMENT_TOKEN:-sim_enroll_change_me_bootstrap_token_0001}
+      SIMULSYS_DATA_TOKEN_SECRET: ${SIMULSYS_DATA_TOKEN_SECRET:-simulsys-change-me-data-token-secret-32b}
+      SIMULSYS_LOCAL_INSECURE_TRANSPORT: "true"
+      SIMULSYS_CONTROL_INSECURE_PRIVATE_CIDRS: ${SIMULSYS_SUBNET:-172.30.0.0/24}
+      INTERNAL_DATA_BASE_URL: http://panel:2077
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-127.0.0.1,172.30.0.0/24}
+      SIMULSYS_OPS_BEARER_TOKEN: ${SIMULSYS_OPS_BEARER_TOKEN:-}
+      SIMULSYS_LOG_LEVEL: ${SIMULSYS_LOG_LEVEL:-info}
+      SIMULSYS_LOG_FORMAT: ${SIMULSYS_LOG_FORMAT:-json}
+    ports:
+      # Business API + embedded SPA (:2078 control plane is intentionally NOT published to host)
+      - "${SIMULSYS_HTTP_PORT:-2077}:2077"
+      - "127.0.0.1:${SIMULSYS_PANEL_OPS_PORT:-2079}:2079"
+    volumes:
+      - simulsys_storage:/var/lib/simulsys/storage
+    networks:
+      simulsys_net:
+        ipv4_address: ${SIMULSYS_PANEL_PRIVATE_IP:-172.30.0.10}
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -T 3 -O /dev/null http://127.0.0.1:2079/readyz"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    logging: *default-logging
+
+  go-judge:
+    build:
+      context: .
+      dockerfile: docker/go-judge/Dockerfile
+    restart: unless-stopped
+    # ADR-0010: isolate sandbox in a private cgroup namespace; NEVER mount docker.sock or use cgroup: host.
+    # privileged is required on cgroup v2 hosts so /sys/fs/cgroup inside the private cgroupns is mounted rw
+    # for go-judge's nested per-submission cgroups (-no-fallback).
+    privileged: true
+    cgroup: private
+    shm_size: 256m
+    networks:
+      - simulsys_net
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS --max-time 3 http://127.0.0.1:5050/version >/dev/null"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 5s
+    logging: *default-logging
+
+  judge-node:
+    build:
+      context: .
+      dockerfile: docker/judge-node/Dockerfile
+    user: "10001:10001"
+    restart: unless-stopped
+    depends_on:
+      panel:
+        condition: service_healthy
+      go-judge:
+        condition: service_healthy
+    environment:
+      SIMULSYS_PANEL_ADDR: panel:2078
+      SIMULSYS_NODE_OPS_ADDR: "0.0.0.0:2080"
+      SIMULSYS_NODE_NAME: ${SIMULSYS_NODE_NAME:-local-compose-node}
+      SIMULSYS_NODE_WORK_DIR: /var/lib/simulsys/node-work
+      SIMULSYS_NODE_BLOBS_DIR: /var/lib/simulsys/storage/blobs
+      SIMULSYS_NODE_DATA_DIR: /var/lib/simulsys/storage/datasets
+      SIMULSYS_NODE_STAGING_DIR: /var/lib/simulsys/storage/staging
+      SIMULSYS_PLUGINS_DIR: /opt/simulsys/plugins
+      SIMULSYS_ENABLED_PLUGINS: builtin.objective,builtin.short_answer,plugin.oi_coding
+      SIMULSYS_GO_JUDGE_ADDR: go-judge:5051
+      SIMULSYS_NODE_CAPABILITIES: lang:c,lang:cpp,lang:python3
+      SIMULSYS_ENROLLMENT_TOKEN: ${SIMULSYS_BOOTSTRAP_ENROLLMENT_TOKEN:-sim_enroll_change_me_bootstrap_token_0001}
+      SIMULSYS_LOCAL_INSECURE_TRANSPORT: "true"
+      SIMULSYS_ALLOWED_INSECURE_PRIVATE_CIDRS: ${SIMULSYS_SUBNET:-172.30.0.0/24}
+      SIMULSYS_POOL_LIGHTWEIGHT_SLOTS: ${SIMULSYS_POOL_LIGHTWEIGHT_SLOTS:-8}
+      SIMULSYS_POOL_ISOLATED_SLOTS: ${SIMULSYS_POOL_ISOLATED_SLOTS:-1}
+      SIMULSYS_POOL_ISOLATED_MEMORY_MB: ${SIMULSYS_POOL_ISOLATED_MEMORY_MB:-1024}
+      SIMULSYS_POOL_HEAVY_CPU_CORES: ${SIMULSYS_POOL_HEAVY_CPU_CORES:-2}
+      SIMULSYS_POOL_HEAVY_MEMORY_MB: ${SIMULSYS_POOL_HEAVY_MEMORY_MB:-4096}
+      SIMULSYS_OPS_BEARER_TOKEN: ${SIMULSYS_OPS_BEARER_TOKEN:-}
+      SIMULSYS_LOG_LEVEL: ${SIMULSYS_LOG_LEVEL:-info}
+      SIMULSYS_LOG_FORMAT: ${SIMULSYS_LOG_FORMAT:-json}
+    ports:
+      - "127.0.0.1:${SIMULSYS_NODE_OPS_PORT:-2080}:2080"
+    volumes:
+      - simulsys_node_work:/var/lib/simulsys/node-work
+      - type: volume
+        source: simulsys_storage
+        target: /var/lib/simulsys/storage/blobs
+        read_only: true
+        volume:
+          subpath: blobs
+      - type: volume
+        source: simulsys_storage
+        target: /var/lib/simulsys/storage/datasets
+        read_only: true
+        volume:
+          subpath: datasets
+      - type: volume
+        source: simulsys_storage
+        target: /var/lib/simulsys/storage/staging
+        read_only: false
+        volume:
+          subpath: staging
+    networks:
+      - simulsys_net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -T 3 -O /dev/null http://127.0.0.1:2080/readyz"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    logging: *default-logging
+
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["tls"]
+    restart: unless-stopped
+    depends_on:
+      panel:
+        condition: service_healthy
+    environment:
+      SIMULSYS_TLS_DOMAIN: ${SIMULSYS_TLS_DOMAIN:-localhost}
+    ports:
+      - "${SIMULSYS_TLS_HTTP_PORT:-80}:80"
+      - "${SIMULSYS_TLS_HTTPS_PORT:-443}:443"
+      - "${SIMULSYS_TLS_HTTPS_PORT:-443}:443/udp"
+    volumes:
+      - ./docker/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - simulsys_net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -T 3 -O /dev/null http://127.0.0.1:2019/config/ || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    logging: *default-logging
+
+networks:
+  simulsys_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: ${SIMULSYS_SUBNET:-172.30.0.0/24}
+
+volumes:
+  simulsys_pgdata:
+  simulsys_storage:
+  simulsys_node_work:
+  caddy_data:
+  caddy_config:
