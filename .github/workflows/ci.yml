@@ -90,6 +90,7 @@ jobs:
             --cap-add KILL \
             --security-opt apparmor=unconfined \
             --security-opt seccomp=unconfined \
+            --security-opt systempaths=unconfined \
             --cgroupns=private \
             --shm-size=256m \
             -p 127.0.0.1:5051:5051 \

@@ -79,8 +79,10 @@ wait_http_200 "judge-node /healthz" "${NODE_OPS_URL}/healthz" 90
 wait_http_200 "judge-node /readyz" "${NODE_OPS_URL}/readyz" 90
 
 echo "==> Checking container security invariants (no host :2078, private cgroupns, no docker.sock)"
-if docker compose port panel 2078 >/dev/null 2>&1; then
-  echo "SECURITY VIOLATION: panel control port 2078 must not be published to host" >&2
+PANEL_CID="$(docker compose ps -q panel)"
+PANEL_2078_BINDING="$(docker inspect -f '{{with index .HostConfig.PortBindings "2078/tcp"}}{{len .}}{{else}}0{{end}}' "$PANEL_CID")"
+if [ "$PANEL_2078_BINDING" != "0" ]; then
+  echo "SECURITY VIOLATION: panel control port 2078 must not be published to host (bindings=${PANEL_2078_BINDING})" >&2
   exit 1
 fi
 GO_JUDGE_CID="$(docker compose ps -q go-judge)"
