@@ -110,6 +110,7 @@ func (s *Scheduler) failQueuedWorkUnit(ctx context.Context, wu *queuedWork, now 
 		delete(s.queue, wu.ID)
 		if effects.evalTerminal {
 			s.liveProgress.Delete(wu.EvaluationID)
+			s.publishEvaluationEvent(wu.EvaluationID, "terminal")
 		}
 		if len(effects.canceledUnits) > 0 {
 			s.applyCanceledUnitsPostCommit(effects.canceledUnits, "evaluation_failed")
@@ -151,6 +152,7 @@ func (s *Scheduler) fenceProgress(nodeID uuid.UUID, p *simulsysv1.WorkUnitProgre
 		p.GetLogChunk(),
 		s.clk.Now().UTC(),
 	)
+	s.publishEvaluationEvent(lease.evaluationID, "progress")
 }
 
 func (s *Scheduler) rejectStale(nodeID uuid.UUID, leaseID string, seqNo int64) {
@@ -207,6 +209,7 @@ func (s *Scheduler) recoverExpired(ctx context.Context, now time.Time) {
 		s.removeLease(exp.id)
 		if effects.evalTerminal {
 			s.liveProgress.Delete(lease.evaluationID)
+			s.publishEvaluationEvent(lease.evaluationID, "terminal")
 		}
 		if len(effects.canceledUnits) > 0 {
 			s.applyCanceledUnitsPostCommit(effects.canceledUnits, "evaluation_failed")

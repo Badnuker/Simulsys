@@ -43,6 +43,7 @@ func (s *Scheduler) CancelEvaluation(ctx context.Context, evaluationID uuid.UUID
 	}
 
 	s.liveProgress.Delete(evaluationID)
+	s.publishEvaluationEvent(evaluationID, "terminal")
 	s.applyCanceledUnitsPostCommit(units, "evaluation_canceled")
 	s.Wake()
 	return eval, nil

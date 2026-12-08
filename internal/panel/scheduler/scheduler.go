@@ -93,6 +93,7 @@ type Scheduler struct {
 	pool               *pgxpool.Pool
 	lifecycle          *evaluation.Lifecycle
 	audit              *auth.AuditService
+	events             auth.EventBroker
 	nodeControl        NodeControl
 	dataTokens         *dataplane.TokenEngine
 	dataBaseURLFn      func() string
@@ -157,6 +158,26 @@ func New(
 		unmatchableTimeout: 10 * time.Minute,
 		wakeCh:             make(chan struct{}, 1),
 	}
+}
+
+// SetEventBroker wires the in-memory live EventBroker for zero-DB-write Evaluation progress/state notifications.
+func (s *Scheduler) SetEventBroker(broker auth.EventBroker) {
+	s.mu.Lock()
+	s.events = broker
+	s.mu.Unlock()
+}
+
+func (s *Scheduler) publishEvaluationEvent(evalID uuid.UUID, kind string) {
+	if s == nil || evalID == uuid.Nil {
+		return
+	}
+	s.mu.Lock()
+	broker := s.events
+	s.mu.Unlock()
+	if broker == nil {
+		return
+	}
+	broker.Publish(auth.EvaluationEventTopic(evalID), []byte(kind))
 }
 
 // StreamHooks returns controlplane.StreamHooks wiring node connect, heartbeat, completion, and disconnect
@@ -406,6 +427,7 @@ func (s *Scheduler) tryDispatchWorkUnit(ctx context.Context, wu *queuedWork, rou
 		return false, s.handleUnmatchable(ctx, wu, now)
 	}
 	delete(s.queue, wu.ID)
+	s.publishEvaluationEvent(wu.EvaluationID, "running")
 
 	lease := workLease{
 		workUnitID: wu.ID, evaluationID: wu.EvaluationID, nodeID: targetNodeID,

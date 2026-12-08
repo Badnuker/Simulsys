@@ -86,6 +86,9 @@ func (s *Scheduler) HandleWorkUnitCompleted(streamCtx context.Context, nodeID uu
 		s.removeLease(id)
 		if effects.evalTerminal && evalID != uuid.Nil {
 			s.liveProgress.Delete(evalID)
+			s.publishEvaluationEvent(evalID, "terminal")
+		} else if evalID != uuid.Nil {
+			s.publishEvaluationEvent(evalID, "state")
 		}
 		if len(effects.canceledUnits) > 0 {
 			reason := effects.cancelReason
