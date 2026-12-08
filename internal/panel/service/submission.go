@@ -39,6 +39,7 @@ type SubmissionConfig struct {
 	Lifecycle   *evaluation.Lifecycle
 	Canceler    EvaluationCanceler
 	Audit       *auth.AuditService
+	Events      auth.EventBroker
 	Enqueuer    WorkUnitEnqueuer
 	Clock       clock.Clock
 }
@@ -133,6 +134,7 @@ type SubmissionService struct {
 	blobs          *blobstore.Service
 	pluginSvc      *PluginService
 	assessments    *AssessmentService
+	events         auth.EventBroker
 	enqueuer       WorkUnitEnqueuer
 	clk            clock.Clock
 }
@@ -158,6 +160,7 @@ func NewSubmissionService(cfg SubmissionConfig) *SubmissionService {
 		blobs:          cfg.Blobs,
 		pluginSvc:      cfg.Plugins,
 		assessments:    cfg.Assessments,
+		events:         cfg.Events,
 		enqueuer:       cfg.Enqueuer,
 		clk:            clk,
 	}
@@ -166,6 +169,11 @@ func NewSubmissionService(cfg SubmissionConfig) *SubmissionService {
 // SubmissionStore returns the underlying SubmissionStore (e.g. for RevisionReferenceChecker wiring).
 func (s *SubmissionService) SubmissionStore() *store.SubmissionStore {
 	return s.submissions
+}
+
+// EventBroker returns the live EventBroker attached to this SubmissionService (may be nil).
+func (s *SubmissionService) EventBroker() auth.EventBroker {
+	return s.events
 }
 
 // CreateFreePracticeSubmission creates an immutable open-practice Submission (assessment_id = NULL,
@@ -323,6 +331,153 @@ func (s *SubmissionService) referenceAttachmentsTx(ctx context.Context, tx pgx.T
 		return err
 	}
 	return nil
+}
+
+// ListSubmissionsInput configures cursor-paginated submission listing via GET /api/v1/submissions.
+type ListSubmissionsInput struct {
+	ProblemID    *uuid.UUID
+	AssessmentID *uuid.UUID
+	Status       string
+	Verdict      string
+	After        *uuid.UUID
+	Limit        int
+}
+
+// ListSubmissions returns a cursor-paginated, role-scoped, and visibility-redacted page of Submissions.
+//   - Admin: global visibility across all submissions matching filters.
+//   - Assessment Manager / Grader passing an authorized assessment_id: all submissions in that assessment.
+//   - All other callers (Student or non-collaborator): strictly scoped to own submissions with visibility redaction.
+func (s *SubmissionService) ListSubmissions(
+	ctx context.Context,
+	actor *auth.Principal,
+	in ListSubmissionsInput,
+) ([]SubmissionView, *uuid.UUID, error) {
+	if actor == nil || !actor.AllowsScope(rbac.ScopeSubmissionsRead) {
+		return nil, nil, ErrForbidden
+	}
+
+	status := strings.TrimSpace(in.Status)
+	if status != "" && !isValidEvaluationStatus(status) {
+		return nil, nil, fmt.Errorf("%w: invalid status %q", ErrInvalidInput, status)
+	}
+	verdict := strings.TrimSpace(in.Verdict)
+	if verdict != "" && !gradereport.IsValidEvaluationTopLevelVerdict(verdict) {
+		return nil, nil, fmt.Errorf("%w: invalid verdict %q", ErrInvalidInput, verdict)
+	}
+
+	limit := in.Limit
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 100 {
+		limit = 100
+	}
+
+	staffAccess := actor.User.GlobalRole == rbac.RoleAdmin
+	if !staffAccess && in.AssessmentID != nil && s.assessments != nil {
+		role, err := s.assessments.StaffRole(ctx, actor, *in.AssessmentID)
+		if err != nil {
+			return nil, nil, err
+		}
+		if role == store.AssessmentRoleManager || role == store.AssessmentRoleGrader {
+			staffAccess = true
+		}
+	}
+
+	filter := store.SubmissionFilter{
+		ProblemID:    in.ProblemID,
+		AssessmentID: in.AssessmentID,
+		Status:       status,
+		Verdict:      verdict,
+		After:        in.After,
+		Limit:        limit + 1,
+	}
+	if !staffAccess {
+		uid := actor.User.ID
+		filter.UserID = &uid
+	}
+
+	// For non-staff callers filtering by verdict, hidden assessment submissions must be excluded
+	// without causing premature short pages; loop over cursor windows until we fill limit+1 visible rows or exhaust.
+	type visKey struct {
+		assessmentID uuid.UUID
+		itemID       uuid.UUID
+	}
+	visCache := make(map[visKey]rbac.VisibilityPolicy)
+	resolveOwnerVisibility := func(sub store.Submission) (rbac.VisibilityPolicy, error) {
+		if sub.AssessmentID == nil || sub.AssessmentItemID == nil {
+			return rbac.FullVisibility(), nil
+		}
+		key := visKey{assessmentID: *sub.AssessmentID, itemID: *sub.AssessmentItemID}
+		if v, ok := visCache[key]; ok {
+			return v, nil
+		}
+		v, err := s.visibilityFor(ctx, rbac.SubmissionRoleOwnerStudent, sub)
+		if err != nil {
+			return rbac.VisibilityPolicy{}, err
+		}
+		visCache[key] = v
+		return v, nil
+	}
+
+	out := make([]SubmissionView, 0, limit)
+	var nextCursor *uuid.UUID
+	for {
+		rows, err := s.submissions.List(ctx, filter)
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(rows) == 0 {
+			break
+		}
+		for _, sub := range rows {
+			view := toSubmissionView(sub)
+			if !staffAccess && sub.AssessmentID != nil {
+				vis, err := resolveOwnerVisibility(sub)
+				if err != nil {
+					return nil, nil, err
+				}
+				if vis.Level == rbac.VisibilityNone {
+					if verdict != "" {
+						// Never expose existence of a hidden verdict through ?verdict= filter.
+						continue
+					}
+					view.EffectiveVerdict = nil
+					view.EffectiveNormalizedScore = nil
+					view.EffectivePoints = nil
+					view.HasReviewRecord = false
+					view.LateWaived = false
+				}
+			}
+			if len(out) == limit {
+				lastID := out[limit-1].ID
+				nextCursor = &lastID
+				return out, nextCursor, nil
+			}
+			out = append(out, view)
+		}
+		if len(rows) < filter.Limit {
+			break
+		}
+		lastRawID := rows[len(rows)-1].ID
+		filter.After = &lastRawID
+	}
+
+	return out, nextCursor, nil
+}
+
+func isValidEvaluationStatus(status string) bool {
+	switch status {
+	case gradereport.StatusPending,
+		gradereport.StatusRunning,
+		gradereport.StatusAwaitingReview,
+		gradereport.StatusCompleted,
+		gradereport.StatusFailed,
+		gradereport.StatusCanceled:
+		return true
+	default:
+		return false
+	}
 }
 
 // GetSubmission returns a single Submission if actor is authorized (owner, Admin, free-practice Problem Maintainer,

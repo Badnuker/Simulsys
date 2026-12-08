@@ -1,0 +1,84 @@
+import type {
+  AnswerPayload,
+  CreateSubmissionResponse,
+  GetEvaluationResponse,
+  GetSubmissionResponse,
+  ListSubmissionEvaluationsResponse,
+  ListSubmissionsResponse,
+  UploadAttachmentResponse,
+} from '../types/api';
+import { apiClient } from './client';
+
+export interface ListSubmissionsParams {
+  problem_id?: string;
+  assessment_id?: string;
+  status?: string;
+  verdict?: string;
+  after?: string;
+  limit?: number;
+}
+
+export interface AttachmentUploadContext {
+  assessmentId?: string;
+  itemId?: string;
+}
+
+export const submissionsApi = {
+  createFreePractice: (
+    problemId: string,
+    payload: AnswerPayload,
+    problemRevisionId?: string,
+  ) =>
+    apiClient.post<CreateSubmissionResponse>(
+      `/api/v1/problems/${encodeURIComponent(problemId)}/submissions`,
+      {
+        problem_revision_id: problemRevisionId || undefined,
+        answer_payload: payload,
+      },
+    ),
+
+  list: (params: ListSubmissionsParams = {}) => {
+    const qs = new URLSearchParams();
+    if (params.problem_id) qs.set('problem_id', params.problem_id);
+    if (params.assessment_id) qs.set('assessment_id', params.assessment_id);
+    if (params.status) qs.set('status', params.status);
+    if (params.verdict) qs.set('verdict', params.verdict);
+    if (params.after) qs.set('after', params.after);
+    if (params.limit && params.limit > 0) qs.set('limit', String(params.limit));
+    const query = qs.toString();
+    return apiClient.get<ListSubmissionsResponse>(
+      `/api/v1/submissions${query ? `?${query}` : ''}`,
+    );
+  },
+
+  get: (submissionId: string) =>
+    apiClient.get<GetSubmissionResponse>(
+      `/api/v1/submissions/${encodeURIComponent(submissionId)}`,
+    ),
+
+  listEvaluations: (submissionId: string) =>
+    apiClient.get<ListSubmissionEvaluationsResponse>(
+      `/api/v1/submissions/${encodeURIComponent(submissionId)}/evaluations`,
+    ),
+
+  getEvaluation: (evaluationId: string) =>
+    apiClient.get<GetEvaluationResponse>(
+      `/api/v1/evaluations/${encodeURIComponent(evaluationId)}`,
+    ),
+
+  uploadAttachment: (file: File, ctx?: AttachmentUploadContext) => {
+    const form = new FormData();
+    form.append('file', file, file.name);
+    const path =
+      ctx?.assessmentId && ctx?.itemId
+        ? `/data/v1/assessments/${encodeURIComponent(ctx.assessmentId)}/items/${encodeURIComponent(ctx.itemId)}/uploads/attachments`
+        : '/data/v1/uploads/attachments';
+    return apiClient.post<UploadAttachmentResponse>(path, form);
+  },
+
+  getArtifactDownloadUrl: (submissionId: string, sha256: string) =>
+    `/data/v1/submissions/${encodeURIComponent(submissionId)}/artifacts/${encodeURIComponent(sha256)}`,
+
+  getEvaluationEventsUrl: (evaluationId: string) =>
+    `/api/v1/evaluations/${encodeURIComponent(evaluationId)}/events`,
+};

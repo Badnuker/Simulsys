@@ -92,6 +92,45 @@ func (s *SubmissionStore) GetByID(ctx context.Context, id uuid.UUID) (Submission
 		WHERE id = $1`, id), true)
 }
 
+// SubmissionFilter parameterizes cursor-paginated Submission listing ordered newest-first.
+type SubmissionFilter struct {
+	UserID       *uuid.UUID
+	ProblemID    *uuid.UUID
+	AssessmentID *uuid.UUID
+	Status       string
+	Verdict      string
+	After        *uuid.UUID
+	Limit        int
+}
+
+// List returns a cursor-paginated slice of Submissions ordered by submission_order DESC.
+func (s *SubmissionStore) List(ctx context.Context, f SubmissionFilter) ([]Submission, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, user_id, problem_id, problem_revision_id,
+		       assessment_id, assessment_item_id, assessment_attempt_id,
+		       answer_payload_json, is_late, late_penalty_ratio,
+		       active_evaluation_id, next_eval_seq,
+		       effective_status, effective_verdict, effective_normalized_score, effective_points,
+		       has_review_record, late_waived, created_at`+rejudgeInProgressColumn+`
+		FROM submissions
+		WHERE ($1::uuid IS NULL OR user_id = $1)
+		  AND ($2::uuid IS NULL OR problem_id = $2)
+		  AND ($3::uuid IS NULL OR assessment_id = $3)
+		  AND ($4::text = '' OR effective_status = $4)
+		  AND ($5::text = '' OR effective_verdict = $5)
+		  AND ($6::uuid IS NULL OR submission_order < (SELECT submission_order FROM submissions WHERE id = $6))
+		ORDER BY submission_order DESC
+		LIMIT $7`,
+		f.UserID, f.ProblemID, f.AssessmentID, f.Status, f.Verdict, f.After, f.Limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Submission, error) {
+		return scanSubmission(row, true)
+	})
+}
+
 // ListAssessment returns a stable, bounded page for activity staff.
 func (s *SubmissionStore) ListAssessment(ctx context.Context, assessmentID uuid.UUID, after *uuid.UUID, limit int) ([]Submission, error) {
 	rows, err := s.pool.Query(ctx, `

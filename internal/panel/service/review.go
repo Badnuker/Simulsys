@@ -148,6 +148,9 @@ func (s *SubmissionService) CreateReview(ctx context.Context, actor *auth.Princi
 	if err != nil {
 		return store.ReviewRecord{}, err
 	}
+	if s.events != nil {
+		s.events.Publish(auth.EvaluationEventTopic(evaluationID), []byte("review"))
+	}
 	return rec, nil
 }
 

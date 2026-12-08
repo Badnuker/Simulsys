@@ -45,6 +45,7 @@ func (s *Scheduler) CancelEvaluation(ctx context.Context, evaluationID uuid.UUID
 	}
 
 	s.liveProgress.Delete(evaluationID)
+	s.publishEvaluationEvent(evaluationID, "terminal")
 	s.applyCanceledUnitsPostCommit(units, "evaluation_canceled")
 	if obs := s.metricsObserver(); obs != nil {
 		obs.RecordEvaluation(s.resolvePluginIDForSubmission(ctx, revisionID), "Canceled", now.Sub(eval.CreatedAt))

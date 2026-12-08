@@ -89,6 +89,9 @@ func (s *Scheduler) HandleWorkUnitCompleted(streamCtx context.Context, nodeID uu
 			if obs := s.metricsObserver(); obs != nil {
 				obs.RecordEvaluation(s.resolvePluginIDForSubmission(ctx, effects.revisionID), effects.verdict, effects.evalDuration)
 			}
+			s.publishEvaluationEvent(evalID, "terminal")
+		} else if evalID != uuid.Nil {
+			s.publishEvaluationEvent(evalID, "state")
 		}
 		if len(effects.canceledUnits) > 0 {
 			reason := effects.cancelReason

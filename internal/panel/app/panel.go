@@ -415,6 +415,7 @@ func (p *Panel) Start(ctx context.Context) error {
 		p.evalLifecycle.AddGradebookProjector(gp)
 	}
 	p.scheduler = scheduler.New(pool, p.evalLifecycle, p.auditSvc, p.nodeControl, p.dataTokens, dataBaseURLFn, p.clk, p.logger)
+	p.scheduler.SetEventBroker(p.eventBroker)
 	var workUnitsReady, rejudgeBatchesReady, blobGCReady bool
 	if err := p.pool.QueryRow(ctx, `SELECT to_regclass('public.work_units') IS NOT NULL,
 		to_regclass('public.rejudge_batches') IS NOT NULL,
@@ -463,6 +464,7 @@ func (p *Panel) Start(ctx context.Context) error {
 		Lifecycle:   p.evalLifecycle,
 		Canceler:    p.scheduler,
 		Audit:       p.auditSvc,
+		Events:      p.eventBroker,
 		Enqueuer:    p.scheduler,
 		Clock:       p.clk,
 	})

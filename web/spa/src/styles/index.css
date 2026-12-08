@@ -236,6 +236,257 @@ pre,
   color: var(--err);
 }
 
+.badge-purple {
+  background: var(--purple-bg);
+  border-color: var(--purple-border);
+  color: var(--purple);
+}
+
+/* Variant A Three-Subpage & Equal-Height Viewport-Locked Layouts */
+.va-subtabs {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 16px;
+}
+
+.va-subtab-list {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.va-subtab {
+  border: 0;
+  border-bottom: 2.5px solid transparent;
+  background: transparent;
+  padding: 10px 16px;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: -1px;
+}
+
+.va-subtab:hover {
+  color: var(--text);
+  background: var(--surface-hover);
+  border-radius: 6px 6px 0 0;
+}
+
+.va-subtab.active {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+}
+
+.va-grid-2 {
+  display: grid;
+  grid-template-columns: minmax(420px, 1fr) minmax(480px, 1.12fr);
+  gap: 20px;
+  align-items: stretch;
+}
+
+.va-grid-sheet {
+  display: grid;
+  grid-template-columns: minmax(520px, 1.65fr) minmax(300px, 0.75fr);
+  gap: 20px;
+  align-items: stretch;
+}
+
+.va-pane-locked {
+  height: calc(100vh - 246px);
+  min-height: 520px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.va-pane-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 18px 20px;
+  min-height: 0;
+}
+
+.va-pane-foot {
+  padding: 12px 18px;
+  border-top: 1px solid var(--border);
+  background: var(--surface-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+/* Markdown + KaTeX Prose */
+.md-prose {
+  color: var(--text);
+  line-height: 1.7;
+  word-break: break-word;
+}
+
+.md-prose h1,
+.md-prose h2,
+.md-prose h3,
+.md-prose h4 {
+  margin: 1em 0 0.5em;
+  line-height: 1.35;
+  font-weight: 700;
+}
+
+.md-prose h1:first-child,
+.md-prose h2:first-child,
+.md-prose h3:first-child,
+.md-prose p:first-child {
+  margin-top: 0;
+}
+
+.md-prose p {
+  margin: 0 0 0.85em;
+}
+
+.md-prose ul,
+.md-prose ol {
+  margin: 0 0 0.85em;
+  padding-left: 1.4em;
+}
+
+.md-prose pre {
+  background: var(--code-bg);
+  color: var(--code-text);
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  overflow-x: auto;
+  font-size: 13.5px;
+  line-height: 1.5;
+  margin: 0 0 0.9em;
+}
+
+.md-prose code {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 0.9em;
+}
+
+.md-prose pre code {
+  background: transparent;
+  border: 0;
+  padding: 0;
+}
+
+.md-prose blockquote {
+  margin: 0 0 0.9em;
+  padding: 6px 12px;
+  border-left: 3px solid var(--accent);
+  background: var(--surface-subtle);
+  color: var(--text-muted);
+}
+
+.md-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-bottom: 1em;
+}
+
+.md-prose th,
+.md-prose td {
+  border: 1px solid var(--border);
+  padding: 6px 10px;
+}
+
+.katex-block-wrap {
+  overflow-x: auto;
+  padding: 4px 0;
+}
+
+/* CodeMirror 6 Host Container */
+.cm-host-wrap {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--surface);
+}
+
+.cm-host-wrap .cm-editor {
+  min-height: 300px;
+  max-height: 460px;
+  font-family: var(--mono);
+  font-size: 13.5px;
+}
+
+.cm-host-wrap .cm-scroller {
+  overflow: auto;
+}
+
+/* Diff / Log Viewer */
+.diff-log-box {
+  background: var(--code-bg);
+  color: var(--code-text);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 1.55;
+  max-height: 320px;
+  overflow: auto;
+}
+
+.diff-log-line {
+  display: grid;
+  grid-template-columns: 42px 1fr;
+  padding: 1px 10px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.diff-log-ln {
+  color: #64748b;
+  user-select: none;
+  text-align: right;
+  padding-right: 10px;
+}
+
+.diff-line-add {
+  background: rgba(34, 197, 94, 0.16);
+  color: #86efac;
+}
+
+.diff-line-del {
+  background: rgba(239, 68, 68, 0.18);
+  color: #fca5a5;
+}
+
+.diff-line-hunk {
+  background: rgba(59, 130, 246, 0.18);
+  color: #93c5fd;
+}
+
+/* Progress Bar */
+.progress-track {
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  overflow: hidden;
+  border: 1px solid var(--border);
+}
+
+.progress-fill {
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.2s ease;
+}
+
 .input {
   width: 100%;
   padding: 8px 11px;
@@ -302,6 +553,23 @@ table.tbl th {
 
 table.tbl tbody tr:hover td {
   background: var(--surface-hover);
+}
+
+@media (max-width: 1220px) {
+  .va-grid-2,
+  .va-grid-sheet {
+    grid-template-columns: 1fr;
+  }
+
+  .va-pane-locked {
+    height: auto;
+    min-height: 0;
+    overflow: visible;
+  }
+
+  .va-pane-body {
+    overflow: visible;
+  }
 }
 
 @media (max-width: 960px) {
