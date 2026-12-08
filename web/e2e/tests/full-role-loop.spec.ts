@@ -21,11 +21,14 @@ async function createProblemViaAuthoringUI(
   await page.goto(`${stack.baseUrl}/authoring/problems`, { waitUntil: 'domcontentloaded' });
   await page.getByRole('button', { name: /新建题目|New Problem/ }).click();
 
-  const drawer = page.locator('.card.card-pad').filter({ hasText: /draft_config \(JSON\)/ });
-  await drawer.locator('input').nth(0).fill(opts.title);
+  // Find the create drawer by its title (not draft_config which is conditionally rendered)
+  const drawer = page.locator('.card.card-pad').filter({ hasText: /New Problem Draft|新建题目草稿/ });
+  await drawer.locator('input[type="text"], input:not([type])').nth(0).fill(opts.title);
   await drawer.locator('select').nth(0).selectOption('public');
   await drawer.locator('select').nth(1).selectOption(opts.pluginKey);
   await drawer.locator('textarea').nth(0).fill(opts.statement);
+  // Select "Start from blank" to reveal draft_config textarea
+  await drawer.locator('label').filter({ hasText: /Start from blank|从空白开始/ }).locator('input[type="radio"]').click();
   await drawer.locator('textarea').nth(1).fill(JSON.stringify(opts.config, null, 2));
 
   const createRespPromise = page.waitForResponse(
