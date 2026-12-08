@@ -119,4 +119,4 @@ bash ./scripts/compose-smoke.sh
 - **通过完整 CI 校验**：确保 `go vet`、`internal/archguard`、`buf lint`、全量构建及 `-race` 集成测试全部通过。
 - **更新对应文档**：若新增/变更命令行参数、环境变量或面向用户的行为，请同步更新 `docs/` 下对应的唯一权威文档。
 
-更多本地开发细节（如 Windows PowerShell 5.1 语法注意项与自动化代理协作约定），可参考 [`docs/agents/dev-env.md`](docs/agents/dev-env.md)。
+更多本地开发细节（如 Windows 沙箱边界、并行交付与 CI 排错约定），可参考 [`docs/agents/dev-env.md`](docs/agents/dev-env.md) 与 [`docs/agents/workflow.md`](docs/agents/workflow.md)。

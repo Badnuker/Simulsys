@@ -5,11 +5,11 @@
   ```powershell
   .\scripts\check.ps1 -Fast
   ```
-- **快速单测检查**（快速检查 + Python SDK `pytest` + 全量构建 + `go test -race -short`；自动跳过依赖 PostgreSQL 的集成测试，适合重构内循环快速反馈，提交验收前仍须跑完整验证）：
+- **快速单测检查**（快速检查 + Python SDK `pytest`（具备合格 Python 3.10+ 环境时运行，否则跳过提示）+ Web 校验（存在 `pnpm` 与根目录 `node_modules` 时运行，否则跳过提示）+ 全量构建 + `go test -race -short`；自动跳过依赖 PostgreSQL 的集成测试，适合重构内循环快速反馈，提交验收前仍须跑完整验证）：
   ```powershell
   .\scripts\check.ps1 -Short
   ```
-- **完整验证**（快速检查 + Python SDK `pytest`（本机有合格 Python 3.10+ 环境时自动运行，否则跳过提示）+ 全量构建 + 连接 PostgreSQL 16+ 的全量 `-race` 集成测试含跨语言 Python 外置插件 E2E）：
+- **完整验证**（快速检查 + Python SDK `pytest`（就绪时自动运行）+ Web 校验（`pnpm` 与根目录 `node_modules` 就绪时自动运行）+ 全量构建 + 连接 PostgreSQL 16+ 的全量 `-race` 集成测试含跨语言 Python 外置插件 E2E）：
   ```powershell
   .\scripts\check.ps1
   ```
@@ -21,7 +21,7 @@
   ```powershell
   .\scripts\check.ps1 -Fast -ProtoCheck
   ```
-- **严格 Web 校验**（强制要求本机具备 `pnpm` 与已安装 `node_modules`，执行未引用文件检查、`pnpm -r typecheck` 与 `pnpm -r test`；默认模式在 `node_modules` 存在时自动运行，缺失时跳过提示）：
+- **严格 Web 校验**（强制要求本机具备 `pnpm` 与根目录已安装 `node_modules`，执行未引用文件检查、`pnpm -r typecheck` 与 `pnpm -r test`；须在默认完整模式或 `-Short` 下使用，单独与 `-Fast` 组合时脚本会在 Web 校验前退出）：
   ```powershell
   .\scripts\check.ps1 -StrictWeb
   ```
@@ -35,7 +35,7 @@
   pnpm --filter @simulsys/e2e test:e2e   # 无头 Chromium，workers: 1，不抢前台焦点
   bash ./scripts/compose-smoke.sh        # 构建三镜像并验证非特权 go-judge + 真实 C++/Python3 评测
   ```
-- **安装本地 pre-commit 钩子**（写入/覆盖 `git rev-parse --git-path hooks` 下的 `pre-commit`，执行 `go vet`、`internal/archguard`、`buf lint`；暂存区触及 Python SDK 时运行 `pytest`，触及 `web/` 时运行 `lint:unused` 与 `pnpm -r typecheck`）：
+- **安装本地 pre-commit 钩子**（写入/覆盖 `git rev-parse --git-path hooks` 下的 `pre-commit`，执行 `go vet`、`internal/archguard`，以及 `PATH` 存在 `buf` 时执行 `buf lint`；暂存区触及 `sdk/python/`、`plugins/python_reference/` 或 `testdata/sdk_conformance/` 且找到 `.venv` 时运行 `pytest`；触及 `web/`、`package.json` 或 `pnpm-workspace.yaml` 且存在 `pnpm` 与 `node_modules` 时运行 `lint:unused` 与 `pnpm -r typecheck`）：
   ```powershell
   .\scripts\install-hooks.ps1
   ```
@@ -78,15 +78,10 @@ docker rm -f simulsys-go-judge-e2e
 ### 边车能力边界（尽力而为项）
 `RunProcessGroup` 的 `grace_period_ms` 与 `SIMULSYS_PIPE_PROXY_CPU` 通过自定义 gRPC 元数据传给边车，真实 `go-judge` 会忽略它们，目前仅进程内假边车可观察到，**不会被真实边车强制执行**；真实边车上仍然生效的是每进程 `clock_limit` 与 `cgroup.kill` 进程树清理。`sandbox_profile` 仅接受空值或 `precision_sandbox`，`toolchain_image` 必须为空（Tier 2 属后续切片）。
 
-## 工具链与代理协作说明
-- **Protobuf**：`buf generate` 同时生成 Go 桩（`gen/`，依赖本地 `protoc-gen-go`、`protoc-gen-go-grpc`）与 Python 桩（`sdk/python/src/simulsys/`，通过 `buf.gen.yaml` 远端插件生成，需联网；不要求另装 `protoc`）。
-- **持久化**：统一采用手写 SQL-first 强类型 `pgx/v5` 仓储（按 `ADR-0009`，`sqlc` 为可选）。
-- **Windows PowerShell 5.1 与沙箱边界**：串联命令使用 `;` 并检查 `$LASTEXITCODE`（不要使用 `&&` 或 `||`）；沙箱内只读 `git` 命令须加 `-c safe.directory=D:/Documents/code/Simulsys`（或 `-c safe.directory=*`）；写入 `.git/`、连接 PostgreSQL `55432`、调用 Docker、绑定本地回环端口的测试包（如 `broker`、`pluginhost`、`panel/app`、`sdk/go`、`sdk/python`）以及 `buf generate` 远端插件需在沙箱外执行；若沙箱内执行 `go` 命令遇到 `AppData\Local\go-build` `Access is denied`，直接切到沙箱外运行或临时指定工作区内 `GOCACHE`。
-- **多工单并行与合并纪律**：
-  - 并行重型实现子代理建议控制在 `≤ 2` 个，避免触发突发限流与跨票合并冲突；所有编辑严格限定在各自 worktree 目录内。
-  - **子代理交付核验**：采信任意实现子代理声称的完成提交前，主协调者必须运行 `git -C <worktree> rev-parse --short HEAD` 与 `git -C <worktree> diff --stat <base>..HEAD` 核实提交真实存在且非空；避免在单个修复 prompt 中打包跨多技术栈的 10+ 子项，按域拆分以防上下文过载引发提前收尾。
-  - **合并与主干历史策略**：若实现子代理已合入当前集成分支最新提交并通过全量 `.\scripts\check.ps1`、且集成分支未产生并发前进，合并阶段执行 `--no-ff` 与 `.\scripts\check.ps1 -Fast -ProtoCheck` 即可；仅在发生真实并发三方合并时重跑全量 `-race` 套件。最终合入 `main` 时，若集成分支保留了 `--no-ff` 拓扑且 `main` 未前进，直接 `git merge --ff-only` 合入（不要对含合并节点的集成分支做扁平 `git rebase main` 以免重复解冲突）；若需要严格线性历史，则在每票合入集成分支时即先 `rebase` 再 `--ff-only`。
-  - 后续切片引入新的外部边车/容器依赖时，在探索阶段或首票即补齐最小可复现 Dockerfile 真容器探针，避免将假边车假设延续到收尾阶段。
-- **GitHub Actions 与容器冒烟注意事项**：
-  - `gh run list --commit` 仅接受 40 位完整 SHA（使用 `git rev-parse HEAD`，勿传短 SHA）；等待运行出现使用有界重试（如最多 6 次），查看失败日志时先按 `--json jobs` 定位失败任务，再对 `--log-failed` 过滤关键报错行或截取尾部，避免灌入完整镜像构建日志。
-  - 冒烟脚本校验容器端口、cgroup 或挂载等运行时属性时，优先使用 `docker inspect` 读取结构化字段（如 `HostConfig.PortBindings`），不依赖不同版本 `docker compose` CLI 的退出码细节。
+## 工具链与 Windows 沙箱边界
+- **Protobuf**：`buf generate` 同时生成 Go 桩（`gen/`，依赖本地 `protoc-gen-go`、`protoc-gen-go-grpc`）与 Python 桩（`sdk/python/src/simulsys/`，通过 `buf.gen.yaml` 远端插件生成，需联网；无需另装 `protoc`）。
+- **Windows PowerShell 5.1 与沙箱边界**：
+  - 串联命令使用 `;` 并检查 `$LASTEXITCODE`。
+  - 沙箱内只读 `git` 命令加 `-c safe.directory=D:/Documents/code/Simulsys`（或 `-c safe.directory=*`）。
+  - 以下操作需在沙箱外执行：写入 `.git/`、连接 PostgreSQL `55432`、调用 Docker、绑定本地回环端口的测试包（`broker`、`pluginhost`、`panel/app`、`sdk/go`、`sdk/python`）以及 `buf generate` 远端插件。
+  - 沙箱内 `go` 命令遇到 `AppData\Local\go-build` `Access is denied` 时，切到沙箱外运行或临时指定工作区内 `GOCACHE`。

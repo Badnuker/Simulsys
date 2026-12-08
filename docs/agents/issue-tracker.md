@@ -7,7 +7,7 @@
 - 每个特性一个目录：`.scratch/<feature-slug>/`
 - 规格文件：`.scratch/<feature-slug>/spec.md`
 - 实现工单：每票独立文件 `.scratch/<feature-slug>/issues/<NN>-<slug>.md`，从 `01` 顺序编号，绝不合并为单一汇总文件
-- 分诊/进度状态记录在每个工单顶部的 `Status:` 行（角色字符串见 `docs/agents/triage-labels.md`）
+- 分诊/进度状态记录在每个工单顶部的 `Status:` 行（角色字符串见 [triage-labels.md](triage-labels.md)）
 - 评论与验收记录追加在文件底部的 `## Comments` 标题下
 
 ## 技能要求“发布到 issue 追踪器”时
