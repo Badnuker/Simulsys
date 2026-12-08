@@ -116,3 +116,12 @@ jobs:
             docker logs simulsys-go-judge-ci || true
           fi
           docker rm -f simulsys-go-judge-ci || true
+
+  compose-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run Docker Compose black-box E2E smoke test
+        run: bash ./scripts/compose-smoke.sh

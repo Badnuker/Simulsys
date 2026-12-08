@@ -1,0 +1,14 @@
+.git
+.gitignore
+.worktrees
+.scratch
+.env
+node_modules
+**/node_modules
+sdk/python/.venv
+storage
+node-work
+*.exe
+*.log
+coverage.*
+dist

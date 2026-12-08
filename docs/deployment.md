@@ -53,7 +53,7 @@ Simulsys 将对外业务、节点控制与本机运维监控在网络端口上�
 
 同机经回环地址（`127.0.0.1` / `localhost`）或 Unix 域套接字（`unix:///path/to/sock`）通信时，允许两端显式传入 `--local-insecure-transport` 免配自签证书。严禁在公网或通配监听地址（如 `:2078` / `0.0.0.0:2078`）上开启该开关。
 
-> 提示：面板侧还支持通过 `SIMULSYS_CONTROL_INSECURE_PRIVATE_CIDRS` 为受控私网放行监听地址，但 `simulsys-node` 的 CLI/环境变量未提供私网明文白名单；跨主机或容器跨网段部署请直接使用 TLS。无论是否启用明文模式，节点注册（`Enrollment Token`）与连接凭证（`Node Credential`）鉴权均全程强制生效。
+> 提示：面板侧支持 `SIMULSYS_CONTROL_INSECURE_PRIVATE_CIDRS`，节点侧支持 `SIMULSYS_ALLOWED_INSECURE_PRIVATE_CIDRS`（逗号分隔的受控私有 CIDR，如 Docker Compose 独立私有桥接网段 `172.30.0.0/24`）；节点开启 `--local-insecure-transport` 并配置私网白名单时，若 `SIMULSYS_PANEL_ADDR` 为服务域名，会通过 DNS 解析全部 IP 并硬性要求解析结果非空且全部落入私有白名单 CIDR，否则拒绝启动。跨主机部署仍强烈建议启用 TLS。无论是否启用明文模式，节点注册（`Enrollment Token`）与连接凭证（`Node Credential`）鉴权均全程强制生效。
 
 ---
 
@@ -116,7 +116,7 @@ curl -s -X POST http://127.0.0.1:2077/api/v1/admin/nodes/enrollment-tokens \
 | `--bootstrap-plugins-dir` | `SIMULSYS_BOOTSTRAP_PLUGINS_DIR` | — | 首启幂等插件引导目录：配置后在获取单活锁并完成迁移后自动注册内置 `builtin.objective`、`builtin.short_answer`，并扫描 `<plugin_id>/<version>/{manifest.json, web/}` 导入未注册插件及静态资产（硬性忽略 `runtime.json`） |
 | — | `SIMULSYS_BOOTSTRAP_ADMIN_USERNAME` / `SIMULSYS_BOOTSTRAP_ADMIN_EMAIL` / `SIMULSYS_BOOTSTRAP_ADMIN_DISPLAY_NAME` / `SIMULSYS_BOOTSTRAP_ADMIN_PASSWORD` | — | 首启自动创建管理员（同时设置用户名与密码时生效） |
 | — | `PUBLIC_BASE_URL` | — | 对外访问基址（优先用于 `/plugin-assets/` 沙箱 HTML 入口 CSP 的版本前缀 Origin 构造；未设置时经 `TRUSTED_PROXIES` 校验后的请求推导） |
-| — | `INTERNAL_DATA_BASE_URL` | — | *预留配置项*（当前版本仅读入配置，发往节点的数据面基址当前由 `--http-addr` 自动推导） |
+| — | `INTERNAL_DATA_BASE_URL` | — | 可选的节点内部数据面基址（例如 Docker Compose 中设为 `http://panel:2077`），配置后优先下发给测评节点以避免 Hairpin NAT；未设置时由 `--http-addr` 自动推导 |
 | — | `TRUSTED_PROXIES` | — | 受信任反向代理 IP 或 CIDR（逗号分隔） |
 | — | `SIMULSYS_DATA_TOKEN_SECRET` | 自动随机生成 | 数据面短时签名令牌密钥（建议生产固定） |
 | — | `SIMULSYS_CONTROL_INSECURE_PRIVATE_CIDRS` | — | 面板侧允许明文监听的私有网段 CIDR 白名单（逗号分隔） |
@@ -150,6 +150,7 @@ curl -s -X POST http://127.0.0.1:2077/api/v1/admin/nodes/enrollment-tokens \
 | — | `SIMULSYS_OI_GCC_BIN` / `SIMULSYS_OI_GPP_BIN` / `SIMULSYS_OI_PYTHON3_BIN` | `gcc` / `g++` / `python3` | `plugin.oi_coding` 节点本地编译器与解释器可执行名（例如将 Python 指向 `pypy3`）；同时作为 `lang:*` 自动探测的查找目标 |
 | — | `SIMULSYS_OI_LANGUAGES_CONFIG` / `SIMULSYS_OI_LANGUAGES_JSON` | — | `plugin.oi_coding` 节点本地语言配置：前者为 JSON 文件路径，后者为内联 JSON，二者按语言 ID 合并覆盖/扩展默认的 `c`/`cpp`/`python3` 档案（需 `source_filename`、`artifact_name`、`run_argv`；能力标签默认 `lang:<id>`） |
 | `--local-insecure-transport` | `SIMULSYS_LOCAL_INSECURE_TRANSPORT` | `false` | 允许连接本地回环/UDS 面板时不使用 TLS |
+| — | `SIMULSYS_ALLOWED_INSECURE_PRIVATE_CIDRS` | — | 节点侧允许明文连接面板的受控私有网段 CIDR 白名单（逗号分隔）；仅在 `SIMULSYS_LOCAL_INSECURE_TRANSPORT=true` 时生效，服务域名会解析全部 DNS IP 并要求全部为私有且命中白名单 |
 | `--tls-ca` | `SIMULSYS_TLS_CA_FILE` | — | 面板控制面 TLS CA 证书路径 |
 | `--tls-cert` / `--tls-key` | `SIMULSYS_TLS_CERT_FILE` / `SIMULSYS_TLS_KEY_FILE` | — | 可选 mTLS 客户端证书与私钥 |
 | `--tls-server-name` | `SIMULSYS_TLS_SERVER_NAME` | — | 可选 TLS 服务端证书校验域名覆写 |
