@@ -2,7 +2,8 @@ param(
     [switch]$Fast,
     [switch]$Short,
     [switch]$ProtoCheck,
-    [switch]$StrictPython
+    [switch]$StrictPython,
+    [switch]$StrictWeb
 )
 
 $ErrorActionPreference = "Stop"
@@ -174,6 +175,26 @@ try {
         Write-Warning "Python 3.10+ with grpcio/protobuf/pytest not found; skipping sdk/python pytest and cross-language Python E2E (pass -StrictPython to fail instead of skipping)."
     }
 
+    $pnpmCmd = Get-Command pnpm -ErrorAction SilentlyContinue
+    $hasWebDeps = Test-Path (Join-Path $RepoRoot "node_modules")
+    if ($pnpmCmd -and $hasWebDeps) {
+        Write-Host "==> pnpm run lint:unused"
+        pnpm run lint:unused
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+        Write-Host "==> pnpm -r typecheck"
+        pnpm -r typecheck
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+        Write-Host "==> pnpm -r test"
+        pnpm -r test
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    } elseif ($StrictWeb) {
+        Write-Error "pnpm and installed node_modules are required when -StrictWeb is set. Run: pnpm install --frozen-lockfile"
+        exit 1
+    } else {
+        Write-Warning "pnpm or node_modules not found; skipping web workspace checks (pass -StrictWeb to fail instead of skipping)."
+    }
     if (-not $env:TEST_DATABASE_URL) {
         $env:TEST_DATABASE_URL = "postgres://simulsys:simulsys@127.0.0.1:55432/simulsys_test?sslmode=disable"
     }
