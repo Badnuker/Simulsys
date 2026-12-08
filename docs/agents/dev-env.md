@@ -83,6 +83,7 @@ docker rm -f simulsys-go-judge-e2e
 规格变更涉及既有行为时，同步核对可能受影响的集成测试：
 
 ### 题目与草稿管理
+- **真实浏览器验收**：题目编排行为变更在合入前运行 `pnpm --filter @simulsys/e2e test:e2e full-role-loop.spec.ts`（先构建 Web 资产并启动 PostgreSQL）。`check.ps1` 的 Web 校验不包含 Playwright。
 - **题目草稿校验行为**: `internal/panel/app/panel_problems_test.go`
   - `TestPanel_ProblemDraftRBAC_SchemaValidation_*` - 草稿创建/更新校验
   - 草稿允许不完整 vs 发布要求完整的边界

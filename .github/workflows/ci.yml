@@ -191,6 +191,16 @@ jobs:
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Check Playwright image matches the locked package
+        shell: bash
+        run: |
+          expected=$(sed -nE 's@^[[:space:]]+image: mcr\.microsoft\.com/playwright:v([^[:space:]]+)-noble$@\1@p' .github/workflows/ci.yml)
+          actual=$(pnpm --filter @simulsys/e2e exec playwright --version)
+          if [[ "$actual" != "Version $expected" ]]; then
+            echo "::error::Playwright image version '$expected' does not match installed Playwright ($actual)."
+            exit 1
+          fi
+
       - name: Build offline SPA and plugin UI slots
         run: pnpm -r build
 
