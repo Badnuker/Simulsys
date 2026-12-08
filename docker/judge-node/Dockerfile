@@ -46,18 +46,19 @@ RUN apk add --no-cache ca-certificates tzdata \
         /var/lib/simulsys/storage/blobs \
         /var/lib/simulsys/storage/datasets \
         /var/lib/simulsys/storage/staging \
-        /opt/simulsys/plugins/plugin.oi_coding/1.0.0 \
+        /opt/simulsys/plugins \
+        /opt/simulsys/bundled-plugins/plugin.oi_coding/1.0.0 \
     && chown -R 10001:10001 /var/lib/simulsys /opt/simulsys
 
 COPY --from=go-builder --chown=10001:10001 /out/simulsys-node /usr/local/bin/simulsys-node
-COPY --from=go-builder --chown=10001:10001 --chmod=0755 /out/simulsys-plugin-oi-coding /opt/simulsys/plugins/plugin.oi_coding/1.0.0/simulsys-plugin-oi-coding
-COPY --chown=10001:10001 plugins/oi_coding/manifest.json /opt/simulsys/plugins/plugin.oi_coding/1.0.0/manifest.json
-COPY --chown=10001:10001 plugins/oi_coding/runtime.json /opt/simulsys/plugins/plugin.oi_coding/1.0.0/runtime.json
-COPY --from=web-builder --chown=10001:10001 /src/plugins/oi_coding/web /opt/simulsys/plugins/plugin.oi_coding/1.0.0/web
-
+COPY --chown=10001:10001 --chmod=0755 docker/judge-node/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+COPY --from=go-builder --chown=10001:10001 --chmod=0755 /out/simulsys-plugin-oi-coding /opt/simulsys/bundled-plugins/plugin.oi_coding/1.0.0/simulsys-plugin-oi-coding
+COPY --chown=10001:10001 plugins/oi_coding/manifest.json /opt/simulsys/bundled-plugins/plugin.oi_coding/1.0.0/manifest.json
+COPY --chown=10001:10001 plugins/oi_coding/runtime.json /opt/simulsys/bundled-plugins/plugin.oi_coding/1.0.0/runtime.json
+COPY --from=web-builder --chown=10001:10001 /src/plugins/oi_coding/web /opt/simulsys/bundled-plugins/plugin.oi_coding/1.0.0/web
 USER 10001:10001
 WORKDIR /var/lib/simulsys
 
 EXPOSE 2080
 
-ENTRYPOINT ["/usr/local/bin/simulsys-node"]
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]

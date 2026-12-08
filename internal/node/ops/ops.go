@@ -2,7 +2,6 @@ package ops
 
 import (
 	"context"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"simulsys/internal/shared/opsauth"
 )
 
 // ReadinessDeps provides live checks for Judge Node's /readyz probe and /metrics endpoint.
@@ -118,18 +119,15 @@ func (h *Handler) handleReadyz(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (h *Handler) handleMetrics(w http.ResponseWriter, r *http.Request) {
-	if h.bearerToken != "" {
-		got, ok := extractBearerToken(r)
-		if !ok || subtle.ConstantTimeCompare([]byte(got), []byte(h.bearerToken)) != 1 {
-			w.Header().Set("WWW-Authenticate", "Bearer")
-			writeJSON(w, http.StatusUnauthorized, map[string]any{
-				"error": map[string]any{
-					"code":    "UNAUTHORIZED",
-					"message": "valid ops bearer token required",
-				},
-			})
-			return
-		}
+	if !opsauth.Authorized(r, h.bearerToken) {
+		w.Header().Set("WWW-Authenticate", "Bearer")
+		writeJSON(w, http.StatusUnauthorized, map[string]any{
+			"error": map[string]any{
+				"code":    "UNAUTHORIZED",
+				"message": "valid ops bearer token required",
+			},
+		})
+		return
 	}
 	if h.deps.MetricsHandler == nil {
 		writeJSON(w, http.StatusNotFound, map[string]any{
@@ -141,19 +139,6 @@ func (h *Handler) handleMetrics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.deps.MetricsHandler.ServeHTTP(w, r)
-}
-
-func extractBearerToken(r *http.Request) (string, bool) {
-	hdr := strings.TrimSpace(r.Header.Get("Authorization"))
-	if hdr == "" {
-		return "", false
-	}
-	parts := strings.SplitN(hdr, " ", 2)
-	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
-		return "", false
-	}
-	tok := strings.TrimSpace(parts[1])
-	return tok, tok != ""
 }
 
 func checkLocalDirs(workDir string, extraReadDirs []string) error {

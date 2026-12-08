@@ -8,6 +8,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { useLocale } from '../contexts/LocaleContext';
 import type { TranslationKey } from '../i18n';
 import { ALL_PAT_SCOPES, type APIToken, type PATScope } from '../types/api';
+import { formatDateTime } from '../utils/format';
 
 type ExpiryPreset = '7d' | '30d' | '90d' | '365d' | 'custom';
 
@@ -18,19 +19,6 @@ const EXPIRY_SECONDS: Record<Exclude<ExpiryPreset, 'custom'>, number> = {
   '365d': 365 * 24 * 3600,
 };
 
-function formatDateTime(iso: string, locale: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) {
-    return iso;
-  }
-  return date.toLocaleString(locale, {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-}
 
 function getTokenStatus(tok: APIToken): 'revoked' | 'expired' | 'active' {
   if (tok.revoked_at) {

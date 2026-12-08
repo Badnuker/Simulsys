@@ -15,4 +15,4 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /opt
 EXPOSE 5050 5051
 
-ENTRYPOINT ["/opt/go-judge", "-enable-grpc", "-grpc-addr", "0.0.0.0:5051", "-http-addr", "0.0.0.0:5050", "-no-fallback"]
+ENTRYPOINT ["/bin/sh", "-c", "mount -o remount,rw /sys/fs/cgroup && exec /opt/go-judge -enable-grpc -grpc-addr 0.0.0.0:5051 -http-addr 0.0.0.0:5050 -no-fallback \"$@\"", "--"]

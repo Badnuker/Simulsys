@@ -114,7 +114,7 @@ check_metrics() {
     echo "Expected simulsys_* metrics from ${label} (${url})" >&2
     exit 1
   fi
-  if printf '%s' "$body" | grep -Eq '(submission_id|evaluation_id|work_unit_id|user_id|problem_id|assessment_id)='; then
+  if printf '%s' "$body" | grep -Eq '(submission_id|evaluation_id|work_unit_id|user_id|problem_id|assessment_id|lease_id)='; then
     echo "High-cardinality label detected in ${label} metrics!" >&2
     exit 1
   fi
