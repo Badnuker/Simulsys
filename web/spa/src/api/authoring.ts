@@ -15,7 +15,7 @@ export interface CreateProblemRequest {
   visibility: 'public' | 'private';
   plugin_id: string;
   plugin_version: string;
-  draft_config: Record<string, unknown>;
+  draft_config?: Record<string, unknown> | null;
 }
 
 export interface UpdateProblemDraftRequest {

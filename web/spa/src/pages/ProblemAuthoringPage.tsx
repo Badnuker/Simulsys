@@ -75,6 +75,9 @@ export function ProblemAuthoringPage() {
   const [quickFilePath, setQuickFilePath] = useState('');
   const [quickFileContent, setQuickFileContent] = useState('');
   const [showQuickFile, setShowQuickFile] = useState(false);
+  const [showPublishConfirm, setShowPublishConfirm] = useState(false);
+  const [showPluginSwitchConfirm, setShowPluginSwitchConfirm] = useState(false);
+  const [pendingPluginKey, setPendingPluginKey] = useState('');
 
   // Drawers / modals
   const [activeDrawer, setActiveDrawer] = useState<'none' | 'maintainers' | 'revisions' | 'create'>(
@@ -86,6 +89,7 @@ export function ProblemAuthoringPage() {
   const [createVisibility, setCreateVisibility] = useState<'public' | 'private'>('private');
   const [createPluginKey, setCreatePluginKey] = useState('');
   const [createStatement, setCreateStatement] = useState('');
+  const [createUseDefaultTemplate, setCreateUseDefaultTemplate] = useState(true);
   const [createConfigText, setCreateConfigText] = useState('{}');
 
   // Load maintainable problems and enabled plugins on mount.
@@ -277,11 +281,66 @@ export function ProblemAuthoringPage() {
       setError(t('authoring.schemaErrorsTitle'));
       return;
     }
-    setPublishing(true);
+
+    // Show confirmation dialog instead of directly publishing
+    setShowPublishConfirm(true);
+  }
+
+  async function handleConfirmPublish() {
+    if (!detail || publishing || saving || jsonError) return;
+    // Don't close dialog yet - keep it open during operation
+
+    // Step 1: Save the draft first
+    setSaving(true);
     setError(null);
     setNotice(null);
     setDiagnostics([]);
+
+    let savedDraftVersion: number | undefined;
     try {
+      const [pid, ver] = pluginKey.split('@');
+      const res = await authoringApi.updateDraft(detail.id, {
+        title: title.trim(),
+        slug: slug.trim() || undefined,
+        visibility,
+        plugin_id: pid || detail.plugin_id,
+        plugin_version: ver || detail.plugin_version,
+        statement_md: statementMd,
+        draft_config: configObj,
+        expected_draft_version: detail.draft_version,
+      });
+      setDetail(res.problem);
+      savedDraftVersion = res.problem.draft_version;
+      setProblems((prev) =>
+        prev.map((item) =>
+          item.id === res.problem.id
+            ? { ...item, title: res.problem.title, visibility: res.problem.visibility }
+            : item,
+        ),
+      );
+    } catch (err) {
+      // Save failed (e.g., conflict) - do not publish
+      setError(err instanceof Error ? err.message : t('common.unknownError'));
+      setSaving(false);
+      setShowPublishConfirm(false);
+      return;
+    } finally {
+      setSaving(false);
+    }
+
+    // Step 2: Publish the exact saved draft version
+    setPublishing(true);
+    try {
+      // Check if draft was modified after save (concurrent update)
+      const freshDetail = await authoringApi.getProblem(detail.id);
+      if (freshDetail.problem.draft_version !== savedDraftVersion) {
+        // Draft was modified by someone else after our save
+        setError(t('common.concurrentUpdateDetected'));
+        setDetail(freshDetail.problem);
+        setShowPublishConfirm(false);
+        return;
+      }
+
       const res = await authoringApi.publishRevision(detail.id);
       setNotice(`${t('authoring.publishSuccess')} (v${res.revision.revision_no})`);
       await loadProblemDetail(detail.id);
@@ -297,7 +356,42 @@ export function ProblemAuthoringPage() {
       );
     } finally {
       setPublishing(false);
+      setShowPublishConfirm(false);
     }
+  }
+
+  function handlePluginKeyChange(newKey: string) {
+    if (newKey === pluginKey) {
+      return;
+    }
+    // Show confirmation before changing plugin
+    setPendingPluginKey(newKey);
+    setShowPluginSwitchConfirm(true);
+  }
+
+  function handleConfirmPluginSwitch() {
+    if (!pendingPluginKey) return;
+    // Clear config only, keep statement and dataset
+    setPluginKey(pendingPluginKey);
+    setConfigObj({});
+    setConfigJsonText('{}');
+    setJsonError(null);
+    // Reset config mode based on new plugin's capabilities
+    const [pid, ver] = pendingPluginKey.split('@');
+    const newPlugin = plugins.find((p) => p.plugin_id === pid && p.version === ver) ?? null;
+    if (newPlugin?.manifest?.ui_slots?.problem_editor) {
+      setConfigMode('slot');
+    } else {
+      setConfigMode('form');
+    }
+    setShowPluginSwitchConfirm(false);
+    setPendingPluginKey('');
+  }
+
+  function handleCancelPluginSwitch() {
+    setShowPluginSwitchConfirm(false);
+    setPendingPluginKey('');
+    // State remains unchanged - pluginKey is not updated
   }
 
   async function handleUploadArchive(file: File | undefined) {
@@ -402,7 +496,6 @@ export function ProblemAuthoringPage() {
     if (!createTitle.trim() || !createPluginKey) return;
     setError(null);
     try {
-      const parsedCfg = JSON.parse(createConfigText) as Record<string, unknown>;
       const [pid, ver] = createPluginKey.split('@');
       const res = await authoringApi.createProblem({
         title: createTitle.trim(),
@@ -411,12 +504,15 @@ export function ProblemAuthoringPage() {
         plugin_id: pid,
         plugin_version: ver,
         statement_md: createStatement,
-        draft_config: parsedCfg,
+        draft_config: createUseDefaultTemplate
+          ? undefined
+          : (JSON.parse(createConfigText) as Record<string, unknown>),
       });
       setActiveDrawer('none');
       setCreateTitle('');
       setCreateSlug('');
       setCreateStatement('');
+      setCreateUseDefaultTemplate(true);
       setCreateConfigText('{}');
       setProblems((prev) => [res.problem, ...prev]);
       setSelectedId(res.problem.id);
@@ -585,15 +681,38 @@ export function ProblemAuthoringPage() {
               onChange={(e) => setCreateStatement(e.target.value)}
             />
           </label>
-          <label>
-            <div style={{ fontSize: '12.5px', fontWeight: 600, marginBottom: '4px' }}>draft_config (JSON)</div>
-            <textarea
-              className="input mono"
-              rows={4}
-              value={createConfigText}
-              onChange={(e) => setCreateConfigText(e.target.value)}
-            />
-          </label>
+          <div>
+            <div style={{ fontSize: '12.5px', fontWeight: 600, marginBottom: '6px' }}>
+              {t('authoring.configSourceLabel')}
+            </div>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '6px' }}>
+              <input
+                type="radio"
+                checked={createUseDefaultTemplate}
+                onChange={() => setCreateUseDefaultTemplate(true)}
+              />
+              <span style={{ fontSize: '14px' }}>{t('authoring.configSourceTemplate')}</span>
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <input
+                type="radio"
+                checked={!createUseDefaultTemplate}
+                onChange={() => setCreateUseDefaultTemplate(false)}
+              />
+              <span style={{ fontSize: '14px' }}>{t('authoring.configSourceBlank')}</span>
+            </label>
+          </div>
+          {!createUseDefaultTemplate && (
+            <label>
+              <div style={{ fontSize: '12.5px', fontWeight: 600, marginBottom: '4px' }}>draft_config (JSON)</div>
+              <textarea
+                className="input mono"
+                rows={4}
+                value={createConfigText}
+                onChange={(e) => setCreateConfigText(e.target.value)}
+              />
+            </label>
+          )}
           <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
             <button type="button" className="btn btn-sm" onClick={() => setActiveDrawer('none')}>
               {t('authoring.cancel')}
@@ -601,6 +720,106 @@ export function ProblemAuthoringPage() {
             <button type="button" className="btn btn-sm btn-primary" onClick={() => void handleCreateProblem()}>
               {t('authoring.createSubmit')}
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* Plugin Switch Confirmation Modal */}
+      {showPluginSwitchConfirm && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(0, 0, 0, 0.5)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 1000,
+          }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) handleCancelPluginSwitch();
+          }}
+        >
+          <div
+            className="card card-pad"
+            style={{
+              maxWidth: '500px',
+              width: '90%',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '14px',
+            }}
+          >
+            <div style={{ fontWeight: 700, fontSize: '16px' }}>
+              {t('authoring.confirmSwitchPluginTitle')}
+            </div>
+            <div style={{ fontSize: '14px', lineHeight: '1.5' }}>
+              {t('authoring.confirmSwitchPluginMessage')}
+            </div>
+            <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
+              <button type="button" className="btn btn-sm" onClick={handleCancelPluginSwitch}>
+                {t('authoring.confirmSwitchPluginCancel')}
+              </button>
+              <button type="button" className="btn btn-sm btn-primary" onClick={handleConfirmPluginSwitch}>
+                {t('authoring.confirmSwitchPluginConfirm')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Publish Confirmation Modal */}
+      {showPublishConfirm && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(0, 0, 0, 0.5)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 1000,
+          }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowPublishConfirm(false);
+          }}
+        >
+          <div
+            className="card card-pad"
+            style={{
+              maxWidth: '500px',
+              width: '90%',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '14px',
+            }}
+          >
+            <div style={{ fontWeight: 700, fontSize: '16px' }}>
+              {t('authoring.publishConfirmTitle')}
+            </div>
+            <div style={{ fontSize: '14px', lineHeight: '1.5' }}>
+              <div style={{ marginBottom: '8px', fontWeight: 600 }}>
+                {title || detail?.title || t('authoring.newProblem')}
+              </div>
+              {t('authoring.publishConfirmMessage')}
+            </div>
+            <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setShowPublishConfirm(false)}
+              >
+                {t('authoring.cancel')}
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                onClick={() => void handleConfirmPublish()}
+                disabled={saving || publishing}
+              >
+                {saving || publishing ? t('authoring.publishing') : t('authoring.publishConfirmBtn')}
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -885,6 +1104,26 @@ export function ProblemAuthoringPage() {
                   </select>
                 </label>
               </div>
+
+              <label>
+                <div style={{ fontSize: '12.5px', fontWeight: 600, marginBottom: '4px' }}>
+                  {t('authoring.fieldPlugin')}
+                </div>
+                <select
+                  className="input mono"
+                  value={pluginKey}
+                  onChange={(e) => handlePluginKeyChange(e.target.value)}
+                >
+                  {plugins.map((p) => {
+                    const key = `${p.plugin_id}@${p.version}`;
+                    return (
+                      <option key={key} value={key}>
+                        {key}
+                      </option>
+                    );
+                  })}
+                </select>
+              </label>
 
               <label>
                 <div style={{ fontSize: '12.5px', fontWeight: 600, marginBottom: '4px' }}>

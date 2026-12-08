@@ -112,6 +112,18 @@ const objectiveManifestJSON = `{
     "report_viewer": {
       "widget": "grade_report"
     }
+  },
+  "default_template": {
+    "items": [
+      {
+        "item_id": "1",
+        "kind": "single_choice",
+        "prompt": "",
+        "options": ["", "", "", ""],
+        "points": 1,
+        "answer_key": ""
+      }
+    ]
   }
 }`
 
@@ -164,5 +176,14 @@ const shortAnswerManifestJSON = `{
     "report_viewer": {
       "widget": "grade_report"
     }
+  },
+  "default_template": {
+    "rubric": [
+      {
+        "id": "1",
+        "label": "",
+        "max_points": 10
+      }
+    ]
   }
 }`
