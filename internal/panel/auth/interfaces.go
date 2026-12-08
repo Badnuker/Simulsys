@@ -202,6 +202,11 @@ func (NoopRateLimiter) Allow(context.Context, string) (bool, time.Duration, erro
 	return true, 0, nil
 }
 
+// EvaluationEventTopic returns the canonical EventBroker topic name for an Evaluation's live stream.
+func EvaluationEventTopic(evaluationID uuid.UUID) string {
+	return "evaluation:" + evaluationID.String()
+}
+
 // EventBroker isolates live event fan-out behind a clean interface (ADR-0009).
 type EventBroker interface {
 	Publish(topic string, payload []byte)

@@ -3,7 +3,9 @@ package httpapi
 import (
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -14,8 +16,9 @@ import (
 // SubmissionHandler serves open-practice Submission creation, Submission queries,
 // and Evaluation + redacted Grade Report query endpoints.
 type SubmissionHandler struct {
-	submissions *service.SubmissionService
-	middleware  *AuthMiddleware
+	submissions          *service.SubmissionService
+	middleware           *AuthMiddleware
+	sseKeepaliveInterval time.Duration
 }
 
 func NewSubmissionHandler(submissions *service.SubmissionService, middleware *AuthMiddleware) *SubmissionHandler {
@@ -27,12 +30,14 @@ func NewSubmissionHandler(submissions *service.SubmissionService, middleware *Au
 
 func (h *SubmissionHandler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/v1/problems/{problem_id}/submissions", h.middleware.RequireAuth(http.HandlerFunc(h.handleCreateFreePracticeSubmission)))
+	mux.Handle("GET /api/v1/submissions", h.middleware.RequireAuth(http.HandlerFunc(h.handleListSubmissions)))
 	mux.Handle("GET /api/v1/submissions/{submission_id}", h.middleware.RequireAuth(http.HandlerFunc(h.handleGetSubmission)))
 	mux.Handle("GET /api/v1/submissions/{submission_id}/evaluations", h.middleware.RequireAuth(http.HandlerFunc(h.handleListSubmissionEvaluations)))
 	mux.Handle("POST /api/v1/submissions/{submission_id}/rejudge", h.middleware.RequireAuth(http.HandlerFunc(h.handleRejudgeSubmission)))
 	mux.Handle("POST /api/v1/rejudge-batches", h.middleware.RequireAuth(http.HandlerFunc(h.handleCreateRejudgeBatch)))
 	mux.Handle("GET /api/v1/rejudge-batches/{batch_id}", h.middleware.RequireAuth(http.HandlerFunc(h.handleGetRejudgeBatch)))
 	mux.Handle("GET /api/v1/evaluations/{evaluation_id}", h.middleware.RequireAuth(http.HandlerFunc(h.handleGetEvaluation)))
+	mux.Handle("GET /api/v1/evaluations/{evaluation_id}/events", h.middleware.RequireAuth(http.HandlerFunc(h.handleEvaluationEvents)))
 	mux.Handle("GET /api/v1/evaluations/{evaluation_id}/reviews", h.middleware.RequireAuth(http.HandlerFunc(h.handleListReviews)))
 	mux.Handle("POST /api/v1/evaluations/{evaluation_id}/reviews", h.middleware.RequireAuth(http.HandlerFunc(h.handleCreateReview)))
 	mux.Handle("POST /api/v1/evaluations/{evaluation_id}/cancel", h.middleware.RequireAuth(http.HandlerFunc(h.handleCancelEvaluation)))
@@ -92,6 +97,66 @@ func (h *SubmissionHandler) handleCreateFreePracticeSubmission(w http.ResponseWr
 		return
 	}
 	WriteJSON(w, http.StatusCreated, res)
+}
+
+func (h *SubmissionHandler) handleListSubmissions(w http.ResponseWriter, r *http.Request) {
+	p, ok := auth.PrincipalFromContext(r.Context())
+	if !ok {
+		WriteError(w, r, http.StatusUnauthorized, CodeUnauthorized, "authentication required", nil)
+		return
+	}
+	q := r.URL.Query()
+	var in service.ListSubmissionsInput
+
+	if raw := strings.TrimSpace(q.Get("problem_id")); raw != "" {
+		id, err := uuid.Parse(raw)
+		if err != nil {
+			WriteError(w, r, http.StatusBadRequest, CodeValidationError, "invalid problem_id", nil)
+			return
+		}
+		in.ProblemID = &id
+	}
+	if raw := strings.TrimSpace(q.Get("assessment_id")); raw != "" {
+		id, err := uuid.Parse(raw)
+		if err != nil {
+			WriteError(w, r, http.StatusBadRequest, CodeValidationError, "invalid assessment_id", nil)
+			return
+		}
+		in.AssessmentID = &id
+	}
+	in.Status = strings.TrimSpace(q.Get("status"))
+	in.Verdict = strings.TrimSpace(q.Get("verdict"))
+
+	rawCursor := strings.TrimSpace(q.Get("after"))
+	if rawCursor == "" {
+		rawCursor = strings.TrimSpace(q.Get("cursor"))
+	}
+	if rawCursor != "" {
+		id, err := uuid.Parse(rawCursor)
+		if err != nil {
+			WriteError(w, r, http.StatusBadRequest, CodeValidationError, "invalid cursor", nil)
+			return
+		}
+		in.After = &id
+	}
+	if rawLimit := strings.TrimSpace(q.Get("limit")); rawLimit != "" {
+		n, err := strconv.Atoi(rawLimit)
+		if err != nil || n <= 0 {
+			WriteError(w, r, http.StatusBadRequest, CodeValidationError, "limit must be a positive integer", nil)
+			return
+		}
+		in.Limit = n
+	}
+
+	submissions, nextCursor, err := h.submissions.ListSubmissions(r.Context(), p, in)
+	if err != nil {
+		writeServiceError(w, r, "submission", err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"submissions": submissions,
+		"next_cursor": nextCursor,
+	})
 }
 
 func (h *SubmissionHandler) handleGetSubmission(w http.ResponseWriter, r *http.Request) {

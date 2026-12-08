@@ -5,8 +5,11 @@ import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { LocaleProvider, useLocale } from './contexts/LocaleContext';
 import { ThemeProvider } from './contexts/ThemeContext';
 import { LoginPage } from './pages/LoginPage';
+import { ProblemDetailPage } from './pages/ProblemDetailPage';
+import { ProblemsPage } from './pages/ProblemsPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { RegisterPage } from './pages/RegisterPage';
+import { SubmissionsPage } from './pages/SubmissionsPage';
 import { WorkspacePlaceholderPage } from './pages/WorkspacePlaceholderPage';
 import type { GlobalRole } from './types/api';
 
@@ -105,10 +108,15 @@ export function AppRoutes() {
         path="/problems"
         element={
           <RequireAuth>
-            <WorkspacePlaceholderPage
-              groupKey="nav.groups.learning"
-              titleKey="nav.items.problems"
-            />
+            <ProblemsPage />
+          </RequireAuth>
+        }
+      />
+      <Route
+        path="/problems/:problemId"
+        element={
+          <RequireAuth>
+            <ProblemDetailPage />
           </RequireAuth>
         }
       />
@@ -127,10 +135,7 @@ export function AppRoutes() {
         path="/submissions"
         element={
           <RequireAuth>
-            <WorkspacePlaceholderPage
-              groupKey="nav.groups.learning"
-              titleKey="nav.items.submissions"
-            />
+            <SubmissionsPage />
           </RequireAuth>
         }
       />
