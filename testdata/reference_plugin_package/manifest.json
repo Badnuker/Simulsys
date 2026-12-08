@@ -1,0 +1,70 @@
+{
+  "plugin_id": "plugin.reference_slots",
+  "version": "1.0.0",
+  "plugin_api_version": "v1",
+  "execution_mode": "single_shot",
+  "display_name": "Reference All-Slots Verification Plugin",
+  "description": "Offline reference Plugin Package covering problem_editor, answer_input, and needs_wasm report_viewer slots for bridge and sandbox verification.",
+  "base_capabilities": ["plugin:plugin.reference_slots@^1.0"],
+  "problem_config_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "required": ["prompt_note", "max_points"],
+    "additionalProperties": false,
+    "properties": {
+      "prompt_note": {
+        "type": "string",
+        "minLength": 1,
+        "x-student-visible": true
+      },
+      "max_points": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 1000,
+        "x-student-visible": true
+      },
+      "selected_dataset_file": {
+        "type": "string"
+      }
+    }
+  },
+  "answer_payload_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "required": ["answer_text"],
+    "additionalProperties": false,
+    "properties": {
+      "answer_text": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  },
+  "ui_schema": {
+    "problem_editor": {
+      "widget": "form"
+    },
+    "answer_input": {
+      "widget": "form",
+      "workspace_layout": "split"
+    },
+    "report_viewer": {
+      "widget": "grade_report"
+    }
+  },
+  "ui_slots": {
+    "problem_editor": {
+      "entry": "problem-editor/index.html",
+      "needs_wasm": false
+    },
+    "answer_input": {
+      "entry": "answer-input/index.html",
+      "needs_wasm": false
+    },
+    "report_viewer": {
+      "entry": "report-viewer/index.html",
+      "mode": "augment",
+      "needs_wasm": true
+    }
+  }
+}

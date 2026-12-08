@@ -3,6 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { authoringApi } from '../api/authoring';
 import { ApiError } from '../api/client';
 import { problemsApi } from '../api/problems';
+import { PluginSlotFrame } from '../components/plugin/PluginSlotFrame';
 import { FormWidget } from '../components/widgets/FormWidget';
 import { SafeMarkdown } from '../components/widgets/SafeMarkdown';
 import { useLocale } from '../contexts/LocaleContext';
@@ -62,7 +63,7 @@ export function ProblemAuthoringPage() {
   const [pluginKey, setPluginKey] = useState('');
   const [statementMd, setStatementMd] = useState('');
   const [configObj, setConfigObj] = useState<Record<string, unknown>>({});
-  const [configMode, setConfigMode] = useState<'form' | 'json'>('form');
+  const [configMode, setConfigMode] = useState<'slot' | 'form' | 'json'>('form');
   const [configJsonText, setConfigJsonText] = useState('{}');
   const [jsonError, setJsonError] = useState<string | null>(null);
 
@@ -183,6 +184,24 @@ export function ProblemAuthoringPage() {
   }, [plugins, pluginKey]);
 
   const problemConfigSchema = activePlugin?.manifest?.problem_config_schema;
+  const problemEditorSlotSpec = activePlugin?.manifest?.ui_slots?.problem_editor;
+  const problemEditorPayload = useMemo(
+    () => ({
+      problem_config: configObj,
+      problem_config_schema: problemConfigSchema,
+      dataset_files_summary: dataset,
+    }),
+    [configObj, problemConfigSchema, dataset],
+  );
+
+  useEffect(() => {
+    if (problemEditorSlotSpec) {
+      setConfigMode('slot');
+    } else if (configMode === 'slot') {
+      setConfigMode('form');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activePlugin?.plugin_id, activePlugin?.version, Boolean(problemEditorSlotSpec)]);
 
   const clientSchemaErrors: SchemaValidationError[] = useMemo(() => {
     if (jsonError) return [];
@@ -217,6 +236,10 @@ export function ProblemAuthoringPage() {
 
   async function handleSaveDraft() {
     if (!detail || saving || jsonError) return;
+    if (clientSchemaErrors.length > 0) {
+      setError(t('authoring.schemaErrorsTitle'));
+      return;
+    }
     setSaving(true);
     setError(null);
     setNotice(null);
@@ -250,6 +273,10 @@ export function ProblemAuthoringPage() {
 
   async function handlePublish() {
     if (!detail || publishing || jsonError) return;
+    if (clientSchemaErrors.length > 0) {
+      setError(t('authoring.schemaErrorsTitle'));
+      return;
+    }
     setPublishing(true);
     setError(null);
     setNotice(null);
@@ -797,6 +824,15 @@ export function ProblemAuthoringPage() {
             <div className="card-head">
               <strong>{t('authoring.configColTitle')}</strong>
               <div style={{ display: 'flex', gap: '6px' }}>
+                {problemEditorSlotSpec && (
+                  <button
+                    type="button"
+                    className={`btn btn-sm${configMode === 'slot' ? ' btn-primary' : ''}`}
+                    onClick={() => setConfigMode('slot')}
+                  >
+                    {t('pluginSlot.modeCustom')}
+                  </button>
+                )}
                 <button
                   type="button"
                   className={`btn btn-sm${configMode === 'form' ? ' btn-primary' : ''}`}
@@ -865,7 +901,29 @@ export function ProblemAuthoringPage() {
                 </div>
               )}
 
-              {configMode === 'form' ? (
+              {configMode === 'slot' && activePlugin && problemEditorSlotSpec ? (
+                <PluginSlotFrame
+                  slot="problem_editor"
+                  pluginId={activePlugin.plugin_id}
+                  resolvedVersion={activePlugin.version}
+                  slotSpec={problemEditorSlotSpec}
+                  mode="edit"
+                  payload={problemEditorPayload}
+                  onChange={(nextVal) => {
+                    if (nextVal && typeof nextVal === 'object' && !Array.isArray(nextVal)) {
+                      handleFormConfigChange(nextVal as Record<string, unknown>);
+                    }
+                  }}
+                  fallback={
+                    <FormWidget
+                      schema={problemConfigSchema}
+                      value={configObj}
+                      onChange={handleFormConfigChange}
+                      errors={clientSchemaErrors}
+                    />
+                  }
+                />
+              ) : configMode === 'form' ? (
                 <FormWidget
                   schema={problemConfigSchema}
                   value={configObj}

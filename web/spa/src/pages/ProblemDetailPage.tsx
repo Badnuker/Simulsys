@@ -1,12 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { AnswerInputSlot } from '../components/plugin/AnswerInputSlot';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { ApiError } from '../api/client';
 import { problemsApi } from '../api/problems';
 import { submissionsApi } from '../api/submissions';
-import {
-  AnswerInputRenderer,
-  extractAllowedLanguages,
-} from '../components/widgets/AnswerInputRenderer';
+import { extractAllowedLanguages } from '../components/widgets/AnswerInputRenderer';
 import { GradeReportWidget } from '../components/widgets/GradeReportWidget';
 import { SafeMarkdown } from '../components/widgets/SafeMarkdown';
 import { useLocale } from '../contexts/LocaleContext';
@@ -528,6 +526,8 @@ export function ProblemDetailPage() {
             evaluation={liveEvaluation}
             submissionId={selectedSubmissionId}
             connectionMode={connectionMode}
+            descriptor={descriptor}
+            slotMode="readonly"
             onRefresh={() => void refreshEvaluation()}
           />
         </div>
@@ -737,9 +737,8 @@ function SplitSolveView({
               {submitError}
             </div>
           )}
-          <AnswerInputRenderer
-            uiSchema={descriptor?.ui_schema}
-            answerPayloadSchema={descriptor?.answer_payload_schema}
+          <AnswerInputSlot
+            descriptor={descriptor}
             publicProblemConfig={publicProblemConfig}
             value={answerContent}
             attachments={attachments}
@@ -847,9 +846,8 @@ function InlineSheetSolveView({
               {submitError}
             </div>
           )}
-          <AnswerInputRenderer
-            uiSchema={descriptor?.ui_schema}
-            answerPayloadSchema={descriptor?.answer_payload_schema}
+          <AnswerInputSlot
+            descriptor={descriptor}
             publicProblemConfig={publicProblemConfig}
             value={answerContent}
             attachments={attachments}

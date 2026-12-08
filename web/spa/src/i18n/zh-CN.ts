@@ -761,6 +761,24 @@ export const zhCN = {
       loadingOverflow: '正在读取附件...',
     },
   },
+  pluginSlot: {
+    slotProblemEditor: '题目配置扩展视图',
+    slotAnswerInput: '自定义作答视图',
+    slotReportViewer: '评测报告扩展视图',
+    statusConnecting: '正在加载扩展视图...',
+    statusReady: '沙箱隔离运行中',
+    statusFallback: '已切换基础视图',
+    statusError: '扩展视图已降级',
+    switchToBasic: '切换基础视图',
+    retryLoad: '重试加载',
+    restoreCustom: '恢复扩展视图',
+    timeoutError: '插件视图在 5 秒内未完成握手响应，已自动切换回宿主基础视图。',
+    loadError: '插件静态资源加载失败，已自动切换回宿主基础视图。',
+    pluginReportedError: '插件视图上报错误（{code}）：{message}',
+    userSwitchedNotice: '当前已切换为宿主基础视图，可随时恢复插件扩展视图。',
+    reportFallbackCollapsed: '插件报告扩展视图已折叠，宿主标准报告与原始产物下载列表保持可用。',
+    modeCustom: '插件视图',
+  },
 } as const;
 
 type DeepStringify<T> = {
