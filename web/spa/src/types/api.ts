@@ -397,3 +397,226 @@ export interface OICodingPublicConfig {
     fail_fast?: boolean;
   }>;
 }
+
+// --- Slice 4 Ticket 05: Problem Authoring, Assessments, Reviews & Rejudge ---
+
+export interface DatasetSummaryFile {
+  path: string;
+  size_bytes: number;
+  mode: string;
+  sha256: string;
+}
+
+export interface DatasetSummaryView {
+  dataset_digest: string;
+  file_count: number;
+  total_bytes: number;
+  files: DatasetSummaryFile[];
+}
+
+export interface ProblemRevisionAuthor {
+  id: string;
+  problem_id: string;
+  revision_no: number;
+  title: string;
+  statement_md: string;
+  plugin_id: string;
+  plugin_version: string;
+  problem_config: Record<string, unknown>;
+  dataset_digest?: string | null;
+  default_scoring?: Record<string, unknown>;
+  archived_at?: string | null;
+  published_by: string;
+  created_at: string;
+}
+
+export interface ProblemAuthoringDetail extends ProblemSummary {
+  draft_config?: Record<string, unknown>;
+  draft_dataset_digest?: string | null;
+  draft_version?: number;
+  created_by?: string;
+}
+
+export interface ProblemMaintainer {
+  problem_id: string;
+  user_id: string;
+  granted_by?: string | null;
+  created_at: string;
+}
+
+export interface ValidationDiagnostic {
+  path?: string;
+  code?: string;
+  message: string;
+  severity?: string;
+}
+
+export interface PublishRevisionResponse {
+  revision: ProblemRevisionAuthor;
+  validation_request_id: string;
+  derived_summary?: Record<string, unknown>;
+}
+
+export interface PluginManifestPayload {
+  plugin_id?: string;
+  version?: string;
+  display_name?: string;
+  description?: string;
+  execution_mode?: string;
+  problem_config_schema?: Record<string, unknown>;
+  answer_payload_schema?: Record<string, unknown>;
+  ui_schema?: UISchema;
+  ui_slots?: UISlotsConfig;
+  default_scoring?: Record<string, unknown>;
+}
+
+export interface PluginListItem {
+  id: string;
+  plugin_id: string;
+  version: string;
+  major_version: number;
+  plugin_api_version: string;
+  execution_mode: string;
+  enabled: boolean;
+  manifest: PluginManifestPayload;
+  created_at: string;
+  updated_at: string;
+}
+
+export type AssessmentAccessMode = 'public' | 'invite_code' | 'roster_only';
+export type LatePolicy = 'reject' | 'accept_no_penalty' | 'accept_with_penalty';
+export type ScoringAggregation = 'best_score' | 'latest_submission';
+export type VisibilityPolicy = 'none' | 'score_and_verdict_only' | 'case_summary' | 'full_feedback';
+export type AssessmentRole = 'manager' | 'grader' | 'participant';
+
+export interface AssessmentSummary {
+  id: string;
+  title: string;
+  description_md: string;
+  access_mode: AssessmentAccessMode;
+  starts_at: string;
+  ends_at: string;
+  closed_at?: string | null;
+  duration_seconds?: number | null;
+  late_policy: LatePolicy;
+  late_deadline?: string | null;
+  late_penalty_config?: Record<string, unknown>;
+  max_submissions?: number | null;
+  cooldown_seconds: number;
+  scoring_aggregation: ScoringAggregation;
+  during_assessment: VisibilityPolicy;
+  after_assessment: VisibilityPolicy;
+  created_by: string;
+  created_at: string;
+  my_roles?: AssessmentRole[];
+}
+
+export interface AssessmentItem {
+  id: string;
+  assessment_id: string;
+  problem_id: string;
+  problem_revision_id: string;
+  ordinal: number;
+  max_points: number;
+  policy_overrides?: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface AssessmentMember {
+  user_id: string;
+  role: AssessmentRole;
+}
+
+export interface AssessmentAttempt {
+  id: string;
+  assessment_id: string;
+  user_id: string;
+  started_at: string;
+  effective_deadline: string;
+}
+
+export interface AssessmentItemScore {
+  assessment_id: string;
+  user_id: string;
+  assessment_item_id: string;
+  best_or_latest_submission_id?: string | null;
+  effective_normalized_score?: number | null;
+  effective_points: number;
+  effective_verdict?: Verdict | string | null;
+  submission_count: number;
+  updated_at: string;
+}
+
+export interface ListAssessmentsResponse {
+  assessments: AssessmentSummary[];
+  next_cursor?: string | null;
+}
+
+export interface AssessmentDetailResponse {
+  assessment: AssessmentSummary;
+  items: AssessmentItem[];
+  my_roles?: AssessmentRole[];
+  my_attempt?: AssessmentAttempt | null;
+}
+
+export interface AssessmentItemRevisionResponse {
+  revision: ProblemRevisionPublic & {
+    problem_config?: Record<string, unknown>;
+  };
+}
+
+export type ReviewKind = 'initial_review' | 'score_override';
+
+export interface ReviewScoreItem {
+  score_item_id: string;
+  score: number;
+  max_score: number;
+  comment?: string;
+}
+
+export interface ReviewRecord {
+  id: string;
+  evaluation_id: string;
+  review_seq: number;
+  kind: ReviewKind;
+  reviewer_id: string;
+  normalized_score: number;
+  score_item_scores?: ReviewScoreItem[] | null;
+  comment: string;
+  internal_note?: string;
+  waive_late_penalty: boolean;
+  self_review: boolean;
+  created_at: string;
+}
+
+export interface CreateReviewRequest {
+  kind: ReviewKind;
+  normalized_score: number;
+  score_item_scores?: ReviewScoreItem[];
+  comment: string;
+  internal_note: string;
+  waive_late_penalty: boolean;
+}
+
+export interface RejudgeRequest {
+  force_override_reviewed?: boolean;
+  reason?: string;
+}
+
+export interface RejudgeBatchRequest extends RejudgeRequest {
+  assessment_id?: string;
+  problem_id?: string;
+}
+
+export interface RejudgeBatchView {
+  id: string;
+  assessment_id?: string | null;
+  problem_id?: string | null;
+  force_override_reviewed: boolean;
+  reason?: string | null;
+  enqueued_count: number;
+  skipped_count: number;
+  status: EvaluationStatus | string;
+  created_at: string;
+  finished_at?: string | null;
+}

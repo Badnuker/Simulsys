@@ -95,6 +95,57 @@ func (s *AssessmentStore) Get(ctx context.Context, id uuid.UUID) (Assessment, er
 	return scanAssessment(s.pool.QueryRow(ctx, `SELECT `+assessmentColumns+` FROM assessments WHERE id=$1`, id))
 }
 
+func (s *AssessmentStore) ListVisible(ctx context.Context, userID uuid.UUID, isAdmin bool, after *uuid.UUID, limit int) ([]Assessment, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+assessmentColumns+` FROM assessments
+ WHERE ($1::bool OR access_mode='public' OR EXISTS (SELECT 1 FROM assessment_members m WHERE m.assessment_id=assessments.id AND m.user_id=$2))
+   AND ($3::uuid IS NULL OR id < $3)
+ ORDER BY id DESC
+ LIMIT $4`, isAdmin, userID, after, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Assessment
+	for rows.Next() {
+		a, err := scanAssessment(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+func (s *AssessmentStore) UserRolesForAssessments(ctx context.Context, userID uuid.UUID, assessmentIDs []uuid.UUID) (map[uuid.UUID][]string, error) {
+	result := make(map[uuid.UUID][]string, len(assessmentIDs))
+	if len(assessmentIDs) == 0 {
+		return result, nil
+	}
+	rows, err := s.pool.Query(ctx, `SELECT assessment_id, role FROM assessment_members WHERE user_id=$1 AND assessment_id = ANY($2::uuid[]) ORDER BY assessment_id, role`, userID, assessmentIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var aid uuid.UUID
+		var role string
+		if err := rows.Scan(&aid, &role); err != nil {
+			return nil, err
+		}
+		result[aid] = append(result[aid], role)
+	}
+	return result, rows.Err()
+}
+
+func (s *AssessmentStore) GetAttempt(ctx context.Context, id, user uuid.UUID) (a AssessmentAttempt, err error) {
+	err = s.pool.QueryRow(ctx, `SELECT id,assessment_id,user_id,started_at,effective_deadline FROM assessment_attempts WHERE assessment_id=$1 AND user_id=$2`, id, user).
+		Scan(&a.ID, &a.AssessmentID, &a.UserID, &a.StartedAt, &a.EffectiveDeadline)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = ErrNotFound
+	}
+	return
+}
+
 func (s *AssessmentStore) LockTx(ctx context.Context, tx pgx.Tx, id uuid.UUID) (Assessment, error) {
 	return scanAssessment(tx.QueryRow(ctx, `SELECT `+assessmentColumns+` FROM assessments WHERE id=$1 FOR NO KEY UPDATE`, id))
 }

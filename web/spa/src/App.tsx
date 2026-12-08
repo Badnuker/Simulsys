@@ -2,9 +2,14 @@ import type { ReactNode } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { AppShell } from './components/layout/AppShell';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
+import { CountdownProvider } from './contexts/CountdownContext';
 import { LocaleProvider, useLocale } from './contexts/LocaleContext';
 import { ThemeProvider } from './contexts/ThemeContext';
 import { LoginPage } from './pages/LoginPage';
+import { AssessmentDetailPage } from './pages/AssessmentDetailPage';
+import { AssessmentsPage } from './pages/AssessmentsPage';
+import { ProblemAuthoringPage } from './pages/ProblemAuthoringPage';
+import { ReviewWorkbenchPage } from './pages/ReviewWorkbenchPage';
 import { ProblemDetailPage } from './pages/ProblemDetailPage';
 import { ProblemsPage } from './pages/ProblemsPage';
 import { ProfilePage } from './pages/ProfilePage';
@@ -124,10 +129,15 @@ export function AppRoutes() {
         path="/assessments"
         element={
           <RequireAuth>
-            <WorkspacePlaceholderPage
-              groupKey="nav.groups.learning"
-              titleKey="nav.items.assessments"
-            />
+            <AssessmentsPage />
+          </RequireAuth>
+        }
+      />
+      <Route
+        path="/assessments/:assessmentId"
+        element={
+          <RequireAuth>
+            <AssessmentDetailPage />
           </RequireAuth>
         }
       />
@@ -144,10 +154,15 @@ export function AppRoutes() {
         path="/authoring/problems"
         element={
           <RequireAuth allowedRoles={STAFF_ROLES}>
-            <WorkspacePlaceholderPage
-              groupKey="nav.groups.authoring"
-              titleKey="nav.items.authoringProblems"
-            />
+            <ProblemAuthoringPage />
+          </RequireAuth>
+        }
+      />
+      <Route
+        path="/authoring/problems/:problemId"
+        element={
+          <RequireAuth allowedRoles={STAFF_ROLES}>
+            <ProblemAuthoringPage />
           </RequireAuth>
         }
       />
@@ -155,18 +170,23 @@ export function AppRoutes() {
         path="/authoring/assessments"
         element={
           <RequireAuth allowedRoles={STAFF_ROLES}>
-            <WorkspacePlaceholderPage
-              groupKey="nav.groups.authoring"
-              titleKey="nav.items.authoringAssessments"
-            />
+            <AssessmentsPage managementMode />
+          </RequireAuth>
+        }
+      />
+      <Route
+        path="/authoring/assessments/:assessmentId"
+        element={
+          <RequireAuth allowedRoles={STAFF_ROLES}>
+            <AssessmentDetailPage />
           </RequireAuth>
         }
       />
       <Route
         path="/review"
         element={
-          <RequireAuth allowedRoles={STAFF_ROLES}>
-            <WorkspacePlaceholderPage groupKey="nav.groups.authoring" titleKey="nav.items.review" />
+          <RequireAuth>
+            <ReviewWorkbenchPage />
           </RequireAuth>
         }
       />
@@ -239,7 +259,9 @@ export function App() {
       <ThemeProvider>
         <LocaleProvider>
           <AuthProvider>
-            <AppRoutes />
+            <CountdownProvider>
+              <AppRoutes />
+            </CountdownProvider>
           </AuthProvider>
         </LocaleProvider>
       </ThemeProvider>
