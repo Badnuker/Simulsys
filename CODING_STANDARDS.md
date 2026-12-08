@@ -21,3 +21,16 @@
 - **双端低基数 Prometheus `/metrics`**：已在 `Panel`（默认 `127.0.0.1:2079/metrics`）与 `Judge Node`（默认 `127.0.0.1:2080/metrics`）独立 Registry 上线（支持 `SIMULSYS_OPS_BEARER_TOKEN` 常数时间 Bearer 保护），严格禁止 `submission_id`、`evaluation_id`、`work_unit_id`、`problem_id`、`user_id`、`assessment_id`、`lease_id` 等高基数标签（见 `ADR-0010`）。
 - **手动触发 GC 端点**：`POST /api/v1/admin/blobs/gc` 为管理运维与确定性 GC 验收有意保留。
 - **`internal/node/runner` 包名**：Slice 1–2 保持现有包名不变以避免无谓的跨包导入扰动；后续新增节点子组件须遵循 `GLOSSARY.md` 术语。
+
+## 5. 规格变更与测试同步
+
+- **行为改变须同步更新测试断言**：规格明确改变既有 API 语义时（如从"严格校验"改为"宽松草稿校验"），须在同一提交中：
+  1. 实现新行为
+  2. 更新受影响测试的断言以反映新预期
+  3. 保留发布门槛等关键约束的测试覆盖
+  
+- **测试失败的两类原因**：
+  - **回归**：非预期的破坏 → 修复实现
+  - **预期变更**：规格要求的行为改变 → 更新测试断言并在提交信息中说明
+  
+- **查找受影响测试**：规格变更前参考 `docs/agents/dev-env.md` 中"验收与回归测试定位"章节，定位可能受影响的集成测试文件。

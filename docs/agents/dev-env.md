@@ -78,6 +78,42 @@ docker rm -f simulsys-go-judge-e2e
 ### 边车能力边界（尽力而为项）
 `RunProcessGroup` 的 `grace_period_ms` 与 `SIMULSYS_PIPE_PROXY_CPU` 通过自定义 gRPC 元数据传给边车，真实 `go-judge` 会忽略它们，目前仅进程内假边车可观察到，**不会被真实边车强制执行**；真实边车上仍然生效的是每进程 `clock_limit` 与 `cgroup.kill` 进程树清理。`sandbox_profile` 仅接受空值或 `precision_sandbox`，`toolchain_image` 必须为空（Tier 2 属后续切片）。
 
+## 验收与回归测试定位
+
+规格变更涉及既有行为时，同步核对可能受影响的集成测试：
+
+### 题目与草稿管理
+- **题目草稿校验行为**: `internal/panel/app/panel_problems_test.go`
+  - `TestPanel_ProblemDraftRBAC_SchemaValidation_*` - 草稿创建/更新校验
+  - 草稿允许不完整 vs 发布要求完整的边界
+  - 题目插件切换、模板应用、数据包绑定
+
+### 评测工作流
+- **评测调度与执行**: `internal/panel/app/panel_objective_e2e_test.go` 和 `panel_oi_coding_test.go`
+  - 端到端评测流程（提交 → 规划 → 执行 → 汇总）
+  - 工作单元调度、租约管理、故障重试
+  - 跨节点并行与 fail-fast 组
+
+### 数据平面操作
+- **数据包上传与 GC**: `internal/panel/app/panel_dataplane_test.go`
+  - 数据集上传、暂存、提交与原子 rename
+  - Blob 去重、GC 标记/删除与删除竞态
+  - 范围读、流式校验与配额
+
+### 安全与审计
+- **审计 fail-closed**: `internal/panel/app/panel_audit_fail_closed_test.go`
+  - 高危操作必须审计（创建/删除/权限变更）
+  - 审计服务为空或审计落库失败时中止事务
+  - 数据集导出审计与下载跟踪
+
+### 认证与权限
+- **认证与 RBAC**: `internal/panel/app/panel_auth_test.go` 和 `panel_isolation_test.go`
+  - 登录/登出、CSRF 保护、会话管理
+  - 三主体（用户/节点/数据面）硬隔离
+  - 题目/测评维护者与评阅人权限边界
+
+**原则**: 规格改变 API 语义时，须在同一提交中更新测试断言以反映新行为。避免"实现完成"后的测试失败发现周期。
+
 ## 工具链与 Windows 沙箱边界
 - **Protobuf**：`buf generate` 同时生成 Go 桩（`gen/`，依赖本地 `protoc-gen-go`、`protoc-gen-go-grpc`）与 Python 桩（`sdk/python/src/simulsys/`，通过 `buf.gen.yaml` 远端插件生成，需联网；无需另装 `protoc`）。
 - **Windows PowerShell 5.1 与沙箱边界**：
