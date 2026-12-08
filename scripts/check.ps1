@@ -88,6 +88,66 @@ function Resolve-SimulsysPython {
     return $null
 }
 
+function Test-PostgresAvailable {
+    param([string]$Root)
+    
+    $dsn = if ($env:TEST_DATABASE_URL) { 
+        $env:TEST_DATABASE_URL 
+    } else { 
+        "postgres://simulsys:simulsys@127.0.0.1:55432/simulsys_test?sslmode=disable" 
+    }
+    
+    Write-Host "==> Checking PostgreSQL availability..."
+    
+    # 尝试连接或启动容器
+    $dockerCmd = Get-Command docker -ErrorAction SilentlyContinue
+    if (-not $dockerCmd) {
+        Write-Warning "Docker not found. Assuming PostgreSQL is available externally or integration tests will be skipped."
+        return $true
+    }
+    
+    $null = docker exec simulsys-pg16 pg_isready -U simulsys -d simulsys_test 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "    PostgreSQL not ready. Attempting to start simulsys-pg16 container..."
+        $null = docker start simulsys-pg16 2>&1
+        if ($LASTEXITCODE -ne 0) {
+            Write-Warning "Failed to start existing container. Attempting to create new simulsys-pg16 container..."
+            $null = docker run -d --name simulsys-pg16 `
+                -e POSTGRES_USER=simulsys `
+                -e POSTGRES_PASSWORD=simulsys `
+                -e POSTGRES_DB=simulsys_test `
+                -p 127.0.0.1:55432:5432 `
+                postgres:16-alpine 2>&1
+            if ($LASTEXITCODE -ne 0) {
+                Write-Warning "Could not create PostgreSQL container. Integration tests will be skipped."
+                Write-Warning "To manually start PostgreSQL:"
+                Write-Warning "  docker run -d --name simulsys-pg16 -e POSTGRES_USER=simulsys -e POSTGRES_PASSWORD=simulsys -e POSTGRES_DB=simulsys_test -p 127.0.0.1:55432:5432 postgres:16-alpine"
+                return $false
+            }
+        }
+        
+        # 等待容器启动
+        Write-Host "    Waiting for PostgreSQL to be ready..."
+        $retries = 0
+        $maxRetries = 10
+        while ($retries -lt $maxRetries) {
+            Start-Sleep -Seconds 1
+            $null = docker exec simulsys-pg16 pg_isready -U simulsys -d simulsys_test 2>&1
+            if ($LASTEXITCODE -eq 0) {
+                Write-Host "    PostgreSQL started successfully."
+                return $true
+            }
+            $retries++
+        }
+        
+        Write-Warning "PostgreSQL container did not become ready after $maxRetries seconds. Integration tests will be skipped."
+        return $false
+    } else {
+        Write-Host "    PostgreSQL is ready."
+    }
+    return $true
+}
+
 function Invoke-PythonSDKTests {
     param(
         [string]$Root,
@@ -197,6 +257,15 @@ try {
     }
     if (-not $env:TEST_DATABASE_URL) {
         $env:TEST_DATABASE_URL = "postgres://simulsys:simulsys@127.0.0.1:55432/simulsys_test?sslmode=disable"
+    }
+
+    # 检查 PostgreSQL 可用性（非 -Short 模式才需要）
+    if (-not $Short) {
+        $pgAvailable = Test-PostgresAvailable -Root $RepoRoot
+        if (-not $pgAvailable) {
+            Write-Host "==> PostgreSQL unavailable. Running with -Short flag to skip integration tests."
+            $Short = $true
+        }
     }
 
     Write-Host "==> go build ./..."

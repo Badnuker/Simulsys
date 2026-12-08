@@ -227,5 +227,13 @@
       "mode": "augment",
       "needs_wasm": false
     }
+  },
+  "default_template": {
+    "judge_mode": "standard",
+    "allowed_languages": ["cpp", "c", "python"],
+    "time_limit_ms": 1000,
+    "memory_limit_mb": 256,
+    "output_limit_kb": 64000,
+    "io_mode": "stdio"
   }
 }

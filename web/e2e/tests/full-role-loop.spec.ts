@@ -19,24 +19,32 @@ async function createProblemViaAuthoringUI(
   },
 ): Promise<string> {
   await page.goto(`${stack.baseUrl}/authoring/problems`, { waitUntil: 'domcontentloaded' });
-  await page.getByRole('button', { name: /新建题目|New Problem/ }).click();
+  await page.getByRole('button', { name: /^(新建题目草稿|New Problem Draft)$/ }).click();
 
-  const drawer = page.locator('.card.card-pad').filter({ hasText: /draft_config \(JSON\)/ });
-  await drawer.locator('input').nth(0).fill(opts.title);
-  await drawer.locator('select').nth(0).selectOption('public');
-  await drawer.locator('select').nth(1).selectOption(opts.pluginKey);
-  await drawer.locator('textarea').nth(0).fill(opts.statement);
-  await drawer.locator('textarea').nth(1).fill(JSON.stringify(opts.config, null, 2));
+  const createButton = page.getByRole('button', { name: /^(创建草稿|Create Draft)$/ });
+  const drawer = page.locator('.card.card-pad').filter({ has: createButton });
+  await drawer.getByRole('textbox', { name: /^(题目标题|Title)$/ }).fill(opts.title);
+  await drawer.getByRole('combobox', { name: /^(可见性|Visibility)$/ }).selectOption('public');
+  await drawer.getByRole('combobox', { name: /^(题型插件|Problem Plugin)$/ }).selectOption(opts.pluginKey);
+  await drawer.getByRole('textbox', { name: /^(题目正文|Problem Statement)$/ }).fill(opts.statement);
+  await drawer.getByRole('radio', { name: /^(从空白开始|Start from blank)$/ }).check();
+  await drawer.getByRole('textbox', { name: 'draft_config (JSON)', exact: true }).fill(JSON.stringify(opts.config, null, 2));
 
   const createRespPromise = page.waitForResponse(
     (r) => r.url().endsWith('/api/v1/problems') && r.request().method() === 'POST',
   );
-  await drawer.getByRole('button', { name: /创建|Create/ }).click();
+  await createButton.click();
   const createResp = await createRespPromise;
   expect(createResp.status()).toBe(201);
   const body = (await createResp.json()) as { problem: { id: string } };
-  await expect(page.getByTestId('authoring-workbench-3col')).toBeVisible();
+  const workbench = page.getByTestId('authoring-workbench-3col');
+  await expect(workbench.getByRole('textbox', { name: /^(题目标题|Title)$/ })).toHaveValue(opts.title);
   return body.problem.id;
+}
+
+async function confirmPublishViaUI(page: Page): Promise<void> {
+  await page.getByTestId('publish-revision-btn').click();
+  await page.getByRole('button', { name: /^(保存并发布|Save & Publish)$/ }).click();
 }
 
 test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
@@ -115,7 +123,7 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
     const pubObjPromise = page.waitForResponse(
       (r) => r.url().includes(`/api/v1/problems/${objectiveProblemId}/publish`) && r.request().method() === 'POST',
     );
-    await page.getByTestId('publish-revision-btn').click();
+    await confirmPublishViaUI(page);
     expect((await pubObjPromise).status()).toBe(201);
     await expect(page.getByRole('button', { name: /版本历史 \(1\)|Revisions \(1\)/ })).toBeVisible();
     // 2b. Short Answer Problem (split + Rubric + attachments)
@@ -138,7 +146,7 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
     const pubShortPromise = page.waitForResponse(
       (r) => r.url().includes(`/api/v1/problems/${shortAnswerProblemId}/publish`) && r.request().method() === 'POST',
     );
-    await page.getByTestId('publish-revision-btn').click();
+    await confirmPublishViaUI(page);
     expect((await pubShortPromise).status()).toBe(201);
     await expect(page.getByRole('button', { name: /版本历史 \(1\)|Revisions \(1\)/ })).toBeVisible();
     // 2c. OI Interactive Coding Problem: first verify ValidateProblem diagnostic, then upload dataset & publish
@@ -162,8 +170,15 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
     });
 
     // Attempting to publish BEFORE uploading dataset files MUST trigger ValidateProblem structured diagnostics!
-    await page.getByTestId('publish-revision-btn').click();
-    await expect(page.getByTestId('validation-diagnostics')).toBeVisible();
+    await confirmPublishViaUI(page);
+    await expect(page.getByTestId('validation-diagnostics')).toContainText('MISSING_DATASET');
+
+    const workbench = page.getByTestId('authoring-workbench-3col');
+    await workbench.getByRole('button', { name: /^(快速添加文件|Quick Add File)$/ }).click();
+    await workbench.getByPlaceholder(/cases\/01\.in/).fill('notes.txt');
+    await workbench.getByPlaceholder(/^(输入文件内容\.\.\.|File contents\.\.\.)$/).fill('Example');
+    await workbench.getByRole('button', { name: /^(上传并绑定|Upload & Bind)$/ }).click();
+    await expect(workbench.getByRole('cell', { name: 'notes.txt', exact: true })).toBeVisible();
 
     // Upload real tar dataset containing 1.in and interactor.cpp via UI file input.
     const tarBuf = buildTarArchive({
@@ -179,7 +194,8 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
       buffer: tarBuf,
     });
     expect((await uploadDatasetPromise).status()).toBe(201);
-    await expect(page.getByTestId('authoring-workbench-3col')).toContainText('interactor.cpp');
+    await expect(workbench.getByRole('cell', { name: 'interactor.cpp', exact: true })).toBeVisible();
+    await expect(workbench.getByRole('cell', { name: '1.in', exact: true })).toBeVisible();
 
     // Verify x-student-visible preview strips hidden interactor/cases fields, then publish cleanly.
     const oiPreview = await page.getByTestId('student-visible-preview-json').textContent();
@@ -187,7 +203,7 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
     const pubOIPromise = page.waitForResponse(
       (r) => r.url().includes(`/api/v1/problems/${oiProblemId}/publish`) && r.request().method() === 'POST',
     );
-    await page.getByTestId('publish-revision-btn').click();
+    await confirmPublishViaUI(page);
     expect((await pubOIPromise).status()).toBe(201);
     await expect(page.getByTestId('validation-diagnostics')).toHaveCount(0);
     await expect(page.getByRole('button', { name: /版本历史 \(1\)|Revisions \(1\)/ })).toBeVisible();
