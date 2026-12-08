@@ -1,0 +1,12 @@
+# Optional automatic HTTPS reverse proxy for Simulsys (`docker compose --profile tls up -d`).
+# Set SIMULSYS_TLS_DOMAIN in .env to your public domain (e.g. oj.example.edu).
+# For local testing, defaults to `localhost` with Caddy's internal CA.
+{$SIMULSYS_TLS_DOMAIN:localhost} {
+	encode zstd gzip
+
+	reverse_proxy panel:2077 {
+		header_up Host {http.request.host}
+		header_up X-Real-IP {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+	}
+}

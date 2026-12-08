@@ -32,6 +32,10 @@ var (
 	ErrInsecureRemoteTarget = errors.New("local_insecure_transport is forbidden for remote/LAN/public panel addresses")
 )
 
+// LookupIPFn resolves a hostname to IP addresses during insecure private-CIDR validation.
+// Overridable in tests.
+var LookupIPFn = net.LookupIP
+
 // NodeConfig holds runtime configuration for the non-privileged simulsys-node binary.
 type NodeConfig struct {
 	PanelAddr                   string
@@ -152,6 +156,13 @@ func LoadNodeConfigFromEnv() NodeConfig {
 	}
 	if strings.EqualFold(strings.TrimSpace(os.Getenv("SIMULSYS_LOCAL_INSECURE_TRANSPORT")), "true") {
 		cfg.LocalInsecureTransport = true
+	}
+	if v := strings.TrimSpace(os.Getenv("SIMULSYS_ALLOWED_INSECURE_PRIVATE_CIDRS")); v != "" {
+		for _, part := range strings.Split(v, ",") {
+			if p := strings.TrimSpace(part); p != "" {
+				cfg.AllowedInsecurePrivateCIDRs = append(cfg.AllowedInsecurePrivateCIDRs, p)
+			}
+		}
 	}
 	if v := strings.TrimSpace(os.Getenv("SIMULSYS_TLS_CA_FILE")); v != "" {
 		cfg.TLSCAFile = v
@@ -276,7 +287,9 @@ func BuildDialCredentials(cfg NodeConfig) (credentials.TransportCredentials, err
 	return insecure.NewCredentials(), nil
 }
 
-// ValidateInsecurePanelAddr ensures plaintext dialing is only permitted to UDS, loopback, or explicitly allowed private CIDRs.
+// ValidateInsecurePanelAddr ensures plaintext dialing is only permitted to UDS, loopback,
+// or explicitly allowed private CIDRs (including service hostnames whose DNS records ALL
+// resolve to private IPs within the allowlist).
 func ValidateInsecurePanelAddr(addr string, allowedPrivateCIDRs []string) error {
 	addr = strings.TrimSpace(addr)
 	if strings.HasPrefix(addr, "unix://") {
@@ -290,24 +303,71 @@ func ValidateInsecurePanelAddr(addr string, allowedPrivateCIDRs []string) error 
 		return fmt.Errorf("%w: invalid panel address %q", ErrInsecureRemoteTarget, addr)
 	}
 	host = strings.TrimSpace(host)
+	if host == "" {
+		return fmt.Errorf("%w: empty panel host in %q", ErrInsecureRemoteTarget, addr)
+	}
 	if strings.EqualFold(host, "localhost") {
 		return nil
 	}
-	ip, err := netip.ParseAddr(host)
-	if err != nil {
+
+	prefixes := parseAllowedPrivatePrefixes(allowedPrivateCIDRs)
+	if ip, err := netip.ParseAddr(host); err == nil {
+		ip = ip.Unmap()
+		if ip.IsLoopback() {
+			return nil
+		}
+		if isAllowedPrivateIP(ip, prefixes) {
+			return nil
+		}
+		return fmt.Errorf("%w: non-loopback address %q requires TLS", ErrInsecureRemoteTarget, addr)
+	}
+
+	if len(prefixes) == 0 {
 		return fmt.Errorf("%w: remote host %q requires TLS", ErrInsecureRemoteTarget, host)
 	}
-	ip = ip.Unmap()
-	if ip.IsLoopback() {
-		return nil
+	lookup := LookupIPFn
+	if lookup == nil {
+		lookup = net.LookupIP
 	}
-	if ip.IsPrivate() && len(allowedPrivateCIDRs) > 0 {
-		for _, raw := range allowedPrivateCIDRs {
-			p, err := netip.ParsePrefix(strings.TrimSpace(raw))
-			if err == nil && p.Bits() > 0 && p.Addr().Unmap().IsPrivate() && p.Contains(ip) {
-				return nil
-			}
+	ips, err := lookup(host)
+	if err != nil {
+		return fmt.Errorf("%w: resolve panel host %q: %v", ErrInsecureRemoteTarget, host, err)
+	}
+	if len(ips) == 0 {
+		return fmt.Errorf("%w: panel host %q resolved to no IP addresses", ErrInsecureRemoteTarget, host)
+	}
+	for _, rawIP := range ips {
+		ip, ok := netip.AddrFromSlice(rawIP)
+		if !ok {
+			return fmt.Errorf("%w: panel host %q resolved to invalid IP %q", ErrInsecureRemoteTarget, host, rawIP.String())
+		}
+		ip = ip.Unmap()
+		if !isAllowedPrivateIP(ip, prefixes) {
+			return fmt.Errorf("%w: panel host %q resolved to disallowed IP %s", ErrInsecureRemoteTarget, host, ip.String())
 		}
 	}
-	return fmt.Errorf("%w: non-loopback address %q requires TLS", ErrInsecureRemoteTarget, addr)
+	return nil
+}
+
+func parseAllowedPrivatePrefixes(entries []string) []netip.Prefix {
+	var prefixes []netip.Prefix
+	for _, raw := range entries {
+		p, err := netip.ParsePrefix(strings.TrimSpace(raw))
+		if err == nil && p.Bits() > 0 && p.Addr().Unmap().IsPrivate() {
+			prefixes = append(prefixes, p)
+		}
+	}
+	return prefixes
+}
+
+func isAllowedPrivateIP(ip netip.Addr, prefixes []netip.Prefix) bool {
+	if !ip.IsPrivate() || len(prefixes) == 0 {
+		return false
+	}
+	for _, p := range prefixes {
+		if p.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
