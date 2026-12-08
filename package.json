@@ -7,6 +7,7 @@
     "build:web": "pnpm -r build",
     "build:slots": "pnpm --filter \"./web/plugin-slots/*\" build",
     "typecheck:web": "pnpm -r typecheck",
-    "test:web": "pnpm -r test"
+    "test:web": "pnpm -r test",
+    "test:e2e": "pnpm --filter @simulsys/e2e test:e2e"
   }
 }
