@@ -483,6 +483,131 @@ export interface PluginListItem {
   updated_at: string;
 }
 
+/* Admin Operations & Governance (Ticket 07) */
+
+export interface PoolCapacityView {
+  lightweight_slots: number;
+  isolated_single_slots: number;
+  isolated_single_memory_mb: number;
+  heavy_parallel_cpu_cores: number;
+  heavy_parallel_memory_mb: number;
+}
+
+export type PoolCreditsView = PoolCapacityView;
+
+export interface NodePluginInfoView {
+  plugin_id: string;
+  version: string;
+  plugin_api_version: string;
+  execution_mode: string;
+  circuit_state: string;
+  last_error_code?: string;
+}
+
+export interface NodeTelemetryView {
+  cpu_utilization: number;
+  memory_utilization: number;
+  free_disk_bytes: number;
+  disk_watermark: string;
+  disk_redline: boolean;
+  sidecar_healthy: boolean;
+  plugins: NodePluginInfoView[];
+}
+
+export interface JudgeNodeView {
+  id: string;
+  name: string;
+  status: 'active' | 'draining' | 'revoked' | string;
+  online: boolean;
+  draining: boolean;
+  capabilities: string[];
+  plugins: NodePluginInfoView[];
+  total_capacity: PoolCapacityView;
+  available_credits: PoolCreditsView;
+  active_lease_count: number;
+  heartbeat_count: number;
+  last_heartbeat_at?: string | null;
+  last_seen_at?: string | null;
+  revoked_at?: string | null;
+  telemetry?: NodeTelemetryView | null;
+  red_flags: string[];
+  created_at: string;
+}
+
+export interface QueueClassStatus {
+  depth: number;
+  oldest_wait_seconds: number;
+}
+
+export interface BlobGCStatus {
+  last_run_at?: string | null;
+  last_outcome: string;
+  consecutive_failures: number;
+}
+
+export interface OpsRedFlags {
+  disk_redline_nodes: string[];
+  sidecar_unhealthy_nodes: string[];
+  open_circuit_plugins: string[];
+  offline_active_nodes: string[];
+  unmatchable_work_units: number;
+  blob_gc_failing: boolean;
+  panel_storage_low_space: boolean;
+}
+
+export interface OpsStatusSummary {
+  online_nodes: number;
+  draining_nodes: number;
+  revoked_nodes: number;
+  offline_nodes: number;
+  total_capacity: PoolCapacityView;
+  available_credits: PoolCreditsView;
+  queues: Record<string, QueueClassStatus>;
+  blob_gc: BlobGCStatus;
+  storage_free_bytes: number;
+  storage_free_percent: number;
+  red_flags: OpsRedFlags;
+}
+
+export interface ListNodesResponse {
+  nodes: JudgeNodeView[];
+}
+
+export interface NodeMutationResponse {
+  node: JudgeNodeView;
+}
+
+export interface EnrollmentTokenResponse {
+  token_id: string;
+  enrollment_token: string;
+  note: string;
+  expires_at: string;
+}
+
+export interface AdminPluginManifest {
+  plugin_id?: string;
+  version?: string;
+  plugin_api_version?: string;
+  execution_mode?: string;
+  display_name?: string;
+  description?: string;
+  ui_slots?: UISlotsConfig;
+  [key: string]: unknown;
+}
+
+export interface AdminPluginView {
+  id: string;
+  plugin_id: string;
+  version: string;
+  major_version: number;
+  plugin_api_version: string;
+  execution_mode: string;
+  enabled: boolean;
+  manifest: AdminPluginManifest;
+  created_at: string;
+  updated_at: string;
+}
+
 export type AssessmentAccessMode = 'public' | 'invite_code' | 'roster_only';
 export type LatePolicy = 'reject' | 'accept_no_penalty' | 'accept_with_penalty';
 export type ScoringAggregation = 'best_score' | 'latest_submission';
@@ -619,4 +744,116 @@ export interface RejudgeBatchView {
   status: EvaluationStatus | string;
   created_at: string;
   finished_at?: string | null;
+}
+
+export interface ListPluginsResponse {
+  plugins: AdminPluginView[];
+}
+
+export interface PluginMutationResponse {
+  plugin: AdminPluginView;
+}
+
+export interface UploadPluginPackageResponse {
+  plugin: AdminPluginView;
+  asset_count: number;
+  total_asset_bytes: number;
+}
+
+export interface UninstallPluginResponse {
+  status: string;
+  plugin_id: string;
+  version: string;
+}
+
+export interface AdminSettingsResponse {
+  self_registration_enabled: boolean;
+}
+
+export interface ListUsersResponse {
+  users: User[];
+}
+
+export interface UpdateUserResponse {
+  user: User;
+}
+
+export interface BatchImportUsersResponse {
+  imported_count: number;
+  users: User[];
+}
+
+export interface AuditLogEntry {
+  id: string;
+  actor_user_id?: string | null;
+  actor_type: string;
+  action: string;
+  target_type: string;
+  target_id: string;
+  metadata: Record<string, unknown>;
+  ip_address?: string | null;
+  created_at: string;
+}
+
+export interface ListAuditLogsResponse {
+  audit_logs: AuditLogEntry[];
+}
+
+export interface DiagnosticAttempt {
+  attempt_no: number;
+  node_id?: string;
+  lease_id?: string;
+  error_category?: string;
+  message?: string;
+  recorded_at: string;
+}
+
+export interface DiagnosticSummary {
+  evaluation_id?: string;
+  error_category?: string;
+  message?: string;
+  details?: unknown;
+  node_id?: string;
+  lease_id?: string;
+  attempt_no?: number;
+  overflow?: boolean;
+  stderr_tail?: string;
+  attempts?: DiagnosticAttempt[];
+  [key: string]: unknown;
+}
+
+export interface DiagnosticOverflowArtifactRef {
+  name: string;
+  sha256: string;
+  size_bytes: number;
+  kind: string;
+  purpose: string;
+  media_type: string;
+  download_url: string;
+  expires_at?: string | null;
+}
+
+export interface AdminWorkUnitTimelineItem {
+  work_unit_id: string;
+  stage_id: string;
+  unit_id: string;
+  kind: string;
+  execution_class: string;
+  status: string;
+  node_id?: string | null;
+  lease_id?: string | null;
+  attempt_no: number;
+  max_attempts: number;
+  unit_outcome?: string | null;
+  created_at: string;
+  dispatched_at?: string | null;
+  finished_at?: string | null;
+  diagnostic_summary?: DiagnosticSummary | null;
+  diagnostic_overflow_artifact?: DiagnosticOverflowArtifactRef | null;
+}
+
+export interface AdminEvaluationWorkUnitsView {
+  evaluation_id: string;
+  submission_id: string;
+  work_units: AdminWorkUnitTimelineItem[];
 }

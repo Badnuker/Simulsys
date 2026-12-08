@@ -610,3 +610,58 @@ table.tbl tbody tr:hover td {
     border-bottom: 1px solid var(--border);
   }
 }
+
+/* Admin Operations & Governance (Ticket 07) */
+.admin-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 12px;
+}
+
+.admin-queue-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(270px, 1fr));
+  gap: 14px;
+}
+
+.admin-red-flag-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.admin-red-flag-banner {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 15px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--err-border);
+  border-left: 4px solid var(--err);
+  background: var(--err-bg);
+  color: var(--err);
+  font-size: 14px;
+}
+
+.admin-timeline-item {
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius-sm);
+  padding: 14px 16px;
+  background: var(--surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.admin-timeline-item.is-error {
+  border-left-color: var(--err);
+}
+
+.admin-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 8px 14px;
+  font-size: 13px;
+}

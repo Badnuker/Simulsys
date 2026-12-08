@@ -15,7 +15,11 @@ import { ProblemsPage } from './pages/ProblemsPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { RegisterPage } from './pages/RegisterPage';
 import { SubmissionsPage } from './pages/SubmissionsPage';
-import { WorkspacePlaceholderPage } from './pages/WorkspacePlaceholderPage';
+import { AdminAuditPage } from './pages/admin/AdminAuditPage';
+import { AdminNodesPage } from './pages/admin/AdminNodesPage';
+import { AdminOpsPage } from './pages/admin/AdminOpsPage';
+import { AdminTroubleshootingPage } from './pages/admin/AdminTroubleshootingPage';
+import { AdminUsersPage } from './pages/admin/AdminUsersPage';
 import type { GlobalRole } from './types/api';
 
 function LoadingScreen() {
@@ -195,10 +199,7 @@ export function AppRoutes() {
         path="/admin/ops"
         element={
           <RequireAuth allowedRoles={ADMIN_ROLES}>
-            <WorkspacePlaceholderPage
-              groupKey="nav.groups.operations"
-              titleKey="nav.items.adminOps"
-            />
+            <AdminOpsPage />
           </RequireAuth>
         }
       />
@@ -206,10 +207,15 @@ export function AppRoutes() {
         path="/admin/nodes"
         element={
           <RequireAuth allowedRoles={ADMIN_ROLES}>
-            <WorkspacePlaceholderPage
-              groupKey="nav.groups.operations"
-              titleKey="nav.items.adminNodes"
-            />
+            <AdminNodesPage initialTab="nodes" />
+          </RequireAuth>
+        }
+      />
+      <Route
+        path="/admin/plugins"
+        element={
+          <RequireAuth allowedRoles={ADMIN_ROLES}>
+            <AdminNodesPage initialTab="plugins" />
           </RequireAuth>
         }
       />
@@ -217,10 +223,7 @@ export function AppRoutes() {
         path="/admin/users"
         element={
           <RequireAuth allowedRoles={ADMIN_ROLES}>
-            <WorkspacePlaceholderPage
-              groupKey="nav.groups.operations"
-              titleKey="nav.items.adminUsers"
-            />
+            <AdminUsersPage />
           </RequireAuth>
         }
       />
@@ -228,10 +231,7 @@ export function AppRoutes() {
         path="/admin/audit"
         element={
           <RequireAuth allowedRoles={ADMIN_ROLES}>
-            <WorkspacePlaceholderPage
-              groupKey="nav.groups.operations"
-              titleKey="nav.items.adminAudit"
-            />
+            <AdminAuditPage />
           </RequireAuth>
         }
       />
@@ -239,10 +239,7 @@ export function AppRoutes() {
         path="/admin/diagnostics"
         element={
           <RequireAuth allowedRoles={ADMIN_ROLES}>
-            <WorkspacePlaceholderPage
-              groupKey="nav.groups.operations"
-              titleKey="nav.items.adminDiagnostics"
-            />
+            <AdminTroubleshootingPage />
           </RequireAuth>
         }
       />
