@@ -621,7 +621,8 @@ func TestDocs_ArchitectureTreeAndLinksCurrent(t *testing.T) {
 }
 
 // TestDeploy_ComposeSecurityInvariants mechanically guards ADR-0010 security boundaries
-// in docker-compose.yml: never privileged, never host cgroupns, never mount docker.sock.
+// in docker-compose.yml and .github/workflows/ci.yml: never privileged, never host cgroupns,
+// never mount docker.sock, and require systempaths=unconfined for non-privileged go-judge on Linux.
 func TestDeploy_ComposeSecurityInvariants(t *testing.T) {
 	root := repoRoot(t)
 	composePath := filepath.Join(root, "docker-compose.yml")
@@ -643,6 +644,17 @@ func TestDeploy_ComposeSecurityInvariants(t *testing.T) {
 			if rule.pattern.MatchString(code) {
 				t.Errorf("docker-compose.yml:%d %s (line: %s)", lineNo+1, rule.reason, strings.TrimSpace(line))
 			}
+		}
+	}
+
+	for _, relFile := range []string{"docker-compose.yml", ".github/workflows/ci.yml"} {
+		p := filepath.Join(root, filepath.FromSlash(relFile))
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatalf("read %s: %v", p, err)
+		}
+		if !strings.Contains(string(b), "systempaths=unconfined") {
+			t.Errorf("%s must include systempaths=unconfined so non-privileged go-judge can mount nested proc[ro] on Linux", relFile)
 		}
 	}
 }

@@ -87,3 +87,6 @@ docker rm -f simulsys-go-judge-e2e
   - **子代理交付核验**：采信任意实现子代理声称的完成提交前，主协调者必须运行 `git -C <worktree> rev-parse --short HEAD` 与 `git -C <worktree> diff --stat <base>..HEAD` 核实提交真实存在且非空；避免在单个修复 prompt 中打包跨多技术栈的 10+ 子项，按域拆分以防上下文过载引发提前收尾。
   - **合并与主干历史策略**：若实现子代理已合入当前集成分支最新提交并通过全量 `.\scripts\check.ps1`、且集成分支未产生并发前进，合并阶段执行 `--no-ff` 与 `.\scripts\check.ps1 -Fast -ProtoCheck` 即可；仅在发生真实并发三方合并时重跑全量 `-race` 套件。最终合入 `main` 时，若集成分支保留了 `--no-ff` 拓扑且 `main` 未前进，直接 `git merge --ff-only` 合入（不要对含合并节点的集成分支做扁平 `git rebase main` 以免重复解冲突）；若需要严格线性历史，则在每票合入集成分支时即先 `rebase` 再 `--ff-only`。
   - 后续切片引入新的外部边车/容器依赖时，在探索阶段或首票即补齐最小可复现 Dockerfile 真容器探针，避免将假边车假设延续到收尾阶段。
+- **GitHub Actions 与容器冒烟注意事项**：
+  - `gh run list --commit` 仅接受 40 位完整 SHA（使用 `git rev-parse HEAD`，勿传短 SHA）；等待运行出现使用有界重试（如最多 6 次），查看失败日志时先按 `--json jobs` 定位失败任务，再对 `--log-failed` 过滤关键报错行或截取尾部，避免灌入完整镜像构建日志。
+  - 冒烟脚本校验容器端口、cgroup 或挂载等运行时属性时，优先使用 `docker inspect` 读取结构化字段（如 `HostConfig.PortBindings`），不依赖不同版本 `docker compose` CLI 的退出码细节。
