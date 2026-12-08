@@ -103,21 +103,39 @@ func TestPanel_ProblemDraftRBAC_SchemaValidation_DatasetBinding_AndDownloadAudit
 		t.Fatalf("expected 403 for student creating problem, got %d", r.StatusCode)
 	}
 
-	// 2. Server-side JSON Schema strong validation on draft create (missing required answer_key -> 400).
+	// 2. Lenient draft validation: missing answer_key is allowed in draft (Ticket 01).
 	r = instA.DoJSON(t, http.MethodPost, "/api/v1/problems", map[string]any{
-		"title":          "Bad Schema Draft",
+		"title":          "Incomplete Draft OK",
 		"plugin_id":      "builtin.objective",
 		"plugin_version": "1.0.0",
 		"draft_config": map[string]any{
 			"items": []map[string]any{
-				{"item_id": "q1", "kind": "single_choice", "prompt": "no answer", "points": 5},
+				{"item_id": "q1", "kind": "single_choice", "prompt": "no answer yet", "points": 5},
 			},
 		},
+	})
+	var incompleteDraft struct {
+		Problem struct {
+			ID string `json:"id"`
+		} `json:"problem"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&incompleteDraft)
+	r.Body.Close()
+	if r.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 for incomplete draft, got %d", r.StatusCode)
+	}
+
+	// 2b. Invalid JSON object is still rejected.
+	r = instA.DoJSON(t, http.MethodPost, "/api/v1/problems", map[string]any{
+		"title":          "Bad Schema Draft",
+		"plugin_id":      "builtin.objective",
+		"plugin_version": "1.0.0",
+		"draft_config":   []string{"not", "an", "object"}, // Array instead of object
 	})
 	code := decodeErrCode(t, r)
 	r.Body.Close()
 	if r.StatusCode != http.StatusBadRequest || code != httpapi.CodeValidationError {
-		t.Fatalf("expected 400 VALIDATION_ERROR on invalid draft_config, got %d %s", r.StatusCode, code)
+		t.Fatalf("expected 400 VALIDATION_ERROR on non-object draft_config, got %d %s", r.StatusCode, code)
 	}
 
 	// 3. Inst A creates valid Problem -> defaults to private, draft_version=1, auto-granted Problem Maintainer.
@@ -174,15 +192,14 @@ func TestPanel_ProblemDraftRBAC_SchemaValidation_DatasetBinding_AndDownloadAudit
 		t.Fatalf("grant maintainer failed: %d", grantResp.StatusCode)
 	}
 
-	// Inst B invalid draft update rejected by schema validation.
+	// Inst B invalid draft update still rejected (non-object config).
 	badPatch := instB.DoJSON(t, http.MethodPatch, "/api/v1/problems/"+probID, map[string]any{
-		"draft_config": map[string]any{"items": []any{}}, // violates minItems: 1
+		"draft_config": []string{"not", "object"}, // not a JSON object
 	})
 	badPatch.Body.Close()
 	if badPatch.StatusCode != http.StatusBadRequest {
-		t.Fatalf("expected 400 on invalid draft PATCH, got %d", badPatch.StatusCode)
+		t.Fatalf("expected 400 on non-object draft_config PATCH, got %d", badPatch.StatusCode)
 	}
-
 	// Inst B valid draft update increments draft_version to 2.
 	okPatch := instB.DoJSON(t, http.MethodPatch, "/api/v1/problems/"+probID, map[string]any{
 		"title":        "Math Quiz 1 (Edited)",
