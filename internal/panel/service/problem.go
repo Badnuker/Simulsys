@@ -175,8 +175,9 @@ type UpdateProblemDraftInput struct {
 
 // PublishRevisionInput configures a ValidateProblem + PublishRevision operation.
 type PublishRevisionInput struct {
-	DefaultScoring json.RawMessage
-	Deadline       time.Duration
+	DefaultScoring       json.RawMessage
+	Deadline             time.Duration
+	ExpectedDraftVersion *int64
 }
 
 // PublishRevisionResult returns the newly frozen immutable ProblemRevision plus optional plugin derived summary.
@@ -922,6 +923,9 @@ func (s *ProblemService) PublishRevision(ctx context.Context, actor *auth.Princi
 			return PublishRevisionResult{}, ErrNotFound
 		}
 		return PublishRevisionResult{}, err
+	}
+	if in.ExpectedDraftVersion != nil && snapshot.DraftVersion != *in.ExpectedDraftVersion {
+		return PublishRevisionResult{}, ErrDraftVersionConflict
 	}
 	_, manifest, err := s.requireEnabledPlugin(ctx, snapshot.PluginID, snapshot.PluginVersion)
 	if err != nil {

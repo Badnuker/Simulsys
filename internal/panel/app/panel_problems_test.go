@@ -216,6 +216,23 @@ func TestPanel_ProblemDraftRBAC_SchemaValidation_DatasetBinding_AndDownloadAudit
 		t.Fatalf("expected 200 & draft_version=2 on valid PATCH, got %d %+v", okPatch.StatusCode, patched)
 	}
 
+	// Inst A tries to publish the version observed before Inst B's edit.
+	stalePublish := instA.DoJSON(t, http.MethodPost, "/api/v1/problems/"+probID+"/publish", map[string]any{
+		"expected_draft_version": created.Problem.DraftVersion,
+	})
+	stalePublish.Body.Close()
+	if stalePublish.StatusCode != http.StatusConflict {
+		t.Fatalf("publishing stale draft: got %d, want 409", stalePublish.StatusCode)
+	}
+	revisions := instA.DoJSON(t, http.MethodGet, "/api/v1/problems/"+probID+"/revisions", nil)
+	defer revisions.Body.Close()
+	var listed struct {
+		Revisions []json.RawMessage `json:"revisions"`
+	}
+	if err := json.NewDecoder(revisions.Body).Decode(&listed); err != nil || revisions.StatusCode != http.StatusOK || len(listed.Revisions) != 0 {
+		t.Fatalf("stale publish must not create a revision: status=%d revisions=%d err=%v", revisions.StatusCode, len(listed.Revisions), err)
+	}
+
 	// Revoke Inst B -> Audit Log + Inst B immediately loses access.
 	revResp := instA.DoJSON(t, http.MethodDelete, "/api/v1/problems/"+probID+"/maintainers/"+userIDs["inst_b"], nil)
 	revResp.Body.Close()

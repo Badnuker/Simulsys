@@ -311,7 +311,7 @@ export function ProblemAuthoringPage() {
     setNotice(null);
     setDiagnostics([]);
 
-    let savedDraftVersion: number | undefined;
+    let savedDraftVersion: number;
     try {
       const [pid, ver] = pluginKey.split('@');
       const res = await authoringApi.updateDraft(detail.id, {
@@ -346,19 +346,9 @@ export function ProblemAuthoringPage() {
     // Step 2: Publish the exact saved draft version
     setPublishing(true);
     try {
-      // Check if draft was modified after save (concurrent update)
-      const freshDetail = await authoringApi.getProblem(detail.id);
-      if (freshDetail.problem.draft_version !== savedDraftVersion) {
-        // Draft was modified by someone else after our save
-        setError(t('common.concurrentUpdateDetected'));
-        setDetail(freshDetail.problem);
-        setShowPublishConfirm(false);
-        return;
-      }
-
-      const res = await authoringApi.publishRevision(detail.id);
-      setNotice(`${t('authoring.publishSuccess')} (v${res.revision.revision_no})`);
+      const res = await authoringApi.publishRevision(detail.id, savedDraftVersion);
       await loadProblemDetail(detail.id);
+      setNotice(`${t('authoring.publishSuccess')} (v${res.revision.revision_no})`);
     } catch (err) {
       const diags = extractDiagnostics(err);
       setDiagnostics(diags);
