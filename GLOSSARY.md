@@ -60,6 +60,10 @@ _Avoid_: Question, Task, 题面
 某道 `Problem` 在特定发布时刻的不可变快照，固化题面、所选 `Problem Plugin` 及配置、测试数据包摘要与默认评分规则。
 _Avoid_: Problem Version, Snapshot, 题目副本
 
+**Problem Template（题目模板）**:
+新建 **Problem** 时可选用的一份起始内容。创建后可独立修改，不随模板更新，也不代表题目已可发布。
+_Avoid_: 可发布样题, 题目副本
+
 **Dataset Manifest（数据包清单）**:
 描述单个 `Problem Revision` 测试数据包内全部文件相对路径、权限模式与内容摘要的不可变规范化清单，其自身摘要唯一标识该版本测试数据包。
 _Avoid_: Testcase Index, Data Zip, 数据包目录

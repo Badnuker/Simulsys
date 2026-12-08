@@ -399,6 +399,13 @@ export const zhCN = {
     deleteRevision: '删除未引用版本',
     createModalTitle: '新建题目草稿',
     createSubmit: '创建草稿',
+    checklistTitle: '首次发布待办清单',
+    checklistRemaining: '项待完成',
+    checklistStatement: '编写题目正文',
+    checklistConfig: '完善题目配置',
+    checklistDataset: '上传测试数据',
+    checklistPreview: '审核考生预览',
+    checklistAllComplete: '已就绪，可执行校验与发布',
     cancel: '取消',
   },
   assessments: {

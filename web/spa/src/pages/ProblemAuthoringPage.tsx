@@ -306,8 +306,15 @@ export function ProblemAuthoringPage() {
     setError(null);
     setNotice(null);
     try {
-      await authoringApi.uploadDatasetArchive(detail.id, file);
-      await loadProblemDetail(detail.id);
+      const uploadResult = await authoringApi.uploadDatasetArchive(detail.id, file);
+      // Update draft_version and dataset state without resetting unsaved form edits
+      setDetail((prev) => (prev ? { ...prev, draft_version: uploadResult.draft_version } : prev));
+      setDataset({
+        dataset_digest: uploadResult.dataset_digest,
+        file_count: uploadResult.file_count,
+        total_bytes: uploadResult.total_bytes,
+        files: [], // Files list will be fetched lazily when needed
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : t('common.unknownError'));
     } finally {
@@ -321,13 +328,20 @@ export function ProblemAuthoringPage() {
     setUploadingDataset(true);
     setError(null);
     try {
-      await authoringApi.uploadDatasetFiles(detail.id, [
+      const uploadResult = await authoringApi.uploadDatasetFiles(detail.id, [
         { path: quickFilePath.trim(), content: quickFileContent, mode: '0644' },
       ]);
+      // Update draft_version and dataset state without resetting unsaved form edits
+      setDetail((prev) => (prev ? { ...prev, draft_version: uploadResult.draft_version } : prev));
+      setDataset({
+        dataset_digest: uploadResult.dataset_digest,
+        file_count: uploadResult.file_count,
+        total_bytes: uploadResult.total_bytes,
+        files: [], // Files list will be fetched lazily when needed
+      });
       setQuickFilePath('');
       setQuickFileContent('');
       setShowQuickFile(false);
-      await loadProblemDetail(detail.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : t('common.unknownError'));
     } finally {

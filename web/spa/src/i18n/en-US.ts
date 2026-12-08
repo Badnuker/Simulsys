@@ -410,6 +410,13 @@ export const enUS: TranslationDictionary = {
     deleteRevision: 'Delete Unreferenced',
     createModalTitle: 'New Problem Draft',
     createSubmit: 'Create Draft',
+    checklistTitle: 'First Publish Checklist',
+    checklistRemaining: 'remaining',
+    checklistStatement: 'Write problem statement',
+    checklistConfig: 'Complete problem configuration',
+    checklistDataset: 'Upload test dataset',
+    checklistPreview: 'Review student preview',
+    checklistAllComplete: 'Ready to validate and publish',
     cancel: 'Cancel',
   },
   assessments: {

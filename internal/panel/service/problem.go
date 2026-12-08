@@ -272,8 +272,8 @@ func (s *ProblemService) CanDownloadDataset(ctx context.Context, principal *auth
 	return s.problems.UserMaintainsDataset(ctx, principal.User.ID, norm)
 }
 
-// CreateProblem creates a new Problem draft (default visibility=private), validates draft_config against
-// the enabled plugin's Draft 2020-12 problem_config_schema, and atomically auto-grants Problem Maintainer to creator.
+// CreateProblem creates a new Problem draft (default visibility=private), validates draft_config
+// is a valid JSON object, and atomically auto-grants Problem Maintainer to creator.
 func (s *ProblemService) CreateProblem(ctx context.Context, actor *auth.Principal, in CreateProblemInput) (ProblemAuthoringView, error) {
 	if actor == nil || !rbac.CanCreateProblemOrAssessment(actor.User.GlobalRole) {
 		return ProblemAuthoringView{}, ErrForbidden
@@ -299,8 +299,14 @@ func (s *ProblemService) CreateProblem(ctx context.Context, actor *auth.Principa
 		return ProblemAuthoringView{}, err
 	}
 
-	draftCfg := normalizeJSONObject(in.DraftConfig)
-	if err := validateConfigAgainstManifest(manifest, draftCfg); err != nil {
+	// Use default template if no draft config provided, otherwise use provided config
+	var draftCfg []byte
+	if len(bytes.TrimSpace(in.DraftConfig)) == 0 && len(manifest.DefaultTemplate) > 0 {
+		draftCfg = normalizeJSONObject(manifest.DefaultTemplate)
+	} else {
+		draftCfg = normalizeJSONObject(in.DraftConfig)
+	}
+	if err := validateDraftConfig(draftCfg); err != nil {
 		return ProblemAuthoringView{}, err
 	}
 
@@ -434,8 +440,8 @@ func (s *ProblemService) GetProblem(ctx context.Context, actor *auth.Principal, 
 	return toProblemPublicView(prob, pubRev), nil
 }
 
-// UpdateProblemDraft mutates a Problem draft (Admin or Problem Maintainer only), enforces
-// Draft 2020-12 problem_config_schema validation, and atomically increments draft_version.
+// UpdateProblemDraft mutates a Problem draft (Admin or Problem Maintainer only), validates
+// draft_config is a valid JSON object, and atomically increments draft_version.
 func (s *ProblemService) UpdateProblemDraft(ctx context.Context, actor *auth.Principal, problemID uuid.UUID, in UpdateProblemDraftInput) (ProblemAuthoringView, error) {
 	if actor == nil || !actor.AllowsScope(rbac.ScopeProblemsWrite) {
 		return ProblemAuthoringView{}, ErrForbidden
@@ -495,14 +501,8 @@ func (s *ProblemService) UpdateProblemDraft(ctx context.Context, actor *auth.Pri
 			pluginChanged = true
 		}
 
-		var manifest PluginManifest
 		if pluginChanged {
-			_, manifest, err = s.requireEnabledPlugin(ctx, cur.PluginID, cur.PluginVersion)
-			if err != nil {
-				return err
-			}
-		} else {
-			_, manifest, err = s.pluginSvc.GetByIDVersion(ctx, cur.PluginID, cur.PluginVersion)
+			_, _, err = s.requireEnabledPlugin(ctx, cur.PluginID, cur.PluginVersion)
 			if err != nil {
 				return err
 			}
@@ -511,7 +511,7 @@ func (s *ProblemService) UpdateProblemDraft(ctx context.Context, actor *auth.Pri
 		if len(in.DraftConfig) > 0 {
 			cur.DraftConfigJSON = normalizeJSONObject(in.DraftConfig)
 		}
-		if err := validateConfigAgainstManifest(manifest, cur.DraftConfigJSON); err != nil {
+		if err := validateDraftConfig(cur.DraftConfigJSON); err != nil {
 			return err
 		}
 
@@ -1333,6 +1333,32 @@ func validateConfigAgainstManifest(manifest PluginManifest, configJSON []byte) e
 	if err := schema.ValidateJSON(configJSON); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidInput, err)
 	}
+	return nil
+}
+
+// validateDraftConfig ensures configJSON is a valid JSON object (but does NOT enforce full Schema validation).
+// Draft save allows incomplete configs (e.g., missing answers), but explicitly submitted invalid JSON
+// or non-object configs (null, array, primitive) are rejected.
+func validateDraftConfig(configJSON []byte) error {
+	trimmed := bytes.TrimSpace(configJSON)
+	if len(trimmed) == 0 {
+		return nil // normalizeJSONObject will convert to {}
+	}
+	
+	var obj map[string]any
+	if err := json.Unmarshal(trimmed, &obj); err != nil {
+		return fmt.Errorf("%w: draft_config must be valid JSON object: %v", ErrInvalidInput, err)
+	}
+	
+	// Ensure it's actually an object (not array, null, etc)
+	var raw any
+	if err := json.Unmarshal(trimmed, &raw); err != nil {
+		return fmt.Errorf("%w: draft_config must be valid JSON: %v", ErrInvalidInput, err)
+	}
+	if _, ok := raw.(map[string]any); !ok {
+		return fmt.Errorf("%w: draft_config must be a JSON object, not %T", ErrInvalidInput, raw)
+	}
+	
 	return nil
 }
 

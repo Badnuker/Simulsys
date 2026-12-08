@@ -100,6 +100,7 @@ type PluginManifest struct {
 	DefaultScoring             json.RawMessage `json:"default_scoring,omitempty"`
 	UISchema                   json.RawMessage `json:"ui_schema,omitempty"`
 	UISlots                    json.RawMessage `json:"ui_slots,omitempty"`
+	DefaultTemplate            json.RawMessage `json:"default_template,omitempty"`
 }
 
 // ParsedUISlots parses and validates the manifest's ui_slots JSON block.
