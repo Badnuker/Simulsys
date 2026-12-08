@@ -67,6 +67,7 @@ type workLease struct {
 	workUnitID   uuid.UUID
 	evaluationID uuid.UUID
 	nodeID       uuid.UUID
+	pluginID     string
 	stageID      string
 	unitID       string
 	kind         string
@@ -75,6 +76,25 @@ type workLease struct {
 	expiryCause  string
 	class        simulsysv1.ExecutionClass
 	reserved     *simulsysv1.ResourceBudget
+}
+
+// QueueClassStats summarizes in-memory queued Work Units for one Execution Class.
+type QueueClassStats struct {
+	Depth             int
+	OldestWaitSeconds float64
+}
+
+// MetricsObserver receives low-cardinality scheduling and evaluation completion observations.
+type MetricsObserver interface {
+	ObserveQueueWait(executionClass string, wait time.Duration)
+	RecordEvaluation(pluginID, verdict string, duration time.Duration)
+}
+
+type queuedWorkMeta struct {
+	evaluationID     uuid.UUID
+	executionClass   string
+	queuedAt         time.Time
+	unmatchableSince *time.Time
 }
 
 // NodeControl is the narrow seam between Scheduler and Judge Node control-plane transport.
@@ -111,6 +131,9 @@ type Scheduler struct {
 	pendingEnqueues map[uuid.UUID]struct{} // committed IDs not yet loaded
 	liveProgress    *liveProgressTracker
 	wakeCh          chan struct{}
+	queueMetaMu     sync.RWMutex
+	queueMeta       map[uuid.UUID]queuedWorkMeta
+	metricsObs      MetricsObserver
 	dispatchMu      sync.Mutex
 	queue           map[uuid.UUID]*queuedWork // owned by dispatchMu
 	dispatchOrder   []*queuedWork
@@ -154,6 +177,7 @@ func New(
 		leases:             newLeaseBook(),
 		pendingEnqueues:    make(map[uuid.UUID]struct{}),
 		liveProgress:       newLiveProgressTracker(),
+		queueMeta:          make(map[uuid.UUID]queuedWorkMeta),
 		queue:              make(map[uuid.UUID]*queuedWork),
 		unmatchableTimeout: 10 * time.Minute,
 		wakeCh:             make(chan struct{}, 1),
@@ -178,6 +202,100 @@ func (s *Scheduler) publishEvaluationEvent(evalID uuid.UUID, kind string) {
 		return
 	}
 	broker.Publish(auth.EvaluationEventTopic(evalID), []byte(kind))
+}
+
+// SetMetricsObserver attaches a low-cardinality metrics sink for queue wait and evaluation completion.
+func (s *Scheduler) SetMetricsObserver(obs MetricsObserver) {
+	s.queueMetaMu.Lock()
+	s.metricsObs = obs
+	s.queueMetaMu.Unlock()
+}
+
+func (s *Scheduler) metricsObserver() MetricsObserver {
+	s.queueMetaMu.RLock()
+	obs := s.metricsObs
+	s.queueMetaMu.RUnlock()
+	return obs
+}
+
+func (s *Scheduler) setQueuedWork(candidate store.DispatchCandidate) {
+	s.queue[candidate.ID] = &queuedWork{DispatchCandidate: candidate}
+	var unmatchable *time.Time
+	if candidate.UnmatchableSince != nil {
+		t := *candidate.UnmatchableSince
+		unmatchable = &t
+	}
+	s.queueMetaMu.Lock()
+	s.queueMeta[candidate.ID] = queuedWorkMeta{
+		evaluationID:     candidate.EvaluationID,
+		executionClass:   candidate.ExecutionClass,
+		queuedAt:         candidate.UpdatedAt,
+		unmatchableSince: unmatchable,
+	}
+	s.queueMetaMu.Unlock()
+}
+
+func (s *Scheduler) deleteQueuedWork(id uuid.UUID) {
+	delete(s.queue, id)
+	s.queueMetaMu.Lock()
+	delete(s.queueMeta, id)
+	s.queueMetaMu.Unlock()
+}
+
+func (s *Scheduler) updateQueuedUnmatchable(id uuid.UUID, since *time.Time) {
+	s.queueMetaMu.Lock()
+	if meta, ok := s.queueMeta[id]; ok {
+		if since != nil {
+			t := *since
+			meta.unmatchableSince = &t
+		} else {
+			meta.unmatchableSince = nil
+		}
+		s.queueMeta[id] = meta
+	}
+	s.queueMetaMu.Unlock()
+}
+
+// QueueSnapshot returns real-time in-memory queue depth and oldest wait seconds for all 3 Execution Classes.
+func (s *Scheduler) QueueSnapshot() map[string]QueueClassStats {
+	now := s.clk.Now().UTC()
+	out := map[string]QueueClassStats{
+		store.ExecutionClassLightweight:    {},
+		store.ExecutionClassIsolatedSingle: {},
+		store.ExecutionClassHeavyParallel:  {},
+	}
+	s.queueMetaMu.RLock()
+	for _, meta := range s.queueMeta {
+		cls := meta.executionClass
+		if _, ok := out[cls]; !ok {
+			cls = store.ExecutionClassLightweight
+		}
+		st := out[cls]
+		st.Depth++
+		waitSec := now.Sub(meta.queuedAt).Seconds()
+		if waitSec < 0 {
+			waitSec = 0
+		}
+		if waitSec > st.OldestWaitSeconds {
+			st.OldestWaitSeconds = waitSec
+		}
+		out[cls] = st
+	}
+	s.queueMetaMu.RUnlock()
+	return out
+}
+
+// PendingUnmatchableEvaluations returns the number of distinct Evaluations currently queued with no compatible online Judge Node.
+func (s *Scheduler) PendingUnmatchableEvaluations() int {
+	s.queueMetaMu.RLock()
+	defer s.queueMetaMu.RUnlock()
+	seen := make(map[uuid.UUID]struct{})
+	for _, meta := range s.queueMeta {
+		if meta.unmatchableSince != nil {
+			seen[meta.evaluationID] = struct{}{}
+		}
+	}
+	return len(seen)
 }
 
 // StreamHooks returns controlplane.StreamHooks wiring node connect, heartbeat, completion, and disconnect
@@ -289,7 +407,7 @@ func (s *Scheduler) loadEnqueued(ctx context.Context) bool {
 			return false
 		}
 		for _, candidate := range candidates {
-			s.queue[candidate.ID] = &queuedWork{DispatchCandidate: candidate}
+			s.setQueuedWork(candidate)
 		}
 		ids = ids[n:]
 	}
@@ -417,7 +535,7 @@ func (s *Scheduler) tryDispatchWorkUnit(ctx context.Context, wu *queuedWork, rou
 	})
 	if err != nil {
 		if errors.Is(err, store.ErrConflict) {
-			delete(s.queue, wu.ID)
+			s.deleteQueuedWork(wu.ID)
 			return false, nil
 		}
 		return false, fmt.Errorf("write-ahead persist dispatch: %w", err)
@@ -426,11 +544,15 @@ func (s *Scheduler) tryDispatchWorkUnit(ctx context.Context, wu *queuedWork, rou
 		routing.pluginEnabled[pluginKey(rev.PluginID, rev.PluginVersion)] = false
 		return false, s.handleUnmatchable(ctx, wu, now)
 	}
-	delete(s.queue, wu.ID)
+	s.deleteQueuedWork(wu.ID)
+	if obs := s.metricsObserver(); obs != nil {
+		obs.ObserveQueueWait(wu.ExecutionClass, now.Sub(wu.UpdatedAt))
+	}
 	s.publishEvaluationEvent(wu.EvaluationID, "running")
 
 	lease := workLease{
 		workUnitID: wu.ID, evaluationID: wu.EvaluationID, nodeID: targetNodeID,
+		pluginID: rev.PluginID,
 		stageID: wu.StageID, unitID: wu.UnitID, kind: wu.Kind,
 		deadline: s.clk.Now().Add(controlplane.DefaultLeaseTTL), class: execClass, reserved: budget,
 	}

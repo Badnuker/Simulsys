@@ -24,12 +24,14 @@ import (
 	"simulsys/internal/panel/dataplane"
 	"simulsys/internal/panel/evaluation"
 	"simulsys/internal/panel/httpapi"
+	panelmetrics "simulsys/internal/panel/metrics"
 	"simulsys/internal/panel/migrations"
 	"simulsys/internal/panel/scheduler"
 	"simulsys/internal/panel/service"
 	"simulsys/internal/panel/store"
 	"simulsys/internal/panel/webui"
 	"simulsys/internal/shared/clock"
+	"simulsys/internal/shared/diskspace"
 	"simulsys/internal/shared/gradereport"
 )
 
@@ -166,6 +168,15 @@ func WithGradebookProjector(gp evaluation.GradebookProjector) Option {
 	}
 }
 
+// WithFreeDiskFunc injects a deterministic disk space probe for Panel's storage/ 5th red flag.
+func WithFreeDiskFunc(fn diskspace.StatFunc) Option {
+	return func(p *Panel) {
+		if fn != nil {
+			p.freeDiskFn = fn
+		}
+	}
+}
+
 // Panel coordinates the single-active PostgreSQL advisory lock, embedded forward migrations,
 // idempotent first-Admin bootstrap, auth/session services, and the three physically isolated listeners.
 type Panel struct {
@@ -188,6 +199,7 @@ type Panel struct {
 	revisionRefCheckers  []service.RevisionReferenceChecker
 	gradebookProjectors []evaluation.GradebookProjector
 	evalLifecycle       *evaluation.Lifecycle
+	freeDiskFn          diskspace.StatFunc
 
 	mu            sync.Mutex
 	started       bool
@@ -223,6 +235,7 @@ type Panel struct {
 	grpcServer *grpc.Server
 	opsServer  *http.Server
 	opsHandler *httpapi.OpsHandler
+	metricsReg *panelmetrics.Registry
 	router     *httpapi.Router
 
 	wg sync.WaitGroup
@@ -259,6 +272,9 @@ func NewPanel(cfg config.PanelConfig, opts ...Option) (*Panel, error) {
 	}
 	if cfg.StorageDir == "" {
 		cfg.StorageDir = "./storage"
+	}
+	if cfg.MinFreeStorageBytes == 0 {
+		cfg.MinFreeStorageBytes = config.DefaultMinFreeStorageBytes
 	}
 
 	trustedProxies, err := config.ParseTrustedProxies(cfg.TrustedProxies)
@@ -466,6 +482,7 @@ func (p *Panel) Start(ctx context.Context) error {
 	pluginAssetHandler := httpapi.NewPluginAssetHandler(p.pluginSvc, p.blobSvc, p.authMW, p.cfg.PublicBaseURL, p.trustedProxies)
 	problemHandler := httpapi.NewProblemHandler(p.problemSvc, p.authMW, p.trustedProxies)
 	submissionHandler := httpapi.NewSubmissionHandler(p.submissionSvc, p.authMW)
+	adminDiagnosticsHandler := httpapi.NewAdminDiagnosticsHandler(p.submissionSvc, p.authMW)
 	assessmentHandler := httpapi.NewAssessmentHandler(p.assessmentSvc, p.submissionSvc, p.authMW, p.trustedProxies)
 	p.dataHandler = dataplane.NewHandler(dataplane.HandlerConfig{
 		BlobService:          p.blobSvc,
@@ -506,8 +523,8 @@ func (p *Panel) Start(ctx context.Context) error {
 	p.opsListener = opsLn
 
 	// 6. Wire routers and servers.
-	registrars := make([]httpapi.RouteRegistrar, 0, 10+len(p.extraRouteRegistrars))
-	registrars = append(registrars, authHandler.RegisterRoutes, tokenHandler.RegisterRoutes, adminHandler.RegisterRoutes, nodeHandler.RegisterRoutes, pluginHandler.RegisterRoutes, pluginAssetHandler.RegisterRoutes, problemHandler.RegisterRoutes, submissionHandler.RegisterRoutes, assessmentHandler.RegisterRoutes, p.dataHandler.RegisterRoutes)
+	registrars := make([]httpapi.RouteRegistrar, 0, 11+len(p.extraRouteRegistrars))
+	registrars = append(registrars, authHandler.RegisterRoutes, tokenHandler.RegisterRoutes, adminHandler.RegisterRoutes, nodeHandler.RegisterRoutes, pluginHandler.RegisterRoutes, pluginAssetHandler.RegisterRoutes, problemHandler.RegisterRoutes, submissionHandler.RegisterRoutes, adminDiagnosticsHandler.RegisterRoutes, assessmentHandler.RegisterRoutes, p.dataHandler.RegisterRoutes)
 	registrars = append(registrars, p.extraRouteRegistrars...)
 
 	p.router = httpapi.NewRouter(p.clk, registrars...)
@@ -567,6 +584,108 @@ func (p *Panel) Start(ctx context.Context) error {
 	}
 	checkers = append(checkers, p.extraReadyCheckers...)
 	p.opsHandler = httpapi.NewOpsHandler(checkers...)
+	p.metricsReg = panelmetrics.NewRegistry(panelmetrics.Collectors{
+		QueueSnapshot: func() map[string]panelmetrics.QueueClassSnapshot {
+			raw := p.scheduler.QueueSnapshot()
+			out := make(map[string]panelmetrics.QueueClassSnapshot, len(raw))
+			for cls, st := range raw {
+				out[cls] = panelmetrics.QueueClassSnapshot{
+					Depth:             st.Depth,
+					OldestWaitSeconds: st.OldestWaitSeconds,
+				}
+			}
+			return out
+		},
+		NodeMetrics: func() []panelmetrics.NodeMetricSample {
+			scrapeCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			nodes, err := p.nodeControl.ListNodes(scrapeCtx)
+			if err != nil {
+				snaps := p.nodeControl.OnlineNodes()
+				out := make([]panelmetrics.NodeMetricSample, 0, len(snaps))
+				for _, sn := range snaps {
+					state := "active"
+					if sn.Draining {
+						state = "draining"
+					}
+					var lwAvail, lwUsed, isoAvail, isoUsed, heavyAvail, heavyUsed int32
+					if sn.AvailableCredits != nil {
+						lwAvail = sn.AvailableCredits.GetLightweightSlots()
+						isoAvail = sn.AvailableCredits.GetIsolatedSingleSlots()
+						heavyAvail = sn.AvailableCredits.GetHeavyParallelCpuCores()
+					}
+					if sn.TotalCapacity != nil {
+						lwUsed = max(0, sn.TotalCapacity.GetLightweightSlots()-lwAvail)
+						isoUsed = max(0, sn.TotalCapacity.GetIsolatedSingleSlots()-isoAvail)
+						heavyUsed = max(0, sn.TotalCapacity.GetHeavyParallelCpuCores()-heavyAvail)
+					}
+					out = append(out, panelmetrics.NodeMetricSample{
+						NodeID:              sn.NodeID.String(),
+						Online:              true,
+						State:               state,
+						LightweightAvail:    lwAvail,
+						LightweightUsed:     lwUsed,
+						IsolatedSingleAvail: isoAvail,
+						IsolatedSingleUsed:  isoUsed,
+						HeavyParallelAvail:  heavyAvail,
+						HeavyParallelUsed:   heavyUsed,
+					})
+				}
+				return out
+			}
+			out := make([]panelmetrics.NodeMetricSample, 0, len(nodes))
+			for _, n := range nodes {
+				if n.Status == store.NodeStatusRevoked {
+					continue
+				}
+				state := "offline"
+				if n.Online {
+					if n.Draining {
+						state = "draining"
+					} else {
+						state = "active"
+					}
+				}
+				out = append(out, panelmetrics.NodeMetricSample{
+					NodeID:              n.ID.String(),
+					Online:              n.Online,
+					State:               state,
+					LightweightAvail:    n.AvailableCredits.LightweightSlots,
+					LightweightUsed:     max(0, n.TotalCapacity.LightweightSlots-n.AvailableCredits.LightweightSlots),
+					IsolatedSingleAvail: n.AvailableCredits.IsolatedSingleSlots,
+					IsolatedSingleUsed:  max(0, n.TotalCapacity.IsolatedSingleSlots-n.AvailableCredits.IsolatedSingleSlots),
+					HeavyParallelAvail:  n.AvailableCredits.HeavyParallelCPUCores,
+					HeavyParallelUsed:   max(0, n.TotalCapacity.HeavyParallelCPUCores-n.AvailableCredits.HeavyParallelCPUCores),
+				})
+			}
+			return out
+		},
+		UnmatchableCount: p.scheduler.PendingUnmatchableEvaluations,
+		DBPoolStats:      panelmetrics.PGXPoolStats(p.pool),
+	})
+	p.blobGC.SetOnRun(p.metricsReg.IncBlobGCRun)
+	p.scheduler.SetMetricsObserver(p.metricsReg)
+	p.nodeControl.SetQueueStatusProvider(func() map[string]controlplane.QueueClassStatus {
+		raw := p.scheduler.QueueSnapshot()
+		out := make(map[string]controlplane.QueueClassStatus, len(raw))
+		for cls, st := range raw {
+			out[cls] = controlplane.QueueClassStatus{
+				Depth:             st.Depth,
+				OldestWaitSeconds: st.OldestWaitSeconds,
+			}
+		}
+		return out
+	})
+	p.nodeControl.SetBlobGCStatusProvider(func() controlplane.BlobGCStatus {
+		h := p.blobGC.HealthSnapshot()
+		return controlplane.BlobGCStatus{
+			LastRunAt:           h.LastRunAt,
+			LastOutcome:         h.LastOutcome,
+			ConsecutiveFailures: h.ConsecutiveFailures,
+		}
+	})
+	p.nodeControl.SetStorageSpaceProvider(p.cfg.StorageDir, p.cfg.MinFreeStorageBytes, config.DefaultMinFreeStoragePercent, p.freeDiskFn)
+	p.opsHandler.SetMetricsHandler(p.metricsReg.Handler(), p.cfg.OpsBearerToken)
 	p.opsServer = &http.Server{
 		Handler:           p.opsHandler,
 		ReadHeaderTimeout: 5 * time.Second,
@@ -848,4 +967,9 @@ func (p *Panel) SubmissionService() *service.SubmissionService {
 // AssessmentService returns the activity policy and gradebook service.
 func (p *Panel) AssessmentService() *service.AssessmentService {
 	return p.assessmentSvc
+}
+
+// MetricsRegistry returns Panel's isolated Prometheus metrics registry.
+func (p *Panel) MetricsRegistry() *panelmetrics.Registry {
+	return p.metricsReg
 }

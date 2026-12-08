@@ -174,7 +174,9 @@ func (s *BlobStore) HasLiveUpload(ctx context.Context, tx pgx.Tx, userID, digest
 }
 
 // HasVisibleSubmissionArtifact restricts a digest lookup to this submission and its evaluations.
-func (s *BlobStore) HasVisibleSubmissionArtifact(ctx context.Context, sub uuid.UUID, digest string, now time.Time, privileged, afterClose bool) (bool, error) {
+// When allowDiagnostic is true (Admin only), live diagnostic_overflow artifacts belonging to
+// this submission's evaluation work units are also permitted.
+func (s *BlobStore) HasVisibleSubmissionArtifact(ctx context.Context, sub uuid.UUID, digest string, now time.Time, privileged, afterClose, allowDiagnostic bool) (bool, error) {
 	var allowed bool
 	err := s.pool.QueryRow(ctx, `
 		SELECT EXISTS (SELECT 1 FROM blob_references r WHERE r.blob_sha256=$2 AND r.pruned_at IS NULL
@@ -182,8 +184,11 @@ func (s *BlobStore) HasVisibleSubmissionArtifact(ctx context.Context, sub uuid.U
 			AND ($4 OR r.visibility='public' OR ($5 AND r.visibility='after_close'))
 			AND ((r.owner_type='submission_attachment' AND r.owner_id=$1::uuid::text)
 				OR (r.owner_type='report_attachment' AND EXISTS (
-					SELECT 1 FROM evaluations e WHERE e.submission_id=$1 AND e.id::text=r.owner_id))))`,
-		sub, digest, now, privileged, afterClose).Scan(&allowed)
+					SELECT 1 FROM evaluations e WHERE e.submission_id=$1 AND e.id::text=r.owner_id))
+				OR ($6 AND r.owner_type='diagnostic_overflow' AND EXISTS (
+					SELECT 1 FROM work_units w JOIN evaluations e ON e.id=w.evaluation_id
+					WHERE e.submission_id=$1 AND w.id::text=r.owner_id))))`,
+		sub, digest, now, privileged, afterClose, allowDiagnostic).Scan(&allowed)
 	return allowed, err
 }
 

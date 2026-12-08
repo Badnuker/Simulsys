@@ -53,6 +53,7 @@ type Config struct {
 	MaxProcessGroupClockLimitMs int64
 	MaxStageFileBytes          int64
 	Clock                      clock.Clock
+	OnSandboxExec              func(profile, outcome string, duration time.Duration)
 }
 
 // TaskRegistration binds an active Work Unit's opaque task_token to its filesystem whitelist,

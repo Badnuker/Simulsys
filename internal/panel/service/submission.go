@@ -670,7 +670,8 @@ func (s *SubmissionService) CanDownloadSubmissionArtifact(ctx context.Context, p
 	if !visibility.AllowsSubmissionArtifactDownload(role) {
 		return false, nil
 	}
-	return s.blobs.HasVisibleSubmissionArtifact(ctx, sub.ID, sha256, s.clk.Now(), role.IsStaffViewer(), visibility.AfterClose)
+	allowDiagnostic := role == rbac.SubmissionRoleAdmin
+	return s.blobs.HasVisibleSubmissionArtifact(ctx, sub.ID, sha256, s.clk.Now(), role.IsStaffViewer(), visibility.AfterClose, allowDiagnostic)
 }
 
 // ValidateAndCanonicalizeAnswerPayload validates the Answer Payload envelope

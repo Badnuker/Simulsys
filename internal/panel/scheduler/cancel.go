@@ -28,11 +28,13 @@ func (s *Scheduler) CancelEvaluation(ctx context.Context, evaluationID uuid.UUID
 	now := s.clk.Now().UTC()
 	var eval store.Evaluation
 	var units []store.WorkUnit
+	var revisionID uuid.UUID
 	if err := store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		sub, locked, err := s.lifecycle.LockTx(ctx, tx, meta.SubmissionID, meta.ID)
 		if err != nil {
 			return err
 		}
+		revisionID = sub.ProblemRevisionID
 		eval, units, err = s.lifecycle.CancelTx(ctx, tx, sub, locked, now)
 		if err != nil {
 			return err
@@ -45,6 +47,9 @@ func (s *Scheduler) CancelEvaluation(ctx context.Context, evaluationID uuid.UUID
 	s.liveProgress.Delete(evaluationID)
 	s.publishEvaluationEvent(evaluationID, "terminal")
 	s.applyCanceledUnitsPostCommit(units, "evaluation_canceled")
+	if obs := s.metricsObserver(); obs != nil {
+		obs.RecordEvaluation(s.resolvePluginIDForSubmission(ctx, revisionID), "Canceled", now.Sub(eval.CreatedAt))
+	}
 	s.Wake()
 	return eval, nil
 }

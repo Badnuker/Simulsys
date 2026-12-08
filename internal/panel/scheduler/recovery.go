@@ -39,7 +39,7 @@ func (s *Scheduler) Restore(ctx context.Context, blobs *blobstore.Service, unmat
 		return err
 	}
 	for _, candidate := range queued {
-		s.queue[candidate.ID] = &queuedWork{DispatchCandidate: candidate}
+		s.setQueuedWork(candidate)
 	}
 	s.leases.Restore(outstanding, s.clk.Now().Add(controlplane.DefaultLeaseTTL))
 	return nil
@@ -74,6 +74,7 @@ func (s *Scheduler) setUnmatchable(ctx context.Context, wu *queuedWork, since *t
 		return err
 	}
 	wu.UnmatchableSince = since
+	s.updateQueuedUnmatchable(wu.ID, since)
 	return nil
 }
 
@@ -107,9 +108,12 @@ func (s *Scheduler) failQueuedWorkUnit(ctx context.Context, wu *queuedWork, now 
 		return err
 	})
 	if err == nil || errors.Is(err, store.ErrNotFound) {
-		delete(s.queue, wu.ID)
+		s.deleteQueuedWork(wu.ID)
 		if effects.evalTerminal {
 			s.liveProgress.Delete(wu.EvaluationID)
+			if obs := s.metricsObserver(); obs != nil {
+				obs.RecordEvaluation(s.resolvePluginIDForSubmission(ctx, effects.revisionID), effects.verdict, effects.evalDuration)
+			}
 			s.publishEvaluationEvent(wu.EvaluationID, "terminal")
 		}
 		if len(effects.canceledUnits) > 0 {
@@ -209,6 +213,9 @@ func (s *Scheduler) recoverExpired(ctx context.Context, now time.Time) {
 		s.removeLease(exp.id)
 		if effects.evalTerminal {
 			s.liveProgress.Delete(lease.evaluationID)
+			if obs := s.metricsObserver(); obs != nil {
+				obs.RecordEvaluation(s.resolvePluginIDForSubmission(ctx, effects.revisionID), effects.verdict, effects.evalDuration)
+			}
 			s.publishEvaluationEvent(lease.evaluationID, "terminal")
 		}
 		if len(effects.canceledUnits) > 0 {

@@ -2,7 +2,9 @@ package httpapi
 
 import (
 	"context"
+	"crypto/subtle"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 )
@@ -22,13 +24,13 @@ type ReadyCheckFunc struct {
 func (f ReadyCheckFunc) Name() string                      { return f.CheckName }
 func (f ReadyCheckFunc) Check(ctx context.Context) error   { return f.Fn(ctx) }
 
-// OpsHandler serves the local-only ops listener (default 127.0.0.1:2079): /healthz and /readyz.
-// Note (ADR-0010 deferral): Prometheus /metrics export on the ops listener is explicitly
-// deferred to Slice 4 per .scratch/slice-1-2-core-loop/spec.md:327.
+// OpsHandler serves the local-only ops listener (default 127.0.0.1:2079): /healthz, /readyz, and /metrics.
 type OpsHandler struct {
-	mu       sync.RWMutex
-	checkers []ReadyChecker
-	mux      *http.ServeMux
+	mu             sync.RWMutex
+	checkers       []ReadyChecker
+	metricsHandler http.Handler
+	bearerToken    string
+	mux            *http.ServeMux
 }
 
 // NewOpsHandler constructs an OpsHandler with initial ReadyCheckers.
@@ -39,7 +41,17 @@ func NewOpsHandler(checkers ...ReadyChecker) *OpsHandler {
 	}
 	h.mux.HandleFunc("GET /healthz", h.handleHealthz)
 	h.mux.HandleFunc("GET /readyz", h.handleReadyz)
+	h.mux.HandleFunc("GET /metrics", h.handleMetrics)
 	return h
+}
+
+// SetMetricsHandler mounts the Prometheus scrape handler on GET /metrics with optional Bearer token auth.
+// /healthz and /readyz remain unauthenticated for orchestrator probes.
+func (h *OpsHandler) SetMetricsHandler(metricsHandler http.Handler, bearerToken string) {
+	h.mu.Lock()
+	h.metricsHandler = metricsHandler
+	h.bearerToken = strings.TrimSpace(bearerToken)
+	h.mu.Unlock()
 }
 
 // RegisterReadyChecker adds a ReadyChecker dynamically (used by downstream modules like BlobStore).
@@ -91,4 +103,38 @@ func (h *OpsHandler) handleReadyz(w http.ResponseWriter, r *http.Request) {
 		"status": "ok",
 		"checks": checks,
 	})
+}
+
+func (h *OpsHandler) handleMetrics(w http.ResponseWriter, r *http.Request) {
+	h.mu.RLock()
+	mh := h.metricsHandler
+	expected := h.bearerToken
+	h.mu.RUnlock()
+
+	if expected != "" {
+		got, ok := extractOpsBearerToken(r)
+		if !ok || subtle.ConstantTimeCompare([]byte(got), []byte(expected)) != 1 {
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			WriteError(w, r, http.StatusUnauthorized, CodeUnauthorized, "valid ops bearer token required", nil)
+			return
+		}
+	}
+	if mh == nil {
+		WriteError(w, r, http.StatusNotFound, CodeNotFound, "metrics endpoint not configured", nil)
+		return
+	}
+	mh.ServeHTTP(w, r)
+}
+
+func extractOpsBearerToken(r *http.Request) (string, bool) {
+	hdr := strings.TrimSpace(r.Header.Get("Authorization"))
+	if hdr == "" {
+		return "", false
+	}
+	parts := strings.SplitN(hdr, " ", 2)
+	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
+		return "", false
+	}
+	tok := strings.TrimSpace(parts[1])
+	return tok, tok != ""
 }

@@ -61,6 +61,8 @@ type Config struct {
 	UnpackLimits UnpackLimits
 	HTTPClient   *http.Client
 	Clock        clock.Clock
+	OnCacheHit   func()
+	OnCacheMiss  func()
 }
 
 // TaskSession binds an active Work Unit's opaque task_token to its scoped data-plane credentials
@@ -115,9 +117,11 @@ type Manager struct {
 	httpClient   *http.Client
 	clk          clock.Clock
 
-	mu         sync.Mutex
-	evalQuotas map[string]*evalQuotaState
-	evalOrder  []string
+	mu          sync.Mutex
+	evalQuotas  map[string]*evalQuotaState
+	evalOrder   []string
+	onCacheHit  func()
+	onCacheMiss func()
 }
 
 // NewManager constructs a Judge Node artifact Manager.
@@ -155,6 +159,34 @@ func NewManager(cfg Config) *Manager {
 		httpClient:   client,
 		clk:          clk,
 		evalQuotas:   make(map[string]*evalQuotaState),
+		onCacheHit:   cfg.OnCacheHit,
+		onCacheMiss:  cfg.OnCacheMiss,
+	}
+}
+
+// SetCacheMetricsCallbacks wires local cache hit and HTTP cache miss metric callbacks.
+func (m *Manager) SetCacheMetricsCallbacks(onHit, onMiss func()) {
+	m.mu.Lock()
+	m.onCacheHit = onHit
+	m.onCacheMiss = onMiss
+	m.mu.Unlock()
+}
+
+func (m *Manager) recordCacheHit() {
+	m.mu.Lock()
+	fn := m.onCacheHit
+	m.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+func (m *Manager) recordCacheMiss() {
+	m.mu.Lock()
+	fn := m.onCacheMiss
+	m.mu.Unlock()
+	if fn != nil {
+		fn()
 	}
 }
 
@@ -638,6 +670,7 @@ func (m *Manager) MaterializeInputs(ctx context.Context, session TaskSession, re
 				result.Paths[alias] = localPath
 			}
 			result.LocalHits++
+			m.recordCacheHit()
 			continue
 		}
 
@@ -673,6 +706,7 @@ func (m *Manager) MaterializeInputs(ctx context.Context, session TaskSession, re
 			result.Paths[alias] = destPath
 		}
 		result.HTTPDownloads++
+		m.recordCacheMiss()
 	}
 	return result, nil
 }
