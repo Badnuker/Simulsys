@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
 import { useLocale } from '../../contexts/LocaleContext';
+import { useCountdown } from '../../contexts/CountdownContext';
 import { useTheme } from '../../contexts/ThemeContext';
 import type { TranslationKey } from '../../i18n';
 import {
@@ -24,6 +25,7 @@ export function AppShell({ children, countdownSlot }: AppShellProps) {
   const { locale, toggleLocale, t } = useLocale();
   const { theme, toggleTheme } = useTheme();
   const location = useLocation();
+  const countdown = useCountdown();
   const navigate = useNavigate();
   const [loggingOut, setLoggingOut] = useState(false);
 
@@ -121,11 +123,24 @@ export function AppShell({ children, countdownSlot }: AppShellProps) {
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
             <div
               data-testid="topbar-countdown-slot"
-              className="badge mono"
+              className={`badge mono${
+                countdown.active
+                  ? countdown.expired
+                    ? ' countdown-expired'
+                    : ' countdown-active'
+                  : ''
+              }`}
               title={t('topbar.countdownTitle')}
             >
               <ClockIcon size={14} />
-              <span>{countdownSlot ?? t('topbar.countdownPlaceholder')}</span>
+              <span>
+                {countdownSlot ??
+                  (countdown.active
+                    ? countdown.expired
+                      ? t('assessments.countdownExpiredShort')
+                      : (countdown.formatted ?? t('topbar.countdownPlaceholder'))
+                    : t('topbar.countdownPlaceholder'))}
+              </span>
             </div>
 
             <button

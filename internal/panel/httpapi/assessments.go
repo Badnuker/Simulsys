@@ -3,6 +3,8 @@ package httpapi
 import (
 	"net/http"
 	"net/netip"
+	"strconv"
+	"strings"
 
 	"github.com/google/uuid"
 	"simulsys/internal/panel/auth"
@@ -61,9 +63,37 @@ func (h *AssessmentHandler) RegisterRoutes(mux *http.ServeMux) {
 		a, err := h.assessments.Create(r.Context(), p, in)
 		return map[string]any{"assessment": a}, err
 	})
+	register("GET /api/v1/assessments", http.StatusOK, false, func(_ http.ResponseWriter, r *http.Request, p *auth.Principal, _, _ uuid.UUID) (any, error) {
+		q := r.URL.Query()
+		var in service.ListAssessmentsInput
+		rawCursor := strings.TrimSpace(q.Get("after"))
+		if rawCursor == "" {
+			rawCursor = strings.TrimSpace(q.Get("cursor"))
+		}
+		if rawCursor != "" {
+			cursor, err := uuid.Parse(rawCursor)
+			if err != nil {
+				return nil, service.ErrInvalidInput
+			}
+			in.After = &cursor
+		}
+		if rawLimit := strings.TrimSpace(q.Get("limit")); rawLimit != "" {
+			n, err := strconv.Atoi(rawLimit)
+			if err != nil || n <= 0 {
+				return nil, service.ErrInvalidInput
+			}
+			in.Limit = n
+		}
+		list, next, err := h.assessments.List(r.Context(), p, in)
+		return map[string]any{"assessments": list, "next_cursor": next}, err
+	})
 	register("GET /api/v1/assessments/{assessment_id}", http.StatusOK, false, func(_ http.ResponseWriter, r *http.Request, p *auth.Principal, id, _ uuid.UUID) (any, error) {
 		a, items, err := h.assessments.Get(r.Context(), p, id)
-		return map[string]any{"assessment": a, "items": items}, err
+		if err != nil {
+			return nil, err
+		}
+		roles, attempt, err := h.assessments.MyRolesAndAttempt(r.Context(), p, id)
+		return map[string]any{"assessment": a, "items": items, "my_roles": roles, "my_attempt": attempt}, err
 	})
 	register("POST /api/v1/assessments/{assessment_id}/close", http.StatusNoContent, false, func(_ http.ResponseWriter, r *http.Request, p *auth.Principal, id, _ uuid.UUID) (any, error) {
 		return nil, h.assessments.Close(r.Context(), p, id)

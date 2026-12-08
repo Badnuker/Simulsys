@@ -47,6 +47,7 @@ func (h *ProblemHandler) RegisterRoutes(mux *http.ServeMux) {
 
 	mux.Handle("POST /api/v1/problems/{problem_id}/dataset", h.middleware.RequireAuth(http.HandlerFunc(h.handleUploadDataset)))
 	mux.Handle("GET /api/v1/problems/{problem_id}/dataset", h.middleware.RequireAuth(http.HandlerFunc(h.handleDownloadDataset)))
+	mux.Handle("GET /api/v1/problems/{problem_id}/dataset/summary", h.middleware.RequireAuth(http.HandlerFunc(h.handleGetDatasetSummary)))
 
 	mux.Handle("POST /api/v1/problems/{problem_id}/publish", h.middleware.RequireAuth(http.HandlerFunc(h.handlePublish)))
 	mux.Handle("GET /api/v1/problems/{problem_id}/revisions", h.middleware.RequireAuth(http.HandlerFunc(h.handleListRevisions)))
@@ -340,6 +341,35 @@ func (h *ProblemHandler) handleUploadDataset(w http.ResponseWriter, r *http.Requ
 		"manifest":       dsRes.Manifest,
 		"draft_version":  draftVer,
 	})
+}
+
+func (h *ProblemHandler) handleGetDatasetSummary(w http.ResponseWriter, r *http.Request) {
+	p, ok := auth.PrincipalFromContext(r.Context())
+	if !ok {
+		WriteError(w, r, http.StatusUnauthorized, CodeUnauthorized, "authentication required", nil)
+		return
+	}
+	probID, err := uuid.Parse(strings.TrimSpace(r.PathValue("problem_id")))
+	if err != nil {
+		WriteError(w, r, http.StatusBadRequest, CodeBadRequest, "invalid problem_id", nil)
+		return
+	}
+	var revIDPtr *uuid.UUID
+	if rawRev := strings.TrimSpace(r.URL.Query().Get("revision_id")); rawRev != "" {
+		revID, err := uuid.Parse(rawRev)
+		if err != nil {
+			WriteError(w, r, http.StatusBadRequest, CodeValidationError, "invalid revision_id", nil)
+			return
+		}
+		revIDPtr = &revID
+	}
+
+	summary, err := h.problems.GetDatasetSummary(r.Context(), p, probID, revIDPtr)
+	if err != nil {
+		writeServiceError(w, r, "problem", err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, summary)
 }
 
 func (h *ProblemHandler) handleDownloadDataset(w http.ResponseWriter, r *http.Request) {
