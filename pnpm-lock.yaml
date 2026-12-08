@@ -166,6 +166,47 @@ importers:
 
   .: {}
 
+  web/plugin-bridge-sdk:
+    devDependencies:
+      typescript:
+        specifier: ^5.8.3
+        version: 5.9.3
+      vitest:
+        specifier: ^3.1.2
+        version: 3.2.7(@types/node@22.20.7)(jiti@2.7.0)(jsdom@26.1.0)(lightningcss@1.33.0)
+
+  web/plugin-slots/oi-coding-report-viewer:
+    dependencies:
+      '@simulsys/plugin-bridge-sdk':
+        specifier: workspace:*
+        version: link:../../plugin-bridge-sdk
+    devDependencies:
+      esbuild:
+        specifier: ^0.25.12
+        version: 0.25.12
+      typescript:
+        specifier: ^5.8.3
+        version: 5.9.3
+      vitest:
+        specifier: ^3.1.2
+        version: 3.2.7(@types/node@22.20.7)(jiti@2.7.0)(jsdom@26.1.0)(lightningcss@1.33.0)
+
+  web/plugin-slots/reference-all-slots:
+    dependencies:
+      '@simulsys/plugin-bridge-sdk':
+        specifier: workspace:*
+        version: link:../../plugin-bridge-sdk
+    devDependencies:
+      esbuild:
+        specifier: ^0.25.12
+        version: 0.25.12
+      typescript:
+        specifier: ^5.8.3
+        version: 5.9.3
+      vitest:
+        specifier: ^3.1.2
+        version: 3.2.7(@types/node@22.20.7)(jiti@2.7.0)(jsdom@26.1.0)(lightningcss@1.33.0)
+
   web/spa:
     dependencies:
       '@codemirror/commands':
@@ -195,6 +236,9 @@ importers:
       '@codemirror/view':
         specifier: ^6.44.2
         version: 6.44.2
+      '@simulsys/plugin-bridge-sdk':
+        specifier: workspace:*
+        version: link:../plugin-bridge-sdk
       ajv:
         specifier: ^8.20.0
         version: 8.20.0

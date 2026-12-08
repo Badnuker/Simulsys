@@ -2,10 +2,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { assessmentsApi } from '../api/assessments';
 import { problemsApi } from '../api/problems';
-import {
-  AnswerInputRenderer,
-  extractAllowedLanguages,
-} from '../components/widgets/AnswerInputRenderer';
+import { AnswerInputSlot } from '../components/plugin/AnswerInputSlot';
+import { extractAllowedLanguages } from '../components/widgets/AnswerInputRenderer';
 import { GradeReportWidget } from '../components/widgets/GradeReportWidget';
 import { SafeMarkdown } from '../components/widgets/SafeMarkdown';
 import { useAuth } from '../contexts/AuthContext';
@@ -532,9 +530,8 @@ export function AssessmentDetailPage() {
                       {isReadOnly && <span className="badge badge-err mono">readonly</span>}
                     </div>
                     <div className="va-pane-body">
-                      <AnswerInputRenderer
-                        uiSchema={descriptor?.ui_schema}
-                        answerPayloadSchema={descriptor?.answer_payload_schema}
+                      <AnswerInputSlot
+                        descriptor={descriptor}
                         publicProblemConfig={publicConfig}
                         value={answerContent}
                         attachments={attachments}
@@ -570,6 +567,8 @@ export function AssessmentDetailPage() {
                   <GradeReportWidget
                     evaluation={liveEval}
                     submissionId={activeSubId}
+                    descriptor={descriptor}
+                    slotMode="readonly"
                   />
                 </div>
               )}

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { assessmentsApi } from '../api/assessments';
 import { submissionsApi } from '../api/submissions';
+import { problemsApi } from '../api/problems';
 import { GradeReportWidget } from '../components/widgets/GradeReportWidget';
 import { SafeMarkdown } from '../components/widgets/SafeMarkdown';
 import { useAuth } from '../contexts/AuthContext';
@@ -10,6 +11,7 @@ import type {
   AssessmentRole,
   AssessmentSummary,
   EvaluationView,
+  PluginUIDescriptor,
   ReviewKind,
   ReviewRecord,
   ReviewScoreItem,
@@ -36,6 +38,7 @@ export function ReviewWorkbenchPage() {
   const [selectedSubId, setSelectedSubId] = useState<string>('');
   const [selectedSub, setSelectedSub] = useState<SubmissionView | null>(null);
   const [selectedEval, setSelectedEval] = useState<EvaluationView | null>(null);
+  const [selectedDescriptor, setSelectedDescriptor] = useState<PluginUIDescriptor | null>(null);
   const [reviewHistory, setReviewHistory] = useState<ReviewRecord[]>([]);
   const [referenceSolution, setReferenceSolution] = useState<string | null>(null);
   const [rubric, setRubric] = useState<ShortAnswerRubricItem[]>([]);
@@ -121,6 +124,7 @@ export function ReviewWorkbenchPage() {
     if (!selectedSubId || !selectedAssessmentId) {
       setSelectedSub(null);
       setSelectedEval(null);
+      setSelectedDescriptor(null);
       setReviewHistory([]);
       setReferenceSolution(null);
       setRubric([]);
@@ -150,6 +154,19 @@ export function ReviewWorkbenchPage() {
 
         const ev = evRes?.evaluation ?? null;
         setSelectedEval(ev);
+        const itemRev = itemRevRes?.revision;
+        if (itemRev?.plugin_id && itemRev?.plugin_version) {
+          problemsApi
+            .getPluginUIDescriptor(itemRev.plugin_id, itemRev.plugin_version)
+            .then((desc) => {
+              if (active) setSelectedDescriptor(desc);
+            })
+            .catch(() => {
+              if (active) setSelectedDescriptor(null);
+            });
+        } else {
+          setSelectedDescriptor(null);
+        }
         setReviewHistory(revHistRes.reviews ?? []);
         setKind(ev?.status === 'AwaitingReview' ? 'initial_review' : 'score_override');
 
@@ -447,6 +464,8 @@ export function ReviewWorkbenchPage() {
                     <GradeReportWidget
                       evaluation={selectedEval}
                       submissionId={selectedSub.id}
+                      descriptor={selectedDescriptor}
+                      slotMode="review"
                     />
                   </div>
                 )}
