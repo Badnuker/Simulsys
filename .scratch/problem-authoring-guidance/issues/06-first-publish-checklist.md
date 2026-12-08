@@ -4,7 +4,8 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** resolved
+
 
 - [ ] 可点击的待办定位题面、评测配置、按需上传测试数据和考生预览，不设固定顺序。
 - [ ] 只显示已知缺项；无需数据的题型不被要求上传，本地没有发现错误不显示为发布通过。

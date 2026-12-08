@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [ ] 新建要求标题和明确选择题型插件及精确版本，不预选列表第一项；题目默认私有，空白新建后直接进入工作台。
 - [ ] 客观题题项缺标准答案时，仍可保存并重新打开；显式提交的非法 JSON 或非对象配置仍被拒绝。
