@@ -164,3 +164,17 @@ Simulsys 不区分“作业系统”和“考试系统”，而是用统一的 *
 ### 6.2 审计日志
 
 系统会自动记录账号停用、角色变更、插件注册与启停、测评节点接入与吊销、题目版本发布与归档、人工评阅、重测以及原始测试数据包下载等高危操作。管理员（使用 PAT 时须包含 `admin` 作用域）可通过 `GET /api/v1/admin/audit-logs` 按 RFC3339 时间范围（`from` / `to`）查询或以 CSV/NDJSON 导出（单次受 `limit` 限制，默认 200 条、上限 10,000 条）。
+
+---
+
+## 7. 浏览器 Web 界面、插件可视化槽位与内置运维台
+
+`simulsys-panel` 业务端口（默认 `:2077`）直接托管离线内嵌 Web SPA（无需外部 CDN），支持简体中文（`zh-CN`）与英文（`en-US`）纯单语切换以及 Light / Dark 双主题：
+
+- **认证与个人中心**：支持登录、受站点开关控制的自注册、修改密码以及个人 API Token（PAT）的创建、一次性明文展示与吊销；所有写操作自动携带 `HttpOnly` 会话 Cookie 与 `X-CSRF-Token`。
+- **学生统一三子页与实时评测**：所有题目与活动题项统一提供 **题目与作答**、**评测报告**、**提交历史** 三子页——客观题采用 `inline_sheet` 单据式布局与答题卡，编程/简答题采用等高视口锁定 `split` 双栏布局；提交前执行客户端 JSON Schema 二次校验，提交后自动跳转全宽评测报告页并通过受鉴权 SSE 实时追踪进度（断流自动降级短轮询）；活动作答期间顶栏显示个人有效截止倒计时，归零后自动切为只读。
+- **出题与人工评阅三栏工作台**：
+  - 出题工作台在等高三栏中并行展示只读 `Dataset Manifest` 摘要（不触发原始数据包下载审计）、`ui_schema` 表单/JSON 源码切换与 `ValidateProblem` 发布诊断，以及剥离敏感字段后的实时 `x-student-visible` 考生预览；
+  - 评阅工作台按活动筛选 `AwaitingReview` 与全部提交，由宿主 SPA 原生独占掌控 `Review Record` Rubric 表单（实时校验分项之和与归一化总分一致、禁止自评、仅 `Assessment Manager`/`Admin` 可见迟交豁免、`internal_note` 永不下发考生）。
+- **Plugin Package 上传与沙箱 `Plugin UI Slot`**：管理员可在插件管理页上传 `.tar.gz`/`.zip` `Plugin Package`（含 `manifest.json` 与 `web/` 静态资产，忽略 `runtime.json`），宿主通过 `/plugin-assets/{plugin_id}/{version}/...`（`connect-src 'none'` CSP + `Access-Control-Allow-Origin: *`）在禁用 `allow-same-origin` 的 `sandbox="allow-scripts"` `iframe` 中安全挂载自定义槽位（如 `plugin.oi_coding` 交互对局回放器），遇 `5s` 超时或异常自动确定性降级为宿主基础视图。
+- **内置运维台与 `SystemError` 排障**：管理员运维页每 5 秒自动轮询 `/api/v1/admin/ops/status` 与 `/api/v1/admin/nodes`，醒目展示 `ADR-0010` 全部 5 类高危红灯、三类 `Execution Class` 队列深度/等待时长及节点 Credit 与熔断状态，并提供节点注册令牌/排空/吊销、用户批量导入、不可变审计日志导出，以及按 `Work Unit` 尝试时间线与 14 天 TTL 溢出诊断附件排查 `SystemError` 的在线排障工作台。

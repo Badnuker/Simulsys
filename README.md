@@ -4,7 +4,7 @@
 
 Simulsys 致力于用一套轻量化平台统一承载多种题型的布置、作答、自动评测与人工评阅——现已支持内置的**客观题**（单选、多选、填空）与**主观简答题**（自动预检 + 评分细则人工评阅），以及基于高精度沙箱与外置插件体系的**编程题、Special Judge 与双进程交互题**（`plugin.oi_coding`），并提供官方 **Go / Python 插件 SDK** 以便扩展更多题型与硬件仿真题（如 Verilog / Chisel）。
 
-> **项目当前阶段说明**：Simulsys 现已完成核心服务端（`simulsys-panel` 与 `simulsys-node`）、完整 HTTP API、作业/考试策略、内置双题型、多阶段 DAG 调度（`staged_dag`）、Tier 1 `go-judge` 高精度沙箱、外置插件监督器、官方 Go/Python SDK 与 `plugin.oi_coding` 编程/交互题插件；浏览器 Web 界面、Docker Compose 一键包与 Tier 2 重型容器工具链正在按路线图推进中（详见[路线图](#当前状态与路线图)）。
+> **项目当前阶段说明**：Simulsys 现已完成核心服务端（`simulsys-panel` 与 `simulsys-node`）、完整 HTTP API、作业/考试策略、内置双题型、多阶段 DAG 调度（`staged_dag`）、Tier 1 `go-judge` 高精度沙箱、外置插件监督器、官方 Go/Python SDK 与 `plugin.oi_coding` 编程/交互题插件，以及离线内嵌 **Web SPA**、沙箱 `Plugin UI Slot` Bridge SDK、双端低基数 Prometheus `/metrics` 与 5 类红灯运维台、**Docker Compose 一键部署包**；Tier 2 重型容器工具链与对象存储正按路线图推进中（详见[路线图](#当前状态与路线图)）。
 
 ---
 
@@ -27,12 +27,27 @@ Simulsys 致力于用一套轻量化平台统一承载多种题型的布置、�
 | :--- | :--- | :---: |
 | **核心平台与内置题型** | 面板与测评节点、用户/权限/审计、题库与不可变版本、作业与考试策略、成绩册、客观题与主观简答题评测、人工评阅与重测 | ✅ 已可用 |
 | **编程题与沙箱执行** | Tier 1 高精度沙箱（`go-judge` 边车）、外置插件监督器与熔断器、`staged_dag` 多阶段并行评测与中间产物、Go/Python 插件 SDK、`plugin.oi_coding`（批量/SPJ/交互题） | ✅ 已可用 |
-| **Web 界面与运维体验** | 浏览器前端、通用题型作答与评阅界面、插件可视化扩展、Docker Compose 一键部署、Prometheus 监控指标 | 🚧 规划中 |
+| **Web 界面与运维体验** | 离线内嵌浏览器前端（学生三子页、出题/评阅三栏工作台、管理员运维与排障后台）、`ui_schema` 6 类内置 Widget、沙箱 `Plugin UI Slot` 与 Bridge SDK、Docker Compose 一键部署、双端低基数 Prometheus `/metrics` 与 5 类红灯 | ✅ 已可用 |
 | **重型工具链与多机集群** | 容器化工具链隔离、S3 对象存储、远端节点缓存、Verilog / Chisel 仿真题支持 | 🚧 规划中 |
 
 ---
 
 ## 快速体验
+
+### 方式一：Docker Compose 一键启动（推荐）
+
+在具备 Docker Compose v2 的 Linux / Docker Desktop 环境中，复制环境变量模板即可一键拉起 `postgres`、`panel`（内嵌 Web SPA）、`judge-node`（预装 `plugin.oi_coding`）与 `go-judge` 边车：
+
+```bash
+cp .env.example .env
+docker compose up -d --build
+# 如需自动 HTTPS，可启用内置 Caddy profile：
+# docker compose --profile tls up -d --build
+```
+
+启动后直接访问 `http://127.0.0.1:2077` 即可使用内置 Web SPA（默认管理员凭据见 `.env`）；双端健康探针与 Prometheus 指标位于 `http://127.0.0.1:2079/{healthz,readyz,metrics}` 与 `http://127.0.0.1:2080/{healthz,readyz,metrics}`。
+
+### 方式二：本机源码启动
 
 只需准备好 **Go** 与 **PostgreSQL 16+**，几分钟内即可在本机把面板与测评节点跑起来。
 
@@ -86,8 +101,8 @@ go build ./cmd/simulsys-node
 ### 4. 检查服务状态
 
 ```bash
-curl http://127.0.0.1:2079/readyz   # 面板就绪状态
-curl http://127.0.0.1:2080/readyz   # 测评节点就绪状态
+curl http://127.0.0.1:2079/readyz   # 面板就绪状态（/metrics 暴露 Prometheus 指标）
+curl http://127.0.0.1:2080/readyz   # 测评节点就绪状态（/metrics 暴露 Prometheus 指标）
 ```
 
 两个接口均返回 `"status":"ok"` 即表示部署成功。接下来可参考[快速上手指南](docs/getting-started.md)完成登录、出题、提交与查看成绩的完整流程；如需启用编程题/交互题插件（`cmd/simulsys-plugin-oi-coding`）与 Tier 1 `go-judge` 沙箱边车，请参见[功能与使用指南](docs/user-guide.md#33-编程题与交互题pluginoi_coding外置插件)与[部署与运维指南](docs/deployment.md#53-simulsys-node-启动参数与环境变量)。

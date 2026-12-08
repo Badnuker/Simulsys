@@ -3,8 +3,6 @@ package httpapi
 import (
 	"net/http"
 	"net/netip"
-	"strconv"
-	"strings"
 
 	"github.com/google/uuid"
 	"simulsys/internal/panel/auth"
@@ -64,26 +62,11 @@ func (h *AssessmentHandler) RegisterRoutes(mux *http.ServeMux) {
 		return map[string]any{"assessment": a}, err
 	})
 	register("GET /api/v1/assessments", http.StatusOK, false, func(_ http.ResponseWriter, r *http.Request, p *auth.Principal, _, _ uuid.UUID) (any, error) {
-		q := r.URL.Query()
-		var in service.ListAssessmentsInput
-		rawCursor := strings.TrimSpace(q.Get("after"))
-		if rawCursor == "" {
-			rawCursor = strings.TrimSpace(q.Get("cursor"))
+		after, limit, err := parseCursorPagination(r)
+		if err != nil {
+			return nil, service.ErrInvalidInput
 		}
-		if rawCursor != "" {
-			cursor, err := uuid.Parse(rawCursor)
-			if err != nil {
-				return nil, service.ErrInvalidInput
-			}
-			in.After = &cursor
-		}
-		if rawLimit := strings.TrimSpace(q.Get("limit")); rawLimit != "" {
-			n, err := strconv.Atoi(rawLimit)
-			if err != nil || n <= 0 {
-				return nil, service.ErrInvalidInput
-			}
-			in.Limit = n
-		}
+		in := service.ListAssessmentsInput{After: after, Limit: limit}
 		list, next, err := h.assessments.List(r.Context(), p, in)
 		return map[string]any{"assessments": list, "next_cursor": next}, err
 	})

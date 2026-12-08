@@ -2,11 +2,11 @@ package httpapi
 
 import (
 	"context"
-	"crypto/subtle"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
+	"simulsys/internal/shared/opsauth"
 )
 
 // ReadyChecker verifies a single dependency required for Panel readiness.
@@ -111,30 +111,14 @@ func (h *OpsHandler) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	expected := h.bearerToken
 	h.mu.RUnlock()
 
-	if expected != "" {
-		got, ok := extractOpsBearerToken(r)
-		if !ok || subtle.ConstantTimeCompare([]byte(got), []byte(expected)) != 1 {
-			w.Header().Set("WWW-Authenticate", "Bearer")
-			WriteError(w, r, http.StatusUnauthorized, CodeUnauthorized, "valid ops bearer token required", nil)
-			return
-		}
+	if !opsauth.Authorized(r, expected) {
+		w.Header().Set("WWW-Authenticate", "Bearer")
+		WriteError(w, r, http.StatusUnauthorized, CodeUnauthorized, "valid ops bearer token required", nil)
+		return
 	}
 	if mh == nil {
 		WriteError(w, r, http.StatusNotFound, CodeNotFound, "metrics endpoint not configured", nil)
 		return
 	}
 	mh.ServeHTTP(w, r)
-}
-
-func extractOpsBearerToken(r *http.Request) (string, bool) {
-	hdr := strings.TrimSpace(r.Header.Get("Authorization"))
-	if hdr == "" {
-		return "", false
-	}
-	parts := strings.SplitN(hdr, " ", 2)
-	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
-		return "", false
-	}
-	tok := strings.TrimSpace(parts[1])
-	return tok, tok != ""
 }

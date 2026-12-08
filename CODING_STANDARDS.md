@@ -18,6 +18,6 @@
 
 ## 4. 已接受例外与延期清单
 - **持久化层（`ADR-0009`）**：Slice 1–2 在 `internal/panel/store/` 统一采用手写 SQL-first 强类型 `pgx/v5` 仓储，`sqlc` 代码生成为可选项而非强制要求。
-- **Prometheus `/metrics`（Slice 4 延期）**：按 `.scratch/slice-1-2-core-loop/spec.md` 明确延后至 Slice 4（目标可观测性架构见 `ADR-0010`）；当前在 `127.0.0.1:2079`（`Panel`）与 `127.0.0.1:2080`（`Judge Node`）提供 `/healthz` 与 `/readyz`。
+- **双端低基数 Prometheus `/metrics`**：已在 `Panel`（默认 `127.0.0.1:2079/metrics`）与 `Judge Node`（默认 `127.0.0.1:2080/metrics`）独立 Registry 上线（支持 `SIMULSYS_OPS_BEARER_TOKEN` 常数时间 Bearer 保护），严格禁止 `submission_id`、`evaluation_id`、`work_unit_id`、`problem_id`、`user_id`、`assessment_id`、`lease_id` 等高基数标签（见 `ADR-0010`）。
 - **手动触发 GC 端点**：`POST /api/v1/admin/blobs/gc` 为管理运维与确定性 GC 验收有意保留。
 - **`internal/node/runner` 包名**：Slice 1–2 保持现有包名不变以避免无谓的跨包导入扰动；后续新增节点子组件须遵循 `GLOSSARY.md` 术语。

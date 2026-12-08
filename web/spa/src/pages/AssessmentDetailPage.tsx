@@ -36,6 +36,7 @@ import {
 } from '../utils/jsonSchemaValidator';
 
 type DetailTab = 'solve' | 'manage' | 'members' | 'gradebook';
+type SolveSubPage = 'solve' | 'report' | 'submissions';
 
 function buildInitialAnswer(
   descriptor: PluginUIDescriptor | null,
@@ -75,6 +76,7 @@ export function AssessmentDetailPage() {
 
   // Solve state
   const [selectedItemId, setSelectedItemId] = useState<string>('');
+  const [solveSubPage, setSolveSubPage] = useState<SolveSubPage>('solve');
   const [itemRevision, setItemRevision] = useState<ProblemRevisionPublic | null>(null);
   const [descriptor, setDescriptor] = useState<PluginUIDescriptor | null>(null);
   const [answerContent, setAnswerContent] = useState<Record<string, unknown>>({});
@@ -84,7 +86,7 @@ export function AssessmentDetailPage() {
   const [activeSubId, setActiveSubId] = useState<string | null>(null);
   const [activeEvalId, setActiveEvalId] = useState<string | null>(null);
   const [initialEval, setInitialEval] = useState<EvaluationView | null>(null);
-
+  const [itemSubmissions, setItemSubmissions] = useState<SubmissionView[]>([]);
   // Manager state
   const [availableProblems, setAvailableProblems] = useState<ProblemSummary[]>([]);
   const [newItemProblemId, setNewItemProblemId] = useState('');
@@ -168,6 +170,16 @@ export function AssessmentDetailPage() {
         setAnswerContent(buildInitialAnswer(desc, pubCfg));
         setAttachments([]);
         setValidationErrors([]);
+        setSolveSubPage('solve');
+        assessmentsApi
+          .listSubmissions(assessmentId)
+          .then((r) => {
+            if (!active) return;
+            setItemSubmissions(
+              (r.submissions ?? []).filter((s) => s.assessment_item_id === selectedItemId),
+            );
+          })
+          .catch(() => undefined);
       } catch (err) {
         if (!active) return;
         setError(err instanceof Error ? err.message : t('common.unknownError'));
@@ -262,6 +274,15 @@ export function AssessmentDetailPage() {
       setActiveSubId(res.submission.id);
       setActiveEvalId(res.evaluation.id);
       setInitialEval(res.evaluation);
+      setSolveSubPage('report');
+      assessmentsApi
+        .listSubmissions(assessmentId)
+        .then((r) =>
+          setItemSubmissions(
+            (r.submissions ?? []).filter((s) => s.assessment_item_id === selectedItemId),
+          ),
+        )
+        .catch(() => undefined);
     } catch (err) {
       setError(err instanceof Error ? err.message : t('common.unknownError'));
     } finally {
@@ -512,66 +533,265 @@ export function AssessmentDetailPage() {
                 ))}
               </div>
 
-              {itemRevision && (
-                <div className="va-grid-2">
-                  <section className="card va-pane-locked">
-                    <div className="card-head">
-                      <strong>{itemRevision.title}</strong>
-                      <span className="badge mono">{itemRevision.plugin_id}</span>
-                    </div>
-                    <div className="va-pane-body">
-                      <SafeMarkdown content={itemRevision.statement_md} />
-                    </div>
-                  </section>
-
-                  <section className="card va-pane-locked">
-                    <div className="card-head">
-                      <strong>{t('problems.answerAreaTitle')}</strong>
-                      {isReadOnly && <span className="badge badge-err mono">readonly</span>}
-                    </div>
-                    <div className="va-pane-body">
-                      <AnswerInputSlot
-                        descriptor={descriptor}
-                        publicProblemConfig={publicConfig}
-                        value={answerContent}
-                        attachments={attachments}
-                        onChange={setAnswerContent}
-                        onAttachmentsChange={setAttachments}
-                        errors={validationErrors}
-                        readOnly={isReadOnly}
-                        uploadContext={{ assessmentId, itemId: selectedItemId }}
-                      />
-                    </div>
-                    <div className="va-pane-footer">
-                      <span className="mono" style={{ fontSize: '12.5px', color: 'var(--text-soft)' }}>
-                        {myAttempt
-                          ? `${t('assessments.attemptStarted')}: ${formatDateTime(myAttempt.effective_deadline, locale)}`
-                          : ''}
-                      </span>
+              {itemRevision && (() => {
+                const workspaceLayout =
+                  descriptor?.ui_schema?.answer_input?.workspace_layout ?? 'split';
+                const objectiveItems = Array.isArray(publicConfig.items)
+                  ? (publicConfig.items as Array<{ id?: string; prompt?: string }>)
+                  : [];
+                const answersMap =
+                  answerContent.answers && typeof answerContent.answers === 'object'
+                    ? (answerContent.answers as Record<string, unknown>)
+                    : {};
+                const answeredCount = objectiveItems.filter((it) => {
+                  const v = it.id ? answersMap[it.id] : undefined;
+                  if (Array.isArray(v)) return v.length > 0;
+                  return v !== undefined && v !== null && String(v).trim() !== '';
+                }).length;
+                return (
+                  <>
+                    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                       <button
                         type="button"
-                        className="btn btn-primary"
-                        data-testid="assessment-submit-btn"
-                        disabled={isReadOnly || submitting}
-                        onClick={() => void handleSubmit()}
+                        data-testid="subtab-solve"
+                        className={`btn btn-sm${solveSubPage === 'solve' ? ' btn-primary' : ''}`}
+                        onClick={() => setSolveSubPage('solve')}
                       >
-                        {submitting ? t('problems.submitting') : t('problems.submitAnswer')}
+                        {t('problems.subSolve')}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="subtab-report"
+                        className={`btn btn-sm${solveSubPage === 'report' ? ' btn-primary' : ''}`}
+                        onClick={() => setSolveSubPage('report')}
+                      >
+                        {t('problems.subReport')}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="subtab-submissions"
+                        className={`btn btn-sm${solveSubPage === 'submissions' ? ' btn-primary' : ''}`}
+                        onClick={() => setSolveSubPage('submissions')}
+                      >
+                        {t('problems.subSubmissions')} ({itemSubmissions.length})
                       </button>
                     </div>
-                  </section>
-                </div>
-              )}
 
-              {liveEval && activeSubId && (
-                <div className="card card-pad">
-                  <GradeReportWidget
-                    evaluation={liveEval}
-                    submissionId={activeSubId}
-                    descriptor={descriptor}
-                    slotMode="readonly"
-                  />
-                </div>
-              )}
+                    {solveSubPage === 'solve' && (
+                      workspaceLayout === 'inline_sheet' ? (
+                        <div className="va-grid-sheet" data-testid="solve-layout-inline-sheet">
+                          <section className="card va-pane-locked">
+                            <div className="card-head">
+                              <strong>{itemRevision.title}</strong>
+                              <span className="badge mono">{itemRevision.plugin_id}</span>
+                            </div>
+                            <div className="va-pane-body" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                              <SafeMarkdown content={itemRevision.statement_md} />
+                              <AnswerInputSlot
+                                descriptor={descriptor}
+                                publicProblemConfig={publicConfig}
+                                value={answerContent}
+                                attachments={attachments}
+                                onChange={setAnswerContent}
+                                onAttachmentsChange={setAttachments}
+                                errors={validationErrors}
+                                readOnly={isReadOnly}
+                                uploadContext={{ assessmentId, itemId: selectedItemId }}
+                              />
+                            </div>
+                          </section>
+
+                          <aside className="card va-pane-locked">
+                            <div className="card-head">
+                              <strong>{t('problems.answerSheetTitle')}</strong>
+                              {isReadOnly && <span className="badge badge-err mono">readonly</span>}
+                            </div>
+                            <div className="va-pane-body" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                              <div className="mono" style={{ fontSize: '13px', color: 'var(--text-soft)' }}>
+                                {answeredCount} / {objectiveItems.length}
+                              </div>
+                              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                                {objectiveItems.map((it, idx) => {
+                                  const v = it.id ? answersMap[it.id] : undefined;
+                                  const filled = Array.isArray(v)
+                                    ? v.length > 0
+                                    : v !== undefined && v !== null && String(v).trim() !== '';
+                                  return (
+                                    <span
+                                      key={it.id ?? idx}
+                                      className={`badge mono${filled ? ' badge-ok' : ''}`}
+                                    >
+                                      {it.id ?? idx + 1}
+                                    </span>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                            <div className="va-pane-footer">
+                              <span className="mono" style={{ fontSize: '12.5px', color: 'var(--text-soft)' }}>
+                                {myAttempt
+                                  ? `${t('assessments.attemptStarted')}: ${formatDateTime(myAttempt.effective_deadline, locale)}`
+                                  : ''}
+                              </span>
+                              <button
+                                type="button"
+                                className="btn btn-primary"
+                                data-testid="assessment-submit-btn"
+                                disabled={isReadOnly || submitting}
+                                onClick={() => void handleSubmit()}
+                              >
+                                {submitting ? t('problems.submitting') : t('problems.submitAnswer')}
+                              </button>
+                            </div>
+                          </aside>
+                        </div>
+                      ) : (
+                        <div className="va-grid-2" data-testid="solve-layout-split">
+                          <section className="card va-pane-locked">
+                            <div className="card-head">
+                              <strong>{itemRevision.title}</strong>
+                              <span className="badge mono">{itemRevision.plugin_id}</span>
+                            </div>
+                            <div className="va-pane-body">
+                              <SafeMarkdown content={itemRevision.statement_md} />
+                            </div>
+                          </section>
+
+                          <section className="card va-pane-locked">
+                            <div className="card-head">
+                              <strong>{t('problems.answerAreaTitle')}</strong>
+                              {isReadOnly && <span className="badge badge-err mono">readonly</span>}
+                            </div>
+                            <div className="va-pane-body">
+                              <AnswerInputSlot
+                                descriptor={descriptor}
+                                publicProblemConfig={publicConfig}
+                                value={answerContent}
+                                attachments={attachments}
+                                onChange={setAnswerContent}
+                                onAttachmentsChange={setAttachments}
+                                errors={validationErrors}
+                                readOnly={isReadOnly}
+                                uploadContext={{ assessmentId, itemId: selectedItemId }}
+                              />
+                            </div>
+                            <div className="va-pane-footer">
+                              <span className="mono" style={{ fontSize: '12.5px', color: 'var(--text-soft)' }}>
+                                {myAttempt
+                                  ? `${t('assessments.attemptStarted')}: ${formatDateTime(myAttempt.effective_deadline, locale)}`
+                                  : ''}
+                              </span>
+                              <button
+                                type="button"
+                                className="btn btn-primary"
+                                data-testid="assessment-submit-btn"
+                                disabled={isReadOnly || submitting}
+                                onClick={() => void handleSubmit()}
+                              >
+                                {submitting ? t('problems.submitting') : t('problems.submitAnswer')}
+                              </button>
+                            </div>
+                          </section>
+                        </div>
+                      )
+                    )}
+
+                    {solveSubPage === 'report' && (
+                      <div data-testid="subpage-report" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                        <div>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => setSolveSubPage('solve')}
+                          >
+                            {t('problems.backToSolve')}
+                          </button>
+                        </div>
+                        {liveEval && activeSubId ? (
+                          <div className="card card-pad">
+                            <GradeReportWidget
+                              evaluation={liveEval}
+                              submissionId={activeSubId}
+                              descriptor={descriptor}
+                              slotMode="readonly"
+                            />
+                          </div>
+                        ) : (
+                          <div className="card card-pad" style={{ color: 'var(--text-soft)' }}>
+                            {t('submissions.empty')}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {solveSubPage === 'submissions' && (
+                      <section className="card" data-testid="subpage-submissions">
+                        <div className="card-head">
+                          <strong>{t('problems.subSubmissions')}</strong>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => setSolveSubPage('solve')}
+                          >
+                            {t('problems.backToSolve')}
+                          </button>
+                        </div>
+                        {itemSubmissions.length === 0 ? (
+                          <div className="card-pad" style={{ color: 'var(--text-soft)' }}>
+                            {t('submissions.empty')}
+                          </div>
+                        ) : (
+                          <div style={{ overflowX: 'auto' }}>
+                            <table className="tbl">
+                              <thead>
+                                <tr>
+                                  <th>{t('submissions.colSubId')}</th>
+                                  <th>{t('submissions.colStatus')}</th>
+                                  <th>{t('submissions.colVerdict')}</th>
+                                  <th>{t('submissions.colScore')}</th>
+                                  <th>{t('submissions.colTime')}</th>
+                                  <th>{t('submissions.colAction')}</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {itemSubmissions.map((sub) => (
+                                  <tr key={sub.id}>
+                                    <td className="mono">{sub.id.slice(0, 8)}</td>
+                                    <td>{sub.effective_status ?? '-'}</td>
+                                    <td>
+                                      <span className={verdictBadgeClass(sub.effective_verdict, sub.effective_status)}>
+                                        {sub.effective_verdict ?? '-'}
+                                      </span>
+                                    </td>
+                                    <td className="mono">{formatNormalizedScore(sub.effective_normalized_score)}</td>
+                                    <td className="mono">{formatDateTime(sub.created_at, locale)}</td>
+                                    <td>
+                                      {sub.active_evaluation_id && (
+                                        <button
+                                          type="button"
+                                          className="btn btn-sm"
+                                          onClick={() => {
+                                            setActiveSubId(sub.id);
+                                            setActiveEvalId(sub.active_evaluation_id ?? null);
+                                            setInitialEval(null);
+                                            setSolveSubPage('report');
+                                          }}
+                                        >
+                                          {t('submissions.viewReport')}
+                                        </button>
+                                      )}
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+                      </section>
+                    )}
+                  </>
+                );
+              })()}
             </>
           )}
         </div>

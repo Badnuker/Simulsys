@@ -10,6 +10,7 @@
 
 - **Go**：版本以 [`go.mod`](go.mod) 为准（当前为 `go 1.27.3`）。
 - **PostgreSQL 16+**：运行完整集成测试时，测试脚手架（`internal/testkit/pg.go`）会为每条测试自动创建独立隔离库，因此连接使用的数据库角色须具备 **`CREATEDB`** 权限。
+- **Node.js 24+ 与 `pnpm`（开发/构建 Web SPA、Bridge SDK、插件槽位与 Playwright E2E 时必需）**：仓库采用 `pnpm` workspace 管理 `web/` 下的前端与测试包，运行 `pnpm install --frozen-lockfile` 安装依赖。
 - **Python 3.10+（可选，开发 Python SDK 或运行跨语言 E2E 时需要）**：推荐在 `sdk/python/.venv` 创建独立虚拟环境并安装 `pip install -e "./sdk/python[dev]"`（详见 [`docs/agents/dev-env.md`](docs/agents/dev-env.md)）。
 - **Buf（可选，修改 `.proto` 时必需）**：
   - `PATH` 中具备 `buf` 即可运行 `buf lint`；
@@ -78,6 +79,23 @@ go test -count=1 ./internal/archguard
 go build ./...
 TEST_DATABASE_URL="postgres://simulsys:simulsys@127.0.0.1:55432/simulsys_test?sslmode=disable" \
   go test -race -count=1 -timeout 300s ./...
+```
+
+### Web 前端、Playwright E2E 与 Docker Compose 黑盒冒烟
+
+与 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) 中的 `web-unit`、`web-e2e` 与 `compose-smoke` 门禁保持一致：
+
+```bash
+# 离线构建 Bridge SDK、预置插件槽位与内嵌 Web SPA，并执行类型检查与 Vitest 单元测试
+pnpm -r build
+pnpm -r typecheck
+pnpm -r test
+
+# 真实 Chromium 浏览器 E2E（连接本地 PostgreSQL 16+，驱动真实 simulsys-panel + simulsys-node）
+pnpm --filter @simulsys/e2e test:e2e
+
+# Docker Compose 一键包黑盒冒烟（构建三镜像、验证健康/指标/SPA 及客观题+OI 编程题评测后自动清理）
+bash ./scripts/compose-smoke.sh
 ```
 
 ---

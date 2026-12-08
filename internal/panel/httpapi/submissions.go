@@ -3,7 +3,6 @@ package httpapi
 import (
 	"encoding/json"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -127,26 +126,13 @@ func (h *SubmissionHandler) handleListSubmissions(w http.ResponseWriter, r *http
 	in.Status = strings.TrimSpace(q.Get("status"))
 	in.Verdict = strings.TrimSpace(q.Get("verdict"))
 
-	rawCursor := strings.TrimSpace(q.Get("after"))
-	if rawCursor == "" {
-		rawCursor = strings.TrimSpace(q.Get("cursor"))
+	after, limit, err := parseCursorPagination(r)
+	if err != nil {
+		WriteError(w, r, http.StatusBadRequest, CodeValidationError, err.Error(), nil)
+		return
 	}
-	if rawCursor != "" {
-		id, err := uuid.Parse(rawCursor)
-		if err != nil {
-			WriteError(w, r, http.StatusBadRequest, CodeValidationError, "invalid cursor", nil)
-			return
-		}
-		in.After = &id
-	}
-	if rawLimit := strings.TrimSpace(q.Get("limit")); rawLimit != "" {
-		n, err := strconv.Atoi(rawLimit)
-		if err != nil || n <= 0 {
-			WriteError(w, r, http.StatusBadRequest, CodeValidationError, "limit must be a positive integer", nil)
-			return
-		}
-		in.Limit = n
-	}
+	in.After = after
+	in.Limit = limit
 
 	submissions, nextCursor, err := h.submissions.ListSubmissions(r.Context(), p, in)
 	if err != nil {

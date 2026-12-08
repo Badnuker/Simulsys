@@ -110,8 +110,18 @@ stateDiagram-v2
 ├── plugins/
 │   ├── oi_coding/                 # 统一 OI/ICPC 编程、SPJ（内置 testlib.h）与双进程交互题插件包
 │   └── python_reference/          # 基于官方 Python SDK 的轻量参考外置插件包
+├── web/
+│   ├── spa/                       # 离线内嵌 Web SPA（React 19 + TypeScript + Vite + Tailwind + Vitest）
+│   ├── plugin-bridge-sdk/         # 零框架依赖 TypeScript MessageChannel Bridge SDK（bridge_protocol_version = "1"）
+│   ├── plugin-slots/              # 离线构建的插件 UI 槽位（oi-coding-report-viewer 与全槽位参考测试包）
+│   └── e2e/                       # 真实 Chromium Playwright E2E 套件与全栈 Go 引导夹具
 ├── docker/
-│   └── go-judge-ci/               # 带 gcc/g++/python3 与 -no-fallback 的确定性 Tier 1 go-judge 边车镜像
+│   ├── panel/                     # 多阶段非 root Panel 镜像（离线构建 SPA + Go 静态二进制）
+│   ├── judge-node/                # 多阶段非 root Judge Node 镜像（含 simulsys-plugin-oi-coding）
+│   ├── go-judge/                  # 正式 Tier 1 go-judge 边车镜像（gcc/g++/python3 + -no-fallback）
+│   ├── caddy/                     # 可选 --profile tls 自动 HTTPS 反代配置
+│   └── go-judge-ci/               # CI 专用确定性 Tier 1 go-judge 边车镜像
+├── docker-compose.yml             # 单机一键四服务编排（postgres + panel + judge-node + go-judge + 可选 caddy）
 ├── internal/
 │   ├── panel/
 │   │   ├── app/                   # Panel 组装、生命周期与端到端集成测试（含真实 go-judge E2E）
@@ -144,11 +154,11 @@ stateDiagram-v2
 │   ├── plugins/
 │   │   ├── objective/             # 内置客观题插件（builtin.objective）
 │   │   └── shortanswer/           # 内置主观简答题插件（builtin.short_answer）
-│   ├── shared/                    # 共享基础设施（Clock、StagedDAG 契约、UUIDv7、JSON Schema、GradeReport、SemVer、脱敏）
+│   ├── shared/                    # 共享基础设施（Clock、StagedDAG 契约、UUIDv7、JSON Schema、GradeReport、SemVer、脱敏、日志、运维鉴权）
 │   ├── archguard/                 # 自动化架构边界与机械约束守卫测试
 │   └── testkit/                   # 集成测试隔离库、Panel/Node 脚手架、假 go-judge 边车与外置测试插件
 ├── testdata/sdk_conformance/      # Go/Python SDK 跨语言行为一致性测试向量
-├── scripts/                       # 本地校验脚本（check.ps1）与 Git pre-commit 钩子安装脚本
+├── scripts/                       # 本地校验脚本（check.ps1）、Docker Compose 黑盒冒烟（compose-smoke.sh）与 Git pre-commit 钩子安装脚本
 └── docs/
     ├── adr/                       # 架构决策记录（ADR-0001 ～ ADR-0010）
     └── agents/                    # 开发环境与自动化代理工作流说明
