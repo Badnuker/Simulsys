@@ -88,64 +88,37 @@ function Resolve-SimulsysPython {
     return $null
 }
 
-function Test-PostgresAvailable {
-    param([string]$Root)
-    
-    $dsn = if ($env:TEST_DATABASE_URL) { 
-        $env:TEST_DATABASE_URL 
-    } else { 
-        "postgres://simulsys:simulsys@127.0.0.1:55432/simulsys_test?sslmode=disable" 
+function Assert-PostgresAvailable {
+    $defaultDsn = "postgres://simulsys:simulsys@127.0.0.1:55432/simulsys_test?sslmode=disable"
+    if ([string]::IsNullOrWhiteSpace($env:TEST_DATABASE_URL)) {
+        $env:TEST_DATABASE_URL = $defaultDsn
     }
-    
-    Write-Host "==> Checking PostgreSQL availability..."
-    
-    # 尝试连接或启动容器
-    $dockerCmd = Get-Command docker -ErrorAction SilentlyContinue
-    if (-not $dockerCmd) {
-        Write-Warning "Docker not found. Assuming PostgreSQL is available externally or integration tests will be skipped."
-        return $true
+    go run ./internal/testkit/pgready 2>$null
+    if ($LASTEXITCODE -eq 0) { return }
+    if ($env:TEST_DATABASE_URL -cne $defaultDsn) {
+        throw "Cannot connect to PostgreSQL using TEST_DATABASE_URL."
     }
-    
-    $null = docker exec simulsys-pg16 pg_isready -U simulsys -d simulsys_test 2>&1
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host "    PostgreSQL not ready. Attempting to start simulsys-pg16 container..."
-        $null = docker start simulsys-pg16 2>&1
-        if ($LASTEXITCODE -ne 0) {
-            Write-Warning "Failed to start existing container. Attempting to create new simulsys-pg16 container..."
-            $null = docker run -d --name simulsys-pg16 `
-                -e POSTGRES_USER=simulsys `
-                -e POSTGRES_PASSWORD=simulsys `
-                -e POSTGRES_DB=simulsys_test `
-                -p 127.0.0.1:55432:5432 `
-                postgres:16-alpine 2>&1
-            if ($LASTEXITCODE -ne 0) {
-                Write-Warning "Could not create PostgreSQL container. Integration tests will be skipped."
-                Write-Warning "To manually start PostgreSQL:"
-                Write-Warning "  docker run -d --name simulsys-pg16 -e POSTGRES_USER=simulsys -e POSTGRES_PASSWORD=simulsys -e POSTGRES_DB=simulsys_test -p 127.0.0.1:55432:5432 postgres:16-alpine"
-                return $false
-            }
-        }
-        
-        # 等待容器启动
-        Write-Host "    Waiting for PostgreSQL to be ready..."
-        $retries = 0
-        $maxRetries = 10
-        while ($retries -lt $maxRetries) {
-            Start-Sleep -Seconds 1
-            $null = docker exec simulsys-pg16 pg_isready -U simulsys -d simulsys_test 2>&1
-            if ($LASTEXITCODE -eq 0) {
-                Write-Host "    PostgreSQL started successfully."
-                return $true
-            }
-            $retries++
-        }
-        
-        Write-Warning "PostgreSQL container did not become ready after $maxRetries seconds. Integration tests will be skipped."
-        return $false
+    if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
+        throw "The default PostgreSQL test database is unavailable and Docker was not found."
+    }
+    docker container inspect simulsys-pg16 *> $null
+    if ($LASTEXITCODE -eq 0) {
+        docker start simulsys-pg16
     } else {
-        Write-Host "    PostgreSQL is ready."
+        docker run -d --name simulsys-pg16 `
+            -e POSTGRES_USER=simulsys `
+            -e POSTGRES_PASSWORD=simulsys `
+            -e POSTGRES_DB=simulsys_test `
+            -p 127.0.0.1:55432:5432 `
+            postgres:16-alpine
     }
-    return $true
+    if ($LASTEXITCODE -ne 0) { throw "Could not start the default PostgreSQL test database." }
+    for ($attempt = 0; $attempt -lt 10; $attempt++) {
+        go run ./internal/testkit/pgready 2>$null
+        if ($LASTEXITCODE -eq 0) { return }
+        Start-Sleep -Seconds 1
+    }
+    throw "The default PostgreSQL container did not become reachable using TEST_DATABASE_URL."
 }
 
 function Invoke-PythonSDKTests {
@@ -255,18 +228,7 @@ try {
     } else {
         Write-Warning "pnpm or node_modules not found; skipping web workspace checks (pass -StrictWeb to fail instead of skipping)."
     }
-    if (-not $env:TEST_DATABASE_URL) {
-        $env:TEST_DATABASE_URL = "postgres://simulsys:simulsys@127.0.0.1:55432/simulsys_test?sslmode=disable"
-    }
-
-    # 检查 PostgreSQL 可用性（非 -Short 模式才需要）
-    if (-not $Short) {
-        $pgAvailable = Test-PostgresAvailable -Root $RepoRoot
-        if (-not $pgAvailable) {
-            Write-Host "==> PostgreSQL unavailable. Running with -Short flag to skip integration tests."
-            $Short = $true
-        }
-    }
+    if (-not $Short) { Assert-PostgresAvailable }
 
     Write-Host "==> go build ./..."
     go build ./...
