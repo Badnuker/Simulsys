@@ -21,7 +21,21 @@
   ```powershell
   .\scripts\check.ps1 -Fast -ProtoCheck
   ```
-- **安装本地 pre-commit 钩子**（写入/覆盖 `git rev-parse --git-path hooks` 下的 `pre-commit`，执行 `go vet`、`internal/archguard`、`buf lint`，并在暂存区触及 `sdk/python/`、`plugins/python_reference/` 或 `testdata/sdk_conformance/` 且存在 `.venv` 时顺带执行 `pytest`）：
+- **严格 Web 校验**（强制要求本机具备 `pnpm` 与已安装 `node_modules`，执行未引用文件检查、`pnpm -r typecheck` 与 `pnpm -r test`；默认模式在 `node_modules` 存在时自动运行，缺失时跳过提示）：
+  ```powershell
+  .\scripts\check.ps1 -StrictWeb
+  ```
+- **Web 工作区、Playwright E2E 与 Docker Compose 黑盒冒烟**（对应 CI `web-unit` / `web-e2e` / `compose-smoke`）：
+  ```powershell
+  pnpm install --frozen-lockfile   # 新建 git worktree 后须先执行（node_modules 不跨 worktree 共享）
+  pnpm -r build
+  pnpm run lint:unused
+  pnpm -r typecheck
+  pnpm -r test
+  pnpm --filter @simulsys/e2e test:e2e   # 无头 Chromium，workers: 1，不抢前台焦点
+  bash ./scripts/compose-smoke.sh        # 构建三镜像并验证非特权 go-judge + 真实 C++/Python3 评测
+  ```
+- **安装本地 pre-commit 钩子**（写入/覆盖 `git rev-parse --git-path hooks` 下的 `pre-commit`，执行 `go vet`、`internal/archguard`、`buf lint`；暂存区触及 Python SDK 时运行 `pytest`，触及 `web/` 时运行 `lint:unused` 与 `pnpm -r typecheck`）：
   ```powershell
   .\scripts\install-hooks.ps1
   ```
@@ -44,12 +58,11 @@ python -m venv sdk\python\.venv; .\sdk\python\.venv\Scripts\pip install -e "./sd
 默认跨平台测试（`.\scripts\check.ps1`）使用讲真实 `go-judge` gRPC 协议的进程内假边车，未设置 `SIMULSYS_GO_JUDGE_ADDR` 时 `TestPanel_RealGoJudge_E2E_*` 会清晰跳过。本地具备 Linux 容器引擎（Docker Desktop Linux 容器 / Linux 原生 Docker）时，可按以下配方拉起带 C/C++/Python 3 工具链与 `-no-fallback` 的真实 `criyle/go-judge` 边车（严格遵循 `ADR-0010` 使用 `--cgroupns=private`，**严禁** `--cgroupns=host`）并跑穿全套真实 cgroup v2 沙箱、SPJ 与双进程交互题 E2E：
 
 ```powershell
-# 1. 构建含 gcc / g++ / python3 与 -no-fallback 的确定性边车镜像
-docker build -t simulsys-go-judge-ci:local .\docker\go-judge-ci
+# 1. 构建含 gcc / g++ / python3 与 -no-fallback 的确定性边车镜像（与 Compose 共享同一 Dockerfile）
+docker build -t simulsys-go-judge-ci:local .\docker\go-judge
 
-# 2. 以私有 cgroup namespace 启动边车（确保 simulsys-pg16 同时运行）
-docker run -d --name simulsys-go-judge-e2e --privileged --cgroupns=private --shm-size=256m -p 127.0.0.1:5051:5051 -p 127.0.0.1:5050:5050 simulsys-go-judge-ci:local
-
+# 2. 以私有 cgroup namespace 与最小能力集启动边车（禁用 --privileged；确保 simulsys-pg16 同时运行）
+docker run -d --name simulsys-go-judge-e2e --cap-add SYS_ADMIN --cap-add SYS_PTRACE --cap-add SYS_CHROOT --cap-add SETUID --cap-add SETGID --cap-add DAC_OVERRIDE --cap-add MKNOD --cap-add SYS_RESOURCE --cap-add KILL --security-opt apparmor=unconfined --security-opt seccomp=unconfined --cgroupns=private --shm-size=256m -p 127.0.0.1:5051:5051 -p 127.0.0.1:5050:5050 simulsys-go-judge-ci:local
 # 3. 指向真实边车运行 Linux Tier 1 E2E（置 SIMULSYS_STRICT_GO_JUDGE=1 杜绝静默跳过）
 $env:TEST_DATABASE_URL = "postgres://simulsys:simulsys@127.0.0.1:55432/simulsys_test?sslmode=disable"
 $env:SIMULSYS_GO_JUDGE_ADDR = "127.0.0.1:5051"
@@ -71,6 +84,6 @@ docker rm -f simulsys-go-judge-e2e
 - **Windows PowerShell 5.1 与沙箱边界**：串联命令使用 `;` 并检查 `$LASTEXITCODE`（不要使用 `&&` 或 `||`）；沙箱内只读 `git` 命令须加 `-c safe.directory=D:/Documents/code/Simulsys`（或 `-c safe.directory=*`）；写入 `.git/`、连接 PostgreSQL `55432`、调用 Docker、绑定本地回环端口的测试包（如 `broker`、`pluginhost`、`panel/app`、`sdk/go`、`sdk/python`）以及 `buf generate` 远端插件需在沙箱外执行；若沙箱内执行 `go` 命令遇到 `AppData\Local\go-build` `Access is denied`，直接切到沙箱外运行或临时指定工作区内 `GOCACHE`。
 - **多工单并行与合并纪律**：
   - 并行重型实现子代理建议控制在 `≤ 2` 个，避免触发突发限流与跨票合并冲突；所有编辑严格限定在各自 worktree 目录内。
-  - 若实现子代理已合入当前集成分支最新提交并通过全量 `.\scripts\check.ps1`、且集成分支未产生并发前进，合并阶段执行 `--no-ff` 与 `.\scripts\check.ps1 -Fast -ProtoCheck` 即可；仅在发生真实并发三方合并时重跑全量 `-race` 套件。
+  - **子代理交付核验**：采信任意实现子代理声称的完成提交前，主协调者必须运行 `git -C <worktree> rev-parse --short HEAD` 与 `git -C <worktree> diff --stat <base>..HEAD` 核实提交真实存在且非空；避免在单个修复 prompt 中打包跨多技术栈的 10+ 子项，按域拆分以防上下文过载引发提前收尾。
+  - **合并与主干历史策略**：若实现子代理已合入当前集成分支最新提交并通过全量 `.\scripts\check.ps1`、且集成分支未产生并发前进，合并阶段执行 `--no-ff` 与 `.\scripts\check.ps1 -Fast -ProtoCheck` 即可；仅在发生真实并发三方合并时重跑全量 `-race` 套件。最终合入 `main` 时，若集成分支保留了 `--no-ff` 拓扑且 `main` 未前进，直接 `git merge --ff-only` 合入（不要对含合并节点的集成分支做扁平 `git rebase main` 以免重复解冲突）；若需要严格线性历史，则在每票合入集成分支时即先 `rebase` 再 `--ff-only`。
   - 后续切片引入新的外部边车/容器依赖时，在探索阶段或首票即补齐最小可复现 Dockerfile 真容器探针，避免将假边车假设延续到收尾阶段。
-- **跨 Harness 交接**：在 Antigravity 与 `omp` 等不同代理环境间切换前，使用 `/handoff` 技能记录当前基线 SHA、已完成工单与有效豁免项。

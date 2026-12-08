@@ -118,9 +118,8 @@ stateDiagram-v2
 ├── docker/
 │   ├── panel/                     # 多阶段非 root Panel 镜像（离线构建 SPA + Go 静态二进制）
 │   ├── judge-node/                # 多阶段非 root Judge Node 镜像（含 simulsys-plugin-oi-coding）
-│   ├── go-judge/                  # 正式 Tier 1 go-judge 边车镜像（gcc/g++/python3 + -no-fallback）
-│   ├── caddy/                     # 可选 --profile tls 自动 HTTPS 反代配置
-│   └── go-judge-ci/               # CI 专用确定性 Tier 1 go-judge 边车镜像
+│   ├── go-judge/                  # 正式 Tier 1 go-judge 边车镜像（gcc/g++/python3 + -no-fallback，复用于 Compose 与 CI）
+│   └── caddy/                     # 可选 --profile tls 自动 HTTPS 反代配置
 ├── docker-compose.yml             # 单机一键四服务编排（postgres + panel + judge-node + go-judge + 可选 caddy）
 ├── internal/
 │   ├── panel/

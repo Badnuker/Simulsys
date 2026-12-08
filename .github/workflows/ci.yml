@@ -75,11 +75,21 @@ jobs:
 
       - name: Build and start real Tier 1 criyle/go-judge sidecar (private cgroupns, -no-fallback)
         run: |
-          docker build -t simulsys-go-judge-ci:latest ./docker/go-judge-ci
-          # Obeys ADR-0010: always use --cgroupns=private, NEVER --cgroupns=host.
+          docker build -t simulsys-go-judge-ci:latest ./docker/go-judge
+          # Obeys ADR-0010: always use --cgroupns=private with minimal caps; NEVER --privileged or --cgroupns=host.
           docker run -d \
             --name simulsys-go-judge-ci \
-            --privileged \
+            --cap-add SYS_ADMIN \
+            --cap-add SYS_PTRACE \
+            --cap-add SYS_CHROOT \
+            --cap-add SETUID \
+            --cap-add SETGID \
+            --cap-add DAC_OVERRIDE \
+            --cap-add MKNOD \
+            --cap-add SYS_RESOURCE \
+            --cap-add KILL \
+            --security-opt apparmor=unconfined \
+            --security-opt seccomp=unconfined \
             --cgroupns=private \
             --shm-size=256m \
             -p 127.0.0.1:5051:5051 \
@@ -135,9 +145,11 @@ jobs:
       - name: Build workspace packages and embedded SPA
         run: pnpm -r build
 
+      - name: Check unused web source files
+        run: pnpm run lint:unused
+
       - name: Typecheck workspace packages
         run: pnpm -r typecheck
-
       - name: Run Vitest unit tests
         run: pnpm -r test
 

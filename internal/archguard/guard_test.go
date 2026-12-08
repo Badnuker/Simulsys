@@ -529,8 +529,8 @@ func evalSimpleIntExpr(expr ast.Expr) (int64, bool) {
 
 // TestDocs_ArchitectureTreeAndLinksCurrent mechanically guards against stale repository layout
 // docs and broken relative Markdown links:
-//  1. Every immediate subdirectory under cmd/, internal/panel/, internal/node/, plugins/, and sdk/
-//     must appear in docs/architecture.md.
+//  1. Every immediate subdirectory under cmd/, internal/panel/, internal/node/, plugins/, sdk/,
+//     web/, and docker/ must appear in docs/architecture.md.
 //  2. Every relative file link in top-level and docs/ Markdown files must resolve on disk.
 func TestDocs_ArchitectureTreeAndLinksCurrent(t *testing.T) {
 	root := repoRoot(t)
@@ -548,6 +548,8 @@ func TestDocs_ArchitectureTreeAndLinksCurrent(t *testing.T) {
 		"internal/node",
 		"plugins",
 		"sdk",
+		"web",
+		"docker",
 	} {
 		entries, err := os.ReadDir(filepath.Join(root, filepath.FromSlash(relParent)))
 		if err != nil {
@@ -613,6 +615,33 @@ func TestDocs_ArchitectureTreeAndLinksCurrent(t *testing.T) {
 				if _, err := os.Stat(resolved); err != nil {
 					t.Errorf("%s:%d broken relative link %q (resolved %s): %v", filepath.ToSlash(relMD), lineNo+1, target, filepath.ToSlash(resolved), err)
 				}
+			}
+		}
+	}
+}
+
+// TestDeploy_ComposeSecurityInvariants mechanically guards ADR-0010 security boundaries
+// in docker-compose.yml: never privileged, never host cgroupns, never mount docker.sock.
+func TestDeploy_ComposeSecurityInvariants(t *testing.T) {
+	root := repoRoot(t)
+	composePath := filepath.Join(root, "docker-compose.yml")
+	raw, err := os.ReadFile(composePath)
+	if err != nil {
+		t.Fatalf("read %s: %v", composePath, err)
+	}
+	forbidden := []struct {
+		pattern *regexp.Regexp
+		reason  string
+	}{
+		{regexp.MustCompile(`(?i)\bprivileged\s*:\s*true\b`), "privileged: true violates ADR-0010 minimal sandbox capabilities"},
+		{regexp.MustCompile(`(?i)\bcgroup\s*:\s*host\b`), "cgroup: host violates ADR-0010 private cgroupns requirement"},
+		{regexp.MustCompile(`(?i)docker\.sock`), "mounting docker.sock is strictly forbidden by ADR-0010"},
+	}
+	for lineNo, line := range strings.Split(string(raw), "\n") {
+		code, _, _ := strings.Cut(line, "#")
+		for _, rule := range forbidden {
+			if rule.pattern.MatchString(code) {
+				t.Errorf("docker-compose.yml:%d %s (line: %s)", lineNo+1, rule.reason, strings.TrimSpace(line))
 			}
 		}
 	}
