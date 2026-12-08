@@ -4,8 +4,9 @@
   "packageManager": "pnpm@12.14.0",
   "scripts": {
     "dev:web": "pnpm --filter @simulsys/spa dev",
-    "build:web": "pnpm --filter @simulsys/spa build",
-    "typecheck:web": "pnpm --filter @simulsys/spa typecheck",
-    "test:web": "pnpm --filter @simulsys/spa test"
+    "build:web": "pnpm -r build",
+    "build:slots": "pnpm --filter \"./web/plugin-slots/*\" build",
+    "typecheck:web": "pnpm -r typecheck",
+    "test:web": "pnpm -r test"
   }
 }

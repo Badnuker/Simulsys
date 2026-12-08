@@ -1,9 +1,9 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { submissionsApi } from '../../api/submissions';
 import { useLocale } from '../../contexts/LocaleContext';
 import type { LiveConnectionMode } from '../../hooks/useEvaluationLiveStream';
 import type { TranslationKey } from '../../i18n';
-import type { CaseRunReport, EvaluationView } from '../../types/api';
+import type { CaseRunReport, EvaluationView, PluginUIDescriptor } from '../../types/api';
 import {
   formatBytes,
   formatDateTime,
@@ -11,6 +11,7 @@ import {
   isTerminalEvaluationStatus,
   verdictBadgeClass,
 } from '../../utils/format';
+import { PluginSlotFrame } from '../plugin/PluginSlotFrame';
 import { DiffLogViewerWidget } from './DiffLogViewerWidget';
 
 export interface GradeReportWidgetProps {
@@ -18,11 +19,14 @@ export interface GradeReportWidgetProps {
   submissionId?: string | null;
   connectionMode?: LiveConnectionMode;
   onRefresh?: () => void;
-  /** Extensibility seam for Ticket 06 sandboxed Plugin UI Slot (`report_viewer`). */
+  /** Optional resolved Plugin UI Descriptor for mounting sandboxed `report_viewer` slot. */
+  descriptor?: PluginUIDescriptor | null;
+  /** Slot mode passed to `report_viewer` ('readonly' for students, 'review' for graders). */
+  slotMode?: 'readonly' | 'review';
+  /** Optional explicit custom slot override (used in unit tests or custom wrappers). */
   customReportSlot?: ReactNode;
   customReportSlotMode?: 'augment' | 'replace';
 }
-
 function formatMetrics(metrics?: Record<string, unknown>): string {
   if (!metrics) return '-';
   const parts: string[] = [];
@@ -46,12 +50,34 @@ export function GradeReportWidget({
   submissionId,
   connectionMode = 'idle',
   onRefresh,
+  descriptor,
+  slotMode = 'readonly',
   customReportSlot,
   customReportSlotMode = 'augment',
 }: GradeReportWidgetProps) {
   const { locale, t } = useLocale();
   const [expandedCases, setExpandedCases] = useState<Record<string, boolean>>({});
+  const [reportSlotFallback, setReportSlotFallback] = useState(false);
 
+  const reportSlotSpec = descriptor?.ui_slots?.report_viewer;
+  const reportSlotKey = `${descriptor?.plugin_id ?? ''}@${descriptor?.resolved_version ?? ''}:${evaluation?.id ?? ''}`;
+
+  useEffect(() => {
+    setReportSlotFallback(false);
+  }, [reportSlotKey]);
+
+  const reportSlotPayload = useMemo(() => {
+    if (!evaluation?.report) return null;
+    return {
+      evaluation_id: evaluation.id,
+      submission_id: submissionId || evaluation.submission_id,
+      status: evaluation.status,
+      verdict: evaluation.report.verdict ?? evaluation.verdict ?? null,
+      normalized_score:
+        evaluation.report.normalized_score ?? evaluation.effective_normalized_score ?? null,
+      report: evaluation.report,
+    };
+  }, [evaluation, submissionId]);
   if (!evaluation) {
     return (
       <div className="card card-pad" data-testid="widget-grade-report-empty">
@@ -300,11 +326,38 @@ export function GradeReportWidget({
         </section>
       )}
 
-      {/* Optional custom Plugin UI Slot (Ticket 06 seam) */}
-      {customReportSlot && <div>{customReportSlot}</div>}
+      {/* Sandboxed Plugin UI Slot (`report_viewer`) or explicit custom slot */}
+      {customReportSlot ? (
+        <div>{customReportSlot}</div>
+      ) : (
+        descriptor &&
+        reportSlotSpec &&
+        reportSlotPayload && (
+          <PluginSlotFrame
+            slot="report_viewer"
+            pluginId={descriptor.plugin_id}
+            resolvedVersion={descriptor.resolved_version}
+            slotSpec={reportSlotSpec}
+            assetsBaseUrl={descriptor.assets_base_url}
+            mode={slotMode}
+            reportMode={reportSlotSpec.mode ?? 'augment'}
+            payload={reportSlotPayload}
+            submissionId={effectiveSubmissionId}
+            artifacts={report?.artifacts ?? []}
+            onFallbackChange={setReportSlotFallback}
+          />
+        )
+      )}
 
-      {/* Standard host report body (rendered unless replaced by custom slot) */}
-      {(!customReportSlot || customReportSlotMode !== 'replace') && (
+      {/* Standard host report body (rendered unless actively replaced by a healthy custom slot) */}
+      {!(
+        (customReportSlot && customReportSlotMode === 'replace') ||
+        (descriptor &&
+          reportSlotSpec &&
+          reportSlotPayload &&
+          reportSlotSpec.mode === 'replace' &&
+          !reportSlotFallback)
+      ) && (
         <>
           {/* Diagnostic Summary when Failed */}
           {evaluation.status === 'Failed' && evaluation.diagnostic_summary && (
