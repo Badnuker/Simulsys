@@ -37,7 +37,11 @@ async function createProblemViaAuthoringUI(
   const createResp = await createRespPromise;
   expect(createResp.status()).toBe(201);
   const body = (await createResp.json()) as { problem: { id: string } };
-  const workbench = page.getByTestId('authoring-workbench-3col');
+  const workbench = page.getByTestId(
+    opts.pluginKey.startsWith('plugin.oi_coding@')
+      ? 'coding-authoring-workbench'
+      : 'authoring-workbench-3col',
+  );
   await expect(workbench.getByRole('textbox', { name: /^(题目标题|Title)$/ })).toHaveValue(opts.title);
   return body.problem.id;
 }
@@ -173,7 +177,8 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
     await confirmPublishViaUI(page);
     await expect(page.getByTestId('validation-diagnostics')).toContainText('MISSING_DATASET');
 
-    const workbench = page.getByTestId('authoring-workbench-3col');
+    const workbench = page.getByTestId('coding-authoring-workbench');
+    await workbench.getByTestId('coding-tab-testdata').click();
     await workbench.getByRole('button', { name: /^(快速添加文件|Quick Add File)$/ }).click();
     await workbench.getByPlaceholder(/cases\/01\.in/).fill('notes.txt');
     await workbench.getByPlaceholder(/^(输入文件内容\.\.\.|File contents\.\.\.)$/).fill('Example');
@@ -198,6 +203,7 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
     await expect(workbench.getByRole('cell', { name: '1.in', exact: true })).toBeVisible();
 
     // Verify x-student-visible preview strips hidden interactor/cases fields, then publish cleanly.
+    await workbench.getByTestId('coding-tab-visibility').click();
     const oiPreview = await page.getByTestId('student-visible-preview-json').textContent();
     expect(oiPreview).toContain('"judge_mode"');
     const pubOIPromise = page.waitForResponse(

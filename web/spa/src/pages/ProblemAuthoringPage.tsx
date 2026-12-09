@@ -3,7 +3,13 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { authoringApi } from '../api/authoring';
 import { ApiError } from '../api/client';
 import { problemsApi } from '../api/problems';
+import {
+  CodingProblemWorkbench,
+  type CodingWorkbenchTab,
+} from '../components/authoring/CodingProblemWorkbench';
 import { FirstPublishChecklist } from '../components/authoring/FirstPublishChecklist';
+import { QuickAddDatasetFileForm } from '../components/authoring/QuickAddDatasetFileForm';
+import { StudentVisibilityPanel } from '../components/authoring/StudentVisibilityPanel';
 import { PluginSlotFrame } from '../components/plugin/PluginSlotFrame';
 import { FormWidget } from '../components/widgets/FormWidget';
 import { SafeMarkdown } from '../components/widgets/SafeMarkdown';
@@ -17,6 +23,7 @@ import type {
   ProblemSummary,
   ValidationDiagnostic,
 } from '../types/api';
+import { isCodingPlugin } from '../utils/codingAuthoring';
 import { formatBytes, formatDateTime } from '../utils/format';
 import {
   validateAgainstJsonSchema,
@@ -65,6 +72,7 @@ export function ProblemAuthoringPage() {
   const [statementMd, setStatementMd] = useState('');
   const [configObj, setConfigObj] = useState<Record<string, unknown>>({});
   const [configMode, setConfigMode] = useState<'slot' | 'form' | 'json'>('form');
+  const [codingTab, setCodingTab] = useState<CodingWorkbenchTab>('statement');
   const [configJsonText, setConfigJsonText] = useState('{}');
   const [jsonError, setJsonError] = useState<string | null>(null);
 
@@ -73,8 +81,6 @@ export function ProblemAuthoringPage() {
   const [publishing, setPublishing] = useState(false);
   const [diagnostics, setDiagnostics] = useState<ValidationDiagnostic[]>([]);
   const [uploadingDataset, setUploadingDataset] = useState(false);
-  const [quickFilePath, setQuickFilePath] = useState('');
-  const [quickFileContent, setQuickFileContent] = useState('');
   const [showQuickFile, setShowQuickFile] = useState(false);
   const [showPublishConfirm, setShowPublishConfirm] = useState(false);
   const [showPluginSwitchConfirm, setShowPluginSwitchConfirm] = useState(false);
@@ -184,6 +190,7 @@ export function ProblemAuthoringPage() {
     const [pid, ver] = pluginKey.split('@');
     return plugins.find((p) => p.plugin_id === pid && p.version === ver) ?? null;
   }, [plugins, pluginKey]);
+  const isCodingWorkbench = isCodingPlugin(pluginKey.split('@')[0]);
 
   const problemConfigSchema = activePlugin?.manifest?.problem_config_schema;
   const problemEditorSlotSpec = activePlugin?.manifest?.ui_slots?.problem_editor;
@@ -218,19 +225,19 @@ export function ProblemAuthoringPage() {
 
   // Navigation handlers for FirstPublishChecklist
   function handleNavigateToStatement() {
-    // Statement is in column 3, no special navigation needed
+    if (isCodingWorkbench) setCodingTab('statement');
   }
 
   function handleNavigateToConfig() {
-    // Config is in column 2, no special navigation needed
+    if (isCodingWorkbench) setCodingTab('judge');
   }
 
   function handleNavigateToDataset() {
-    // Dataset is in column 1, no special navigation needed
+    if (isCodingWorkbench) setCodingTab('testdata');
   }
 
   function handleNavigateToPreview() {
-    // Preview is at bottom of statement column, no special navigation needed
+    if (isCodingWorkbench) setCodingTab('visibility');
   }
   function handleFormConfigChange(next: Record<string, unknown>) {
     setConfigObj(next);
@@ -421,25 +428,24 @@ export function ProblemAuthoringPage() {
     }
   }
 
-  async function handleQuickAddFile() {
-    if (!detail || !quickFilePath.trim()) return;
+  async function uploadQuickFile(path: string, content: string): Promise<boolean> {
+    if (!detail || !path.trim()) return false;
     const capturedVersion = detail.draft_version;
     setUploadingDataset(true);
     setError(null);
     try {
       const { dataset, draftVersion } = await authoringApi.uploadDatasetFiles(detail.id, [
-        { path: quickFilePath.trim(), content: quickFileContent, mode: '0644' },
+        { path: path.trim(), content, mode: '0644' },
       ]);
       setDetail((prev) => {
         if (!prev || prev.id !== detail.id || prev.draft_version !== capturedVersion) return prev;
         return { ...prev, draft_version: draftVersion };
       });
       setDataset(dataset);
-      setQuickFilePath('');
-      setQuickFileContent('');
-      setShowQuickFile(false);
+      return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : t('common.unknownError'));
+      return false;
     } finally {
       setUploadingDataset(false);
     }
@@ -937,8 +943,48 @@ export function ProblemAuthoringPage() {
         />
       )}
 
-      {/* 3-Column Equal-Height Authoring Workbench */}
-      {!loading && detail && (
+      {/* Authoring Workbench: LibreOJ Multi-Tab Workbench for plugin.oi_coding, 3-Column Workbench for other plugins */}
+      {!loading && detail && isCodingWorkbench && (
+        <CodingProblemWorkbench
+          meta={{
+            detail,
+            plugins,
+            title,
+            slug,
+            visibility,
+            pluginKey,
+            onTitleChange: setTitle,
+            onSlugChange: setSlug,
+            onVisibilityChange: setVisibility,
+            onPluginKeyChange: handlePluginKeyChange,
+          }}
+          statement={{
+            markdown: statementMd,
+            onChange: setStatementMd,
+          }}
+          config={{
+            obj: configObj,
+            jsonText: configJsonText,
+            jsonError,
+            schemaErrors: clientSchemaErrors,
+            serverDiagnostics: diagnostics,
+            studentPreview,
+            onObjChange: handleFormConfigChange,
+            onJsonTextChange: handleJsonTextChange,
+          }}
+          dataset={{
+            summary: dataset,
+            uploading: uploadingDataset,
+            onUploadArchive: handleUploadArchive,
+            onUploadQuickFile: uploadQuickFile,
+          }}
+          activeTab={codingTab}
+          onTabChange={setCodingTab}
+          onNotify={setNotice}
+        />
+      )}
+
+      {!loading && detail && !isCodingWorkbench && (
         <div className="va-grid-3" data-testid="authoring-workbench-3col">
           {/* Column 1: Read-Only Dataset Manifest Summary */}
           <section className="card va-pane-locked">
@@ -995,38 +1041,11 @@ export function ProblemAuthoringPage() {
               )}
 
               {showQuickFile && (
-                <div
-                  style={{
-                    border: '1px solid var(--border)',
-                    borderRadius: 'var(--radius-sm)',
-                    padding: '10px',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '8px',
-                  }}
-                >
-                  <input
-                    className="input mono"
-                    placeholder={t('authoring.datasetAddPathPlaceholder')}
-                    value={quickFilePath}
-                    onChange={(e) => setQuickFilePath(e.target.value)}
-                  />
-                  <textarea
-                    className="input mono"
-                    rows={4}
-                    placeholder={t('authoring.datasetAddContentPlaceholder')}
-                    value={quickFileContent}
-                    onChange={(e) => setQuickFileContent(e.target.value)}
-                  />
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-primary"
-                    disabled={uploadingDataset}
-                    onClick={() => void handleQuickAddFile()}
-                  >
-                    {t('authoring.datasetAddSubmit')}
-                  </button>
-                </div>
+                <QuickAddDatasetFileForm
+                  uploading={uploadingDataset}
+                  onSubmit={uploadQuickFile}
+                  onCancel={() => setShowQuickFile(false)}
+                />
               )}
             </div>
             <div className="va-pane-footer" style={{ flexDirection: 'column', alignItems: 'stretch', gap: '6px' }}>
@@ -1218,63 +1237,27 @@ export function ProblemAuthoringPage() {
           </section>
 
           {/* Column 3: Live x-student-visible Student Preview */}
-          <section className="card va-pane-locked">
-            <div className="card-head">
-              <strong>{t('authoring.previewColTitle')}</strong>
-              <span className="badge badge-accent mono">x-student-visible</span>
-            </div>
-            <div className="va-pane-body" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-              <div>
-                <div style={{ fontSize: '12.5px', fontWeight: 700, marginBottom: '6px' }}>
-                  {t('authoring.previewStrippedTitle')}
-                </div>
-                {studentPreview.strippedPaths.length > 0 ? (
-                  <div
-                    data-testid="stripped-fields-list"
-                    style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}
-                  >
-                    {studentPreview.strippedPaths.map((p) => (
-                      <span key={p} className="badge badge-warn mono">
-                        {p}
-                      </span>
-                    ))}
-                  </div>
-                ) : (
-                  <div style={{ fontSize: '13px', color: 'var(--text-soft)' }}>
-                    {t('authoring.previewStrippedEmpty')}
-                  </div>
-                )}
+          <StudentVisibilityPanel
+            studentPreview={studentPreview}
+            sectionClassName="card va-pane-locked"
+            bodyClassName="va-pane-body"
+            maxJsonHeight="220px"
+          >
+            <div>
+              <div style={{ fontSize: '12.5px', fontWeight: 700, marginBottom: '6px' }}>
+                {t('authoring.previewStatementTitle')}
               </div>
-
-              <div>
-                <div style={{ fontSize: '12.5px', fontWeight: 700, marginBottom: '6px' }}>
-                  {t('authoring.previewVisibleTitle')}
-                </div>
-                <pre
-                  data-testid="student-visible-preview-json"
-                  className="diff-log-box"
-                  style={{ padding: '10px', margin: 0, maxHeight: '220px' }}
-                >
-                  {JSON.stringify(studentPreview.projected, null, 2)}
-                </pre>
-              </div>
-
-              <div>
-                <div style={{ fontSize: '12.5px', fontWeight: 700, marginBottom: '6px' }}>
-                  {t('authoring.previewStatementTitle')}
-                </div>
-                <div
-                  style={{
-                    border: '1px solid var(--border)',
-                    borderRadius: 'var(--radius-sm)',
-                    padding: '10px 12px',
-                  }}
-                >
-                  <SafeMarkdown content={statementMd} />
-                </div>
+              <div
+                style={{
+                  border: '1px solid var(--border)',
+                  borderRadius: 'var(--radius-sm)',
+                  padding: '10px 12px',
+                }}
+              >
+                <SafeMarkdown content={statementMd} />
               </div>
             </div>
-          </section>
+          </StudentVisibilityPanel>
         </div>
       )}
     </div>
