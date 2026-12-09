@@ -3,6 +3,10 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { authoringApi } from '../api/authoring';
 import { ApiError } from '../api/client';
 import { problemsApi } from '../api/problems';
+import {
+  CodingProblemWorkbench,
+  type CodingWorkbenchTab,
+} from '../components/authoring/CodingProblemWorkbench';
 import { FirstPublishChecklist } from '../components/authoring/FirstPublishChecklist';
 import { PluginSlotFrame } from '../components/plugin/PluginSlotFrame';
 import { FormWidget } from '../components/widgets/FormWidget';
@@ -17,6 +21,7 @@ import type {
   ProblemSummary,
   ValidationDiagnostic,
 } from '../types/api';
+import { isCodingPlugin } from '../utils/codingAuthoring';
 import { formatBytes, formatDateTime } from '../utils/format';
 import {
   validateAgainstJsonSchema,
@@ -65,6 +70,7 @@ export function ProblemAuthoringPage() {
   const [statementMd, setStatementMd] = useState('');
   const [configObj, setConfigObj] = useState<Record<string, unknown>>({});
   const [configMode, setConfigMode] = useState<'slot' | 'form' | 'json'>('form');
+  const [codingTab, setCodingTab] = useState<CodingWorkbenchTab>('statement');
   const [configJsonText, setConfigJsonText] = useState('{}');
   const [jsonError, setJsonError] = useState<string | null>(null);
 
@@ -184,6 +190,7 @@ export function ProblemAuthoringPage() {
     const [pid, ver] = pluginKey.split('@');
     return plugins.find((p) => p.plugin_id === pid && p.version === ver) ?? null;
   }, [plugins, pluginKey]);
+  const isCodingWorkbench = isCodingPlugin(pluginKey.split('@')[0]);
 
   const problemConfigSchema = activePlugin?.manifest?.problem_config_schema;
   const problemEditorSlotSpec = activePlugin?.manifest?.ui_slots?.problem_editor;
@@ -218,19 +225,19 @@ export function ProblemAuthoringPage() {
 
   // Navigation handlers for FirstPublishChecklist
   function handleNavigateToStatement() {
-    // Statement is in column 3, no special navigation needed
+    if (isCodingWorkbench) setCodingTab('statement');
   }
 
   function handleNavigateToConfig() {
-    // Config is in column 2, no special navigation needed
+    if (isCodingWorkbench) setCodingTab('judge');
   }
 
   function handleNavigateToDataset() {
-    // Dataset is in column 1, no special navigation needed
+    if (isCodingWorkbench) setCodingTab('testdata');
   }
 
   function handleNavigateToPreview() {
-    // Preview is at bottom of statement column, no special navigation needed
+    if (isCodingWorkbench) setCodingTab('visibility');
   }
   function handleFormConfigChange(next: Record<string, unknown>) {
     setConfigObj(next);
@@ -421,27 +428,35 @@ export function ProblemAuthoringPage() {
     }
   }
 
-  async function handleQuickAddFile() {
-    if (!detail || !quickFilePath.trim()) return;
+  async function uploadQuickFile(path: string, content: string): Promise<boolean> {
+    if (!detail || !path.trim()) return false;
     const capturedVersion = detail.draft_version;
     setUploadingDataset(true);
     setError(null);
     try {
       const { dataset, draftVersion } = await authoringApi.uploadDatasetFiles(detail.id, [
-        { path: quickFilePath.trim(), content: quickFileContent, mode: '0644' },
+        { path: path.trim(), content, mode: '0644' },
       ]);
       setDetail((prev) => {
         if (!prev || prev.id !== detail.id || prev.draft_version !== capturedVersion) return prev;
         return { ...prev, draft_version: draftVersion };
       });
       setDataset(dataset);
+      return true;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('common.unknownError'));
+      return false;
+    } finally {
+      setUploadingDataset(false);
+    }
+  }
+
+  async function handleQuickAddFile() {
+    const ok = await uploadQuickFile(quickFilePath, quickFileContent);
+    if (ok) {
       setQuickFilePath('');
       setQuickFileContent('');
       setShowQuickFile(false);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('common.unknownError'));
-    } finally {
-      setUploadingDataset(false);
     }
   }
 
@@ -937,8 +952,40 @@ export function ProblemAuthoringPage() {
         />
       )}
 
-      {/* 3-Column Equal-Height Authoring Workbench */}
-      {!loading && detail && (
+      {/* Authoring Workbench: LibreOJ Multi-Tab Workbench for plugin.oi_coding, 3-Column Workbench for other plugins */}
+      {!loading && detail && isCodingWorkbench && (
+        <CodingProblemWorkbench
+          detail={detail}
+          plugins={plugins}
+          activePlugin={activePlugin}
+          activeTab={codingTab}
+          onTabChange={setCodingTab}
+          title={title}
+          onTitleChange={setTitle}
+          slug={slug}
+          onSlugChange={setSlug}
+          visibility={visibility}
+          onVisibilityChange={setVisibility}
+          pluginKey={pluginKey}
+          onPluginKeyChange={handlePluginKeyChange}
+          statementMd={statementMd}
+          onStatementMdChange={setStatementMd}
+          configObj={configObj}
+          configJsonText={configJsonText}
+          jsonError={jsonError}
+          clientSchemaErrors={clientSchemaErrors}
+          onConfigObjChange={handleFormConfigChange}
+          onConfigJsonTextChange={handleJsonTextChange}
+          studentPreview={studentPreview}
+          dataset={dataset}
+          uploadingDataset={uploadingDataset}
+          onUploadArchive={handleUploadArchive}
+          onUploadQuickFile={uploadQuickFile}
+          onNotify={setNotice}
+        />
+      )}
+
+      {!loading && detail && !isCodingWorkbench && (
         <div className="va-grid-3" data-testid="authoring-workbench-3col">
           {/* Column 1: Read-Only Dataset Manifest Summary */}
           <section className="card va-pane-locked">
