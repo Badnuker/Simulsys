@@ -2,7 +2,7 @@
 
 ## 多工单并行与子代理核验
 
-- **Worktree**：使用 `/implement-spec` 时，协调者在派发前为每票创建独立分支和 worktree，并确认其基线是集成分支当前提交。没有独立 worktree 时，子代理只做只读调查，不并行编辑。
+- **Worktree**：使用 `/implement-spec` 时，协调者在派发前为每票创建独立分支和 worktree，并确认其基线是集成分支当前提交。没有独立 worktree 时，子代理只做只读调查，不并行编辑。Windows 上派发 `share`/`branch` 子代理前确认已启用 `git config core.longpaths true`（`install-hooks.ps1` 会自动设置），并保持子代理 `Role` 名称简短（2–3 词）以防路径过长。
 - **按域拆分任务**：将跨多技术栈的修复或实现按域拆分为独立任务，保持单个 prompt 范围可控（避免单次塞入 10+ 跨栈子项引发提前收尾）。
 - **交付核验门禁**：采信任意实现子代理声称的完成提交前，主协调者必须执行以下命令，确认提交真实存在且 diff 非空：
   ```powershell

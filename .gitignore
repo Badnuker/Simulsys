@@ -12,6 +12,7 @@ coverage.txt
 # Local runtime storage and environment
 /storage/
 /.worktrees/
+/.gocache-tmp/
 .env
 .env.local
 

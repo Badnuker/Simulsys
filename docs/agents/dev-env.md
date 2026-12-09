@@ -35,7 +35,7 @@
   pnpm --filter @simulsys/e2e test:e2e   # 无头 Chromium，workers: 1，不抢前台焦点
   bash ./scripts/compose-smoke.sh        # 构建三镜像并验证非特权 go-judge + 真实 C++/Python3 评测
   ```
-- **安装本地 pre-commit 钩子**（写入/覆盖 `git rev-parse --git-path hooks` 下的 `pre-commit`，执行 `go vet`、`internal/archguard`，以及 `PATH` 存在 `buf` 时执行 `buf lint`；暂存区触及 `sdk/python/`、`plugins/python_reference/` 或 `testdata/sdk_conformance/` 且找到 `.venv` 时运行 `pytest`；触及 `web/`、`package.json` 或 `pnpm-workspace.yaml` 且存在 `pnpm` 与 `node_modules` 时运行 `lint:unused` 与 `pnpm -r typecheck`）：
+- **安装本地 pre-commit 钩子**（写入/覆盖 `git rev-parse --git-path hooks` 下的 `pre-commit`，并在 Windows 自动开启 `git config core.longpaths true`；执行 `go vet`、`internal/archguard`，以及 `PATH` 存在 `buf` 时执行 `buf lint`；暂存区触及 `sdk/python/`、`plugins/python_reference/` 或 `testdata/sdk_conformance/` 且找到 `.venv` 时运行 `pytest`；触及 `web/`、`package.json` 或 `pnpm-workspace.yaml` 且存在 `pnpm` 与 `node_modules` 时运行 `lint:unused`、`pnpm -r typecheck` 与 `pnpm -r test`）：
   ```powershell
   .\scripts\install-hooks.ps1
   ```
@@ -119,6 +119,6 @@ docker rm -f simulsys-go-judge-e2e
 - **Protobuf**：`buf generate` 同时生成 Go 桩（`gen/`，依赖本地 `protoc-gen-go`、`protoc-gen-go-grpc`）与 Python 桩（`sdk/python/src/simulsys/`，通过 `buf.gen.yaml` 远端插件生成，需联网；无需另装 `protoc`）。
 - **Windows PowerShell 5.1 与沙箱边界**：
   - 串联命令使用 `;` 并检查 `$LASTEXITCODE`。
-  - 沙箱内只读 `git` 命令加 `-c safe.directory=D:/Documents/code/Simulsys`（或 `-c safe.directory=*`）。
+  - 沙箱内只读 `git` 命令加 `-c safe.directory=D:/Documents/code/Simulsys`（或 `-c safe.directory=*`）；列举仓库文件优先用 `git -c safe.directory=* ls-files <dir>`，避免 PowerShell 5.1 的 `Get-ChildItem -Recurse` 扫描 `node_modules/` 产生噪声。
   - 以下操作需在沙箱外执行：写入 `.git/`、连接 PostgreSQL `55432`、调用 Docker、绑定本地回环端口的测试包（`broker`、`pluginhost`、`panel/app`、`sdk/go`、`sdk/python`）以及 `buf generate` 远端插件。
-  - 沙箱内 `go` 命令遇到 `AppData\Local\go-build` `Access is denied` 时，切到沙箱外运行或临时指定工作区内 `GOCACHE`。
+  - 沙箱内 `go` 命令遇到 `AppData\Local\go-build` `Access is denied` 时，`scripts/check.ps1` 会自动回退到已 `.gitignore` 的工作区内 `.gocache-tmp/`；单独调用 `go` 时可指定 `$env:GOCACHE = "D:\Documents\code\Simulsys\.gocache-tmp"`。
