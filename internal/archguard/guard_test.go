@@ -658,3 +658,51 @@ func TestDeploy_ComposeSecurityInvariants(t *testing.T) {
 		}
 	}
 }
+
+// The host UI uses manifest schemas and sandboxed slots rather than plugin-specific branches.
+func TestWebSPA_PluginIDHardcodingAllowlist(t *testing.T) {
+	root := repoRoot(t)
+	spaSrc := filepath.Join(root, "web", "spa", "src")
+
+	allowlist := map[string]string{
+		"web/spa/src/utils/codingAuthoring.ts": "Native coding editor integrates the host dataset workspace",
+	}
+
+	literalRe := regexp.MustCompile(`['"\x60]plugin\.[a-zA-Z0-9_.-]+['"\x60]`)
+	err := filepath.WalkDir(spaSrc, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			return nil
+		}
+		name := d.Name()
+		if (!strings.HasSuffix(name, ".ts") && !strings.HasSuffix(name, ".tsx")) ||
+			strings.HasSuffix(name, ".test.ts") ||
+			strings.HasSuffix(name, ".test.tsx") ||
+			strings.HasSuffix(name, ".d.ts") {
+			return nil
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		relSlash := filepath.ToSlash(rel)
+		if _, allowed := allowlist[relSlash]; allowed {
+			return nil
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		for lineNo, line := range strings.Split(string(raw), "\n") {
+			if m := literalRe.FindString(line); m != "" {
+				t.Errorf("%s:%d hardcodes plugin ID %s; use ui_schema or a Plugin UI Slot", relSlash, lineNo+1, m)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk %s: %v", spaSrc, err)
+	}
+}

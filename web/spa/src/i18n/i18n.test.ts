@@ -1,5 +1,32 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { dictionaries, translate } from './index';
+
+function collectSpaSourceText(): string {
+  const i18nDir = path.dirname(fileURLToPath(import.meta.url));
+  const spaSrcDir = path.resolve(i18nDir, '..');
+  const chunks: string[] = [];
+
+  const walk = (dir: string) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (path.normalize(full) === path.normalize(i18nDir)) continue;
+        walk(full);
+      } else if (
+        /\.(ts|tsx)$/.test(entry.name) &&
+        !/\.test\.(ts|tsx)$/.test(entry.name) &&
+        !entry.name.endsWith('.d.ts')
+      ) {
+        chunks.push(fs.readFileSync(full, 'utf8'));
+      }
+    }
+  };
+  walk(spaSrcDir);
+  return chunks.join('\n');
+}
 
 function flattenKeys(obj: Record<string, unknown>, prefix = ''): Record<string, string> {
   const out: Record<string, string> = {};
@@ -71,5 +98,22 @@ describe('i18n dictionaries', () => {
   it('interpolates template variables cleanly', () => {
     expect(translate('zh-CN', 'auth.rateLimited', { seconds: 42 })).toContain('42');
     expect(translate('en-US', 'auth.rateLimited', { seconds: 42 })).toContain('42');
+  });
+
+  it('has no unused translation keys in web/spa/src', () => {
+    const sourceText = collectSpaSourceText();
+    // Prefixes constructed dynamically via template literals (e.g. t(`roles.${role}`)).
+    const dynamicPrefixes = ['roles.', 'verdicts.', 'statuses.', 'profile.scopes.'];
+    const unused = Object.keys(zhFlat).filter((key) => {
+      if (dynamicPrefixes.some((prefix) => key.startsWith(prefix))) {
+        return false;
+      }
+      return (
+        !sourceText.includes(`'${key}'`) &&
+        !sourceText.includes(`"${key}"`) &&
+        !sourceText.includes(`\`${key}\``)
+      );
+    });
+    expect(unused, `Unused i18n keys: ${unused.join(', ')}`).toEqual([]);
   });
 });

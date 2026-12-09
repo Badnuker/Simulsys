@@ -56,14 +56,18 @@ fi
 
 staged_web=$(git diff --cached --name-only -- web/ package.json pnpm-workspace.yaml 2>/dev/null || true)
 if [ -n "$staged_web" ] && command -v pnpm >/dev/null 2>&1 && [ -d "node_modules" ]; then
-  echo "[pre-commit] Running web unused-file check and typecheck..."
+  echo "[pre-commit] Running web unused-file check, typecheck, and unit tests..."
   pnpm run lint:unused
   pnpm -r typecheck
+  pnpm -r test
 fi
 '@
 
     $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     [System.IO.File]::WriteAllText($HookPath, ($HookContent -replace "`r`n", "`n"), $Utf8NoBom)
+    if ($env:OS -eq "Windows_NT") {
+        git config core.longpaths true 2>$null
+    }
     Write-Host "Installed pre-commit hook at $HookPath"
 } finally {
     Pop-Location

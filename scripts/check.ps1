@@ -146,8 +146,35 @@ function Invoke-PythonSDKTests {
 
 $prevStrictPython = $env:SIMULSYS_STRICT_PYTHON
 $prevPythonBin = $env:SIMULSYS_PYTHON_BIN
+$prevGoCache = $env:GOCACHE
+
+function Ensure-WritableGoCache {
+    param([string]$Root)
+    if (-not [string]::IsNullOrWhiteSpace($env:GOCACHE)) { return }
+    try {
+        $defaultCache = (go env GOCACHE 2>$null | Select-Object -First 1)
+        if ($defaultCache) {
+            $defaultCache = $defaultCache.Trim()
+            if (-not (Test-Path $defaultCache)) {
+                New-Item -ItemType Directory -Path $defaultCache -Force -ErrorAction Stop | Out-Null
+            }
+            $probeFile = Join-Path $defaultCache ".simulsys-write-probe-$PID"
+            [System.IO.File]::WriteAllText($probeFile, "ok")
+            Remove-Item -Path $probeFile -Force -ErrorAction SilentlyContinue
+            return
+        }
+    } catch {
+        # Default GOCACHE is inaccessible (e.g., Windows sandbox); fall back to repo-local ignored cache.
+    }
+    $fallbackCache = Join-Path $Root ".gocache-tmp"
+    New-Item -ItemType Directory -Path $fallbackCache -Force | Out-Null
+    $env:GOCACHE = $fallbackCache
+    Write-Host "==> Using repo-local GOCACHE ($fallbackCache)"
+}
 
 try {
+    Ensure-WritableGoCache -Root $RepoRoot
+
     Write-Host "==> go vet ./..."
     go vet ./...
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -251,5 +278,6 @@ try {
 } finally {
     $env:SIMULSYS_STRICT_PYTHON = $prevStrictPython
     $env:SIMULSYS_PYTHON_BIN = $prevPythonBin
+    $env:GOCACHE = $prevGoCache
     Pop-Location
 }
