@@ -2,7 +2,12 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { LocaleProvider } from '../../contexts/LocaleContext';
-import type { DatasetSummaryView, PluginListItem, ProblemAuthoringDetail } from '../../types/api';
+import type {
+  DatasetSummaryView,
+  PluginListItem,
+  ProblemAuthoringDetail,
+  ValidationDiagnostic,
+} from '../../types/api';
 import {
   autoPairDatasetFiles,
   checkCodingSemantics,
@@ -11,6 +16,7 @@ import {
   parseStructuredStatement,
   readCodingConfig,
 } from '../../utils/codingAuthoring';
+import type { SchemaValidationError } from '../../utils/jsonSchemaValidator';
 import { projectStudentVisible } from '../../utils/studentVisibility';
 import {
   CodingProblemWorkbench,
@@ -181,11 +187,21 @@ describe('codingAuthoring pure utilities', () => {
 function WorkbenchHarness({
   initialConfig,
   initialTab = 'statement',
+  dataset = SAMPLE_DATASET,
+  schemaErrors = [],
+  serverDiagnostics = [],
+  onConfigSpy,
   onNotify,
+  onUploadQuickFile,
 }: {
   initialConfig: Record<string, unknown>;
   initialTab?: CodingWorkbenchTab;
+  dataset?: DatasetSummaryView | null;
+  schemaErrors?: SchemaValidationError[];
+  serverDiagnostics?: ValidationDiagnostic[];
+  onConfigSpy?: (next: Record<string, unknown>) => void;
   onNotify?: (msg: string) => void;
+  onUploadQuickFile?: (path: string, content: string) => Promise<boolean>;
 }) {
   const [tab, setTab] = useState<CodingWorkbenchTab>(initialTab);
   const [title, setTitle] = useState('Tree Partition');
@@ -200,42 +216,53 @@ function WorkbenchHarness({
   return (
     <LocaleProvider>
       <CodingProblemWorkbench
-        detail={SAMPLE_DETAIL}
-        plugins={[SAMPLE_PLUGIN]}
-        activePlugin={SAMPLE_PLUGIN}
+        meta={{
+          detail: SAMPLE_DETAIL,
+          plugins: [SAMPLE_PLUGIN],
+          title,
+          slug,
+          visibility,
+          pluginKey: 'plugin.oi_coding@1.0.0',
+          onTitleChange: setTitle,
+          onSlugChange: setSlug,
+          onVisibilityChange: setVisibility,
+          onPluginKeyChange: () => {},
+        }}
+        statement={{
+          markdown: statementMd,
+          onChange: setStatementMd,
+        }}
+        config={{
+          obj: configObj,
+          jsonText: configJsonText,
+          jsonError: null,
+          schemaErrors,
+          serverDiagnostics,
+          studentPreview,
+          onObjChange: (next) => {
+            setConfigObj(next);
+            setConfigJsonText(JSON.stringify(next, null, 2));
+            onConfigSpy?.(next);
+          },
+          onJsonTextChange: (raw) => {
+            setConfigJsonText(raw);
+            try {
+              const parsed = JSON.parse(raw) as Record<string, unknown>;
+              setConfigObj(parsed);
+              onConfigSpy?.(parsed);
+            } catch {
+              // ignore in test harness
+            }
+          },
+        }}
+        dataset={{
+          summary: dataset,
+          uploading: false,
+          onUploadArchive: async () => {},
+          onUploadQuickFile: onUploadQuickFile ?? (async () => true),
+        }}
         activeTab={tab}
         onTabChange={setTab}
-        title={title}
-        onTitleChange={setTitle}
-        slug={slug}
-        onSlugChange={setSlug}
-        visibility={visibility}
-        onVisibilityChange={setVisibility}
-        pluginKey="plugin.oi_coding@1.0.0"
-        onPluginKeyChange={() => {}}
-        statementMd={statementMd}
-        onStatementMdChange={setStatementMd}
-        configObj={configObj}
-        configJsonText={configJsonText}
-        jsonError={null}
-        clientSchemaErrors={[]}
-        onConfigObjChange={(next) => {
-          setConfigObj(next);
-          setConfigJsonText(JSON.stringify(next, null, 2));
-        }}
-        onConfigJsonTextChange={(raw) => {
-          setConfigJsonText(raw);
-          try {
-            setConfigObj(JSON.parse(raw) as Record<string, unknown>);
-          } catch {
-            // ignore in test harness
-          }
-        }}
-        studentPreview={studentPreview}
-        dataset={SAMPLE_DATASET}
-        uploadingDataset={false}
-        onUploadArchive={async () => {}}
-        onUploadQuickFile={async () => true}
         onNotify={onNotify}
       />
     </LocaleProvider>
@@ -259,6 +286,9 @@ describe('CodingProblemWorkbench (LibreOJ Variant A)', () => {
       />,
     );
 
+    // Tab 2 should NOT have a duplicate problem-config-json-editor
+    expect(screen.queryByTestId('problem-config-json-editor')).not.toBeInTheDocument();
+
     fireEvent.click(screen.getByTestId('coding-auto-pair-btn'));
     expect(notify).toHaveBeenCalledTimes(1);
 
@@ -266,6 +296,7 @@ describe('CodingProblemWorkbench (LibreOJ Variant A)', () => {
     fireEvent.click(screen.getByTestId('coding-tab-visibility'));
     expect(screen.getByTestId('stripped-fields-list')).toHaveTextContent('checker');
     expect(screen.getByTestId('stripped-fields-list')).toHaveTextContent('subtasks[].cases');
+    expect(screen.getByTestId('problem-config-json-editor')).toBeInTheDocument();
 
     const previewText = screen.getByTestId('student-visible-preview-json').textContent ?? '';
     expect(previewText).toContain('"judge_mode": "standard"');
@@ -292,5 +323,237 @@ describe('CodingProblemWorkbench (LibreOJ Variant A)', () => {
 
     expect(screen.getByRole('cell', { name: 'data/sub1_01.in' })).toBeInTheDocument();
     expect(screen.getByRole('cell', { name: 'checker/spj.cpp' })).toBeInTheDocument();
+  });
+
+  it('honestly represents empty config {} and supports 1-click recommended defaults', () => {
+    const onConfigSpy = vi.fn();
+    render(<WorkbenchHarness initialTab="judge" initialConfig={{}} onConfigSpy={onConfigSpy} />);
+
+    // Limits badge displays placeholders instead of fabricated numbers
+    expect(screen.getByTestId('coding-header-limits-badge')).toHaveTextContent('— ms / — MiB');
+    expect(screen.getByTestId('coding-header-judge-badge')).toHaveTextContent('—');
+    expect(screen.getByTestId('coding-readiness-badge')).toHaveClass('badge-err');
+
+    // Time/memory inputs are empty, not fabricated 1000/256
+    const timeInput = screen.getByLabelText(/时间限制（毫秒）|Time Limit \(ms\)/) as HTMLInputElement;
+    const memInput = screen.getByLabelText(/内存限制（兆字节）|Memory Limit \(MiB\)/) as HTMLInputElement;
+    expect(timeInput.value).toBe('');
+    expect(memInput.value).toBe('');
+
+    // Clicking init defaults populates recommended config
+    fireEvent.click(screen.getByTestId('coding-init-defaults-btn'));
+    expect(onConfigSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        judge_mode: 'standard',
+        allowed_languages: ['cpp', 'c', 'python3'],
+        time_limit_ms: 1000,
+        memory_limit_mb: 256,
+      }),
+    );
+    expect(screen.queryByTestId('coding-init-defaults-btn')).not.toBeInTheDocument();
+    expect(screen.getByTestId('coding-header-limits-badge')).toHaveTextContent('1000 ms / 256 MiB');
+  });
+
+  it('displays Special Judge badge on Tab 1 student preview and top header for custom_testlib checker', () => {
+    render(
+      <WorkbenchHarness
+        initialTab="statement"
+        initialConfig={{
+          judge_mode: 'standard',
+          allowed_languages: ['cpp'],
+          time_limit_ms: 1000,
+          memory_limit_mb: 256,
+          checker: { kind: 'custom_testlib', source_path: 'checker/spj.cpp' },
+        }}
+      />,
+    );
+
+    expect(screen.getByTestId('statement-preview-judge-badge')).toHaveTextContent(
+      /特殊比较器|Special Judge/,
+    );
+    expect(screen.getByTestId('coding-header-judge-badge')).toHaveTextContent(
+      /特殊比较器|Special Judge/,
+    );
+  });
+
+  it('enforces Checker/Interactor source_path vs binary_path XOR and allows editing Subtask visibility', () => {
+    const onConfigSpy = vi.fn();
+    render(
+      <WorkbenchHarness
+        initialTab="judge"
+        onConfigSpy={onConfigSpy}
+        initialConfig={{
+          judge_mode: 'standard',
+          allowed_languages: ['cpp'],
+          time_limit_ms: 1000,
+          memory_limit_mb: 256,
+          checker: { kind: 'custom_testlib', source_path: 'checker/spj.cpp', language: 'cpp' },
+          subtasks: [
+            {
+              id: 'sub1',
+              points: 100,
+              visibility: 'hidden',
+              cases: [{ id: 'c1', input: 'data/sub1_01.in', output: 'data/sub1_01.ans' }],
+            },
+          ],
+        }}
+      />,
+    );
+
+    // Switch custom_testlib checker from source_path to binary_path
+    fireEvent.click(screen.getByTestId('checker-mode-binary'));
+    const binInput = screen.getByLabelText(/数据包预编译路径|Dataset Binary Path/);
+    fireEvent.change(binInput, { target: { value: 'checker/spj.bin' } });
+    const latestCheckerCfg = onConfigSpy.mock.calls.at(-1)?.[0] as {
+      checker?: Record<string, unknown>;
+    };
+    expect(latestCheckerCfg.checker?.binary_path).toBe('checker/spj.bin');
+    expect(latestCheckerCfg.checker?.source_path).toBeUndefined();
+
+    // Update Subtask visibility to public
+    const subtaskVisSelect = screen.getByLabelText(/子任务可见性|Subtask Visibility/);
+    fireEvent.change(subtaskVisSelect, { target: { value: 'public' } });
+    const afterVis = onConfigSpy.mock.calls.at(-1)?.[0] as {
+      subtasks?: Array<{ visibility?: string }>;
+    };
+    expect(afterVis.subtasks?.[0]?.visibility).toBe('public');
+
+    // Switch to interactive mode and verify interactor XOR + time/memory/language inputs
+    fireEvent.click(screen.getByTestId('judge-mode-interactive'));
+    const langInput = screen.getByLabelText(/编译语言|Helper Language/);
+    fireEvent.change(langInput, { target: { value: 'python3' } });
+    const interTimeInput = screen.getByLabelText(/交互器限时|Interactor Time/);
+    fireEvent.change(interTimeInput, { target: { value: '3000' } });
+    const interMemInput = screen.getByLabelText(/交互器内存|Interactor Memory/);
+    fireEvent.change(interMemInput, { target: { value: '512' } });
+
+    fireEvent.click(screen.getByTestId('interactor-mode-binary'));
+    const interBinInput = screen.getByLabelText(/数据包预编译路径|Dataset Binary Path/);
+    fireEvent.change(interBinInput, { target: { value: 'interactor/bin' } });
+    const latestInterCfg = onConfigSpy.mock.calls.at(-1)?.[0] as {
+      interactor?: Record<string, unknown>;
+    };
+    expect(latestInterCfg.interactor?.binary_path).toBe('interactor/bin');
+    expect(latestInterCfg.interactor?.source_path).toBeUndefined();
+    expect(latestInterCfg.interactor?.time_limit_ms).toBe(3000);
+    expect(latestInterCfg.interactor?.memory_limit_mb).toBe(512);
+  });
+
+  it('edits and clears flat cases[].points cleanly without snapping back to 10', () => {
+    const onConfigSpy = vi.fn();
+    render(
+      <WorkbenchHarness
+        initialTab="judge"
+        onConfigSpy={onConfigSpy}
+        initialConfig={{
+          judge_mode: 'standard',
+          allowed_languages: ['cpp'],
+          time_limit_ms: 1000,
+          memory_limit_mb: 256,
+          cases: [{ id: 'c1', input: 'data/sub1_01.in', output: 'data/sub1_01.ans', points: 25 }],
+        }}
+      />,
+    );
+
+    const pointsInput = screen.getByLabelText(/分值|Points/) as HTMLInputElement;
+    expect(pointsInput.value).toBe('25');
+
+    // Clearing the field leaves it empty (placeholder="1") and omits points instead of snapping to 10
+    fireEvent.change(pointsInput, { target: { value: '' } });
+    expect(pointsInput.value).toBe('');
+    expect(pointsInput.placeholder).toBe('1');
+    const cleared = onConfigSpy.mock.calls.at(-1)?.[0] as {
+      cases?: Array<{ points?: number }>;
+    };
+    expect(cleared.cases?.[0]?.points).toBeUndefined();
+
+    // Typing a new number persists it accurately
+    fireEvent.change(pointsInput, { target: { value: '100' } });
+    expect(pointsInput.value).toBe('100');
+    const updated = onConfigSpy.mock.calls.at(-1)?.[0] as {
+      cases?: Array<{ points?: number }>;
+    };
+    expect(updated.cases?.[0]?.points).toBe(100);
+  });
+
+  it('surfaces stale extra_compile_files with a missing-in-dataset badge and lets authors uncheck them', () => {
+    const onConfigSpy = vi.fn();
+    render(
+      <WorkbenchHarness
+        initialTab="judge"
+        onConfigSpy={onConfigSpy}
+        initialConfig={{
+          judge_mode: 'standard',
+          allowed_languages: ['cpp'],
+          time_limit_ms: 1000,
+          memory_limit_mb: 256,
+          extra_compile_files: ['deleted/header.h'],
+          cases: [{ id: 'c1', input: 'data/sub1_01.in', output: 'data/sub1_01.ans', points: 100 }],
+        }}
+      />,
+    );
+
+    expect(screen.getByText('deleted/header.h')).toBeInTheDocument();
+    expect(screen.getByText(/数据包中缺失|Missing in Dataset/)).toBeInTheDocument();
+
+    const staleCheckbox = screen.getByRole('checkbox', { name: /deleted\/header\.h/ });
+    expect(staleCheckbox).toBeChecked();
+    fireEvent.click(staleCheckbox);
+
+    const latest = onConfigSpy.mock.calls.at(-1)?.[0] as {
+      extra_compile_files?: string[];
+    };
+    expect(latest.extra_compile_files).toBeUndefined();
+    expect(screen.queryByText('deleted/header.h')).not.toBeInTheDocument();
+  });
+
+  it('renders Tab 4 live diagnostics and updates header readiness badge from blocked to ready', () => {
+    const cleanDataset: DatasetSummaryView = {
+      dataset_digest: 'sha256:clean1234',
+      file_count: 2,
+      total_bytes: 128,
+      files: [
+        { path: '1.in', size_bytes: 64, mode: '0644', sha256: 'h1' },
+        { path: '1.ans', size_bytes: 64, mode: '0644', sha256: 'h2' },
+      ],
+    };
+
+    const { rerender } = render(
+      <WorkbenchHarness
+        initialTab="visibility"
+        dataset={cleanDataset}
+        serverDiagnostics={[
+          { path: 'cases[0].input', code: 'MISSING_DATASET', severity: 'error', message: 'Missing file' },
+        ]}
+        initialConfig={{
+          judge_mode: 'standard',
+          allowed_languages: ['cpp'],
+          time_limit_ms: 1000,
+          memory_limit_mb: 256,
+          cases: [{ id: 'c1', input: '1.in', output: '1.ans', points: 100 }],
+        }}
+      />,
+    );
+
+    expect(screen.getByTestId('coding-readiness-badge')).toHaveClass('badge-err');
+    expect(screen.getByTestId('coding-live-diagnostics')).toHaveTextContent('MISSING_DATASET');
+
+    rerender(
+      <WorkbenchHarness
+        initialTab="visibility"
+        dataset={cleanDataset}
+        serverDiagnostics={[]}
+        initialConfig={{
+          judge_mode: 'standard',
+          allowed_languages: ['cpp'],
+          time_limit_ms: 1000,
+          memory_limit_mb: 256,
+          cases: [{ id: 'c1', input: '1.in', output: '1.ans', points: 100 }],
+        }}
+      />,
+    );
+
+    expect(screen.getByTestId('coding-readiness-badge')).toHaveClass('badge-ok');
+    expect(screen.getByTestId('coding-diagnostics-all-clear')).toBeInTheDocument();
   });
 });

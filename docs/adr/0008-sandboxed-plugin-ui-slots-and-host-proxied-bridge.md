@@ -17,3 +17,9 @@ Web 前端采用双轨渲染边界：高频基础交互与核心业务外壳（�
 - 所有自定义 `Plugin UI Slot` 只能通过平台提供的零框架依赖 TypeScript Bridge SDK 经点对点 `MessagePort` 与宿主通信：大体积 `ArtifactRef`（如 FST/VCD 波形）需采用 Range 分块读取并以 `Transferable ArrayBuffer` 零拷贝传回，宿主需维护内存与并发配额护栏；`answer_input` 附件上传委托宿主完成鉴权后回传 `AttachmentRef`。
 - `Plugin Manifest` 作者凡希望在考生端 `answer_input` 或 `report_viewer` 中读取某项题目配置字段，必须在 `problem_config_schema` 中显式标注 `x-student-visible: true`；未标注字段一律由 `Panel` 服务端剥离，永不下发考生浏览器。
 - 宿主前端必须为每个 `Plugin UI Slot` 实现 `5s` 握手超时、异常熔断与按槽位确定性降级（回退至通用 Schema 渲染器或标准报告视图）及独立 JSON Schema 二次校验，保证自定义 UI 故障绝不阻断出题、考试交卷与评阅主流程。
+
+## Amendments / Clarifications
+
+- **第一方 `plugin.oi_coding` 原生四标签出题工作台边界细化**：针对第一方 `plugin.oi_coding` 编程题，出题流程在多个视图间紧密耦合宿主独占持有的 `statement_md`（结构化题面与样例）、只读 `Dataset Manifest` 自动配对以及 `x-student-visible` 考生可见性预览，因此宿主 SPA 为第一方 `plugin.oi_coding` 提供专用的原生 LibreOJ 风格四标签出题工作台（在可见性与源码页提供完整 JSON 源码编辑与实时校验诊断）。该细化严格维持既定安全与执行边界：
+  - **保留 `ADR-0008` 安全隔离边界**：第一方 SPA 代码本就构建并运行在宿主 Origin 下，不引入动态外链或不可信脚本；所有经由 `Plugin Package` 安装的第三方自定义 `Plugin UI Slot` 仍一律严格隔离在禁用 `allow-same-origin` 的 `sandbox="allow-scripts"` `iframe` 与 `connect-src 'none'` CSP 之中。
+  - **保留 [ADR-0002](./0002-tech-stack-and-plugin-execution-model.md) 执行边界**：浏览器端提供的测试数据自动配对与编程题语义提示仅作为纯建议性交互反馈（advisory UX），不替代权威校验；`Panel` 服务端仍零执行任何插件后端代码，`Judge Node` 侧的 `ValidateProblem` 始终是发布 `Problem Revision` 的唯一权威门禁。

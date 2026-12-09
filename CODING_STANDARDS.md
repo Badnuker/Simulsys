@@ -21,6 +21,7 @@
 - **双端低基数 Prometheus `/metrics`**：已在 `Panel`（默认 `127.0.0.1:2079/metrics`）与 `Judge Node`（默认 `127.0.0.1:2080/metrics`）独立 Registry 上线（支持 `SIMULSYS_OPS_BEARER_TOKEN` 常数时间 Bearer 保护），严格禁止 `submission_id`、`evaluation_id`、`work_unit_id`、`problem_id`、`user_id`、`assessment_id`、`lease_id` 等高基数标签（见 `ADR-0010`）。
 - **手动触发 GC 端点**：`POST /api/v1/admin/blobs/gc` 为管理运维与确定性 GC 验收有意保留。
 - **`internal/node/runner` 包名**：Slice 1–2 保持现有包名不变以避免无谓的跨包导入扰动；后续新增节点子组件须遵循 `GLOSSARY.md` 术语。
+- **第一方 `plugin.oi_coding` 原生出题工作台（`ADR-0008` / `ADR-0002` 边界细化）**：因编程题出题深度耦合宿主 `statement_md`、`Dataset Manifest` 自动配对与 `x-student-visible` 预览，宿主 SPA 为第一方 `plugin.oi_coding` 提供专用原生 LibreOJ 风格四标签出题工作台，详见 [ADR-0008](docs/adr/0008-sandboxed-plugin-ui-slots-and-host-proxied-bridge.md) 的 `Amendments / Clarifications`。第三方 `Plugin Package` 自定义 `Plugin UI Slot` 仍严格隔离于 `sandbox="allow-scripts"` `iframe`，且浏览器端编程题提示仅作建议性 UX，`Panel` 仍零执行插件后端代码、`Judge Node` 的 `ValidateProblem` 仍为唯一发布权威门禁。
 
 ## 5. 规格变更与测试同步
 

@@ -50,10 +50,10 @@ export interface SubtaskSpec {
 }
 
 export interface OICodingConfig {
-  judge_mode: JudgeMode;
+  judge_mode?: JudgeMode;
   allowed_languages: string[];
-  time_limit_ms: number;
-  memory_limit_mb: number;
+  time_limit_ms?: number;
+  memory_limit_mb?: number;
   output_limit_kb?: number;
   io_mode?: IOMode;
   input_filename?: string;
@@ -112,28 +112,62 @@ export function isCodingPlugin(pluginId: string | undefined): boolean {
   return pluginId === 'plugin.oi_coding';
 }
 
+export function hasMissingRequiredCodingFields(cfg: OICodingConfig): boolean {
+  const hasJudgeMode = cfg.judge_mode === 'standard' || cfg.judge_mode === 'interactive';
+  const hasLanguages =
+    Array.isArray(cfg.allowed_languages) &&
+    cfg.allowed_languages.some((lang) => lang.trim().length > 0);
+  const hasTimeLimit = typeof cfg.time_limit_ms === 'number' && Number.isFinite(cfg.time_limit_ms);
+  const hasMemoryLimit =
+    typeof cfg.memory_limit_mb === 'number' && Number.isFinite(cfg.memory_limit_mb);
+  return !(hasJudgeMode && hasLanguages && hasTimeLimit && hasMemoryLimit);
+}
+
+export function buildDefaultCodingConfig(): OICodingConfig {
+  return {
+    judge_mode: 'standard',
+    allowed_languages: ['cpp', 'c', 'python3'],
+    time_limit_ms: 1000,
+    memory_limit_mb: 256,
+    output_limit_kb: 16384,
+    io_mode: 'stdio',
+    checker: { kind: 'token_ignore_ws' },
+  };
+}
+
 /**
- * Normalizes a raw draft_config record into a typed OICodingConfig with safe defaults
- * for visual editing while preserving valid schema fields.
+ * Parses a raw draft_config record into a typed OICodingConfig without fabricating
+ * missing required fields (judge_mode, time_limit_ms, memory_limit_mb) and preserving
+ * cases[] and subtasks[] independently.
  */
 export function readCodingConfig(raw: Record<string, unknown>): OICodingConfig {
-  const judgeMode: JudgeMode = raw.judge_mode === 'interactive' ? 'interactive' : 'standard';
+  const judgeMode: JudgeMode | undefined =
+    raw.judge_mode === 'standard' || raw.judge_mode === 'interactive' ? raw.judge_mode : undefined;
   const allowedLanguages = Array.isArray(raw.allowed_languages)
-    ? raw.allowed_languages.map((v) => String(v)).filter(Boolean)
+    ? raw.allowed_languages.map((v) => (typeof v === 'string' ? v : String(v ?? '')))
     : [];
-  const timeLimitMs = typeof raw.time_limit_ms === 'number' ? raw.time_limit_ms : 1000;
-  const memoryLimitMb = typeof raw.memory_limit_mb === 'number' ? raw.memory_limit_mb : 256;
-  const ioMode: IOMode = raw.io_mode === 'file' ? 'file' : 'stdio';
+  const timeLimitMs =
+    typeof raw.time_limit_ms === 'number' && Number.isFinite(raw.time_limit_ms)
+      ? raw.time_limit_ms
+      : undefined;
+  const memoryLimitMb =
+    typeof raw.memory_limit_mb === 'number' && Number.isFinite(raw.memory_limit_mb)
+      ? raw.memory_limit_mb
+      : undefined;
+  const ioMode: IOMode | undefined =
+    raw.io_mode === 'file' || raw.io_mode === 'stdio' ? raw.io_mode : undefined;
 
   const cfg: OICodingConfig = {
-    judge_mode: judgeMode,
     allowed_languages: allowedLanguages,
-    time_limit_ms: timeLimitMs,
-    memory_limit_mb: memoryLimitMb,
-    io_mode: ioMode,
+    ...(judgeMode !== undefined ? { judge_mode: judgeMode } : {}),
+    ...(timeLimitMs !== undefined ? { time_limit_ms: timeLimitMs } : {}),
+    ...(memoryLimitMb !== undefined ? { memory_limit_mb: memoryLimitMb } : {}),
+    ...(ioMode !== undefined ? { io_mode: ioMode } : {}),
   };
 
-  if (typeof raw.output_limit_kb === 'number') cfg.output_limit_kb = raw.output_limit_kb;
+  if (typeof raw.output_limit_kb === 'number' && Number.isFinite(raw.output_limit_kb)) {
+    cfg.output_limit_kb = raw.output_limit_kb;
+  }
   if (ioMode === 'file') {
     if (typeof raw.input_filename === 'string') cfg.input_filename = raw.input_filename;
     if (typeof raw.output_filename === 'string') cfg.output_filename = raw.output_filename;
@@ -141,13 +175,18 @@ export function readCodingConfig(raw: Record<string, unknown>): OICodingConfig {
   if (typeof raw.forbid_pragma_optimize === 'boolean') {
     cfg.forbid_pragma_optimize = raw.forbid_pragma_optimize;
   }
-  if (typeof raw.compile_time_limit_ms === 'number') {
+  if (typeof raw.compile_time_limit_ms === 'number' && Number.isFinite(raw.compile_time_limit_ms)) {
     cfg.compile_time_limit_ms = raw.compile_time_limit_ms;
   }
-  if (typeof raw.compile_memory_limit_mb === 'number') {
+  if (
+    typeof raw.compile_memory_limit_mb === 'number' &&
+    Number.isFinite(raw.compile_memory_limit_mb)
+  ) {
     cfg.compile_memory_limit_mb = raw.compile_memory_limit_mb;
   }
-  if (typeof raw.batch_size === 'number') cfg.batch_size = raw.batch_size;
+  if (typeof raw.batch_size === 'number' && Number.isFinite(raw.batch_size)) {
+    cfg.batch_size = raw.batch_size;
+  }
   if (Array.isArray(raw.extra_compile_files)) {
     cfg.extra_compile_files = raw.extra_compile_files.map((v) => String(v)).filter(Boolean);
   }
@@ -159,13 +198,17 @@ export function readCodingConfig(raw: Record<string, unknown>): OICodingConfig {
         : 'token_ignore_ws';
     cfg.checker = {
       kind,
-      ...(typeof c.abs_tol === 'number' ? { abs_tol: c.abs_tol } : {}),
-      ...(typeof c.rel_tol === 'number' ? { rel_tol: c.rel_tol } : {}),
+      ...(typeof c.abs_tol === 'number' && Number.isFinite(c.abs_tol) ? { abs_tol: c.abs_tol } : {}),
+      ...(typeof c.rel_tol === 'number' && Number.isFinite(c.rel_tol) ? { rel_tol: c.rel_tol } : {}),
       ...(typeof c.source_path === 'string' && c.source_path ? { source_path: c.source_path } : {}),
       ...(typeof c.binary_path === 'string' && c.binary_path ? { binary_path: c.binary_path } : {}),
       ...(typeof c.language === 'string' && c.language ? { language: c.language } : {}),
-      ...(typeof c.time_limit_ms === 'number' ? { time_limit_ms: c.time_limit_ms } : {}),
-      ...(typeof c.memory_limit_mb === 'number' ? { memory_limit_mb: c.memory_limit_mb } : {}),
+      ...(typeof c.time_limit_ms === 'number' && Number.isFinite(c.time_limit_ms)
+        ? { time_limit_ms: c.time_limit_ms }
+        : {}),
+      ...(typeof c.memory_limit_mb === 'number' && Number.isFinite(c.memory_limit_mb)
+        ? { memory_limit_mb: c.memory_limit_mb }
+        : {}),
     };
   }
   if (raw.interactor && typeof raw.interactor === 'object' && !Array.isArray(raw.interactor)) {
@@ -174,17 +217,27 @@ export function readCodingConfig(raw: Record<string, unknown>): OICodingConfig {
       ...(typeof it.source_path === 'string' && it.source_path ? { source_path: it.source_path } : {}),
       ...(typeof it.binary_path === 'string' && it.binary_path ? { binary_path: it.binary_path } : {}),
       ...(typeof it.language === 'string' && it.language ? { language: it.language } : {}),
-      ...(typeof it.clock_limit_ms === 'number' ? { clock_limit_ms: it.clock_limit_ms } : {}),
-      ...(typeof it.grace_period_ms === 'number' ? { grace_period_ms: it.grace_period_ms } : {}),
-      ...(typeof it.time_limit_ms === 'number' ? { time_limit_ms: it.time_limit_ms } : {}),
-      ...(typeof it.memory_limit_mb === 'number' ? { memory_limit_mb: it.memory_limit_mb } : {}),
+      ...(typeof it.clock_limit_ms === 'number' && Number.isFinite(it.clock_limit_ms)
+        ? { clock_limit_ms: it.clock_limit_ms }
+        : {}),
+      ...(typeof it.grace_period_ms === 'number' && Number.isFinite(it.grace_period_ms)
+        ? { grace_period_ms: it.grace_period_ms }
+        : {}),
+      ...(typeof it.time_limit_ms === 'number' && Number.isFinite(it.time_limit_ms)
+        ? { time_limit_ms: it.time_limit_ms }
+        : {}),
+      ...(typeof it.memory_limit_mb === 'number' && Number.isFinite(it.memory_limit_mb)
+        ? { memory_limit_mb: it.memory_limit_mb }
+        : {}),
       ...(typeof it.export_log === 'boolean' ? { export_log: it.export_log } : {}),
       ...(it.log_visibility === 'public' ||
       it.log_visibility === 'hidden' ||
       it.log_visibility === 'after_close'
         ? { log_visibility: it.log_visibility }
         : {}),
-      ...(typeof it.max_log_bytes === 'number' ? { max_log_bytes: it.max_log_bytes } : {}),
+      ...(typeof it.max_log_bytes === 'number' && Number.isFinite(it.max_log_bytes)
+        ? { max_log_bytes: it.max_log_bytes }
+        : {}),
     };
   }
   if (Array.isArray(raw.subtasks)) {
@@ -193,7 +246,7 @@ export function readCodingConfig(raw: Record<string, unknown>): OICodingConfig {
       .map((s) => ({
         id: typeof s.id === 'string' ? s.id : '',
         ...(typeof s.label === 'string' && s.label ? { label: s.label } : {}),
-        points: typeof s.points === 'number' ? s.points : 10,
+        points: typeof s.points === 'number' && Number.isFinite(s.points) ? s.points : 0,
         scoring_mode: s.scoring_mode === 'sum' ? 'sum' : 'min',
         ...(Array.isArray(s.depends_on) && s.depends_on.length > 0
           ? { depends_on: s.depends_on.map(String) }
@@ -217,14 +270,15 @@ export function readCodingConfig(raw: Record<string, unknown>): OICodingConfig {
               }))
           : [],
       }));
-  } else if (Array.isArray(raw.cases)) {
+  }
+  if (Array.isArray(raw.cases)) {
     cfg.cases = raw.cases
       .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
       .map((c) => ({
         id: typeof c.id === 'string' ? c.id : '',
         input: typeof c.input === 'string' ? c.input : '',
         ...(typeof c.output === 'string' && c.output ? { output: c.output } : {}),
-        ...(typeof c.points === 'number' ? { points: c.points } : {}),
+        ...(typeof c.points === 'number' && Number.isFinite(c.points) ? { points: c.points } : {}),
         ...(c.visibility === 'public' || c.visibility === 'hidden' || c.visibility === 'after_close'
           ? { visibility: c.visibility }
           : {}),
@@ -236,15 +290,23 @@ export function readCodingConfig(raw: Record<string, unknown>): OICodingConfig {
 
 /**
  * Serializes OICodingConfig into a clean JSON-schema-compliant object with no empty optional keys.
+ * Preserves both cases[] and subtasks[] when both are non-empty so validation can catch AMBIGUOUS_CASES.
  */
 export function cleanCodingConfig(cfg: OICodingConfig): Record<string, unknown> {
-  const out: Record<string, unknown> = {
-    judge_mode: cfg.judge_mode,
-    allowed_languages: cfg.allowed_languages,
-    time_limit_ms: cfg.time_limit_ms,
-    memory_limit_mb: cfg.memory_limit_mb,
-  };
+  const out: Record<string, unknown> = {};
 
+  if (cfg.judge_mode !== undefined) {
+    out.judge_mode = cfg.judge_mode;
+  }
+  if (Array.isArray(cfg.allowed_languages) && cfg.allowed_languages.length > 0) {
+    out.allowed_languages = cfg.allowed_languages;
+  }
+  if (typeof cfg.time_limit_ms === 'number' && Number.isFinite(cfg.time_limit_ms)) {
+    out.time_limit_ms = cfg.time_limit_ms;
+  }
+  if (typeof cfg.memory_limit_mb === 'number' && Number.isFinite(cfg.memory_limit_mb)) {
+    out.memory_limit_mb = cfg.memory_limit_mb;
+  }
   if (typeof cfg.output_limit_kb === 'number' && cfg.output_limit_kb > 0) {
     out.output_limit_kb = cfg.output_limit_kb;
   }
@@ -271,7 +333,7 @@ export function cleanCodingConfig(cfg: OICodingConfig): Record<string, unknown> 
     out.extra_compile_files = cfg.extra_compile_files;
   }
 
-  if (cfg.judge_mode === 'standard' && cfg.checker) {
+  if ((cfg.judge_mode === 'standard' || cfg.judge_mode === undefined) && cfg.checker) {
     const c: Record<string, unknown> = { kind: cfg.checker.kind };
     if (cfg.checker.kind === 'float_tolerance') {
       if (typeof cfg.checker.abs_tol === 'number') c.abs_tol = cfg.checker.abs_tol;
@@ -290,7 +352,7 @@ export function cleanCodingConfig(cfg: OICodingConfig): Record<string, unknown> 
     out.checker = c;
   }
 
-  if (cfg.judge_mode === 'interactive' && cfg.interactor) {
+  if ((cfg.judge_mode === 'interactive' || cfg.judge_mode === undefined) && cfg.interactor) {
     const it: Record<string, unknown> = {};
     if (cfg.interactor.source_path) it.source_path = cfg.interactor.source_path;
     if (cfg.interactor.binary_path) it.binary_path = cfg.interactor.binary_path;
@@ -338,7 +400,9 @@ export function cleanCodingConfig(cfg: OICodingConfig): Record<string, unknown> 
       if (st.visibility) sObj.visibility = st.visibility;
       return sObj;
     });
-  } else if (cfg.cases && cfg.cases.length > 0) {
+  }
+
+  if (cfg.cases && cfg.cases.length > 0) {
     out.cases = cfg.cases.map((tc) => ({
       id: tc.id,
       input: tc.input,
@@ -503,23 +567,187 @@ export function computeCodingTotalPoints(cfg: OICodingConfig): number {
 
 export function autoPairDatasetFiles(files: readonly DatasetSummaryFile[]): AutoPairedCase[] {
   const pathSet = new Set(files.map((f) => f.path));
-  const paired: AutoPairedCase[] = [];
-
-  for (const f of files) {
-    if (!f.path.toLowerCase().endsWith('.in')) continue;
-    const stem = f.path.slice(0, -3);
-    const outCand = [`${stem}.out`, `${stem}.ans`].find((cand) => pathSet.has(cand));
-    const baseName = stem.split('/').pop() || stem;
-    const subMatch = f.path.match(/sub(?:task)?[_-]?(\d+)/i);
-    paired.push({
-      id: baseName.replace(/[^a-zA-Z0-9_-]/g, '_'),
-      input: f.path,
-      output: outCand,
-      subtaskHint: subMatch ? `sub${subMatch[1]}` : undefined,
+  const inputEntries = files
+    .filter((f) => f.path.toLowerCase().endsWith('.in'))
+    .sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true }))
+    .map((f) => {
+      const stem = f.path.slice(0, -3);
+      const outCand = [`${stem}.out`, `${stem}.ans`].find((cand) => pathSet.has(cand));
+      const subMatch = f.path.match(/sub(?:task)?[_-]?(\d+)/i);
+      const rawSegments = stem.split(/[\\/]/).filter(Boolean);
+      const segments =
+        rawSegments.length > 0
+          ? rawSegments.map((seg) => seg.replace(/[^a-zA-Z0-9_-]/g, '_') || 'case')
+          : ['case'];
+      return {
+        input: f.path,
+        output: outCand,
+        subtaskHint: subMatch ? `sub${subMatch[1]}` : undefined,
+        segments,
+      };
     });
+
+  // Compute minimum parent-directory suffix depth needed to disambiguate colliding basenames.
+  const maxDepth = inputEntries.reduce((m, e) => Math.max(m, e.segments.length), 1);
+  const depthCounts: Map<string, number>[] = [];
+  for (let depth = 1; depth <= maxDepth; depth++) {
+    const counts = new Map<string, number>();
+    for (const entry of inputEntries) {
+      const key = entry.segments.slice(-depth).join('_');
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    depthCounts.push(counts);
   }
 
-  return paired.sort((a, b) => a.input.localeCompare(b.input, undefined, { numeric: true }));
+  const seenIds = new Set<string>();
+  return inputEntries.map((entry) => {
+    let candidate = entry.segments[entry.segments.length - 1] || 'case';
+    for (let depth = 1; depth <= entry.segments.length; depth++) {
+      const attempt = entry.segments.slice(-depth).join('_') || 'case';
+      candidate = attempt;
+      if ((depthCounts[depth - 1].get(attempt) ?? 0) <= 1) {
+        break;
+      }
+    }
+
+    let id = candidate;
+    if (seenIds.has(id)) {
+      let suffix = 2;
+      while (seenIds.has(`${candidate}_${suffix}`)) {
+        suffix++;
+      }
+      id = `${candidate}_${suffix}`;
+    }
+    seenIds.add(id);
+
+    return {
+      id,
+      input: entry.input,
+      output: entry.output,
+      subtaskHint: entry.subtaskHint,
+    };
+  });
+}
+
+type AddSemanticIssue = (
+  path: string,
+  code: string,
+  severity: 'error' | 'warning',
+  messageZh: string,
+  messageEn: string,
+) => void;
+
+function isSafeSimpleFilename(name: string | undefined): boolean {
+  const trimmed = (name ?? '').trim();
+  if (!trimmed || trimmed === '.' || trimmed === '..') {
+    return false;
+  }
+  return !/[\\/]/.test(trimmed);
+}
+
+function normalizeSafeRelPath(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('/') || trimmed.startsWith('\\') || /^[A-Za-z]:[\\/]/.test(trimmed)) {
+    return null;
+  }
+  const slashed = trimmed.replace(/\\/g, '/');
+  const rawSegs = slashed.split('/');
+  if (rawSegs.some((seg) => seg === '..')) {
+    return null;
+  }
+  const cleanSegs = rawSegs.filter((seg) => seg !== '' && seg !== '.');
+  if (cleanSegs.length === 0) return null;
+  return cleanSegs.join('/');
+}
+
+function checkDatasetPathExists(
+  diagPath: string,
+  relPath: string,
+  fileSet: ReadonlySet<string>,
+  add: AddSemanticIssue,
+  labelZh: string,
+  labelEn: string,
+): void {
+  const clean = normalizeSafeRelPath(relPath);
+  if (!clean) {
+    add(
+      diagPath,
+      'INVALID_DATASET_PATH',
+      'error',
+      `${labelZh}路径不合法，必须为数据包内的相对路径`,
+      `${labelEn} path must be a valid relative path inside the dataset`,
+    );
+    return;
+  }
+  if (!fileSet.has(clean) && !fileSet.has(relPath.trim())) {
+    add(
+      diagPath,
+      'MISSING_DATASET_FILE',
+      'error',
+      `数据包中未找到${labelZh} "${clean}"`,
+      `${labelEn} "${clean}" not found in dataset`,
+    );
+  }
+}
+
+function validateHelperExecutable(
+  prefix: 'checker' | 'interactor',
+  spec: { source_path?: string; binary_path?: string } | undefined,
+  fileSet: ReadonlySet<string>,
+  add: AddSemanticIssue,
+): void {
+  const isChecker = prefix === 'checker';
+  const zhRole = isChecker ? '自定义比较器' : '交互器';
+  const enRole = isChecker ? 'Custom testlib checker' : 'Interactor';
+
+  if (!spec) {
+    add(
+      prefix,
+      isChecker ? 'MISSING_CHECKER' : 'MISSING_INTERACTOR',
+      'error',
+      isChecker ? '自定义特殊比较器模式必须配置比较器' : '交互题必须配置交互器',
+      isChecker
+        ? 'Custom testlib mode requires checker configuration'
+        : 'Interactive mode requires interactor configuration',
+    );
+    return;
+  }
+
+  const src = spec.source_path?.trim() ?? '';
+  const bin = spec.binary_path?.trim() ?? '';
+  const hasSrc = src.length > 0;
+  const hasBin = bin.length > 0;
+  if (hasSrc === hasBin) {
+    add(
+      prefix,
+      isChecker ? 'INVALID_CHECKER_SOURCE' : 'INVALID_INTERACTOR_SOURCE',
+      'error',
+      `${zhRole}须且仅须指定源码路径或预编译二进制路径之一`,
+      `${enRole} requires exactly one of ${prefix}.source_path or ${prefix}.binary_path`,
+    );
+    return;
+  }
+
+  if (hasSrc) {
+    checkDatasetPathExists(
+      `${prefix}.source_path`,
+      src,
+      fileSet,
+      add,
+      `${zhRole}源码`,
+      `${enRole} source`,
+    );
+  } else {
+    checkDatasetPathExists(
+      `${prefix}.binary_path`,
+      bin,
+      fileSet,
+      add,
+      `${zhRole}预编译二进制`,
+      `${enRole} binary`,
+    );
+  }
 }
 
 /**
@@ -533,15 +761,142 @@ export function checkCodingSemantics(
   const issues: CodingSemanticIssue[] = [];
   const fileSet = new Set(files.map((f) => f.path));
 
-  const add = (
-    path: string,
-    code: string,
-    severity: 'error' | 'warning',
-    messageZh: string,
-    messageEn: string,
-  ) => issues.push({ path, code, severity, messageZh, messageEn });
+  const add: AddSemanticIssue = (path, code, severity, messageZh, messageEn) => {
+    issues.push({ path, code, severity, messageZh, messageEn });
+  };
 
-  if (cfg.io_mode === 'file') {
+  // Required fields & numeric ranges.
+  if (cfg.judge_mode !== 'standard' && cfg.judge_mode !== 'interactive') {
+    add(
+      'judge_mode',
+      'INVALID_JUDGE_MODE',
+      'error',
+      '评测模式必须为传统题或交互题',
+      'judge_mode must be "standard" or "interactive"',
+    );
+  }
+
+  if (!Array.isArray(cfg.allowed_languages) || cfg.allowed_languages.length === 0) {
+    add(
+      'allowed_languages',
+      'EMPTY_LANGUAGES',
+      'error',
+      '至少需要配置一种允许提交的编程语言',
+      'allowed_languages must contain at least one language',
+    );
+  } else {
+    const seenLang = new Set<string>();
+    cfg.allowed_languages.forEach((lang, idx) => {
+      const trimmed = lang.trim();
+      if (!trimmed) {
+        add(
+          `allowed_languages[${idx}]`,
+          'BLANK_LANGUAGE',
+          'error',
+          '编程语言标识不能为空白',
+          'Language identifier must not be blank',
+        );
+        return;
+      }
+      if (seenLang.has(trimmed)) {
+        add(
+          `allowed_languages[${idx}]`,
+          'DUPLICATE_LANGUAGE',
+          'error',
+          `存在重复的编程语言 "${trimmed}"`,
+          `Duplicate language "${trimmed}"`,
+        );
+        return;
+      }
+      seenLang.add(trimmed);
+    });
+  }
+
+  if (
+    typeof cfg.time_limit_ms !== 'number' ||
+    !Number.isFinite(cfg.time_limit_ms) ||
+    cfg.time_limit_ms < 100 ||
+    cfg.time_limit_ms > 60_000
+  ) {
+    add(
+      'time_limit_ms',
+      'INVALID_TIME_LIMIT',
+      'error',
+      '时间限制必须在 100 至 60000 毫秒之间',
+      'time_limit_ms must be between 100 and 60000',
+    );
+  }
+
+  if (
+    typeof cfg.memory_limit_mb !== 'number' ||
+    !Number.isFinite(cfg.memory_limit_mb) ||
+    cfg.memory_limit_mb < 16 ||
+    cfg.memory_limit_mb > 4096
+  ) {
+    add(
+      'memory_limit_mb',
+      'INVALID_MEMORY_LIMIT',
+      'error',
+      '内存限制必须在 16 至 4096 兆字节之间',
+      'memory_limit_mb must be between 16 and 4096',
+    );
+  }
+
+  if (
+    cfg.output_limit_kb !== undefined &&
+    cfg.output_limit_kb !== 0 &&
+    (cfg.output_limit_kb < 64 || cfg.output_limit_kb > 262_144)
+  ) {
+    add(
+      'output_limit_kb',
+      'INVALID_OUTPUT_LIMIT',
+      'error',
+      '输出上限必须在 64 至 262144 千字节之间',
+      'output_limit_kb must be between 64 and 262144',
+    );
+  }
+
+  if (
+    cfg.compile_time_limit_ms !== undefined &&
+    cfg.compile_time_limit_ms !== 0 &&
+    (cfg.compile_time_limit_ms < 1000 || cfg.compile_time_limit_ms > 60_000)
+  ) {
+    add(
+      'compile_time_limit_ms',
+      'INVALID_COMPILE_TIME_LIMIT',
+      'error',
+      '编译限时必须在 1000 至 60000 毫秒之间',
+      'compile_time_limit_ms must be between 1000 and 60000',
+    );
+  }
+
+  if (
+    cfg.compile_memory_limit_mb !== undefined &&
+    cfg.compile_memory_limit_mb !== 0 &&
+    (cfg.compile_memory_limit_mb < 128 || cfg.compile_memory_limit_mb > 4096)
+  ) {
+    add(
+      'compile_memory_limit_mb',
+      'INVALID_COMPILE_MEMORY_LIMIT',
+      'error',
+      '编译内存限制必须在 128 至 4096 兆字节之间',
+      'compile_memory_limit_mb must be between 128 and 4096',
+    );
+  }
+
+  if (cfg.batch_size !== undefined && (cfg.batch_size < 1 || cfg.batch_size > 256)) {
+    add(
+      'batch_size',
+      'INVALID_BATCH_SIZE',
+      'error',
+      '评测批大小必须在 1 至 256 之间',
+      'batch_size must be between 1 and 256',
+    );
+  }
+
+  // I/O mode policy.
+  const ioMode = cfg.io_mode ?? 'stdio';
+  if (ioMode === 'file') {
     if (cfg.judge_mode === 'interactive') {
       add(
         'io_mode',
@@ -551,7 +906,7 @@ export function checkCodingSemantics(
         'Interactive mode requires standard I/O (stdio)',
       );
     }
-    if (!cfg.input_filename?.trim() || /[\\/]/.test(cfg.input_filename)) {
+    if (!isSafeSimpleFilename(cfg.input_filename)) {
       add(
         'input_filename',
         'INVALID_FILENAME',
@@ -560,7 +915,7 @@ export function checkCodingSemantics(
         'File I/O mode requires a safe single-level input filename',
       );
     }
-    if (!cfg.output_filename?.trim() || /[\\/]/.test(cfg.output_filename)) {
+    if (!isSafeSimpleFilename(cfg.output_filename)) {
       add(
         'output_filename',
         'INVALID_FILENAME',
@@ -578,96 +933,260 @@ export function checkCodingSemantics(
         'Input filename and output filename must be distinct',
       );
     }
-  }
-
-  if (cfg.judge_mode === 'standard' && cfg.checker?.kind === 'custom_testlib') {
-    const src = cfg.checker.source_path?.trim();
-    const bin = cfg.checker.binary_path?.trim();
-    if ((!src && !bin) || (src && bin)) {
-      add(
-        'checker',
-        'INVALID_CHECKER_SOURCE',
-        'error',
-        '自定义比较器须且仅须指定源码路径或二进制路径之一',
-        'Custom testlib checker requires exactly one of source_path or binary_path',
-      );
-    } else if (src && !fileSet.has(src)) {
-      add(
-        'checker.source_path',
-        'MISSING_DATASET_FILE',
-        'error',
-        `数据包中未找到比较器源码 "${src}"`,
-        `Checker source "${src}" not found in dataset`,
-      );
-    } else if (bin && !fileSet.has(bin)) {
-      add(
-        'checker.binary_path',
-        'MISSING_DATASET_FILE',
-        'error',
-        `数据包中未找到比较器二进制 "${bin}"`,
-        `Checker binary "${bin}" not found in dataset`,
-      );
-    }
-  }
-
-  if (cfg.judge_mode === 'interactive') {
-    const src = cfg.interactor?.source_path?.trim();
-    const bin = cfg.interactor?.binary_path?.trim();
-    if ((!src && !bin) || (src && bin)) {
-      add(
-        'interactor',
-        'INVALID_INTERACTOR_SOURCE',
-        'error',
-        '交互题须且仅须指定交互器源码路径或二进制路径之一',
-        'Interactive mode requires exactly one of interactor source_path or binary_path',
-      );
-    } else if (src && !fileSet.has(src)) {
-      add(
-        'interactor.source_path',
-        'MISSING_DATASET_FILE',
-        'error',
-        `数据包中未找到交互器源码 "${src}"`,
-        `Interactor source "${src}" not found in dataset`,
-      );
-    } else if (bin && !fileSet.has(bin)) {
-      add(
-        'interactor.binary_path',
-        'MISSING_DATASET_FILE',
-        'error',
-        `数据包中未找到交互器二进制 "${bin}"`,
-        `Interactor binary "${bin}" not found in dataset`,
-      );
-    }
-  }
-
-  const hasCases = (cfg.cases?.length ?? 0) > 0;
-  const hasSubtasks = (cfg.subtasks?.length ?? 0) > 0;
-  if (!hasCases && !hasSubtasks) {
+  } else if (ioMode !== 'stdio') {
     add(
-      'cases',
-      'NO_TEST_CASES',
-      'warning',
-      '尚未配置任何测试点或子任务（发布前必须至少配置一组）',
-      'No test cases or subtasks configured yet (required before publish)',
+      'io_mode',
+      'INVALID_IO_MODE',
+      'error',
+      '读写方式必须为标准输入输出或文件读写',
+      'io_mode must be "stdio" or "file"',
     );
   }
 
+  // Extra compile files existence.
+  (cfg.extra_compile_files ?? []).forEach((extra, idx) => {
+    checkDatasetPathExists(
+      `extra_compile_files[${idx}]`,
+      extra,
+      fileSet,
+      add,
+      '额外编译文件',
+      'Extra compile file',
+    );
+  });
+
+  // Checker (standard) or Interactor (interactive).
+  let requiresExpectedOutput = false;
+  if (cfg.judge_mode === 'standard') {
+    const kind = cfg.checker?.kind ?? 'token_ignore_ws';
+    if (kind === 'token_ignore_ws' || kind === 'strict_bytes' || kind === 'float_tolerance') {
+      requiresExpectedOutput = true;
+      if (
+        cfg.checker &&
+        ((typeof cfg.checker.abs_tol === 'number' && cfg.checker.abs_tol < 0) ||
+          (typeof cfg.checker.rel_tol === 'number' && cfg.checker.rel_tol < 0))
+      ) {
+        add(
+          'checker',
+          'INVALID_CHECKER_TOLERANCE',
+          'error',
+          '浮点数比较器容差必须为非负数',
+          'Checker tolerances must be non-negative',
+        );
+      }
+    } else if (kind === 'custom_testlib') {
+      validateHelperExecutable('checker', cfg.checker, fileSet, add);
+    } else {
+      add(
+        'checker.kind',
+        'INVALID_CHECKER_KIND',
+        'error',
+        '不支持的输出比较器类型',
+        `Unsupported checker kind "${String(kind)}"`,
+      );
+    }
+  } else if (cfg.judge_mode === 'interactive') {
+    validateHelperExecutable('interactor', cfg.interactor, fileSet, add);
+    if (
+      cfg.interactor?.clock_limit_ms !== undefined &&
+      cfg.interactor.clock_limit_ms !== 0 &&
+      (cfg.interactor.clock_limit_ms < 500 || cfg.interactor.clock_limit_ms > 60_000)
+    ) {
+      add(
+        'interactor.clock_limit_ms',
+        'INVALID_CLOCK_LIMIT',
+        'error',
+        '交互器墙钟超时必须在 500 至 60000 毫秒之间',
+        'interactor.clock_limit_ms must be between 500 and 60000',
+      );
+    }
+  }
+
+  // Cases[] vs Subtasks[].
+  const hasCases = (cfg.cases?.length ?? 0) > 0;
+  const hasSubtasks = (cfg.subtasks?.length ?? 0) > 0;
+  if (hasCases && hasSubtasks) {
+    add(
+      'subtasks',
+      'AMBIGUOUS_CASES',
+      'error',
+      '不能同时配置平铺测试点与子任务，请仅保留其一',
+      'Specify either flat cases[] or grouped subtasks[], not both',
+    );
+  } else if (!hasCases && !hasSubtasks) {
+    add(
+      'cases',
+      'NO_TEST_CASES',
+      'error',
+      '必须至少配置一个测试点或子任务',
+      'Problem must define at least one test case in cases[] or subtasks[]',
+    );
+  }
+
+  const seenCaseIds = new Set<string>();
+
+  const validateCaseEntry = (tc: TestCaseSpec, basePath: string, isFlat: boolean) => {
+    const cid = tc.id.trim();
+    if (!cid) {
+      add(`${basePath}.id`, 'EMPTY_CASE_ID', 'error', '测试点标识不能为空', 'Case ID is required');
+    } else if (seenCaseIds.has(cid)) {
+      add(
+        `${basePath}.id`,
+        'DUPLICATE_CASE_ID',
+        'error',
+        `测试点标识 "${cid}" 重复`,
+        `Duplicate case ID "${cid}"`,
+      );
+    } else {
+      seenCaseIds.add(cid);
+    }
+
+    if (isFlat && typeof tc.points === 'number' && tc.points < 0) {
+      add(
+        `${basePath}.points`,
+        'INVALID_POINTS',
+        'error',
+        '测试点分值必须大于 0',
+        'Case points must be greater than 0',
+      );
+    }
+
+    const inp = tc.input.trim();
+    if (!inp) {
+      add(
+        `${basePath}.input`,
+        'MISSING_INPUT',
+        'error',
+        '测试点必须指定输入文件路径',
+        'Test case must specify an input file path',
+      );
+    } else {
+      checkDatasetPathExists(`${basePath}.input`, inp, fileSet, add, '测试输入文件', 'Case input file');
+    }
+
+    const outp = tc.output?.trim() ?? '';
+    if (outp) {
+      checkDatasetPathExists(
+        `${basePath}.output`,
+        outp,
+        fileSet,
+        add,
+        '测试输出文件',
+        'Case output file',
+      );
+    } else if (requiresExpectedOutput) {
+      add(
+        `${basePath}.output`,
+        'MISSING_OUTPUT_PATH',
+        'error',
+        '使用内置比较器时每个测试点都必须指定标准输出文件',
+        'Built-in checker requires an output file path on every case',
+      );
+    }
+  };
+
+  if (hasCases && cfg.cases) {
+    cfg.cases.forEach((tc, i) => {
+      validateCaseEntry(tc, `cases[${i}]`, true);
+    });
+  }
+
   if (hasSubtasks && cfg.subtasks) {
-    const idSet = new Set(cfg.subtasks.map((s) => s.id));
+    const subtaskIdSet = new Set<string>();
+    cfg.subtasks.forEach((st, i) => {
+      const p = `subtasks[${i}]`;
+      const sid = st.id.trim();
+      if (!sid) {
+        add(`${p}.id`, 'EMPTY_SUBTASK_ID', 'error', '子任务标识不能为空', 'Subtask ID is required');
+      } else if (subtaskIdSet.has(sid)) {
+        add(
+          `${p}.id`,
+          'DUPLICATE_SUBTASK_ID',
+          'error',
+          `子任务标识 "${sid}" 重复`,
+          `Duplicate subtask ID "${sid}"`,
+        );
+      } else {
+        subtaskIdSet.add(sid);
+      }
+
+      if (typeof st.points !== 'number' || !Number.isFinite(st.points) || st.points <= 0) {
+        add(
+          `${p}.points`,
+          'INVALID_POINTS',
+          'error',
+          '子任务分值必须大于 0',
+          'Subtask points must be greater than 0',
+        );
+      }
+
+      if (!st.cases || st.cases.length === 0) {
+        add(
+          `${p}.cases`,
+          'EMPTY_SUBTASK_CASES',
+          'error',
+          '每个子任务至少需要包含一个测试点',
+          'Subtask must contain at least one test case',
+        );
+      } else {
+        st.cases.forEach((tc, j) => {
+          validateCaseEntry(tc, `${p}.cases[${j}]`, false);
+        });
+      }
+    });
+
+    // Subtask dependency checks and Kahn's cycle detection.
     const inDeg = new Map<string, number>();
     const adj = new Map<string, string[]>();
-    cfg.subtasks.forEach((s) => {
-      inDeg.set(s.id, 0);
-      adj.set(s.id, []);
+    subtaskIdSet.forEach((id) => {
+      inDeg.set(id, 0);
+      adj.set(id, []);
     });
-    cfg.subtasks.forEach((s) => {
-      (s.depends_on ?? []).forEach((dep) => {
-        if (idSet.has(dep) && dep !== s.id) {
-          adj.get(dep)?.push(s.id);
-          inDeg.set(s.id, (inDeg.get(s.id) ?? 0) + 1);
+
+    cfg.subtasks.forEach((st, i) => {
+      const sid = st.id.trim();
+      if (!sid) return;
+      const seenDep = new Set<string>();
+      (st.depends_on ?? []).forEach((rawDep, j) => {
+        const dep = rawDep.trim();
+        const dp = `subtasks[${i}].depends_on[${j}]`;
+        if (!dep) {
+          add(
+            dp,
+            'EMPTY_DEPENDENCY',
+            'error',
+            '前置依赖标识不能为空白',
+            'depends_on entry must not be blank',
+          );
+          return;
         }
+        if (dep === sid) {
+          add(
+            dp,
+            'SELF_DEPENDENCY',
+            'error',
+            `子任务 "${sid}" 不能依赖自身`,
+            `Subtask "${sid}" cannot depend on itself`,
+          );
+          return;
+        }
+        if (!subtaskIdSet.has(dep)) {
+          add(
+            dp,
+            'UNKNOWN_DEPENDENCY',
+            'error',
+            `子任务 "${sid}" 依赖了不存在的子任务 "${dep}"`,
+            `Subtask "${sid}" depends on unknown subtask "${dep}"`,
+          );
+          return;
+        }
+        if (seenDep.has(dep)) return;
+        seenDep.add(dep);
+        adj.get(dep)!.push(sid);
+        inDeg.set(sid, (inDeg.get(sid) ?? 0) + 1);
       });
     });
+
     const q: string[] = [];
     inDeg.forEach((deg, id) => {
       if (deg === 0) q.push(id);
@@ -682,7 +1201,7 @@ export function checkCodingSemantics(
         if (nd === 0) q.push(nxt);
       }
     }
-    if (visited !== cfg.subtasks.length) {
+    if (visited !== subtaskIdSet.size) {
       add(
         'subtasks',
         'SUBTASK_DEPENDENCY_CYCLE',
@@ -693,6 +1212,7 @@ export function checkCodingSemantics(
     }
   }
 
+  // Non-blocking warnings.
   const total = computeCodingTotalPoints(cfg);
   if (total > 0 && total !== 100) {
     add(
@@ -702,6 +1222,20 @@ export function checkCodingSemantics(
       `当前配置总分为 ${total} 分（常规编程题建议设为 100 分）`,
       `Current total points is ${total} (100 is recommended for standard coding problems)`,
     );
+  }
+
+  if (files.length > 0) {
+    const referenced = collectReferencedDatasetFiles(cfg);
+    const unreferencedCount = files.filter((f) => !referenced.has(f.path)).length;
+    if (unreferencedCount > 0) {
+      add(
+        'dataset',
+        'UNREFERENCED_FILES',
+        'warning',
+        `数据包中存在 ${unreferencedCount} 个未被引用的文件`,
+        `${unreferencedCount} file(s) in the dataset are not referenced by the configuration`,
+      );
+    }
   }
 
   return issues;
