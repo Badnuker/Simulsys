@@ -40,6 +40,7 @@ func (h *ProblemHandler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/problems", h.middleware.RequireAuth(http.HandlerFunc(h.handleListProblems)))
 	mux.Handle("GET /api/v1/problems/{problem_id}", h.middleware.RequireAuth(http.HandlerFunc(h.handleGetProblem)))
 	mux.Handle("PATCH /api/v1/problems/{problem_id}", h.middleware.RequireAuth(http.HandlerFunc(h.handleUpdateDraft)))
+	mux.Handle("POST /api/v1/problems/{problem_id}/draft/discard", h.middleware.RequireAuth(http.HandlerFunc(h.handleDiscardDraft)))
 
 	mux.Handle("GET /api/v1/problems/{problem_id}/maintainers", h.middleware.RequireAuth(http.HandlerFunc(h.handleListMaintainers)))
 	mux.Handle("POST /api/v1/problems/{problem_id}/maintainers", h.middleware.RequireAuth(http.HandlerFunc(h.handleGrantMaintainer)))
@@ -168,6 +169,32 @@ func (h *ProblemHandler) handleUpdateDraft(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{"problem": view})
+}
+
+func (h *ProblemHandler) handleDiscardDraft(w http.ResponseWriter, r *http.Request) {
+	p, ok := auth.PrincipalFromContext(r.Context())
+	if !ok {
+		WriteError(w, r, http.StatusUnauthorized, CodeUnauthorized, "authentication required", nil)
+		return
+	}
+	probID, err := uuid.Parse(strings.TrimSpace(r.PathValue("problem_id")))
+	if err != nil {
+		WriteError(w, r, http.StatusBadRequest, CodeBadRequest, "invalid problem_id", nil)
+		return
+	}
+	var req struct {
+		LatestRevisionID *uuid.UUID `json:"latest_revision_id"`
+	}
+	if err := decodeJSONBody(w, r, defaultJSONBodyMaxBytes, &req); err != nil {
+		WriteError(w, r, http.StatusBadRequest, CodeBadRequest, "invalid JSON body", nil)
+		return
+	}
+	deleted, err := h.problems.DiscardDraft(r.Context(), p, probID, req.LatestRevisionID, ExtractClientIP(r, h.trustedProxies))
+	if err != nil {
+		writeServiceError(w, r, "problem", err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{"deleted": deleted})
 }
 
 func (h *ProblemHandler) handleListMaintainers(w http.ResponseWriter, r *http.Request) {

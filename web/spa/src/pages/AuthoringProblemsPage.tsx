@@ -98,6 +98,17 @@ export function AuthoringProblemsPage() {
     }
   }
 
+  async function handleDiscardDraft(problem: ProblemSummary) {
+    if (!window.confirm(t(problem.latest_revision_id ? 'authoring.confirmRevertDraft' : 'authoring.confirmDeleteDraft'))) return;
+    setError(null);
+    try {
+      await authoringApi.discardDraft(problem.id, problem.latest_revision_id ?? null);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('common.unknownError'));
+    }
+  }
+
   function renderTypeBadge(pluginId: string) {
     const qType = getQuestionTypeFromPluginId(pluginId);
     if (qType === 'oi_coding') {
@@ -274,6 +285,10 @@ export function AuthoringProblemsPage() {
                         >
                           {t('authoring.openWorkbench')}
                         </Link>
+                        {' '}
+                        <button type="button" className="btn btn-xs" onClick={() => void handleDiscardDraft(p)}>
+                          {t(p.latest_revision_id ? 'authoring.revertDraft' : 'authoring.deleteDraft')}
+                        </button>
                       </td>
                     </tr>
                   );

@@ -71,6 +71,12 @@ export const authoringApi = {
       body,
     ),
 
+  discardDraft: (problemId: string, latestRevisionId: string | null) =>
+    apiClient.post<{ deleted: boolean }>(
+      `/api/v1/problems/${encodeURIComponent(problemId)}/draft/discard`,
+      { latest_revision_id: latestRevisionId },
+    ),
+
   listMaintainers: (problemId: string) =>
     apiClient.get<{ maintainers: ProblemMaintainer[] }>(
       `/api/v1/problems/${encodeURIComponent(problemId)}/maintainers`,
