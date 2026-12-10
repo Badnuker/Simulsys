@@ -159,6 +159,39 @@ describe('direct case data', () => {
     })));
   });
 
+  it('keeps the old version when workspace and direct edits touch the same file', async () => {
+    const savedConfig = { ...config, cases: [{ ...config.cases[0], input: 'case/01.in', output: 'case/01.out' }] };
+    const savedDataset = { ...dataset, files: [
+      { path: 'case/01.in', size_bytes: 3, mode: '0644', sha256: 'a' },
+      { path: 'case/01.out', size_bytes: 3, mode: '0644', sha256: 'b' },
+    ] };
+    const changed = { ...savedDataset, files: [{ ...savedDataset.files[0], sha256: 'new' }, savedDataset.files[1]] };
+    vi.mocked(authoringApi.getProblem).mockResolvedValue({ problem: { ...problem, draft_config: savedConfig } });
+    vi.mocked(authoringApi.getDatasetSummary).mockResolvedValueOnce(savedDataset).mockResolvedValue(changed);
+    vi.mocked(authoringApi.readDatasetFile).mockImplementation(async (_id, path) => ({
+      content_base64: btoa(path.endsWith('.in') ? 'old input' : 'old output'),
+    }));
+    vi.mocked(authoringApi.uploadDatasetFiles).mockResolvedValue({ dataset: changed, draftVersion: 3 });
+    vi.mocked(authoringApi.updateDraft).mockRejectedValue(new Error('draft version conflict'));
+    render(<LocaleProvider><MemoryRouter initialEntries={['/authoring/problems/p1']}><Routes>
+      <Route path="/authoring/problems/:problemId" element={<ProblemAuthoringPage />} />
+    </Routes></MemoryRouter></LocaleProvider>);
+    fireEvent.click(await screen.findByTestId('coding-tab-judge'));
+    fireEvent.change(await screen.findByLabelText('直接填写输入数据'), { target: { value: 'unsaved' } });
+    fireEvent.click(screen.getByTestId('coding-tab-testdata'));
+    fireEvent.click(screen.getByRole('button', { name: 'case/' }));
+    fireEvent.click(screen.getByRole('button', { name: '01.in' }));
+    const editor = await screen.findByDisplayValue('old input');
+    fireEvent.change(editor, { target: { value: 'workspace edit' } });
+    fireEvent.click(within(editor.parentElement!).getByRole('button', { name: '保存草稿' }));
+    await waitFor(() => expect(screen.queryByDisplayValue('workspace edit')).not.toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('coding-tab-judge'));
+    expect(screen.getByLabelText('直接填写输入数据')).toHaveValue('unsaved');
+    fireEvent.click(screen.getByRole('button', { name: '保存草稿' }));
+    expect(await screen.findByText('draft version conflict')).toBeInTheDocument();
+    expect(authoringApi.updateDraft).toHaveBeenCalledWith('p1', expect.objectContaining({ expected_draft_version: 2 }));
+  });
+
   it('does not replace direct edits made while old file contents are loading', async () => {
     const savedConfig = { ...config, cases: [{ ...config.cases[0], input: 'case/01.in', output: 'case/01.out' }] };
     const savedDataset = { ...dataset, files: [

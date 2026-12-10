@@ -290,12 +290,12 @@ export function ProblemAuthoringPage() {
     if (!detail) return;
     const before = new Map((dataset?.files ?? []).map((file) => [file.path, file.sha256]));
     const after = new Map(summary.files.map((file) => [file.path, file.sha256]));
-    const changed = (path: string) => before.get(path) !== after.get(path);
     const next = { ...directCurrent.current };
     const baseline = { ...directBaseline.current };
     let conflicting = false;
     for (const [path, value] of Object.entries(next)) {
-      if (!changed(path) && !changed(`${path.slice(0, -3)}.out`)) continue;
+      const outputPath = `${path.slice(0, -3)}.out`;
+      if (before.get(path) === after.get(path) && before.get(outputPath) === after.get(outputPath)) continue;
       const original = baseline[path];
       if (!original || original.input !== value.input || original.output !== value.output) {
         conflicting = true;
