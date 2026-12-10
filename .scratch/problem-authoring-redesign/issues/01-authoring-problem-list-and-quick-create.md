@@ -5,7 +5,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [ ] 访问 `/authoring/problems`（或 `/authoring`）时，默认显示结构化题目列表，包含题号/Slug、标题、题型徽章、版本发布状态（`未发布草稿` / `已发布 vX`）、更新时间与“进入工作台”按钮。
 - [ ] 题目列表支持按标题/题号关键词实时检索，支持按题型（oi_coding, objective, short_answer）和发布状态筛选。
@@ -14,3 +14,7 @@
 - [ ] 选择任一题型后，调用创建接口自动赋予自增题号短标识（如 `P1000`、`P1001`）与默认占位标题，加载插件的默认模板配置，并直接导航至 `/authoring/problems/:id`。
 - [ ] 工作台顶栏展示清晰的“← 返回列表”面包屑/按钮，可无缝返回题目总览页。
 - [ ] 在工作台元信息区，出题人仍可选择性修改该短标识，系统校验其唯一性。
+
+## Comments
+
+- 已在集成分支实现；浏览器验收覆盖快速创建与工作台。

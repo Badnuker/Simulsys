@@ -5,7 +5,7 @@
 
 **Blocked by:** 04-mcsm-style-dataset-workspace
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [ ] 在 `CodingJudgeTab` 测试点列表中，每个测试点支持“关联数据文件路径”与“直接填写用例数据”双模式切换。
 - [ ] 在“直接填写用例数据”模式下，直接提供多行文本框供出题人粘贴或输入输入数据（Input）和输出数据（Output）。
@@ -13,3 +13,7 @@
 - [ ] 规范标准测试数据包的组织格式，定义对 `case/<subtask>/<case_id>.in` + `.out`、`<subtask>/<case_id>.in` + `.out` 及根目录扁平 `<case_id>.in` + `.out`（或 `.ans`）的识别约定。
 - [ ] 在工作台提供“从测试数据自动生成测试点”一键操作，精准识别上述规范格式，自动生成对应 Subtask 及用例列表，并智能均分分值（总分 100）。
 - [ ] 自动识别完成后，若包含规范外的游离文件，给出清晰的高亮提示与说明。
+
+## Comments
+
+- 已在集成分支实现；直接数据保存、重新编辑与自动配对测试通过。

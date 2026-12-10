@@ -5,7 +5,7 @@
 
 **Blocked by:** 01-authoring-problem-list-and-quick-create
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [ ] 工作台顶部的题型字段改为静态只读徽章，不再提供下拉切换交互。
 - [ ] 彻底移除原题型切换二次确认弹窗（`showPluginSwitchConfirm`）及相关警告逻辑。
@@ -13,3 +13,7 @@
 - [ ] 题目管理列表的操作列及工作台操作栏增加“删除草稿 / 放弃草稿修改”按钮并附带二次确认对话框。
 - [ ] 若题目未发布过（`latest_revision_id == null`），点击确认后物理删除该题目记录及草稿数据，列表移除该项或重定向回题目总览页。
 - [ ] 若题目已发布过（`latest_revision_id != null`），点击确认后将当前草稿中的题面、配置及测试数据哈希回滚为最新发布的 Revision 快照，保留题目历史版本不受破坏。
+
+## Comments
+
+- 已在集成分支实现；草稿生命周期测试覆盖删除与回滚。

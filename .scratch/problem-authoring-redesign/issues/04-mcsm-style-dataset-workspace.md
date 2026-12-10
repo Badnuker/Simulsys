@@ -5,7 +5,7 @@
 
 **Blocked by:** 01-authoring-problem-list-and-quick-create
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [ ] 后端支持针对草稿测试数据的增量修改服务接口（添加/更新单个或多个文件、删除指定路径文件、路径重命名），通过复用已有 Blob 重新生成 `DatasetManifest`，不再覆盖整个数据集。
 - [ ] 在 `CodingTestdataTab` 中实现轻量文件管理面板，支持树状/目录层级导航与路径面包屑。
@@ -15,3 +15,7 @@
 - [ ] 针对文件及文件夹支持“重命名”与“删除”操作，带确认防护。
 - [ ] 支持点击或拖拽上传多个本地文件，直接增量导入到当前目录。
 - [ ] 保留“上传全量归档（tar/tgz）”与“下载全量数据包归档”能力。
+
+## Comments
+
+- 已在集成分支实现；数据工作区及并发修改测试通过。
