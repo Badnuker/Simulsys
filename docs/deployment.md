@@ -98,6 +98,8 @@ curl -s -X POST http://127.0.0.1:2077/api/v1/admin/nodes/enrollment-tokens \
 | `bootstrap-admin` | 幂等创建首个管理员账号（支持 `--database-url`、`--username`、`--email`、`--display-name`、`--password`；若库中已存在管理员则无副作用跳过） |
 | `rebuild-datasets` | 根据 PostgreSQL 记录与 `storage/blobs/` 重建 `storage/datasets/` 只读数据集目录 |
 
+新数据库通过单个内嵌基线迁移初始化；此后仍使用前向迁移。基线之前已应用旧迁移的数据库不能直接升级：迁移版本对应的名称不匹配属于预期错误（当前迁移器比较名称，不计算校验和；其他工具报告校验和不匹配亦可能源于此基线变更）。需要保留的数据应先备份，再由管理员有意重建开发数据库并使用新基线初始化；没有自动数据迁移，也不会自动重置或删除数据库。不要通过修改 `schema_migrations` 绕过不匹配检查。
+
 ### 5.2 `simulsys-panel` 启动参数与环境变量
 
 | 命令行参数 | 环境变量 | 默认值 | 说明 |

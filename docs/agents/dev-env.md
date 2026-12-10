@@ -54,6 +54,8 @@ python -m venv sdk\python\.venv; .\sdk\python\.venv\Scripts\pip install -e "./sd
   - 首次创建容器：`docker run -d --name simulsys-pg16 -e POSTGRES_USER=simulsys -e POSTGRES_PASSWORD=simulsys -e POSTGRES_DB=simulsys_test -p 127.0.0.1:55432:5432 postgres:16-alpine`
   - 就绪检查：`docker exec simulsys-pg16 pg_isready -U simulsys -d simulsys_test`
 
+旧版 17 条迁移已合并为新数据库的单个基线。基线之前的开发数据库须由开发者先备份所需数据，再有意重建并重新初始化；旧迁移名称与新基线不匹配是预期错误（迁移器比较名称而非校验和）。不会自动重置或删除数据库，也不应手动改写 `schema_migrations` 来绕过检查。
+
 ## Linux Tier 1 真实 `criyle/go-judge` 边车 E2E（本地 Docker）
 默认跨平台测试（`.\scripts\check.ps1`）使用讲真实 `go-judge` gRPC 协议的进程内假边车，未设置 `SIMULSYS_GO_JUDGE_ADDR` 时 `TestPanel_RealGoJudge_E2E_*` 会清晰跳过。本地具备 Linux 容器引擎（Docker Desktop Linux 容器 / Linux 原生 Docker）时，可按以下配方拉起带 C/C++/Python 3 工具链与 `-no-fallback` 的真实 `criyle/go-judge` 边车（严格遵循 `ADR-0010` 使用 `--cgroupns=private`，**严禁** `--cgroupns=host`）并跑穿全套真实 cgroup v2 沙箱、SPJ 与双进程交互题 E2E：
 

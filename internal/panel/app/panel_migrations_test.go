@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -46,8 +47,8 @@ func TestPanel_SkipAutoMigrate_AndStandaloneIdempotentMigrate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunWithLock #1: %v", err)
 	}
-	if applied < 1 {
-		t.Fatalf("expected at least 1 migration applied on empty DB, got %d", applied)
+	if applied != 1 {
+		t.Fatalf("expected one baseline migration applied on empty DB, got %d", applied)
 	}
 
 	// Second standalone migrate is idempotent and applies 0 migrations.
@@ -69,4 +70,33 @@ func TestPanel_SkipAutoMigrate_AndStandaloneIdempotentMigrate(t *testing.T) {
 		t.Fatalf("Start #2 on migrated DB: %v", err)
 	}
 	defer p2.Shutdown(ctx)
+}
+
+func TestPanel_PreBaselineMigrationIsRejectedWithoutReset(t *testing.T) {
+	tdb := testkit.NewTestDB(t)
+	ctx := context.Background()
+	_, err := tdb.Pool.Exec(ctx, `
+		CREATE TABLE schema_migrations (version INT PRIMARY KEY, name TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL);
+		INSERT INTO schema_migrations VALUES (1, '0001_users_and_sessions.sql', now());
+		CREATE TABLE existing_data (value TEXT NOT NULL);
+		INSERT INTO existing_data VALUES ('preserved');
+	`)
+	if err != nil {
+		t.Fatalf("prepare pre-baseline database: %v", err)
+	}
+
+	applied, err := migrations.RunWithLock(ctx, tdb.DSN, clock.NewReal())
+	if err == nil || !strings.Contains(err.Error(), "migration version 1 mismatch") {
+		t.Fatalf("expected migration version mismatch, got applied=%d err=%v", applied, err)
+	}
+	if applied != 0 {
+		t.Fatalf("expected no migrations applied, got %d", applied)
+	}
+	var value string
+	if err := tdb.Pool.QueryRow(ctx, "SELECT value FROM existing_data").Scan(&value); err != nil {
+		t.Fatalf("read existing data after rejected migration: %v", err)
+	}
+	if value != "preserved" {
+		t.Fatalf("existing data changed: %q", value)
+	}
 }
