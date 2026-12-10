@@ -44,8 +44,8 @@ func TestStore_SubmissionsEvaluationsWorkUnits_SchemaAndInvariants(t *testing.T)
 		t.Fatalf("seed problem: %v", err)
 	}
 	if _, err := db.Pool.Exec(ctx, `
-		INSERT INTO problem_revisions (id, problem_id, revision_no, title, statement_md, plugin_id, plugin_version, problem_config_json, default_scoring_json, published_by, created_at)
-		VALUES ($1, $2, 1, 'P1', '', 'builtin.objective', '1.0.0', '{}'::jsonb, '{}'::jsonb, $3, $4)
+		INSERT INTO problem_revisions (id, problem_id, revision_no, title, statement_md, plugin_id, plugin_version, problem_config_json, default_scoring_json, published_by, created_at, visibility)
+		VALUES ($1, $2, 1, 'P1', '', 'builtin.objective', '1.0.0', '{}'::jsonb, '{}'::jsonb, $3, $4, 'public')
 	`, revID, probID, userID, now); err != nil {
 		t.Fatalf("seed revision: %v", err)
 	}
