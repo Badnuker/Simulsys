@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { authoringApi } from '../api/authoring';
@@ -9,7 +9,7 @@ import { ProblemAuthoringPage } from './ProblemAuthoringPage';
 vi.mock('../api/authoring', () => ({ authoringApi: {
   listPlugins: vi.fn(), getProblem: vi.fn(), getDatasetSummary: vi.fn(),
   listRevisions: vi.fn(), listMaintainers: vi.fn(), uploadDatasetFiles: vi.fn(),
-  updateDraft: vi.fn(), publishRevision: vi.fn(),
+  updateDraft: vi.fn(), publishRevision: vi.fn(), readDatasetFile: vi.fn(), getDatasetDownloadUrl: vi.fn(() => '/download'),
 } }));
 vi.mock('../components/plugin/PluginSlotFrame', () => ({ PluginSlotFrame: () => null }));
 vi.mock('../api/problems', () => ({ problemsApi: { list: vi.fn() } }));
@@ -46,7 +46,7 @@ async function enterDirectCase() {
 }
 
 describe('direct case data', () => {
-  it.each(['save', 'publish'])('synchronizes files before %s using the updated draft version', async (action) => {
+  it.each(['save', 'publish'])('saves files and configuration atomically before %s', async (action) => {
     await enterDirectCase();
     if (action === 'save') fireEvent.click(screen.getByRole('button', { name: '保存草稿' }));
     else {
@@ -54,24 +54,81 @@ describe('direct case data', () => {
       fireEvent.click(screen.getByRole('button', { name: '保存并发布' }));
     }
     await waitFor(() => expect(authoringApi.updateDraft).toHaveBeenCalled());
-    expect(authoringApi.uploadDatasetFiles).toHaveBeenCalledWith('p1', [
-      { path: 'case/01.in', content: 'hello\n', mode: '0644' },
-      { path: 'case/01.out', content: 'world\n', mode: '0644' },
-    ]);
+    expect(authoringApi.uploadDatasetFiles).not.toHaveBeenCalled();
     expect(authoringApi.updateDraft).toHaveBeenCalledWith('p1', expect.objectContaining({
-      expected_draft_version: 3,
-      draft_config: expect.objectContaining({ cases: [expect.objectContaining({ input: 'case/01.in', output: 'case/01.out' })] }),
+      expected_draft_version: 2,
+      dataset_files: [
+        { path: 'case/01.in', content: 'hello\n' },
+        { path: 'case/01.out', content: 'world\n' },
+      ],
     }));
     if (action === 'publish') await waitFor(() => expect(authoringApi.publishRevision).toHaveBeenCalledWith('p1', 4));
   });
 
-  it('does not save or publish if synchronizing the files fails', async () => {
-    vi.mocked(authoringApi.uploadDatasetFiles).mockRejectedValue(new Error('upload failed'));
+  it('does not publish when the atomic save fails', async () => {
+    vi.mocked(authoringApi.updateDraft).mockRejectedValue(new Error('save failed'));
     await enterDirectCase();
     fireEvent.click(screen.getByTestId('publish-revision-btn'));
     fireEvent.click(screen.getByRole('button', { name: '保存并发布' }));
-    expect(await screen.findByText('upload failed')).toBeInTheDocument();
-    expect(authoringApi.updateDraft).not.toHaveBeenCalled();
+    expect(await screen.findByText('save failed')).toBeInTheDocument();
     expect(authoringApi.publishRevision).not.toHaveBeenCalled();
+  });
+
+  it('reopens direct data and does not rewrite it on an unchanged save', async () => {
+    const savedConfig = { ...config, cases: [{ ...config.cases[0], input: 'case/01.in', output: 'case/01.out' }] };
+    vi.mocked(authoringApi.getProblem).mockResolvedValue({ problem: { ...problem, draft_config: savedConfig } });
+    vi.mocked(authoringApi.getDatasetSummary).mockResolvedValue({ ...dataset, files: [
+      { path: 'case/01.in', size_bytes: 6, mode: '0644', sha256: 'a' },
+      { path: 'case/01.out', size_bytes: 6, mode: '0644', sha256: 'b' },
+    ] });
+    vi.mocked(authoringApi.readDatasetFile).mockImplementation(async (_id, path) => ({
+      content_base64: btoa(path.endsWith('.in') ? 'hello\n' : 'world\n'),
+    }));
+    render(<LocaleProvider><MemoryRouter initialEntries={['/authoring/problems/p1']}><Routes>
+      <Route path="/authoring/problems/:problemId" element={<ProblemAuthoringPage />} />
+    </Routes></MemoryRouter></LocaleProvider>);
+    fireEvent.click(await screen.findByTestId('coding-tab-judge'));
+    expect(await screen.findByLabelText('直接填写输入数据')).toHaveValue('hello\n');
+    expect(screen.getByLabelText('直接填写期望输出')).toHaveValue('world\n');
+    fireEvent.click(screen.getByRole('button', { name: '保存草稿' }));
+    await waitFor(() => expect(authoringApi.updateDraft).toHaveBeenCalledWith('p1', expect.objectContaining({
+      expected_draft_version: 2, dataset_files: [],
+    })));
+  });
+
+  it('retains a subsequent file manager edit when the draft is saved', async () => {
+    const savedConfig = { ...config, cases: [{ ...config.cases[0], input: 'case/01.in', output: 'case/01.out' }] };
+    const savedDataset = { ...dataset, files: [
+      { path: 'case/01.in', size_bytes: 6, mode: '0644', sha256: 'a' },
+      { path: 'case/01.out', size_bytes: 6, mode: '0644', sha256: 'b' },
+    ] };
+    let input = 'hello\n';
+    vi.mocked(authoringApi.getProblem).mockResolvedValue({ problem: { ...problem, draft_config: savedConfig } });
+    vi.mocked(authoringApi.getDatasetSummary).mockResolvedValue(savedDataset);
+    vi.mocked(authoringApi.readDatasetFile).mockImplementation(async (_id, path) => ({
+      content_base64: btoa(path.endsWith('.in') ? input : 'world\n'),
+    }));
+    vi.mocked(authoringApi.uploadDatasetFiles).mockImplementation(async () => {
+      input = 'edited\n';
+      return { dataset: savedDataset, draftVersion: 3 };
+    });
+    render(<LocaleProvider><MemoryRouter initialEntries={['/authoring/problems/p1']}><Routes>
+      <Route path="/authoring/problems/:problemId" element={<ProblemAuthoringPage />} />
+    </Routes></MemoryRouter></LocaleProvider>);
+    fireEvent.click(await screen.findByTestId('coding-tab-judge'));
+    expect(await screen.findByLabelText('直接填写输入数据')).toHaveValue('hello\n');
+    fireEvent.click(screen.getByTestId('coding-tab-testdata'));
+    fireEvent.click(screen.getByRole('button', { name: 'case/' }));
+    fireEvent.click(screen.getByRole('button', { name: '01.in' }));
+    const editor = await screen.findByDisplayValue(/hello/);
+    fireEvent.change(editor, { target: { value: 'edited\n' } });
+    fireEvent.click(within(editor.parentElement!).getByRole('button', { name: '保存草稿' }));
+    await waitFor(() => expect(authoringApi.uploadDatasetFiles).toHaveBeenCalled());
+    fireEvent.click(screen.getByTestId('coding-tab-judge'));
+    await waitFor(() => expect(screen.getByLabelText('直接填写输入数据')).toHaveValue('edited\n'));
+    fireEvent.click(screen.getByRole('button', { name: '保存草稿' }));
+    await waitFor(() => expect(authoringApi.updateDraft).toHaveBeenCalledWith('p1', expect.objectContaining({
+      expected_draft_version: 3, dataset_files: [],
+    })));
   });
 });

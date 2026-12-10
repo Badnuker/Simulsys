@@ -172,6 +172,7 @@ type UpdateProblemDraftInput struct {
 	PluginVersion        *string
 	DraftConfig          json.RawMessage
 	ExpectedDraftVersion *int64
+	DatasetFiles         []blobstore.DatasetFileInput
 }
 
 // PublishRevisionInput configures a ValidateProblem + PublishRevision operation.
@@ -526,6 +527,32 @@ func (s *ProblemService) UpdateProblemDraft(ctx context.Context, actor *auth.Pri
 		if err := validateDraftConfig(cur.DraftConfigJSON); err != nil {
 			return err
 		}
+		if len(in.DatasetFiles) > 0 {
+			if in.ExpectedDraftVersion == nil {
+				return fmt.Errorf("%w: dataset files require expected draft version", ErrInvalidInput)
+			}
+			base := ""
+			if cur.DraftDatasetDigest != nil {
+				base = *cur.DraftDatasetDigest
+			}
+			dirs, err := s.problems.ListDraftDatasetDirectoriesTx(ctx, tx, problemID)
+			if err != nil {
+				return err
+			}
+			result, err := s.blobSvc.MergeDataset(ctx, base, in.DatasetFiles, nil, nil, blobstore.DatasetOptions{OwnerType: store.BlobOwnerDraftDataset, OwnerID: problemID.String()})
+			if err != nil {
+				return err
+			}
+			for _, d := range dirs {
+				for _, f := range result.Manifest.Entries {
+					if d == f.Path || strings.HasPrefix(d, f.Path+"/") {
+						return fmt.Errorf("%w: file and directory collide", blobstore.ErrInvalidPath)
+					}
+				}
+			}
+			cur.DraftDatasetDigest = &result.DatasetDigest
+		}
+
 
 		cur.UpdatedAt = now
 		updated, err = s.problems.UpdateProblemDraftTx(ctx, tx, cur)

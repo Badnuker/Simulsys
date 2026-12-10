@@ -150,12 +150,20 @@ func (h *ProblemHandler) handleUpdateDraft(w http.ResponseWriter, r *http.Reques
 		PluginVersion        *string         `json:"plugin_version"`
 		DraftConfig          json.RawMessage `json:"draft_config"`
 		ExpectedDraftVersion *int64          `json:"expected_draft_version"`
+		DatasetFiles []struct {
+			Path string `json:"path"`
+			Content string `json:"content"`
+		} `json:"dataset_files"`
 	}
-	if err := decodeJSONBody(w, r, defaultJSONBodyMaxBytes, &req); err != nil {
+	if err := decodeJSONBody(w, r, bulkJSONBodyMaxBytes, &req); err != nil {
 		WriteError(w, r, http.StatusBadRequest, CodeBadRequest, "invalid JSON body", nil)
 		return
 	}
 
+	files := make([]blobstore.DatasetFileInput, 0, len(req.DatasetFiles))
+	for _, f := range req.DatasetFiles {
+		files = append(files, blobstore.DatasetFileInput{Path: f.Path, Mode: 0o644, Reader: strings.NewReader(f.Content)})
+	}
 	view, err := h.problems.UpdateProblemDraft(r.Context(), p, probID, service.UpdateProblemDraftInput{
 		Slug:                 req.Slug,
 		Title:                req.Title,
@@ -165,6 +173,7 @@ func (h *ProblemHandler) handleUpdateDraft(w http.ResponseWriter, r *http.Reques
 		PluginVersion:        req.PluginVersion,
 		DraftConfig:          req.DraftConfig,
 		ExpectedDraftVersion: req.ExpectedDraftVersion,
+		DatasetFiles: files,
 	})
 	if err != nil {
 		writeServiceError(w, r, "problem", err)

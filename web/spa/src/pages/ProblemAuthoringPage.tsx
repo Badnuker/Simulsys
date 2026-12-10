@@ -69,6 +69,7 @@ export function ProblemAuthoringPage() {
   const [statementMd, setStatementMd] = useState('');
   const [configObj, setConfigObj] = useState<Record<string, unknown>>({});
   const [directData, setDirectData] = useState<Record<string, { input: string; output: string }>>({});
+  const directBaseline = useRef<Record<string, { input: string; output: string }>>({});
   const [configMode, setConfigMode] = useState<'slot' | 'form' | 'json'>('form');
   const [codingTab, setCodingTab] = useState<CodingWorkbenchTab>('statement');
   const [configJsonText, setConfigJsonText] = useState('{}');
@@ -130,6 +131,26 @@ export function ProblemAuthoringPage() {
     }
   }, [routeProblemId, selectedId]);
 
+  const loadDirectData = useCallback(async (id: string, cfg: Record<string, unknown>, summary: DatasetSummaryView) => {
+    const coding = readCodingConfig(cfg);
+    const cases = [...(coding.cases ?? []), ...(coding.subtasks ?? []).flatMap((subtask) => subtask.cases)];
+    const paths = new Set(summary.files.map((file) => file.path));
+    const entries = await Promise.all(cases.filter((tc) =>
+      /^case\/[^/]+\.in$/.test(tc.input) &&
+      tc.output !== undefined && tc.output === `${tc.input.slice(0, -3)}.out` &&
+      paths.has(tc.input) && paths.has(tc.output)
+    ).map(async (tc) => {
+      const read = async (path: string) => {
+        const { content_base64 } = await authoringApi.readDatasetFile(id, path);
+        return new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(atob(content_base64), (c) => c.charCodeAt(0)));
+      };
+      return [tc.input, { input: await read(tc.input), output: await read(tc.output!) }] as const;
+    }));
+    const next = Object.fromEntries(entries);
+    directBaseline.current = next;
+    setDirectData(next);
+  }, []);
+
   const loadProblemDetail = useCallback(
     async (id: string) => {
       if (!id) {
@@ -168,12 +189,14 @@ export function ProblemAuthoringPage() {
         setConfigObj(cfg);
         setConfigJsonText(JSON.stringify(cfg, null, 2));
         setJsonError(null);
+        directBaseline.current = {};
         setDirectData({});
+        await loadDirectData(id, cfg, dsRes);
       } catch (err) {
         setError(err instanceof Error ? err.message : t('common.unknownError'));
       }
     },
-    [t],
+    [t, loadDirectData],
   );
 
   useEffect(() => {
@@ -239,21 +262,40 @@ export function ProblemAuthoringPage() {
     }
   }
 
-  async function syncDirectData(): Promise<number | undefined> {
-    if (!detail) throw new Error('No problem selected');
+  function directFiles() {
     const referenced = collectReferencedDatasetFiles(readCodingConfig(configObj));
-    const files = Object.entries(directData).flatMap(([inputPath, data]) => {
+    return Object.entries(directData).flatMap(([inputPath, data]) => {
       const outputPath = `${inputPath.slice(0, -3)}.out`;
-      return referenced.has(inputPath) && referenced.has(outputPath)
-        ? [{ path: inputPath, content: data.input, mode: '0644' as const },
-           { path: outputPath, content: data.output, mode: '0644' as const }]
+      const baseline = directBaseline.current[inputPath];
+      return referenced.has(inputPath) && referenced.has(outputPath) &&
+        (!baseline || baseline.input !== data.input || baseline.output !== data.output)
+        ? [{ path: inputPath, content: data.input }, { path: outputPath, content: data.output }]
         : [];
     });
-    if (!files.length) return detail.draft_version;
-    const result = await authoringApi.uploadDatasetFiles(detail.id, files);
-    setDataset((prev) => ({ ...result.dataset, directories: prev?.directories }));
-    setDetail((prev) => prev && prev.id === detail.id ? { ...prev, draft_version: result.draftVersion } : prev);
-    return result.draftVersion;
+  }
+
+  async function saveDraft() {
+    if (!detail) throw new Error('No problem selected');
+    const files = directFiles();
+    const [pid, ver] = pluginKey.split('@');
+    const res = await authoringApi.updateDraft(detail.id, {
+      title: title.trim(),
+      slug: slug.trim() || undefined,
+      visibility,
+      plugin_id: pid || detail.plugin_id,
+      plugin_version: ver || detail.plugin_version,
+      statement_md: statementMd,
+      draft_config: configObj,
+      expected_draft_version: detail.draft_version,
+      dataset_files: files,
+    });
+    directBaseline.current = directData;
+    setDetail(res.problem);
+    if (files.length) {
+      void authoringApi.getDatasetSummary(detail.id).then(setDataset).catch((err) =>
+        setError(err instanceof Error ? err.message : t('common.unknownError')));
+    }
+    return res.problem.draft_version;
   }
 
   async function handleSaveDraft() {
@@ -266,23 +308,11 @@ export function ProblemAuthoringPage() {
     setError(null);
     setNotice(null);
     try {
-      const version = await syncDirectData();
-      const [pid, ver] = pluginKey.split('@');
-      const res = await authoringApi.updateDraft(detail.id, {
-        title: title.trim(),
-        slug: slug.trim() || undefined,
-        visibility,
-        plugin_id: pid || detail.plugin_id,
-        plugin_version: ver || detail.plugin_version,
-        statement_md: statementMd,
-        draft_config: configObj,
-        expected_draft_version: version,
-      });
-      setDetail(res.problem);
+      await saveDraft();
       setNotice(t('authoring.draftSaved'));
 
     } catch (err) {
-      if (err instanceof ApiError && err.status === 409) {
+      if (err instanceof ApiError && err.code === 'CONFLICT') {
         setError(t('authoring.slugConflictError'));
       } else {
         setError(err instanceof Error ? err.message : t('common.unknownError'));
@@ -315,20 +345,7 @@ export function ProblemAuthoringPage() {
 
     let savedDraftVersion: number;
     try {
-      const version = await syncDirectData();
-      const [pid, ver] = pluginKey.split('@');
-      const res = await authoringApi.updateDraft(detail.id, {
-        title: title.trim(),
-        slug: slug.trim() || undefined,
-        visibility,
-        plugin_id: pid || detail.plugin_id,
-        plugin_version: ver || detail.plugin_version,
-        statement_md: statementMd,
-        draft_config: configObj,
-        expected_draft_version: version,
-      });
-      setDetail(res.problem);
-      savedDraftVersion = res.problem.draft_version;
+      savedDraftVersion = await saveDraft();
 
     } catch (err) {
       // Save failed (e.g., conflict) - do not publish
@@ -372,11 +389,12 @@ export function ProblemAuthoringPage() {
     try {
       const { dataset, draftVersion } = await authoringApi.uploadDatasetArchive(detail.id, file);
       // Keep the current form edits; only the persisted dataset and draft version changed.
-      setDetail((prev) => {
+      if (directFiles().length === 0) setDetail((prev) => {
         if (!prev || prev.id !== detail.id || prev.draft_version !== capturedVersion) return prev;
         return { ...prev, draft_version: draftVersion };
       });
       setDataset(dataset);
+      if (directFiles().length === 0) void loadDirectData(detail.id, configObj, dataset).catch((err) => setError(err instanceof Error ? err.message : t('common.unknownError')));
     } catch (err) {
       setError(err instanceof Error ? err.message : t('common.unknownError'));
     } finally {
@@ -394,11 +412,12 @@ export function ProblemAuthoringPage() {
       const { dataset, draftVersion } = await authoringApi.uploadDatasetFiles(detail.id, [
         { path: path.trim(), content, mode: '0644' },
       ]);
-      setDetail((prev) => {
+      if (directFiles().length === 0) setDetail((prev) => {
         if (!prev || prev.id !== detail.id || prev.draft_version !== capturedVersion) return prev;
         return { ...prev, draft_version: draftVersion };
       });
       setDataset((prev) => ({ ...dataset, directories: prev?.directories }));
+      if (directFiles().length === 0) void loadDirectData(detail.id, configObj, dataset).catch((err) => setError(err instanceof Error ? err.message : t('common.unknownError')));
       return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : t('common.unknownError'));
@@ -879,7 +898,10 @@ export function ProblemAuthoringPage() {
             onUploadArchive: handleUploadArchive,
             onUploadQuickFile: uploadQuickFile,
             onDatasetChanged: (version, summary) => {
-              setDetail((prev) => prev && prev.id === detail.id ? { ...prev, draft_version: Math.max(prev.draft_version ?? 0, version) } : prev);
+              if (directFiles().length === 0) {
+                setDetail((prev) => prev && prev.id === detail.id ? { ...prev, draft_version: Math.max(prev.draft_version ?? 0, version) } : prev);
+                void loadDirectData(detail.id, configObj, summary).catch((err) => setError(err instanceof Error ? err.message : t('common.unknownError')));
+              }
               setDataset(summary);
             },
           }}
