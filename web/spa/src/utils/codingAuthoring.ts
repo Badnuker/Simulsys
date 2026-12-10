@@ -106,6 +106,7 @@ export const DEFAULT_CODING_LANGUAGES: readonly { id: string; label: string }[] 
   { id: 'cpp', label: 'C++' },
   { id: 'c', label: 'C' },
   { id: 'python3', label: 'Python 3' },
+  { id: 'java', label: 'Java' },
 ];
 
 export function isCodingPlugin(pluginId: string | undefined): boolean {

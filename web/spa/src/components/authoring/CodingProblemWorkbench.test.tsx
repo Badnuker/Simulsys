@@ -270,6 +270,39 @@ function WorkbenchHarness({
 }
 
 describe('CodingProblemWorkbench (LibreOJ Variant A)', () => {
+  it('keeps preset and custom languages available when toggled off', () => {
+    const onConfigSpy = vi.fn();
+    render(
+      <WorkbenchHarness
+        initialTab="judge"
+        onConfigSpy={onConfigSpy}
+        initialConfig={{
+          judge_mode: 'standard',
+          allowed_languages: ['cpp', 'c', 'python3'],
+          time_limit_ms: 1000,
+          memory_limit_mb: 256,
+        }}
+      />,
+    );
+
+    const python = screen.getByRole('button', { name: /Python 3.*python3/ });
+    expect(screen.getByRole('button', { name: /Java.*java/ })).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(python);
+    expect(python).toHaveAttribute('aria-pressed', 'false');
+    expect(onConfigSpy).toHaveBeenLastCalledWith(expect.objectContaining({ allowed_languages: ['cpp', 'c'] }));
+    fireEvent.click(python);
+    expect(onConfigSpy).toHaveBeenLastCalledWith(expect.objectContaining({ allowed_languages: ['cpp', 'c', 'python3'] }));
+
+    fireEvent.change(screen.getByPlaceholderText(/语言|language/i), { target: { value: 'rust' } });
+    fireEvent.keyDown(screen.getByPlaceholderText(/语言|language/i), { key: 'Enter' });
+    const rust = screen.getByRole('button', { name: /rust/ });
+    expect(rust).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(rust);
+    expect(rust).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(rust);
+    expect(onConfigSpy).toHaveBeenLastCalledWith(expect.objectContaining({ allowed_languages: ['cpp', 'c', 'python3', 'rust'] }));
+  });
+
   it('auto-pairs dataset files into grouped subtasks and projects x-student-visible preview', () => {
     const notify = vi.fn();
     render(
