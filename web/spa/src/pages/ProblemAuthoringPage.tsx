@@ -21,7 +21,7 @@ import type {
   ProblemRevisionAuthor,
   ValidationDiagnostic,
 } from '../types/api';
-import { isCodingPlugin } from '../utils/codingAuthoring';
+import { collectReferencedDatasetFiles, isCodingPlugin, readCodingConfig } from '../utils/codingAuthoring';
 import { formatBytes, formatDateTime } from '../utils/format';
 import {
   validateAgainstJsonSchema,
@@ -68,6 +68,7 @@ export function ProblemAuthoringPage() {
   const [pluginKey, setPluginKey] = useState('');
   const [statementMd, setStatementMd] = useState('');
   const [configObj, setConfigObj] = useState<Record<string, unknown>>({});
+  const [directData, setDirectData] = useState<Record<string, { input: string; output: string }>>({});
   const [configMode, setConfigMode] = useState<'slot' | 'form' | 'json'>('form');
   const [codingTab, setCodingTab] = useState<CodingWorkbenchTab>('statement');
   const [configJsonText, setConfigJsonText] = useState('{}');
@@ -167,6 +168,7 @@ export function ProblemAuthoringPage() {
         setConfigObj(cfg);
         setConfigJsonText(JSON.stringify(cfg, null, 2));
         setJsonError(null);
+        setDirectData({});
       } catch (err) {
         setError(err instanceof Error ? err.message : t('common.unknownError'));
       }
@@ -237,6 +239,23 @@ export function ProblemAuthoringPage() {
     }
   }
 
+  async function syncDirectData(): Promise<number | undefined> {
+    if (!detail) throw new Error('No problem selected');
+    const referenced = collectReferencedDatasetFiles(readCodingConfig(configObj));
+    const files = Object.entries(directData).flatMap(([inputPath, data]) => {
+      const outputPath = `${inputPath.slice(0, -3)}.out`;
+      return referenced.has(inputPath) && referenced.has(outputPath)
+        ? [{ path: inputPath, content: data.input, mode: '0644' as const },
+           { path: outputPath, content: data.output, mode: '0644' as const }]
+        : [];
+    });
+    if (!files.length) return detail.draft_version;
+    const result = await authoringApi.uploadDatasetFiles(detail.id, files);
+    setDataset((prev) => ({ ...result.dataset, directories: prev?.directories }));
+    setDetail((prev) => prev && prev.id === detail.id ? { ...prev, draft_version: result.draftVersion } : prev);
+    return result.draftVersion;
+  }
+
   async function handleSaveDraft() {
     if (!detail || saving || jsonError) return;
     if (clientSchemaErrors.length > 0) {
@@ -247,6 +266,7 @@ export function ProblemAuthoringPage() {
     setError(null);
     setNotice(null);
     try {
+      const version = await syncDirectData();
       const [pid, ver] = pluginKey.split('@');
       const res = await authoringApi.updateDraft(detail.id, {
         title: title.trim(),
@@ -256,7 +276,7 @@ export function ProblemAuthoringPage() {
         plugin_version: ver || detail.plugin_version,
         statement_md: statementMd,
         draft_config: configObj,
-        expected_draft_version: detail.draft_version,
+        expected_draft_version: version,
       });
       setDetail(res.problem);
       setNotice(t('authoring.draftSaved'));
@@ -295,6 +315,7 @@ export function ProblemAuthoringPage() {
 
     let savedDraftVersion: number;
     try {
+      const version = await syncDirectData();
       const [pid, ver] = pluginKey.split('@');
       const res = await authoringApi.updateDraft(detail.id, {
         title: title.trim(),
@@ -304,7 +325,7 @@ export function ProblemAuthoringPage() {
         plugin_version: ver || detail.plugin_version,
         statement_md: statementMd,
         draft_config: configObj,
-        expected_draft_version: detail.draft_version,
+        expected_draft_version: version,
       });
       setDetail(res.problem);
       savedDraftVersion = res.problem.draft_version;
@@ -849,6 +870,8 @@ export function ProblemAuthoringPage() {
             studentPreview,
             onObjChange: handleFormConfigChange,
             onJsonTextChange: handleJsonTextChange,
+            directData,
+            onDirectDataChange: setDirectData,
           }}
           dataset={{
             summary: dataset,

@@ -606,23 +606,23 @@ export function computeCodingTotalPoints(cfg: OICodingConfig): number {
 export function autoPairDatasetFiles(files: readonly DatasetSummaryFile[]): AutoPairedCase[] {
   const pathSet = new Set(files.map((f) => f.path));
   const inputEntries = files
-    .filter((f) => f.path.toLowerCase().endsWith('.in'))
+    .filter((f) => f.path.endsWith('.in'))
     .sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true }))
-    .map((f) => {
+    .flatMap((f) => {
       const stem = f.path.slice(0, -3);
-      const outCand = [`${stem}.out`, `${stem}.ans`].find((cand) => pathSet.has(cand));
-      const subMatch = f.path.match(/sub(?:task)?[_-]?(\d+)/i);
-      const rawSegments = stem.split(/[\\/]/).filter(Boolean);
-      const segments =
-        rawSegments.length > 0
-          ? rawSegments.map((seg) => seg.replace(/[^a-zA-Z0-9_-]/g, '_') || 'case')
-          : ['case'];
-      return {
+      const output = [`${stem}.out`, `${stem}.ans`].find((cand) => pathSet.has(cand));
+      if (!output) return [];
+      const rawSegments = stem.split('/');
+      if (rawSegments.length > 3 || (rawSegments.length === 3 && rawSegments[0] !== 'case')) return [];
+      const group = rawSegments.length === 3 ? rawSegments[1] :
+        rawSegments.length === 2 && rawSegments[0] !== 'case' ? rawSegments[0] : undefined;
+      const segments = rawSegments.map((seg) => seg.replace(/[^a-zA-Z0-9_-]/g, '_') || 'case');
+      return [{
         input: f.path,
-        output: outCand,
-        subtaskHint: subMatch ? `sub${subMatch[1]}` : undefined,
+        output,
+        subtaskHint: group,
         segments,
-      };
+      }];
     });
 
   // Compute minimum parent-directory suffix depth needed to disambiguate colliding basenames.

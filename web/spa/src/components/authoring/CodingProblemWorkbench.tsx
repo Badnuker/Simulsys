@@ -1,4 +1,4 @@
-import { useMemo, useRef } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useLocale } from '../../contexts/LocaleContext';
 import type {
   DatasetSummaryView,
@@ -57,6 +57,8 @@ export interface CodingWorkbenchConfigProps {
   };
   onObjChange: (next: Record<string, unknown>) => void;
   onJsonTextChange: (raw: string) => void;
+  directData: Record<string, { input: string; output: string }>;
+  onDirectDataChange: (next: Record<string, { input: string; output: string }>) => void;
 }
 
 export interface CodingWorkbenchDatasetProps {
@@ -88,6 +90,7 @@ export function CodingProblemWorkbench({
 }: CodingProblemWorkbenchProps) {
   const { t } = useLocale();
   const archiveInputRef = useRef<HTMLInputElement | null>(null);
+  const [unpairedFiles, setUnpairedFiles] = useState<string[] | null>(null);
 
   const codingCfg = useMemo(() => readCodingConfig(config.obj), [config.obj]);
   const datasetFiles = useMemo(() => dataset.summary?.files ?? [], [dataset.summary]);
@@ -135,6 +138,8 @@ export function CodingProblemWorkbench({
 
   const handleAutoPairFromDataset = () => {
     const pairs = autoPairDatasetFiles(datasetFiles);
+    const pairedPaths = new Set(pairs.flatMap((pair) => [pair.input, pair.output ?? '']));
+    setUnpairedFiles(datasetFiles.filter((file) => !pairedPaths.has(file.path)).map((file) => file.path));
     if (pairs.length === 0) {
       onNotify?.(t('authoring.coding.autoPairEmpty'));
       return;
@@ -142,8 +147,11 @@ export function CodingProblemWorkbench({
 
     patchCodingConfig((prev) => {
       const grouped = new Map<string, TestCaseSpec[]>();
+      const hints = new Set(pairs.flatMap((pair) => pair.subtaskHint ? [pair.subtaskHint] : []));
+      let ungrouped = 'ungrouped';
+      while (hints.has(ungrouped)) ungrouped += '_';
       for (const p of pairs) {
-        const key = p.subtaskHint ?? 'sub1';
+        const key = p.subtaskHint ?? ungrouped;
         const list = grouped.get(key) ?? [];
         list.push({
           id: p.id,
@@ -154,16 +162,15 @@ export function CodingProblemWorkbench({
         grouped.set(key, list);
       }
 
-      if (grouped.size > 1 || isSubtaskMode) {
+      if (pairs.some((pair) => pair.subtaskHint) || isSubtaskMode) {
         const keys = Array.from(grouped.keys());
-        const base = Math.floor(100 / keys.length);
+        const base = keys.length <= 100 ? Math.floor(100 / keys.length) : 100 / keys.length;
         const rem = 100 - base * keys.length;
         const subtasks: SubtaskSpec[] = keys.map((key, idx) => ({
           id: key,
           label: `Subtask ${idx + 1}`,
           points: base + (idx === keys.length - 1 ? rem : 0),
           scoring_mode: 'min',
-          ...(idx > 0 ? { depends_on: [keys[idx - 1]] } : {}),
           fail_fast: true,
           visibility: idx === 0 ? 'public' : 'hidden',
           cases: grouped.get(key) ?? [],
@@ -173,7 +180,7 @@ export function CodingProblemWorkbench({
         return next;
       }
 
-      const per = Math.floor(100 / pairs.length);
+      const per = pairs.length <= 100 ? Math.floor(100 / pairs.length) : 100 / pairs.length;
       const rem = 100 - per * pairs.length;
       const cases: TestCaseSpec[] = pairs.map((p, idx) => ({
         id: p.id,
@@ -187,7 +194,8 @@ export function CodingProblemWorkbench({
       return next;
     });
 
-    onNotify?.(t('authoring.coding.autoPairApplied', { count: pairs.length }));
+    onNotify?.(t('authoring.coding.autoPairApplied', { count: pairs.length }) +
+      (datasetFiles.some((file) => !pairedPaths.has(file.path)) ? ` ${t('authoring.coding.unpairedFilesHint')}` : ''));
   };
 
   return (
@@ -411,6 +419,8 @@ export function CodingProblemWorkbench({
           patchCodingConfig={patchCodingConfig}
           onInitDefaults={handleInitDefaults}
           onAutoPairFromDataset={handleAutoPairFromDataset}
+          directData={config.directData}
+          onDirectDataChange={config.onDirectDataChange}
         />
       )}
 
@@ -420,6 +430,7 @@ export function CodingProblemWorkbench({
           dataset={dataset.summary}
           uploading={dataset.uploading}
           referencedFiles={referencedFiles}
+          unpairedFiles={unpairedFiles}
           onTriggerArchiveUpload={() => archiveInputRef.current?.click()}
           onUploadQuickFile={dataset.onUploadQuickFile}
           onDatasetChanged={dataset.onDatasetChanged}

@@ -136,13 +136,13 @@ describe('codingAuthoring pure utilities', () => {
         id: 'sub1_01',
         input: 'data/sub1_01.in',
         output: 'data/sub1_01.ans',
-        subtaskHint: 'sub1',
+        subtaskHint: 'data',
       },
       {
         id: 'sub2_01',
         input: 'data/sub2_01.in',
         output: 'data/sub2_01.ans',
-        subtaskHint: 'sub2',
+        subtaskHint: 'data',
       },
     ]);
   });
@@ -209,6 +209,7 @@ function WorkbenchHarness({
   const [visibility, setVisibility] = useState<'public' | 'private'>('private');
   const [statementMd, setStatementMd] = useState('## 题目描述\n\nGiven a tree.');
   const [configObj, setConfigObj] = useState<Record<string, unknown>>(initialConfig);
+  const [directData, setDirectData] = useState<Record<string, { input: string; output: string }>>({});
   const [configJsonText, setConfigJsonText] = useState(() => JSON.stringify(initialConfig, null, 2));
 
   const studentPreview = projectStudentVisible(OI_SCHEMA, configObj);
@@ -238,6 +239,8 @@ function WorkbenchHarness({
           schemaErrors,
           serverDiagnostics,
           studentPreview,
+          directData,
+          onDirectDataChange: setDirectData,
           onObjChange: (next) => {
             setConfigObj(next);
             setConfigJsonText(JSON.stringify(next, null, 2));
@@ -270,6 +273,53 @@ function WorkbenchHarness({
 }
 
 describe('CodingProblemWorkbench (LibreOJ Variant A)', () => {
+  it('edits direct data without replacing existing dataset files', () => {
+    const onConfigSpy = vi.fn();
+    render(<WorkbenchHarness initialTab="judge" onConfigSpy={onConfigSpy} initialConfig={{
+      judge_mode: 'standard', allowed_languages: ['cpp'], time_limit_ms: 1000, memory_limit_mb: 256,
+      cases: [{ id: '01', input: 'data/sub1_01.in', output: 'data/sub1_01.ans', points: 100 }],
+    }} />);
+    fireEvent.change(screen.getByLabelText('测试点数据模式'), { target: { value: 'direct' } });
+    fireEvent.change(screen.getByLabelText('直接填写输入数据'), { target: { value: '1\n2\n' } });
+    fireEvent.change(screen.getByLabelText('直接填写期望输出'), { target: { value: '3\n' } });
+    expect(screen.getByLabelText('直接填写输入数据')).toHaveValue('1\n2\n');
+    expect(onConfigSpy).toHaveBeenLastCalledWith(expect.objectContaining({
+      cases: [expect.objectContaining({ input: 'case/01.in', output: 'case/01.out' })],
+    }));
+  });
+  it('does not overwrite a file already using the default direct-data path', () => {
+    const onConfigSpy = vi.fn();
+    const dataset = { ...SAMPLE_DATASET, files: [
+      ...SAMPLE_DATASET.files, { path: 'case/01.in', size_bytes: 1, mode: '0644', sha256: 'x' },
+    ] };
+    render(<WorkbenchHarness initialTab="judge" dataset={dataset} onConfigSpy={onConfigSpy} initialConfig={{
+      judge_mode: 'standard', allowed_languages: ['cpp'], time_limit_ms: 1000, memory_limit_mb: 256,
+      cases: [{ id: '01', input: 'other.in', points: 100 }],
+    }} />);
+    fireEvent.change(screen.getByLabelText('测试点数据模式'), { target: { value: 'direct' } });
+    expect(onConfigSpy).toHaveBeenLastCalledWith(expect.objectContaining({
+      cases: [expect.objectContaining({ input: 'case/01_2.in', output: 'case/01_2.out' })],
+    }));
+  });
+
+
+  it('generates grouped cases totaling 100 and warns about unpaired files', () => {
+    const onConfigSpy = vi.fn();
+    const paths = ['case/alpha/01.in', 'case/alpha/01.out', 'beta/02.in', 'beta/02.ans', 'orphan.in'];
+    const dataset = { ...SAMPLE_DATASET, files: paths.map((path) => ({ path, size_bytes: 1, mode: '0644', sha256: 'x' })) };
+    render(<WorkbenchHarness initialTab="testdata" dataset={dataset} onConfigSpy={onConfigSpy} initialConfig={{
+      judge_mode: 'standard', allowed_languages: ['cpp'], time_limit_ms: 1000, memory_limit_mb: 256,
+    }} />);
+    fireEvent.click(screen.getByRole('button', { name: '自动配对数据包' }));
+    expect(onConfigSpy).toHaveBeenLastCalledWith(expect.objectContaining({
+      subtasks: [
+        expect.objectContaining({ id: 'beta', points: 50, cases: [expect.objectContaining({ input: 'beta/02.in' })] }),
+        expect.objectContaining({ id: 'alpha', points: 50, cases: [expect.objectContaining({ input: 'case/alpha/01.in' })] }),
+      ],
+    }));
+    expect(screen.getByRole('alert')).toHaveTextContent('orphan.in');
+  });
+
   it('keeps preset and custom languages available when toggled off', () => {
     const onConfigSpy = vi.fn();
     render(
