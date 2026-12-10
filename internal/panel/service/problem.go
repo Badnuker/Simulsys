@@ -202,6 +202,7 @@ type DatasetSummaryView struct {
 	FileCount     int                  `json:"file_count"`
 	TotalBytes    int64                `json:"total_bytes"`
 	Files         []DatasetSummaryFile `json:"files"`
+	Directories   []string             `json:"directories,omitempty"`
 }
 
 // ProblemService coordinates Problem drafts, Problem Maintainer RBAC, CAS dataset binding/download,
@@ -783,6 +784,9 @@ func (s *ProblemService) bindDraftDatasetDigest(ctx context.Context, problemID u
 		if err != nil {
 			return err
 		}
+		if err := s.problems.ReplaceDraftDatasetDirectoriesTx(ctx, tx, problemID, nil); err != nil {
+			return err
+		}
 		draftVer = updated.DraftVersion
 		return nil
 	})
@@ -832,8 +836,15 @@ func (s *ProblemService) GetDatasetSummary(ctx context.Context, actor *auth.Prin
 	} else if prob.DraftDatasetDigest != nil {
 		digest = *prob.DraftDatasetDigest
 	}
+	var directories []string
+	if revisionID == nil {
+		directories, err = s.problems.ListDraftDatasetDirectories(ctx, problemID)
+		if err != nil {
+			return DatasetSummaryView{}, err
+		}
+	}
 	if digest == "" {
-		return DatasetSummaryView{Files: []DatasetSummaryFile{}}, nil
+		return DatasetSummaryView{Files: []DatasetSummaryFile{}, Directories: directories}, nil
 	}
 
 	manifest, _, err := s.blobSvc.GetDatasetManifest(ctx, digest)
@@ -860,6 +871,7 @@ func (s *ProblemService) GetDatasetSummary(ctx context.Context, actor *auth.Prin
 		FileCount:     len(files),
 		TotalBytes:    totalBytes,
 		Files:         files,
+		Directories:   directories,
 	}, nil
 }
 

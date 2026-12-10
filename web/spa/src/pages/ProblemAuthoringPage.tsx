@@ -377,7 +377,7 @@ export function ProblemAuthoringPage() {
         if (!prev || prev.id !== detail.id || prev.draft_version !== capturedVersion) return prev;
         return { ...prev, draft_version: draftVersion };
       });
-      setDataset(dataset);
+      setDataset((prev) => ({ ...dataset, directories: prev?.directories }));
       return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : t('common.unknownError'));
@@ -855,6 +855,10 @@ export function ProblemAuthoringPage() {
             uploading: uploadingDataset,
             onUploadArchive: handleUploadArchive,
             onUploadQuickFile: uploadQuickFile,
+            onDatasetChanged: (version, summary) => {
+              setDetail((prev) => prev && prev.id === detail.id ? { ...prev, draft_version: version } : prev);
+              setDataset(summary);
+            },
           }}
           activeTab={codingTab}
           onTabChange={setCodingTab}

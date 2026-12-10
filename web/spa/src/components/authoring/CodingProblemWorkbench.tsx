@@ -64,6 +64,7 @@ export interface CodingWorkbenchDatasetProps {
   uploading: boolean;
   onUploadArchive: (file: File | undefined) => Promise<void>;
   onUploadQuickFile: (path: string, content: string) => Promise<boolean>;
+  onDatasetChanged: (version: number, summary: DatasetSummaryView) => void;
 }
 
 export interface CodingProblemWorkbenchProps {
@@ -421,6 +422,7 @@ export function CodingProblemWorkbench({
           referencedFiles={referencedFiles}
           onTriggerArchiveUpload={() => archiveInputRef.current?.click()}
           onUploadQuickFile={dataset.onUploadQuickFile}
+          onDatasetChanged={dataset.onDatasetChanged}
           onAutoPairFromDataset={handleAutoPairFromDataset}
         />
       )}

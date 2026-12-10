@@ -259,6 +259,7 @@ function WorkbenchHarness({
           uploading: false,
           onUploadArchive: async () => {},
           onUploadQuickFile: onUploadQuickFile ?? (async () => true),
+          onDatasetChanged: () => {},
         }}
         activeTab={tab}
         onTabChange={setTab}
@@ -359,8 +360,11 @@ describe('CodingProblemWorkbench (LibreOJ Variant A)', () => {
     fireEvent.click(screen.getByTestId('judge-mode-interactive'));
     fireEvent.click(screen.getByTestId('coding-tab-testdata'));
 
-    expect(screen.getByRole('cell', { name: 'data/sub1_01.in' })).toBeInTheDocument();
-    expect(screen.getByRole('cell', { name: 'checker/spj.cpp' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'data/' }));
+    expect(screen.getByRole('button', { name: 'sub1_01.in' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /根目录|Root/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'checker/' }));
+    expect(screen.getByRole('button', { name: 'spj.cpp' })).toBeInTheDocument();
   });
 
   it('honestly represents empty config {} and supports 1-click recommended defaults', () => {
