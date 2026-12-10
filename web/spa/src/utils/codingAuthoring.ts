@@ -131,13 +131,13 @@ export const AUTHORING_QUESTION_TYPE_OPTIONS: readonly AuthoringQuestionTypeOpti
   },
   {
     id: 'objective',
-    pluginId: 'builtin_objective',
+    pluginId: 'builtin.objective',
     labelKey: 'authoring.typeObjective',
     descKey: 'authoring.typeObjectiveDesc',
   },
   {
     id: 'short_answer',
-    pluginId: 'builtin_short_answer',
+    pluginId: 'builtin.short_answer',
     labelKey: 'authoring.typeShortAnswer',
     descKey: 'authoring.typeShortAnswerDesc',
   },
@@ -145,8 +145,8 @@ export const AUTHORING_QUESTION_TYPE_OPTIONS: readonly AuthoringQuestionTypeOpti
 
 export function getQuestionTypeFromPluginId(pluginId: string | undefined): AuthoringQuestionType | 'other' {
   if (pluginId === 'plugin.oi_coding') return 'oi_coding';
-  if (pluginId === 'builtin_objective') return 'objective';
-  if (pluginId === 'builtin_short_answer') return 'short_answer';
+  if (pluginId === 'builtin.objective') return 'objective';
+  if (pluginId === 'builtin.short_answer') return 'short_answer';
   return 'other';
 }
 

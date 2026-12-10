@@ -43,7 +43,7 @@ describe('AuthoringProblemsPage', () => {
       title: 'Math Single Choice',
       statement_md: '# What is 2+2?',
       visibility: 'private',
-      plugin_id: 'builtin_objective',
+      plugin_id: 'builtin.objective',
       plugin_version: '1.0.0',
       latest_revision: null,
       is_maintainer: true,
@@ -56,7 +56,7 @@ describe('AuthoringProblemsPage', () => {
       title: 'Explain QuickSort',
       statement_md: '# QuickSort Essay',
       visibility: 'public',
-      plugin_id: 'builtin_short_answer',
+      plugin_id: 'builtin.short_answer',
       plugin_version: '1.0.0',
       latest_revision: null,
       is_maintainer: true,
@@ -80,7 +80,7 @@ describe('AuthoringProblemsPage', () => {
     },
     {
       id: 'plg-2',
-      plugin_id: 'builtin_objective',
+      plugin_id: 'builtin.objective',
       version: '1.0.0',
       major_version: 1,
       plugin_api_version: 'v1',
@@ -92,7 +92,7 @@ describe('AuthoringProblemsPage', () => {
     },
     {
       id: 'plg-3',
-      plugin_id: 'builtin_short_answer',
+      plugin_id: 'builtin.short_answer',
       version: '1.0.0',
       major_version: 1,
       plugin_api_version: 'v1',
@@ -121,6 +121,25 @@ describe('AuthoringProblemsPage', () => {
       }
       return new Response(JSON.stringify({ error: 'not found' }), { status: 404 });
     });
+  });
+
+  it('excludes public problems without authoring access', async () => {
+    vi.mocked(globalThis.fetch).mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/problems')) {
+        const { is_maintainer: _ignored, ...publicProblem } = mockProblems[0];
+        return new Response(JSON.stringify({ problems: [mockProblems[1], { ...publicProblem, title: 'Public only' }] }), {
+          status: 200, headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ plugins: mockPlugins }), {
+        status: 200, headers: { 'Content-Type': 'application/json' },
+      });
+    });
+    render(<MemoryRouter><LocaleProvider><AuthoringProblemsPage /></LocaleProvider></MemoryRouter>);
+    await screen.findByText('Math Single Choice');
+    expect(screen.queryByText('Public only')).not.toBeInTheDocument();
+    expect(screen.getAllByRole('link', { name: /进入工作台/i })).toHaveLength(1);
   });
 
   it('confirms the appropriate draft action and sends the observed revision', async () => {
@@ -219,7 +238,11 @@ describe('AuthoringProblemsPage', () => {
     expect(screen.queryByText('Math Single Choice')).not.toBeInTheDocument();
   });
 
-  it('opens lightweight 3-option quick-create dialog and navigates to workbench on creation', async () => {
+  it.each([
+    [/OI \/ 交互编程题/i, 'plugin.oi_coding'],
+    [/客观题/i, 'builtin.objective'],
+    [/主观简答题/i, 'builtin.short_answer'],
+  ])('quick-creates %s with its registered plugin', async (option, pluginId) => {
     let createdPayload: unknown = null;
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input instanceof Request ? input.url : '';
@@ -279,16 +302,14 @@ describe('AuthoringProblemsPage', () => {
     expect(screen.getByRole('button', { name: /客观题/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /主观简答题/i })).toBeInTheDocument();
 
-    // Select OI Coding option
-    const oiOption = screen.getByRole('button', { name: /OI \/ 交互编程题/i });
-    await user.click(oiOption);
+    await user.click(screen.getByRole('button', { name: option }));
 
     await waitFor(() => {
       expect(screen.getByTestId('workbench-page')).toBeInTheDocument();
     });
 
     expect(createdPayload).toMatchObject({
-      plugin_id: 'plugin.oi_coding',
+      plugin_id: pluginId,
     });
   });
 });

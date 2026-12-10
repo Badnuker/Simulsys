@@ -407,7 +407,7 @@ export function CodingProblemWorkbench({
         />
       )}
 
-      {activeTab === 'judge' && (
+      <div hidden={activeTab !== 'judge'}>
         <CodingJudgeTab
           codingCfg={codingCfg}
           datasetFiles={datasetFiles}
@@ -422,7 +422,7 @@ export function CodingProblemWorkbench({
           directData={config.directData}
           onDirectDataChange={config.onDirectDataChange}
         />
-      )}
+      </div>
 
       {activeTab === 'testdata' && (
         <CodingTestdataTab

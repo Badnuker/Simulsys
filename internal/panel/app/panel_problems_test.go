@@ -422,7 +422,7 @@ func TestPanel_ProblemDraftImmutableAndDiscard(t *testing.T) {
 	}
 	r.Body.Close()
 	r = admin.DoJSON(t, http.MethodPatch, "/api/v1/problems/"+id, map[string]any{
-		"title": "changed", "statement_md": "changed", "draft_config": map[string]any{"changed": true},
+		"title": "changed", "statement_md": "changed", "visibility": "public", "draft_config": map[string]any{"changed": true},
 	})
 	r.Body.Close()
 	if r.StatusCode != http.StatusOK { t.Fatalf("change draft: %d", r.StatusCode) }
@@ -440,6 +440,7 @@ func TestPanel_ProblemDraftImmutableAndDiscard(t *testing.T) {
 	var restored struct { Problem struct {
 		Title string `json:"title"`
 		Statement string `json:"statement_md"`
+		Visibility string `json:"visibility"`
 		Digest string `json:"draft_dataset_digest"`
 		Config map[string]any `json:"draft_config"`
 		Latest string `json:"latest_revision_id"`
@@ -448,7 +449,7 @@ func TestPanel_ProblemDraftImmutableAndDiscard(t *testing.T) {
 		t.Fatalf("read restored draft: status=%d err=%v", r.StatusCode, err)
 	}
 	r.Body.Close()
-	if restored.Problem.Title != "published" || restored.Problem.Statement != "published statement" ||
+	if restored.Problem.Title != "published" || restored.Problem.Statement != "published statement" || restored.Problem.Visibility != "private" ||
 		restored.Problem.Digest != publishedDigest || restored.Problem.Latest != published.Revision.ID ||
 		restored.Problem.Config["items"] == nil || restored.Problem.Config["changed"] != nil {
 		t.Fatalf("incorrect restored draft: %+v", restored.Problem)

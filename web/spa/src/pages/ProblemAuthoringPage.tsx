@@ -104,7 +104,7 @@ export function ProblemAuthoringPage() {
         problemsApi.list(),
         authoringApi.listPlugins(true),
       ]);
-      const maintainable = (probRes.problems ?? []).filter((p) => p.is_maintainer !== false);
+      const maintainable = (probRes.problems ?? []).filter((p) => p.is_maintainer === true);
       const plugList = plugRes.plugins ?? [];
       setPlugins(plugList);
       if (routeProblemId) {

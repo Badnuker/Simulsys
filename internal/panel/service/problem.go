@@ -580,6 +580,7 @@ func (s *ProblemService) DiscardDraft(ctx context.Context, actor *auth.Principal
 			}
 			cur.Title = rev.Title
 			cur.StatementMD = rev.StatementMD
+			cur.Visibility = rev.Visibility
 			cur.DraftConfigJSON = rev.ProblemConfigJSON
 			cur.DraftDatasetDigest = rev.DatasetDigest
 			cur.UpdatedAt = s.clk.Now().UTC()
@@ -1086,6 +1087,7 @@ func (s *ProblemService) PublishRevision(ctx context.Context, actor *auth.Princi
 			RevisionNo:         nextRevNo,
 			Title:              snapshot.Title,
 			StatementMD:        snapshot.StatementMD,
+			Visibility:         snapshot.Visibility,
 			PluginID:           snapshot.PluginID,
 			PluginVersion:      snapshot.PluginVersion,
 			ProblemConfigJSON:  append([]byte(nil), snapshot.DraftConfigJSON...),

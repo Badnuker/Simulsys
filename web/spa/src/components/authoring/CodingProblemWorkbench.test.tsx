@@ -349,6 +349,9 @@ describe('CodingProblemWorkbench (LibreOJ Variant A)', () => {
     expect(rust).toHaveAttribute('aria-pressed', 'true');
     fireEvent.click(rust);
     expect(rust).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(screen.getByRole('tab', { name: /题面与样例/ }));
+    fireEvent.click(screen.getByRole('tab', { name: /评测配置/ }));
+    expect(screen.getByRole('button', { name: /rust/ })).toHaveAttribute('aria-pressed', 'false');
     fireEvent.click(rust);
     expect(onConfigSpy).toHaveBeenLastCalledWith(expect.objectContaining({ allowed_languages: ['cpp', 'c', 'python3', 'rust'] }));
   });

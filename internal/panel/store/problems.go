@@ -48,6 +48,7 @@ type ProblemRevision struct {
 	RevisionNo         int
 	Title              string
 	StatementMD        string
+	Visibility         string
 	PluginID           string
 	PluginVersion      string
 	ProblemConfigJSON  []byte
@@ -312,11 +313,11 @@ func (s *ProblemStore) CreateRevisionTx(ctx context.Context, tx pgx.Tx, rev Prob
 		INSERT INTO problem_revisions (
 			id, problem_id, revision_no, title, statement_md, plugin_id, plugin_version,
 			problem_config_json, dataset_digest, default_scoring_json, archived_at,
-			published_by, created_at
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+			published_by, created_at, visibility
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
 		rev.ID, rev.ProblemID, rev.RevisionNo, rev.Title, rev.StatementMD,
 		rev.PluginID, rev.PluginVersion, rev.ProblemConfigJSON, rev.DatasetDigest,
-		rev.DefaultScoringJSON, rev.ArchivedAt, rev.PublishedBy, rev.CreatedAt,
+		rev.DefaultScoringJSON, rev.ArchivedAt, rev.PublishedBy, rev.CreatedAt, rev.Visibility,
 	)
 	if IsUniqueViolation(err) {
 		return ErrConflict
@@ -338,7 +339,7 @@ func getProblemRevision(ctx context.Context, q interface {
 	return scanRevision(q.QueryRow(ctx, `
 		SELECT id, problem_id, revision_no, title, statement_md, plugin_id, plugin_version,
 		       problem_config_json, dataset_digest, default_scoring_json, archived_at,
-		       published_by, created_at
+		       published_by, created_at, visibility
 		FROM problem_revisions
 		WHERE id = $1`, revisionID))
 }
@@ -347,7 +348,7 @@ func (s *ProblemStore) GetRevisionForUpdateTx(ctx context.Context, tx pgx.Tx, pr
 	return scanRevision(tx.QueryRow(ctx, `
 		SELECT id, problem_id, revision_no, title, statement_md, plugin_id, plugin_version,
 		       problem_config_json, dataset_digest, default_scoring_json, archived_at,
-		       published_by, created_at
+		       published_by, created_at, visibility
 		FROM problem_revisions
 		WHERE problem_id = $1 AND id = $2
 		FOR UPDATE`, problemID, revisionID))
@@ -357,7 +358,7 @@ func (s *ProblemStore) ListRevisions(ctx context.Context, problemID uuid.UUID, i
 	query := `
 		SELECT id, problem_id, revision_no, title, statement_md, plugin_id, plugin_version,
 		       problem_config_json, dataset_digest, default_scoring_json, archived_at,
-		       published_by, created_at
+		       published_by, created_at, visibility
 		FROM problem_revisions
 		WHERE problem_id = $1`
 	if !includeArchived {
@@ -388,7 +389,7 @@ func (s *ProblemStore) ArchiveRevisionTx(ctx context.Context, tx pgx.Tx, problem
 		WHERE problem_id = $1 AND id = $2
 		RETURNING id, problem_id, revision_no, title, statement_md, plugin_id, plugin_version,
 		          problem_config_json, dataset_digest, default_scoring_json, archived_at,
-		          published_by, created_at`,
+		          published_by, created_at, visibility`,
 		problemID, revisionID, now))
 }
 
@@ -443,7 +444,7 @@ func scanRevision(row rowScanner) (ProblemRevision, error) {
 	err := row.Scan(
 		&r.ID, &r.ProblemID, &r.RevisionNo, &r.Title, &r.StatementMD, &r.PluginID, &r.PluginVersion,
 		&r.ProblemConfigJSON, &r.DatasetDigest, &r.DefaultScoringJSON, &r.ArchivedAt,
-		&r.PublishedBy, &r.CreatedAt,
+		&r.PublishedBy, &r.CreatedAt, &r.Visibility,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ProblemRevision{}, ErrNotFound
