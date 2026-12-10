@@ -112,6 +112,43 @@ export function isCodingPlugin(pluginId: string | undefined): boolean {
   return pluginId === 'plugin.oi_coding';
 }
 
+export type AuthoringQuestionType = 'oi_coding' | 'objective' | 'short_answer';
+
+export interface AuthoringQuestionTypeOption {
+  id: AuthoringQuestionType;
+  pluginId: string;
+  labelKey: string;
+  descKey: string;
+}
+
+export const AUTHORING_QUESTION_TYPE_OPTIONS: readonly AuthoringQuestionTypeOption[] = [
+  {
+    id: 'oi_coding',
+    pluginId: 'plugin.oi_coding',
+    labelKey: 'authoring.typeOiCoding',
+    descKey: 'authoring.typeOiCodingDesc',
+  },
+  {
+    id: 'objective',
+    pluginId: 'builtin_objective',
+    labelKey: 'authoring.typeObjective',
+    descKey: 'authoring.typeObjectiveDesc',
+  },
+  {
+    id: 'short_answer',
+    pluginId: 'builtin_short_answer',
+    labelKey: 'authoring.typeShortAnswer',
+    descKey: 'authoring.typeShortAnswerDesc',
+  },
+];
+
+export function getQuestionTypeFromPluginId(pluginId: string | undefined): AuthoringQuestionType | 'other' {
+  if (pluginId === 'plugin.oi_coding') return 'oi_coding';
+  if (pluginId === 'builtin_objective') return 'objective';
+  if (pluginId === 'builtin_short_answer') return 'short_answer';
+  return 'other';
+}
+
 export function hasMissingRequiredCodingFields(cfg: OICodingConfig): boolean {
   const hasJudgeMode = cfg.judge_mode === 'standard' || cfg.judge_mode === 'interactive';
   const hasLanguages =

@@ -1,0 +1,265 @@
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { LocaleProvider } from '../contexts/LocaleContext';
+import { AuthoringProblemsPage } from './AuthoringProblemsPage';
+import type { ListProblemsResponse, PluginListItem, ProblemSummary } from '../types/api';
+
+describe('AuthoringProblemsPage', () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  const mockProblems: ProblemSummary[] = [
+    {
+      id: 'prob-1',
+      slug: 'P1000',
+      title: 'Two Sum Problem',
+      statement_md: '# Two Sum',
+      visibility: 'public',
+      plugin_id: 'plugin.oi_coding',
+      plugin_version: '1.0.0',
+      latest_revision: {
+        id: 'rev-1',
+        problem_id: 'prob-1',
+        revision_no: 2,
+        title: 'Two Sum Problem',
+        statement_md: '# Two Sum',
+        plugin_id: 'plugin.oi_coding',
+        plugin_version: '1.0.0',
+        problem_config: {},
+        created_at: '2026-05-01T00:00:00Z',
+      },
+      is_maintainer: true,
+      created_at: '2026-05-01T00:00:00Z',
+      updated_at: '2026-05-02T12:00:00Z',
+    },
+    {
+      id: 'prob-2',
+      slug: 'P1001',
+      title: 'Math Single Choice',
+      statement_md: '# What is 2+2?',
+      visibility: 'private',
+      plugin_id: 'builtin_objective',
+      plugin_version: '1.0.0',
+      latest_revision: null,
+      is_maintainer: true,
+      created_at: '2026-05-03T00:00:00Z',
+      updated_at: '2026-05-03T10:00:00Z',
+    },
+    {
+      id: 'prob-3',
+      slug: 'P1002',
+      title: 'Explain QuickSort',
+      statement_md: '# QuickSort Essay',
+      visibility: 'public',
+      plugin_id: 'builtin_short_answer',
+      plugin_version: '1.0.0',
+      latest_revision: null,
+      is_maintainer: true,
+      created_at: '2026-05-04T00:00:00Z',
+      updated_at: '2026-05-04T10:00:00Z',
+    },
+  ];
+
+  const mockPlugins: PluginListItem[] = [
+    {
+      id: 'plg-1',
+      plugin_id: 'plugin.oi_coding',
+      version: '1.0.0',
+      major_version: 1,
+      plugin_api_version: 'v1',
+      execution_mode: 'staged_dag',
+      enabled: true,
+      manifest: { display_name: 'test' },
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z',
+    },
+    {
+      id: 'plg-2',
+      plugin_id: 'builtin_objective',
+      version: '1.0.0',
+      major_version: 1,
+      plugin_api_version: 'v1',
+      execution_mode: 'single_shot',
+      enabled: true,
+      manifest: { display_name: 'test' },
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z',
+    },
+    {
+      id: 'plg-3',
+      plugin_id: 'builtin_short_answer',
+      version: '1.0.0',
+      major_version: 1,
+      plugin_api_version: 'v1',
+      execution_mode: 'single_shot',
+      enabled: true,
+      manifest: { display_name: 'test' },
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z',
+    },
+  ];
+
+  beforeEach(() => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : '';
+      if (url.endsWith('/api/v1/problems')) {
+        return new Response(JSON.stringify({ problems: mockProblems } satisfies ListProblemsResponse), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/plugins?enabled=true')) {
+        return new Response(JSON.stringify({ plugins: mockPlugins }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ error: 'not found' }), { status: 404 });
+    });
+  });
+
+  it('renders problem list with code/slug, title, type badge, status badge, and open workbench link', async () => {
+    render(
+      <MemoryRouter initialEntries={['/authoring/problems']}>
+        <LocaleProvider>
+          <Routes>
+            <Route path="/authoring/problems" element={<AuthoringProblemsPage />} />
+          </Routes>
+        </LocaleProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Two Sum Problem')).toBeInTheDocument();
+    });
+
+    expect(screen.getByText('P1000')).toBeInTheDocument();
+    expect(screen.getByText('Math Single Choice')).toBeInTheDocument();
+    expect(screen.getByText('Explain QuickSort')).toBeInTheDocument();
+
+    // Badges
+    expect(screen.getByText(/v2/)).toBeInTheDocument();
+    expect(screen.getAllByText('未发布草稿').length).toBe(2);
+
+    // Workbench links
+    const workbenchLinks = screen.getAllByRole('link', { name: /进入工作台/i });
+    expect(workbenchLinks.length).toBe(3);
+    expect(workbenchLinks[0]).toHaveAttribute('href', '/authoring/problems/prob-1');
+  });
+
+  it('filters problems by search keyword, question type, and publish status', async () => {
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={['/authoring/problems']}>
+        <LocaleProvider>
+          <Routes>
+            <Route path="/authoring/problems" element={<AuthoringProblemsPage />} />
+          </Routes>
+        </LocaleProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Two Sum Problem')).toBeInTheDocument();
+    });
+
+    // Search by title or code
+    const searchInput = screen.getByTestId('authoring-problems-search');
+    await user.type(searchInput, 'P1001');
+    expect(screen.queryByText('Two Sum Problem')).not.toBeInTheDocument();
+    expect(screen.getByText('Math Single Choice')).toBeInTheDocument();
+
+    await user.clear(searchInput);
+    expect(screen.getByText('Two Sum Problem')).toBeInTheDocument();
+
+    // Filter by question type
+    const typeSelect = screen.getByTestId('authoring-problems-type-filter');
+    await user.selectOptions(typeSelect, 'oi_coding');
+    expect(screen.getByText('Two Sum Problem')).toBeInTheDocument();
+    expect(screen.queryByText('Math Single Choice')).not.toBeInTheDocument();
+
+    // Filter by publish status
+    await user.selectOptions(typeSelect, '');
+    const statusSelect = screen.getByTestId('authoring-problems-status-filter');
+    await user.selectOptions(statusSelect, 'published');
+    expect(screen.getByText('Two Sum Problem')).toBeInTheDocument();
+    expect(screen.queryByText('Math Single Choice')).not.toBeInTheDocument();
+  });
+
+  it('opens lightweight 3-option quick-create dialog and navigates to workbench on creation', async () => {
+    let createdPayload: unknown = null;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : '';
+      if (url.endsWith('/api/v1/problems') && init?.method === 'POST') {
+        createdPayload = JSON.parse(String(init.body));
+        return new Response(
+          JSON.stringify({
+            problem: {
+              id: 'prob-new',
+              slug: 'P1003',
+              title: 'Untitled Problem',
+              visibility: 'private',
+              plugin_id: 'plugin.oi_coding',
+              plugin_version: '1.0.0',
+            },
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/problems')) {
+        return new Response(JSON.stringify({ problems: mockProblems }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/plugins?enabled=true')) {
+        return new Response(JSON.stringify({ plugins: mockPlugins }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ error: 'not found' }), { status: 404 });
+    });
+
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={['/authoring/problems']}>
+        <LocaleProvider>
+          <Routes>
+            <Route path="/authoring/problems" element={<AuthoringProblemsPage />} />
+            <Route path="/authoring/problems/:problemId" element={<div data-testid="workbench-page">Workbench</div>} />
+          </Routes>
+        </LocaleProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Two Sum Problem')).toBeInTheDocument();
+    });
+
+    const newBtn = screen.getByRole('button', { name: /\+ 新建题目/i });
+    await user.click(newBtn);
+
+    // Dialog should be visible with 3 options
+    expect(screen.getByRole('heading', { level: 2, name: '新建题目' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /OI \/ 交互编程题/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /客观题/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /主观简答题/i })).toBeInTheDocument();
+
+    // Select OI Coding option
+    const oiOption = screen.getByRole('button', { name: /OI \/ 交互编程题/i });
+    await user.click(oiOption);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('workbench-page')).toBeInTheDocument();
+    });
+
+    expect(createdPayload).toMatchObject({
+      plugin_id: 'plugin.oi_coding',
+    });
+  });
+});

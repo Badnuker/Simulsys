@@ -11,8 +11,8 @@ import { apiClient } from './client';
 
 export interface CreateProblemRequest {
   slug?: string | null;
-  title: string;
-  statement_md: string;
+  title?: string;
+  statement_md?: string;
   visibility: 'public' | 'private';
   plugin_id: string;
   plugin_version: string;
