@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	nodeconfig "simulsys/internal/node/config"
+
 	"simulsys/internal/panel/httpapi"
 	"simulsys/internal/testkit"
 )
@@ -351,5 +353,98 @@ func TestPanel_ProblemDraftRBAC_SchemaValidation_DatasetBinding_AndDownloadAudit
 		if ar.StatusCode != http.StatusOK || len(ab.AuditLogs) < want.minCnt {
 			t.Fatalf("expected >=%d audit logs for %q, got status=%d len=%d", want.minCnt, want.action, ar.StatusCode, len(ab.AuditLogs))
 		}
+	}
+}
+
+func TestPanel_ProblemDraftImmutableAndDiscard(t *testing.T) {
+	h := testkit.NewPanelHarness(t)
+	admin := h.Login(t, h.AdminUsername, h.AdminPassword)
+	registerRealObjectiveManifest(t, admin)
+	h.StartJudgeNode(t, func(cfg *nodeconfig.NodeConfig) {
+		cfg.NodeName = "draft-lifecycle-node"
+		cfg.EnabledPlugins = []string{"builtin.objective"}
+	})
+
+	create := func(title string) string {
+		t.Helper()
+		r := admin.DoJSON(t, http.MethodPost, "/api/v1/problems", map[string]any{
+			"title": title, "statement_md": "published statement", "plugin_id": "builtin.objective",
+			"plugin_version": "1.0.0", "draft_config": validObjectiveDraftConfig("4"),
+		})
+		defer r.Body.Close()
+		var body struct { Problem struct { ID string `json:"id"` } `json:"problem"` }
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || r.StatusCode != http.StatusCreated {
+			t.Fatalf("create problem: status=%d err=%v", r.StatusCode, err)
+		}
+		return body.Problem.ID
+	}
+	draftID := create("unpublished")
+	for _, change := range []map[string]any{{"plugin_id": "another.plugin"}, {"plugin_version": "2.0.0"}} {
+		r := admin.DoJSON(t, http.MethodPatch, "/api/v1/problems/"+draftID, change)
+		code := decodeErrCode(t, r)
+		r.Body.Close()
+		if r.StatusCode != http.StatusConflict || code != httpapi.CodePluginImmutable {
+			t.Fatalf("plugin change: status=%d code=%s", r.StatusCode, code)
+		}
+	}
+	r := admin.DoJSON(t, http.MethodPost, "/api/v1/problems/"+draftID+"/draft/discard", map[string]any{"latest_revision_id": nil})
+	r.Body.Close()
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("delete unpublished draft: %d", r.StatusCode)
+	}
+	r = admin.DoJSON(t, http.MethodGet, "/api/v1/problems/"+draftID, nil)
+	r.Body.Close()
+	if r.StatusCode != http.StatusNotFound {
+		t.Fatalf("deleted problem remains: %d", r.StatusCode)
+	}
+
+	id := create("published")
+	upload := func(content string) string {
+		t.Helper()
+		r := admin.DoJSON(t, http.MethodPost, "/api/v1/problems/"+id+"/dataset", map[string]any{
+			"files": []map[string]string{{"path": "data.txt", "content": content}},
+		})
+		defer r.Body.Close()
+		var body struct { Digest string `json:"dataset_digest"` }
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || r.StatusCode != http.StatusCreated {
+			t.Fatalf("upload dataset: status=%d err=%v", r.StatusCode, err)
+		}
+		return body.Digest
+	}
+	publishedDigest := upload("original")
+	r = admin.DoJSON(t, http.MethodPost, "/api/v1/problems/"+id+"/publish", nil)
+	var published struct { Revision struct { ID string `json:"id"` } `json:"revision"` }
+	if err := json.NewDecoder(r.Body).Decode(&published); err != nil || r.StatusCode != http.StatusCreated {
+		t.Fatalf("publish: status=%d err=%v", r.StatusCode, err)
+	}
+	r.Body.Close()
+	r = admin.DoJSON(t, http.MethodPatch, "/api/v1/problems/"+id, map[string]any{
+		"title": "changed", "statement_md": "changed", "draft_config": map[string]any{"changed": true},
+	})
+	r.Body.Close()
+	if r.StatusCode != http.StatusOK { t.Fatalf("change draft: %d", r.StatusCode) }
+	upload("changed")
+	r = admin.DoJSON(t, http.MethodPost, "/api/v1/problems/"+id+"/draft/discard", map[string]any{"latest_revision_id": nil})
+	r.Body.Close()
+	if r.StatusCode != http.StatusConflict { t.Fatalf("stale delete confirmation: %d", r.StatusCode) }
+	r = admin.DoJSON(t, http.MethodPost, "/api/v1/problems/"+id+"/draft/discard", map[string]any{"latest_revision_id": published.Revision.ID})
+	r.Body.Close()
+	if r.StatusCode != http.StatusOK { t.Fatalf("revert draft: %d", r.StatusCode) }
+	r = admin.DoJSON(t, http.MethodGet, "/api/v1/problems/"+id, nil)
+	var restored struct { Problem struct {
+		Title string `json:"title"`
+		Statement string `json:"statement_md"`
+		Digest string `json:"draft_dataset_digest"`
+		Config map[string]any `json:"draft_config"`
+		Latest string `json:"latest_revision_id"`
+	} `json:"problem"` }
+	if err := json.NewDecoder(r.Body).Decode(&restored); err != nil || r.StatusCode != http.StatusOK {
+		t.Fatalf("read restored draft: status=%d err=%v", r.StatusCode, err)
+	}
+	r.Body.Close()
+	if restored.Problem.Title != "published" || restored.Problem.Statement != "published statement" ||
+		restored.Problem.Digest != publishedDigest || restored.Problem.Latest != published.Revision.ID ||
+		restored.Problem.Config["items"] == nil || restored.Problem.Config["changed"] != nil {
+		t.Fatalf("incorrect restored draft: %+v", restored.Problem)
 	}
 }

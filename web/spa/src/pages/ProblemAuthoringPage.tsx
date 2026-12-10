@@ -80,8 +80,6 @@ export function ProblemAuthoringPage() {
   const [uploadingDataset, setUploadingDataset] = useState(false);
   const [showQuickFile, setShowQuickFile] = useState(false);
   const [showPublishConfirm, setShowPublishConfirm] = useState(false);
-  const [showPluginSwitchConfirm, setShowPluginSwitchConfirm] = useState(false);
-  const [pendingPluginKey, setPendingPluginKey] = useState('');
 
   // Drawers / modals
   const [activeDrawer, setActiveDrawer] = useState<'none' | 'maintainers' | 'revisions' | 'create'>(
@@ -343,39 +341,6 @@ export function ProblemAuthoringPage() {
     }
   }
 
-  function handlePluginKeyChange(newKey: string) {
-    if (newKey === pluginKey) {
-      return;
-    }
-    // Show confirmation before changing plugin
-    setPendingPluginKey(newKey);
-    setShowPluginSwitchConfirm(true);
-  }
-
-  function handleConfirmPluginSwitch() {
-    if (!pendingPluginKey) return;
-    // Clear config only, keep statement and dataset
-    setPluginKey(pendingPluginKey);
-    setConfigObj({});
-    setConfigJsonText('{}');
-    setJsonError(null);
-    // Reset config mode based on new plugin's capabilities
-    const [pid, ver] = pendingPluginKey.split('@');
-    const newPlugin = plugins.find((p) => p.plugin_id === pid && p.version === ver) ?? null;
-    if (newPlugin?.manifest?.ui_slots?.problem_editor) {
-      setConfigMode('slot');
-    } else {
-      setConfigMode('form');
-    }
-    setShowPluginSwitchConfirm(false);
-    setPendingPluginKey('');
-  }
-
-  function handleCancelPluginSwitch() {
-    setShowPluginSwitchConfirm(false);
-    setPendingPluginKey('');
-    // State remains unchanged - pluginKey is not updated
-  }
 
   async function handleUploadArchive(file: File | undefined) {
     if (!detail || !file) return;
@@ -500,6 +465,21 @@ export function ProblemAuthoringPage() {
     }
   }
 
+  async function handleDiscardDraft() {
+    if (!detail || !window.confirm(t(detail.latest_revision_id ? 'authoring.confirmRevertDraft' : 'authoring.confirmDeleteDraft'))) return;
+    setError(null);
+    try {
+      const result = await authoringApi.discardDraft(detail.id, detail.latest_revision_id ?? null);
+      if (result.deleted) {
+        navigate('/authoring/problems');
+      } else {
+        await loadProblemDetail(detail.id);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('common.unknownError'));
+    }
+  }
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
       {/* Top Workbench Controls */}
@@ -547,6 +527,9 @@ export function ProblemAuthoringPage() {
                 }
               >
                 {t('authoring.revisionsBtn')} ({revisions.length})
+              </button>
+              <button type="button" className="btn btn-sm" onClick={() => void handleDiscardDraft()}>
+                {t(detail.latest_revision_id ? 'authoring.revertDraft' : 'authoring.deleteDraft')}
               </button>
               <button
                 type="button"
@@ -686,49 +669,6 @@ export function ProblemAuthoringPage() {
         </div>
       )}
 
-      {/* Plugin Switch Confirmation Modal */}
-      {showPluginSwitchConfirm && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(0, 0, 0, 0.5)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 1000,
-          }}
-          onClick={(e) => {
-            if (e.target === e.currentTarget) handleCancelPluginSwitch();
-          }}
-        >
-          <div
-            className="card card-pad"
-            style={{
-              maxWidth: '500px',
-              width: '90%',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '14px',
-            }}
-          >
-            <div style={{ fontWeight: 700, fontSize: '16px' }}>
-              {t('authoring.confirmSwitchPluginTitle')}
-            </div>
-            <div style={{ fontSize: '14px', lineHeight: '1.5' }}>
-              {t('authoring.confirmSwitchPluginMessage')}
-            </div>
-            <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
-              <button type="button" className="btn btn-sm" onClick={handleCancelPluginSwitch}>
-                {t('authoring.confirmSwitchPluginCancel')}
-              </button>
-              <button type="button" className="btn btn-sm btn-primary" onClick={handleConfirmPluginSwitch}>
-                {t('authoring.confirmSwitchPluginConfirm')}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* Publish Confirmation Modal */}
       {showPublishConfirm && (
@@ -895,7 +835,6 @@ export function ProblemAuthoringPage() {
             onTitleChange: setTitle,
             onSlugChange: setSlug,
             onVisibilityChange: setVisibility,
-            onPluginKeyChange: handlePluginKeyChange,
           }}
           statement={{
             markdown: statementMd,
@@ -1086,25 +1025,12 @@ export function ProblemAuthoringPage() {
                 </label>
               </div>
 
-              <label>
+              <div>
                 <div style={{ fontSize: '12.5px', fontWeight: 600, marginBottom: '4px' }}>
                   {t('authoring.fieldPlugin')}
                 </div>
-                <select
-                  className="input mono"
-                  value={pluginKey}
-                  onChange={(e) => handlePluginKeyChange(e.target.value)}
-                >
-                  {plugins.map((p) => {
-                    const key = `${p.plugin_id}@${p.version}`;
-                    return (
-                      <option key={key} value={key}>
-                        {key}
-                      </option>
-                    );
-                  })}
-                </select>
-              </label>
+                <span className="badge mono">{pluginKey}</span>
+              </div>
 
               <label>
                 <div style={{ fontSize: '12.5px', fontWeight: 600, marginBottom: '4px' }}>

@@ -136,19 +136,22 @@ func (s *ProblemStore) UpdateProblemDraftTx(ctx context.Context, tx pgx.Tx, p Pr
 		    title = $3,
 		    statement_md = $4,
 		    visibility = $5,
-		    plugin_id = $6,
-		    plugin_version = $7,
-		    draft_config_json = $8,
-		    draft_dataset_digest = $9,
+		    draft_config_json = $6,
+		    draft_dataset_digest = $7,
 		    draft_version = draft_version + 1,
-		    updated_at = $10
+		    updated_at = $8
 		WHERE id = $1
 		RETURNING id, slug, title, statement_md, visibility, plugin_id, plugin_version,
 		          draft_config_json, draft_dataset_digest, draft_version, latest_revision_id,
 		          created_by, created_at, updated_at`,
-		p.ID, p.Slug, p.Title, p.StatementMD, p.Visibility, p.PluginID, p.PluginVersion,
+		p.ID, p.Slug, p.Title, p.StatementMD, p.Visibility,
 		p.DraftConfigJSON, p.DraftDatasetDigest, p.UpdatedAt,
 	))
+}
+
+func (s *ProblemStore) DeleteProblemTx(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
+	_, err := tx.Exec(ctx, `DELETE FROM problems WHERE id = $1`, id)
+	return err
 }
 
 func (s *ProblemStore) SetDraftDatasetTx(ctx context.Context, tx pgx.Tx, problemID uuid.UUID, datasetDigest string, now time.Time) (Problem, error) {

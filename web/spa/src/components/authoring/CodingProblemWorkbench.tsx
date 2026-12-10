@@ -38,7 +38,6 @@ export interface CodingWorkbenchMetaProps {
   onTitleChange: (next: string) => void;
   onSlugChange: (next: string) => void;
   onVisibilityChange: (next: 'public' | 'private') => void;
-  onPluginKeyChange: (next: string) => void;
 }
 
 export interface CodingWorkbenchStatementProps {
@@ -314,26 +313,12 @@ export function CodingProblemWorkbench({
               <option value="public">{t('problems.visibilityPublic')}</option>
             </select>
           </label>
-          <label>
+          <div>
             <div style={{ fontSize: '12px', fontWeight: 600, marginBottom: '4px', color: 'var(--text-muted)' }}>
               {t('authoring.fieldPlugin')}
             </div>
-            <select
-              className="input mono"
-              aria-label={t('authoring.fieldPlugin')}
-              value={meta.pluginKey}
-              onChange={(e) => meta.onPluginKeyChange(e.target.value)}
-            >
-              {meta.plugins.map((p) => {
-                const key = `${p.plugin_id}@${p.version}`;
-                return (
-                  <option key={key} value={key}>
-                    {key}
-                  </option>
-                );
-              })}
-            </select>
-          </label>
+            <span className="badge mono">{meta.pluginKey}</span>
+          </div>
         </div>
       </section>
 

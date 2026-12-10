@@ -21,6 +21,7 @@ describe('AuthoringProblemsPage', () => {
       visibility: 'public',
       plugin_id: 'plugin.oi_coding',
       plugin_version: '1.0.0',
+      latest_revision_id: 'rev-1',
       latest_revision: {
         id: 'rev-1',
         problem_id: 'prob-1',
@@ -120,6 +121,34 @@ describe('AuthoringProblemsPage', () => {
       }
       return new Response(JSON.stringify({ error: 'not found' }), { status: 404 });
     });
+  });
+
+  it('confirms the appropriate draft action and sends the observed revision', async () => {
+    const user = userEvent.setup();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true);
+    const fetchMock = vi.mocked(globalThis.fetch);
+    fetchMock.mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : '';
+      if (url.includes('/draft/discard')) {
+        return new Response(JSON.stringify({ deleted: false }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url.endsWith('/api/v1/problems')) {
+        return new Response(JSON.stringify({ problems: mockProblems }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response(JSON.stringify({ plugins: mockPlugins }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+    render(<MemoryRouter><LocaleProvider><AuthoringProblemsPage /></LocaleProvider></MemoryRouter>);
+    await screen.findByText('Two Sum Problem');
+    await user.click(screen.getByRole('button', { name: '放弃草稿修改' }));
+    expect(confirm).toHaveBeenCalledWith('确定放弃草稿修改并还原至最新发布版本吗？');
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/draft/discard'))).toBe(false);
+    await user.click(screen.getByRole('button', { name: '放弃草稿修改' }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([url, init]) =>
+      String(url).includes('/prob-1/draft/discard') &&
+      JSON.parse(String(init?.body)).latest_revision_id === 'rev-1',
+    )).toBe(true));
+    await user.click(screen.getAllByRole('button', { name: '删除草稿' })[0]);
+    expect(confirm).toHaveBeenLastCalledWith('确定永久删除这道未发布的题目及其草稿吗？');
   });
 
   it('renders problem list with code/slug, title, type badge, status badge, and open workbench link', async () => {

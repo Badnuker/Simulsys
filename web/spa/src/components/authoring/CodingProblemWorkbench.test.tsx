@@ -226,7 +226,6 @@ function WorkbenchHarness({
           onTitleChange: setTitle,
           onSlugChange: setSlug,
           onVisibilityChange: setVisibility,
-          onPluginKeyChange: () => {},
         }}
         statement={{
           markdown: statementMd,
@@ -301,6 +300,12 @@ describe('CodingProblemWorkbench (LibreOJ Variant A)', () => {
     expect(rust).toHaveAttribute('aria-pressed', 'false');
     fireEvent.click(rust);
     expect(onConfigSpy).toHaveBeenLastCalledWith(expect.objectContaining({ allowed_languages: ['cpp', 'c', 'python3', 'rust'] }));
+  });
+
+  it('shows the selected plugin without a plugin selector', () => {
+    render(<WorkbenchHarness initialConfig={{}} />);
+    expect(screen.getAllByText('plugin.oi_coding@1.0.0').length).toBeGreaterThan(0);
+    expect(screen.queryByRole('combobox', { name: '题型插件' })).not.toBeInTheDocument();
   });
 
   it('auto-pairs dataset files into grouped subtasks and projects x-student-visible preview', () => {

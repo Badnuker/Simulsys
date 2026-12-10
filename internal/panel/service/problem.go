@@ -33,6 +33,7 @@ var (
 	ErrTransientInfra       = errors.New("transient infrastructure error during ValidateProblem")
 	ErrProblemConfigInvalid = errors.New("problem configuration or dataset failed plugin ValidateProblem")
 	ErrPluginDisabled       = errors.New("selected plugin is disabled")
+	ErrPluginImmutable      = errors.New("problem plugin is immutable")
 )
 
 // ValidationDiagnosticView is the structured diagnostic returned to Problem Maintainers on publish failure.
@@ -513,21 +514,9 @@ func (s *ProblemService) UpdateProblemDraft(ctx context.Context, actor *auth.Pri
 			cur.Visibility = v
 		}
 
-		pluginChanged := false
-		if in.PluginID != nil && strings.TrimSpace(*in.PluginID) != cur.PluginID {
-			cur.PluginID = strings.TrimSpace(*in.PluginID)
-			pluginChanged = true
-		}
-		if in.PluginVersion != nil && strings.TrimSpace(*in.PluginVersion) != cur.PluginVersion {
-			cur.PluginVersion = strings.TrimSpace(*in.PluginVersion)
-			pluginChanged = true
-		}
-
-		if pluginChanged {
-			_, _, err = s.requireEnabledPlugin(ctx, cur.PluginID, cur.PluginVersion)
-			if err != nil {
-				return err
-			}
+		if (in.PluginID != nil && strings.TrimSpace(*in.PluginID) != cur.PluginID) ||
+			(in.PluginVersion != nil && strings.TrimSpace(*in.PluginVersion) != cur.PluginVersion) {
+			return ErrPluginImmutable
 		}
 
 		if len(in.DraftConfig) > 0 {
@@ -551,6 +540,64 @@ func (s *ProblemService) UpdateProblemDraft(ctx context.Context, actor *auth.Pri
 		return ProblemAuthoringView{}, err
 	}
 	return toProblemAuthoringView(updated, nil, true), nil
+}
+
+// DiscardDraft deletes an unpublished Problem or restores its latest published revision.
+// The expected revision prevents a confirmation for one action from performing the other.
+func (s *ProblemService) DiscardDraft(ctx context.Context, actor *auth.Principal, problemID uuid.UUID, expectedRevision *uuid.UUID, ip string) (bool, error) {
+	if err := s.authorizeProblemWrite(ctx, actor, problemID); err != nil {
+		return false, err
+	}
+	if s.auditSvc == nil {
+		return false, auth.ErrAuditServiceUnavailable
+	}
+	deleted := false
+	actorID, actorType := auth.ActorFromPrincipal(actor)
+	err := store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		cur, err := s.problems.GetProblemForUpdateTx(ctx, tx, problemID)
+		if err != nil {
+			return err
+		}
+		if (cur.LatestRevisionID == nil) != (expectedRevision == nil) ||
+			(cur.LatestRevisionID != nil && *cur.LatestRevisionID != *expectedRevision) {
+			return ErrDraftVersionConflict
+		}
+		action := auth.AuditActionProblemDraftReverted
+		if cur.LatestRevisionID == nil {
+			if _, err := s.blobSvc.DeleteReferencesByOwnerTx(ctx, tx, store.BlobOwnerDraftDataset, problemID.String()); err != nil {
+				return err
+			}
+			if err := s.problems.DeleteProblemTx(ctx, tx, problemID); err != nil {
+				return err
+			}
+			deleted = true
+			action = auth.AuditActionProblemDraftDeleted
+		} else {
+			rev, err := s.problems.GetRevisionTx(ctx, tx, *cur.LatestRevisionID)
+			if err != nil {
+				return err
+			}
+			cur.Title = rev.Title
+			cur.StatementMD = rev.StatementMD
+			cur.DraftConfigJSON = rev.ProblemConfigJSON
+			cur.DraftDatasetDigest = rev.DatasetDigest
+			cur.UpdatedAt = s.clk.Now().UTC()
+			if _, err := s.problems.UpdateProblemDraftTx(ctx, tx, cur); err != nil {
+				return err
+			}
+		}
+		return s.auditSvc.RecordTx(ctx, tx, auth.AuditEntry{
+			ActorUserID: actorID, ActorType: actorType, Action: action,
+			TargetType: "problem", TargetID: problemID.String(), IPAddress: ip,
+		})
+	})
+	if errors.Is(err, store.ErrNotFound) {
+		return false, ErrNotFound
+	}
+	if store.IsForeignKeyViolation(err) {
+		return false, ErrConflict
+	}
+	return deleted, err
 }
 
 // GrantMaintainer adds a user as Problem Maintainer on problemID and appends an Audit Log entry.

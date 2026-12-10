@@ -37,6 +37,8 @@ const (
 	AuditActionProblemRevisionPublished   = "problem.revision_published"
 	AuditActionProblemRevisionArchived    = "problem.revision_archived"
 	AuditActionProblemDatasetDownloaded   = "problem.dataset_downloaded"
+	AuditActionProblemDraftDeleted        = "problem.draft_deleted"
+	AuditActionProblemDraftReverted       = "problem.draft_reverted"
 	AuditActionEvaluationCanceled         = "evaluation.canceled"
 	AuditActionReviewRecordCreated        = "review_record.created"
 	AuditActionEvaluationRejudgeRequested  = "evaluation.rejudge_requested"
