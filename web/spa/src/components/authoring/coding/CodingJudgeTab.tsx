@@ -14,9 +14,14 @@ import {
   type TestCaseSpec,
 } from '../../../utils/codingAuthoring';
 
+type DirectCaseData = Record<string, { input: string; output: string }>;
+
 interface TestCaseRowsTableProps {
   cases: TestCaseSpec[];
   showPoints?: boolean;
+  directData: DirectCaseData;
+  onDirectDataChange: (next: DirectCaseData) => void;
+  occupiedPaths: ReadonlySet<string>;
   onUpdateCase: (index: number, patch: Partial<TestCaseSpec>) => void;
   onRemoveCase: (index: number) => void;
 }
@@ -24,6 +29,9 @@ interface TestCaseRowsTableProps {
 function TestCaseRowsTable({
   cases,
   showPoints = false,
+  directData,
+  onDirectDataChange,
+  occupiedPaths,
   onUpdateCase,
   onRemoveCase,
 }: TestCaseRowsTableProps) {
@@ -34,6 +42,7 @@ function TestCaseRowsTable({
       <thead>
         <tr>
           <th style={{ width: '110px' }}>{t('authoring.coding.caseIdCol')}</th>
+          <th>{t('authoring.coding.caseDataMode')}</th>
           <th>{t('authoring.coding.caseInputCol')}</th>
           <th>{t('authoring.coding.caseOutputCol')}</th>
           {showPoints && <th style={{ width: '90px' }}>{t('authoring.coding.casePointsCol')}</th>}
@@ -53,24 +62,60 @@ function TestCaseRowsTable({
               />
             </td>
             <td>
-              <input
+              <select
+                aria-label={t('authoring.coding.caseDataMode')}
+                value={directData[tc.input] ? 'direct' : 'path'}
+                onChange={(e) => {
+                  if (e.target.value === 'direct') {
+                    const base = tc.id.replace(/[^a-zA-Z0-9_-]/g, '_') || 'case';
+                    let stem = `case/${base}`;
+                    let suffix = 2;
+                    while (occupiedPaths.has(`${stem}.in`) || occupiedPaths.has(`${stem}.out`) || directData[`${stem}.in`]) {
+                      stem = `case/${base}_${suffix++}`;
+                    }
+                    const input = `${stem}.in`;
+                    onDirectDataChange({ ...directData, [input]: { input: '', output: '' } });
+                    onUpdateCase(idx, { input, output: `${stem}.out` });
+                  } else {
+                    const next = { ...directData };
+                    delete next[tc.input];
+                    onDirectDataChange(next);
+                  }
+                }}
+              >
+                <option value="path">{t('authoring.coding.casePathMode')}</option>
+                <option value="direct">{t('authoring.coding.caseDirectMode')}</option>
+              </select>
+            </td>
+            <td>
+              {directData[tc.input] ? <textarea
+                className="input mono"
+                aria-label={t('authoring.coding.caseDirectInput')}
+                value={directData[tc.input].input}
+                onChange={(e) => onDirectDataChange({ ...directData, [tc.input]: { ...directData[tc.input], input: e.target.value } })}
+              /> : <input
                 list="coding-dataset-inputs"
                 className="input mono"
                 style={{ padding: '4px 7px', fontSize: '12.5px' }}
                 placeholder={t('authoring.coding.selectDatasetFile')}
                 value={tc.input}
                 onChange={(e) => onUpdateCase(idx, { input: e.target.value })}
-              />
+              />}
             </td>
             <td>
-              <input
+              {directData[tc.input] ? <textarea
+                className="input mono"
+                aria-label={t('authoring.coding.caseDirectOutput')}
+                value={directData[tc.input].output}
+                onChange={(e) => onDirectDataChange({ ...directData, [tc.input]: { ...directData[tc.input], output: e.target.value } })}
+              /> : <input
                 list="coding-dataset-outputs"
                 className="input mono"
                 style={{ padding: '4px 7px', fontSize: '12.5px' }}
                 placeholder={t('authoring.coding.noOutputOption')}
                 value={tc.output ?? ''}
                 onChange={(e) => onUpdateCase(idx, { output: e.target.value || undefined })}
-              />
+              />}
             </td>
             {showPoints && (
               <td>
@@ -130,6 +175,8 @@ export interface CodingJudgeTabProps {
   patchCodingConfig: (updater: (prev: OICodingConfig) => OICodingConfig) => void;
   onInitDefaults: () => void;
   onAutoPairFromDataset: () => void;
+  directData: DirectCaseData;
+  onDirectDataChange: (next: DirectCaseData) => void;
 }
 
 export function CodingJudgeTab({
@@ -143,6 +190,8 @@ export function CodingJudgeTab({
   patchCodingConfig,
   onInitDefaults,
   onAutoPairFromDataset,
+  directData,
+  onDirectDataChange,
 }: CodingJudgeTabProps) {
   const { locale, t } = useLocale();
   const [customLangInput, setCustomLangInput] = useState('');
@@ -1573,6 +1622,9 @@ export function CodingJudgeTab({
 
                 <TestCaseRowsTable
                   cases={st.cases}
+                  directData={directData}
+                  onDirectDataChange={onDirectDataChange}
+                  occupiedPaths={new Set([...datasetFiles.map((file) => file.path), ...(codingCfg.cases ?? []).flatMap((c) => [c.input, c.output ?? '']), ...(codingCfg.subtasks ?? []).flatMap((s) => s.cases.flatMap((c) => [c.input, c.output ?? '']))])}
                   showPoints={false}
                   onUpdateCase={(cIdx, patch) =>
                     patchCodingConfig((prev) => ({
@@ -1603,6 +1655,9 @@ export function CodingJudgeTab({
           ) : (
             <TestCaseRowsTable
               cases={codingCfg.cases ?? []}
+              directData={directData}
+              onDirectDataChange={onDirectDataChange}
+              occupiedPaths={new Set([...datasetFiles.map((file) => file.path), ...(codingCfg.cases ?? []).flatMap((c) => [c.input, c.output ?? '']), ...(codingCfg.subtasks ?? []).flatMap((s) => s.cases.flatMap((c) => [c.input, c.output ?? '']))])}
               showPoints
               onUpdateCase={(idx, patch) =>
                 patchCodingConfig((prev) => ({

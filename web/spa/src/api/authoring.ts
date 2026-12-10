@@ -28,6 +28,7 @@ export interface UpdateProblemDraftRequest {
   plugin_version?: string;
   draft_config?: Record<string, unknown>;
   expected_draft_version?: number;
+  dataset_files?: DatasetFileUploadInput[];
 }
 
 export interface DatasetFileUploadInput {

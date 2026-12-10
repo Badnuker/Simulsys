@@ -21,7 +21,7 @@ import type {
   ProblemRevisionAuthor,
   ValidationDiagnostic,
 } from '../types/api';
-import { isCodingPlugin } from '../utils/codingAuthoring';
+import { collectReferencedDatasetFiles, isCodingPlugin, readCodingConfig } from '../utils/codingAuthoring';
 import { formatBytes, formatDateTime } from '../utils/format';
 import {
   validateAgainstJsonSchema,
@@ -68,6 +68,10 @@ export function ProblemAuthoringPage() {
   const [pluginKey, setPluginKey] = useState('');
   const [statementMd, setStatementMd] = useState('');
   const [configObj, setConfigObj] = useState<Record<string, unknown>>({});
+  const [directData, setDirectData] = useState<Record<string, { input: string; output: string }>>({});
+  const directBaseline = useRef<Record<string, { input: string; output: string }>>({});
+  const directCurrent = useRef(directData);
+  const directLoadSequence = useRef(0);
   const [configMode, setConfigMode] = useState<'slot' | 'form' | 'json'>('form');
   const [codingTab, setCodingTab] = useState<CodingWorkbenchTab>('statement');
   const [configJsonText, setConfigJsonText] = useState('{}');
@@ -103,7 +107,7 @@ export function ProblemAuthoringPage() {
         problemsApi.list(),
         authoringApi.listPlugins(true),
       ]);
-      const maintainable = (probRes.problems ?? []).filter((p) => p.is_maintainer !== false);
+      const maintainable = (probRes.problems ?? []).filter((p) => p.is_maintainer === true);
       const plugList = plugRes.plugins ?? [];
       setPlugins(plugList);
       if (routeProblemId) {
@@ -128,6 +132,43 @@ export function ProblemAuthoringPage() {
       setSelectedId(routeProblemId);
     }
   }, [routeProblemId, selectedId]);
+
+  const loadDirectData = useCallback(async (id: string, cfg: Record<string, unknown>, summary: DatasetSummaryView) => {
+    const sequence = ++directLoadSequence.current;
+    const snapshot = directCurrent.current;
+    const coding = readCodingConfig(cfg);
+    const cases = [...(coding.cases ?? []), ...(coding.subtasks ?? []).flatMap((subtask) => subtask.cases)];
+    const paths = new Set(summary.files.map((file) => file.path));
+    const results = await Promise.allSettled(cases.filter((tc) =>
+      /^case\/[^/]+\.in$/.test(tc.input) &&
+      tc.output !== undefined && tc.output === `${tc.input.slice(0, -3)}.out` &&
+      paths.has(tc.input) && paths.has(tc.output)
+    ).map(async (tc) => {
+      const read = async (path: string) => {
+        const { content_base64 } = await authoringApi.readDatasetFile(id, path);
+        return new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(atob(content_base64), (c) => c.charCodeAt(0)));
+      };
+      return [tc.input, { input: await read(tc.input), output: await read(tc.output!) }] as const;
+    }));
+    if (sequence !== directLoadSequence.current) return;
+    const next = { ...directCurrent.current };
+    const baseline = { ...directBaseline.current };
+    for (const result of results) {
+      if (result.status === 'rejected') {
+        setError(result.reason instanceof Error ? result.reason.message : t('common.unknownError'));
+        continue;
+      }
+      const [path, value] = result.value;
+      const current = directCurrent.current[path];
+      const previous = directBaseline.current[path];
+      if (current !== snapshot[path] || (current && (!previous || current.input !== previous.input || current.output !== previous.output))) continue;
+      next[path] = value;
+      baseline[path] = value;
+    }
+    directBaseline.current = baseline;
+    directCurrent.current = next;
+    setDirectData(next);
+  }, [t]);
 
   const loadProblemDetail = useCallback(
     async (id: string) => {
@@ -167,11 +208,15 @@ export function ProblemAuthoringPage() {
         setConfigObj(cfg);
         setConfigJsonText(JSON.stringify(cfg, null, 2));
         setJsonError(null);
+        directBaseline.current = {};
+        directCurrent.current = {};
+        setDirectData({});
+        await loadDirectData(id, cfg, dsRes);
       } catch (err) {
         setError(err instanceof Error ? err.message : t('common.unknownError'));
       }
     },
-    [t],
+    [t, loadDirectData],
   );
 
   useEffect(() => {
@@ -236,6 +281,76 @@ export function ProblemAuthoringPage() {
       setJsonError(t('authoring.jsonParseError'));
     }
   }
+  function handleDirectDataChange(next: typeof directData) {
+    directCurrent.current = next;
+    setDirectData(next);
+  }
+
+  function datasetChanged(version: number, summary: DatasetSummaryView) {
+    if (!detail) return;
+    const before = new Map((dataset?.files ?? []).map((file) => [file.path, file.sha256]));
+    const after = new Map(summary.files.map((file) => [file.path, file.sha256]));
+    const next = { ...directCurrent.current };
+    const baseline = { ...directBaseline.current };
+    let conflicting = false;
+    for (const [path, value] of Object.entries(next)) {
+      const outputPath = `${path.slice(0, -3)}.out`;
+      if (before.get(path) === after.get(path) && before.get(outputPath) === after.get(outputPath)) continue;
+      const original = baseline[path];
+      if (!original || original.input !== value.input || original.output !== value.output) {
+        conflicting = true;
+      } else {
+        delete next[path];
+        delete baseline[path];
+      }
+    }
+    directCurrent.current = next;
+    directBaseline.current = baseline;
+    setDirectData(next);
+    if (!conflicting) {
+      setDetail((prev) => prev && prev.id === detail.id && version === (prev.draft_version ?? 0) + 1
+        ? { ...prev, draft_version: version } : prev);
+    }
+    setDataset(summary);
+    void loadDirectData(detail.id, configObj, summary);
+  }
+
+
+  function directFiles() {
+    const referenced = collectReferencedDatasetFiles(readCodingConfig(configObj));
+    return Object.entries(directData).flatMap(([inputPath, data]) => {
+      const outputPath = `${inputPath.slice(0, -3)}.out`;
+      const baseline = directBaseline.current[inputPath];
+      return referenced.has(inputPath) && referenced.has(outputPath) &&
+        (!baseline || baseline.input !== data.input || baseline.output !== data.output)
+        ? [{ path: inputPath, content: data.input }, { path: outputPath, content: data.output }]
+        : [];
+    });
+  }
+
+  async function saveDraft() {
+    if (!detail) throw new Error('No problem selected');
+    const files = directFiles();
+    const [pid, ver] = pluginKey.split('@');
+    const res = await authoringApi.updateDraft(detail.id, {
+      title: title.trim(),
+      slug: slug.trim() || undefined,
+      visibility,
+      plugin_id: pid || detail.plugin_id,
+      plugin_version: ver || detail.plugin_version,
+      statement_md: statementMd,
+      draft_config: configObj,
+      expected_draft_version: detail.draft_version,
+      dataset_files: files,
+    });
+    directBaseline.current = directData;
+    setDetail(res.problem);
+    if (files.length) {
+      void authoringApi.getDatasetSummary(detail.id).then(setDataset).catch((err) =>
+        setError(err instanceof Error ? err.message : t('common.unknownError')));
+    }
+    return res.problem.draft_version;
+  }
 
   async function handleSaveDraft() {
     if (!detail || saving || jsonError) return;
@@ -247,22 +362,11 @@ export function ProblemAuthoringPage() {
     setError(null);
     setNotice(null);
     try {
-      const [pid, ver] = pluginKey.split('@');
-      const res = await authoringApi.updateDraft(detail.id, {
-        title: title.trim(),
-        slug: slug.trim() || undefined,
-        visibility,
-        plugin_id: pid || detail.plugin_id,
-        plugin_version: ver || detail.plugin_version,
-        statement_md: statementMd,
-        draft_config: configObj,
-        expected_draft_version: detail.draft_version,
-      });
-      setDetail(res.problem);
+      await saveDraft();
       setNotice(t('authoring.draftSaved'));
 
     } catch (err) {
-      if (err instanceof ApiError && err.status === 409) {
+      if (err instanceof ApiError && err.code === 'CONFLICT') {
         setError(t('authoring.slugConflictError'));
       } else {
         setError(err instanceof Error ? err.message : t('common.unknownError'));
@@ -295,19 +399,7 @@ export function ProblemAuthoringPage() {
 
     let savedDraftVersion: number;
     try {
-      const [pid, ver] = pluginKey.split('@');
-      const res = await authoringApi.updateDraft(detail.id, {
-        title: title.trim(),
-        slug: slug.trim() || undefined,
-        visibility,
-        plugin_id: pid || detail.plugin_id,
-        plugin_version: ver || detail.plugin_version,
-        statement_md: statementMd,
-        draft_config: configObj,
-        expected_draft_version: detail.draft_version,
-      });
-      setDetail(res.problem);
-      savedDraftVersion = res.problem.draft_version;
+      savedDraftVersion = await saveDraft();
 
     } catch (err) {
       // Save failed (e.g., conflict) - do not publish
@@ -344,18 +436,14 @@ export function ProblemAuthoringPage() {
 
   async function handleUploadArchive(file: File | undefined) {
     if (!detail || !file) return;
-    const capturedVersion = detail.draft_version;
+
     setUploadingDataset(true);
     setError(null);
     setNotice(null);
     try {
       const { dataset, draftVersion } = await authoringApi.uploadDatasetArchive(detail.id, file);
       // Keep the current form edits; only the persisted dataset and draft version changed.
-      setDetail((prev) => {
-        if (!prev || prev.id !== detail.id || prev.draft_version !== capturedVersion) return prev;
-        return { ...prev, draft_version: draftVersion };
-      });
-      setDataset(dataset);
+      datasetChanged(draftVersion, dataset);
     } catch (err) {
       setError(err instanceof Error ? err.message : t('common.unknownError'));
     } finally {
@@ -366,18 +454,14 @@ export function ProblemAuthoringPage() {
 
   async function uploadQuickFile(path: string, content: string): Promise<boolean> {
     if (!detail || !path.trim()) return false;
-    const capturedVersion = detail.draft_version;
+
     setUploadingDataset(true);
     setError(null);
     try {
-      const { dataset, draftVersion } = await authoringApi.uploadDatasetFiles(detail.id, [
+      const { dataset: nextDataset, draftVersion } = await authoringApi.uploadDatasetFiles(detail.id, [
         { path: path.trim(), content, mode: '0644' },
       ]);
-      setDetail((prev) => {
-        if (!prev || prev.id !== detail.id || prev.draft_version !== capturedVersion) return prev;
-        return { ...prev, draft_version: draftVersion };
-      });
-      setDataset((prev) => ({ ...dataset, directories: prev?.directories }));
+      datasetChanged(draftVersion, { ...nextDataset, directories: dataset?.directories });
       return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : t('common.unknownError'));
@@ -849,16 +933,15 @@ export function ProblemAuthoringPage() {
             studentPreview,
             onObjChange: handleFormConfigChange,
             onJsonTextChange: handleJsonTextChange,
+            directData,
+            onDirectDataChange: handleDirectDataChange,
           }}
           dataset={{
             summary: dataset,
             uploading: uploadingDataset,
             onUploadArchive: handleUploadArchive,
             onUploadQuickFile: uploadQuickFile,
-            onDatasetChanged: (version, summary) => {
-              setDetail((prev) => prev && prev.id === detail.id ? { ...prev, draft_version: Math.max(prev.draft_version ?? 0, version) } : prev);
-              setDataset(summary);
-            },
+            onDatasetChanged: datasetChanged,
           }}
           activeTab={codingTab}
           onTabChange={setCodingTab}

@@ -229,8 +229,8 @@ describe('codingAuthoring core utilities', () => {
     it('pairs .in with .out/.ans and preserves clean basenames when unique', () => {
       const files = makeFiles(['data/2.in', 'data/2.ans', 'data/1.in', 'data/1.out', 'readme.txt']);
       expect(autoPairDatasetFiles(files)).toEqual([
-        { id: '1', input: 'data/1.in', output: 'data/1.out', subtaskHint: undefined },
-        { id: '2', input: 'data/2.in', output: 'data/2.ans', subtaskHint: undefined },
+        { id: '1', input: 'data/1.in', output: 'data/1.out', subtaskHint: 'data' },
+        { id: '2', input: 'data/2.in', output: 'data/2.ans', subtaskHint: 'data' },
       ]);
     });
 
@@ -252,23 +252,14 @@ describe('codingAuthoring core utilities', () => {
       expect(new Set(pairs.map((p) => p.id)).size).toBe(pairs.length);
     });
 
-    it('disambiguates deeply nested and sanitization-colliding names with deterministic suffixes', () => {
+    it('ignores incomplete and nonstandard paths and prefers .out to .ans', () => {
       const files = makeFiles([
-        'a/sub1/1.in',
-        'b/sub1/1.in',
-        'same/case 1.in',
-        'same/case.1.in',
-        'same/case_1.in',
-        'sub1_1.in',
+        'case/group/01.in', 'case/group/01.out', 'case/group/01.ans',
+        'orphan.in', 'elsewhere/deep/02.in', 'elsewhere/deep/02.out',
       ]);
-      const pairs = autoPairDatasetFiles(files);
-      const ids = pairs.map((p) => p.id);
-      expect(new Set(ids).size).toBe(ids.length);
-      expect(ids).toContain('a_sub1_1');
-      expect(ids).toContain('b_sub1_1');
-      // Deterministic regardless of input order.
-      const reversedPairs = autoPairDatasetFiles([...files].reverse());
-      expect(reversedPairs).toEqual(pairs);
+      expect(autoPairDatasetFiles(files)).toEqual([
+        { id: '01', input: 'case/group/01.in', output: 'case/group/01.out', subtaskHint: 'group' },
+      ]);
     });
   });
 

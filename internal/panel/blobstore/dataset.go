@@ -59,6 +59,7 @@ type DatasetFileInput struct {
 type DatasetOptions struct {
 	OwnerType string // defaults to store.BlobOwnerDraftDataset (7d); use store.BlobOwnerDatasetManifest for permanent
 	OwnerID   string // defaults to dataset_digest
+	Tx        pgx.Tx // optional business transaction for atomic ownership
 }
 
 // DatasetResult summarizes a created CAS dataset and its pre-assembled single-node view.
@@ -83,8 +84,23 @@ type stagedDatasetFile struct {
 // persists blobs + manifest + blob_references atomically in PostgreSQL, and pre-assembles the
 // single-node read-only hardlink view storage/datasets/<dataset_digest>/.
 func (s *Service) CreateDatasetFromFiles(ctx context.Context, files []DatasetFileInput, opts DatasetOptions) (DatasetResult, error) {
+	stagedFiles, totalBytes, err := s.stageDatasetFiles(ctx, files)
+	if err != nil {
+		return DatasetResult{}, err
+	}
+	res, err := s.commitStagedDataset(ctx, stagedFiles, totalBytes, opts)
+	if err != nil {
+		for _, sf := range stagedFiles {
+			sf.temp.Cleanup()
+		}
+		return DatasetResult{}, err
+	}
+	return res, nil
+}
+
+func (s *Service) stageDatasetFiles(ctx context.Context, files []DatasetFileInput) ([]stagedDatasetFile, int64, error) {
 	if len(files) > s.quotas.MaxDatasetFiles {
-		return DatasetResult{}, fmt.Errorf("%w: dataset file count %d exceeds limit %d", ErrQuotaExceeded, len(files), s.quotas.MaxDatasetFiles)
+		return nil, 0, fmt.Errorf("%w: dataset file count %d exceeds limit %d", ErrQuotaExceeded, len(files), s.quotas.MaxDatasetFiles)
 	}
 
 	var stagedFiles []stagedDatasetFile
@@ -101,18 +117,18 @@ func (s *Service) CreateDatasetFromFiles(ctx context.Context, files []DatasetFil
 		cleanPath, err := ValidateRelativePath(f.Path)
 		if err != nil {
 			cleanupAll()
-			return DatasetResult{}, err
+			return nil, 0, err
 		}
 		if _, dup := seenPaths[cleanPath]; dup {
 			cleanupAll()
-			return DatasetResult{}, fmt.Errorf("%w: duplicate path %q", ErrInvalidArchive, cleanPath)
+			return nil, 0, fmt.Errorf("%w: duplicate path %q", ErrInvalidArchive, cleanPath)
 		}
 		seenPaths[cleanPath] = struct{}{}
 
 		remaining := s.quotas.MaxDatasetTotalBytes - totalBytes
 		if remaining < 0 {
 			cleanupAll()
-			return DatasetResult{}, fmt.Errorf("%w: dataset total size exceeds limit %d", ErrQuotaExceeded, s.quotas.MaxDatasetTotalBytes)
+			return nil, 0, fmt.Errorf("%w: dataset total size exceeds limit %d", ErrQuotaExceeded, s.quotas.MaxDatasetTotalBytes)
 		}
 		r := f.Reader
 		if r == nil {
@@ -121,7 +137,7 @@ func (s *Service) CreateDatasetFromFiles(ctx context.Context, files []DatasetFil
 		temp, err := s.backend.StageStream(ctx, r, PutOptions{MaxSize: remaining})
 		if err != nil {
 			cleanupAll()
-			return DatasetResult{}, err
+			return nil, 0, err
 		}
 		totalBytes += temp.SizeBytes
 		stagedFiles = append(stagedFiles, stagedDatasetFile{
@@ -133,12 +149,7 @@ func (s *Service) CreateDatasetFromFiles(ctx context.Context, files []DatasetFil
 		})
 	}
 
-	res, err := s.commitStagedDataset(ctx, stagedFiles, totalBytes, opts)
-	if err != nil {
-		cleanupAll()
-		return DatasetResult{}, err
-	}
-	return res, nil
+	return stagedFiles, totalBytes, nil
 }
 
 // CreateDatasetFromTar streams a tar archive, enforces strict archive security checks (no path traversal,
@@ -331,7 +342,7 @@ func (s *Service) commitStagedDataset(ctx context.Context, stagedFiles []stagedD
 	}
 	now := s.clk.Now().UTC()
 
-	err = store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+	persist := func(ctx context.Context, tx pgx.Tx) error {
 		for _, digest := range sortedDigests {
 			tmp := uniqueTemps[digest]
 			if tmp == nil {
@@ -380,7 +391,12 @@ func (s *Service) commitStagedDataset(ctx context.Context, stagedFiles []stagedD
 			}
 		}
 		return nil
-	})
+	}
+	if opts.Tx != nil {
+		err = persist(ctx, opts.Tx)
+	} else {
+		err = store.WithTx(ctx, s.pool, persist)
+	}
 	if err != nil {
 		return DatasetResult{}, err
 	}

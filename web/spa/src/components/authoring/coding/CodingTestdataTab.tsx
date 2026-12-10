@@ -11,13 +11,14 @@ export interface CodingTestdataTabProps {
   dataset: DatasetSummaryView | null;
   uploading: boolean;
   referencedFiles: ReadonlySet<string>;
+  unpairedFiles: string[] | null;
   onTriggerArchiveUpload: () => void;
   onUploadQuickFile: (path: string, content: string) => Promise<boolean>;
   onDatasetChanged: (version: number, summary: DatasetSummaryView) => void;
   onAutoPairFromDataset: () => void;
 }
 
-export function CodingTestdataTab({ problemId, dataset, uploading, referencedFiles, onTriggerArchiveUpload, onUploadQuickFile, onDatasetChanged, onAutoPairFromDataset }: CodingTestdataTabProps) {
+export function CodingTestdataTab({ problemId, dataset, uploading, referencedFiles, unpairedFiles, onTriggerArchiveUpload, onUploadQuickFile, onDatasetChanged, onAutoPairFromDataset }: CodingTestdataTabProps) {
   const { t } = useLocale();
   const [directory, setDirectory] = useState('');
   const [selected, setSelected] = useState<string[]>([]);
@@ -99,6 +100,10 @@ export function CodingTestdataTab({ problemId, dataset, uploading, referencedFil
         {directory.split('/').filter(Boolean).map((part, i, parts) => <button type="button" className="btn btn-sm" key={parts.slice(0, i + 1).join('/')} onClick={() => { setDirectory(parts.slice(0, i + 1).join('/')); setSelected([]); }}>{part}</button>)}
       </nav>
       <p>{t('authoring.workspaceDropHint')}</p>
+      {unpairedFiles && unpairedFiles.length > 0 && <div className="alert alert-warn" role="alert">
+        {t('authoring.coding.unpairedFilesHint')}
+        <ul>{unpairedFiles.map((path) => <li key={path}><code>{path}</code></li>)}</ul>
+      </div>}
       {error && <div role="alert" className="alert">{error}</div>}
       {showQuickFile && <QuickAddDatasetFileForm uploading={disabled} onCancel={() => setShowQuickFile(false)} onSubmit={(path, content) => onUploadQuickFile(prefix + path, content)} variant="elevated" />}
       {editing && <div className="card-pad"><strong>{editing.path}</strong><textarea className="input mono" rows={10} value={editing.content} onChange={(e) => setEditing({ ...editing, content: e.target.value })} /><button type="button" className="btn btn-sm" onClick={() => setEditing(null)}>{t('authoring.cancel')}</button><button type="button" className="btn btn-sm" disabled={disabled} onClick={() => { const current = editing; void run(async () => { const result = await authoringApi.uploadDatasetFiles(problemId, [{ path: current.path, content: current.content, mode: current.mode }]); setEditing(null); return result; }); }}>{t('authoring.saveDraft')}</button></div>}
@@ -106,7 +111,7 @@ export function CodingTestdataTab({ problemId, dataset, uploading, referencedFil
         {entries.map((entry) => {
           const role = classifyDatasetFile(entry.path);
           const roleLabel = role === 'input' ? t('authoring.coding.fileRoleInput') : role === 'output' ? t('authoring.coding.fileRoleOutput') : role === 'source' ? t('authoring.coding.fileRoleSource') : role === 'header' ? t('authoring.coding.fileRoleHeader') : t('authoring.coding.fileRoleOther');
-          return <tr key={entry.path}>
+          return <tr key={entry.path} style={unpairedFiles?.some((path) => path === entry.path || (entry.folder && path.startsWith(`${entry.path}/`))) ? { background: 'var(--warning-soft, #fff3cd)' } : undefined}>
             <td><input type="checkbox" aria-label={entry.path} checked={selected.includes(entry.path)} onChange={(e) => setSelected(e.target.checked ? [...selected, entry.path] : selected.filter((p) => p !== entry.path))} /> <button type="button" className="btn btn-sm" onClick={() => entry.folder ? (setDirectory(entry.path), setSelected([])) : void openFile(entry.path)}>{entry.folder ? `${entry.path.slice(prefix.length)}/` : entry.path.slice(prefix.length)}</button></td>
             <td>{entry.folder ? '' : roleLabel}</td>
             <td>{entry.folder ? '' : referencedFiles.has(entry.path) ? t('authoring.coding.fileBound') : t('authoring.coding.fileUnbound')}</td>

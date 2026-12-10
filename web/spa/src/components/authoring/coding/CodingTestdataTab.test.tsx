@@ -15,7 +15,7 @@ afterEach(() => vi.restoreAllMocks());
 describe('dataset workspace', () => {
   it('navigates directories and creates a text file in the current folder', async () => {
     const upload = vi.fn().mockResolvedValue(true);
-    render(<LocaleProvider><CodingTestdataTab problemId="p" dataset={summary} uploading={false} referencedFiles={new Set()} onTriggerArchiveUpload={() => {}} onUploadQuickFile={upload} onDatasetChanged={() => {}} onAutoPairFromDataset={() => {}} /></LocaleProvider>);
+    render(<LocaleProvider><CodingTestdataTab problemId="p" dataset={summary} uploading={false} referencedFiles={new Set()} unpairedFiles={null} onTriggerArchiveUpload={() => {}} onUploadQuickFile={upload} onDatasetChanged={() => {}} onAutoPairFromDataset={() => {}} /></LocaleProvider>);
     fireEvent.click(screen.getByRole('button', { name: 'case/' }));
     expect(screen.getByRole('button', { name: 'empty/' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /快速添加文件|Quick Add File/ }));
@@ -31,7 +31,7 @@ describe('dataset workspace', () => {
     const change = vi.spyOn(authoringApi, 'changeDataset').mockResolvedValue({ draftVersion: 4, dataset: summary });
     vi.spyOn(authoringApi, 'getDatasetSummary').mockResolvedValue(summary);
     const updated = vi.fn();
-    render(<LocaleProvider><CodingTestdataTab problemId="p" dataset={summary} uploading={false} referencedFiles={new Set()} onTriggerArchiveUpload={() => {}} onUploadQuickFile={async () => true} onDatasetChanged={updated} onAutoPairFromDataset={() => {}} /></LocaleProvider>);
+    render(<LocaleProvider><CodingTestdataTab problemId="p" dataset={summary} uploading={false} referencedFiles={new Set()} unpairedFiles={null} onTriggerArchiveUpload={() => {}} onUploadQuickFile={async () => true} onDatasetChanged={updated} onAutoPairFromDataset={() => {}} /></LocaleProvider>);
     fireEvent.click(screen.getByRole('button', { name: /重命名|Rename/ }));
     await waitFor(() => expect(change).toHaveBeenCalledWith('p', { moves: [{ from: 'case', to: 'renamed' }] }));
     await waitFor(() => expect(updated).toHaveBeenCalledWith(4, summary));

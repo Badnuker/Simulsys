@@ -36,7 +36,7 @@ export function AuthoringProblemsPage() {
         problemsApi.list(),
         authoringApi.listPlugins(true),
       ]);
-      const maintainable = (probRes.problems ?? []).filter((p) => p.is_maintainer !== false);
+      const maintainable = (probRes.problems ?? []).filter((p) => p.is_maintainer === true);
       setProblems(maintainable);
       setPlugins(plugRes.plugins ?? []);
     } catch (err) {
