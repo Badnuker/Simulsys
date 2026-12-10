@@ -202,6 +202,7 @@ type DatasetSummaryView struct {
 	FileCount     int                  `json:"file_count"`
 	TotalBytes    int64                `json:"total_bytes"`
 	Files         []DatasetSummaryFile `json:"files"`
+	Directories   []string             `json:"directories,omitempty"`
 }
 
 // ProblemService coordinates Problem drafts, Problem Maintainer RBAC, CAS dataset binding/download,
@@ -585,6 +586,9 @@ func (s *ProblemService) DiscardDraft(ctx context.Context, actor *auth.Principal
 			if _, err := s.problems.UpdateProblemDraftTx(ctx, tx, cur); err != nil {
 				return err
 			}
+			if err := s.problems.RestoreDatasetDirectoriesTx(ctx, tx, problemID, rev.ID); err != nil {
+				return err
+			}
 		}
 		return s.auditSvc.RecordTx(ctx, tx, auth.AuditEntry{
 			ActorUserID: actorID, ActorType: actorType, Action: action,
@@ -756,31 +760,15 @@ func (s *ProblemService) BindDraftDatasetFromTar(ctx context.Context, actor *aut
 	return dsRes, draftVer, nil
 }
 
-// BindDraftDatasetFromFiles ingests files into CAS BlobStore and binds draft_dataset_digest on problemID.
-func (s *ProblemService) BindDraftDatasetFromFiles(ctx context.Context, actor *auth.Principal, problemID uuid.UUID, files []blobstore.DatasetFileInput) (blobstore.DatasetResult, int64, error) {
-	if err := s.authorizeProblemWrite(ctx, actor, problemID); err != nil {
-		return blobstore.DatasetResult{}, 0, err
-	}
-	dsRes, err := s.blobSvc.CreateDatasetFromFiles(ctx, files, blobstore.DatasetOptions{
-		OwnerType: store.BlobOwnerDraftDataset,
-		OwnerID:   problemID.String(),
-	})
-	if err != nil {
-		return blobstore.DatasetResult{}, 0, err
-	}
-	draftVer, err := s.bindDraftDatasetDigest(ctx, problemID, dsRes.DatasetDigest)
-	if err != nil {
-		return blobstore.DatasetResult{}, 0, err
-	}
-	return dsRes, draftVer, nil
-}
-
 func (s *ProblemService) bindDraftDatasetDigest(ctx context.Context, problemID uuid.UUID, datasetDigest string) (int64, error) {
 	now := s.clk.Now().UTC()
 	var draftVer int64
 	err := store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		updated, err := s.problems.SetDraftDatasetTx(ctx, tx, problemID, datasetDigest, now)
 		if err != nil {
+			return err
+		}
+		if err := s.problems.ReplaceDraftDatasetDirectoriesTx(ctx, tx, problemID, nil); err != nil {
 			return err
 		}
 		draftVer = updated.DraftVersion
@@ -832,8 +820,15 @@ func (s *ProblemService) GetDatasetSummary(ctx context.Context, actor *auth.Prin
 	} else if prob.DraftDatasetDigest != nil {
 		digest = *prob.DraftDatasetDigest
 	}
+	var directories []string
+	if revisionID == nil {
+		directories, err = s.problems.ListDraftDatasetDirectories(ctx, problemID)
+		if err != nil {
+			return DatasetSummaryView{}, err
+		}
+	}
 	if digest == "" {
-		return DatasetSummaryView{Files: []DatasetSummaryFile{}}, nil
+		return DatasetSummaryView{Files: []DatasetSummaryFile{}, Directories: directories}, nil
 	}
 
 	manifest, _, err := s.blobSvc.GetDatasetManifest(ctx, digest)
@@ -860,6 +855,7 @@ func (s *ProblemService) GetDatasetSummary(ctx context.Context, actor *auth.Prin
 		FileCount:     len(files),
 		TotalBytes:    totalBytes,
 		Files:         files,
+		Directories:   directories,
 	}, nil
 }
 
@@ -1099,6 +1095,9 @@ func (s *ProblemService) PublishRevision(ctx context.Context, actor *auth.Princi
 			CreatedAt:          now,
 		}
 		if err := s.problems.CreateRevisionTx(ctx, tx, rev); err != nil {
+			return err
+		}
+		if err := s.problems.SnapshotDatasetDirectoriesTx(ctx, tx, problemID, rev.ID); err != nil {
 			return err
 		}
 		if err := s.problems.SetLatestRevisionTx(ctx, tx, problemID, &rev.ID, now); err != nil {

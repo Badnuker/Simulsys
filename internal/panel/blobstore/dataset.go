@@ -283,7 +283,7 @@ func (s *Service) commitStagedDataset(ctx context.Context, stagedFiles []stagedD
 			Size:   sf.size,
 			Mode:   sf.mode,
 		}
-		if _, exists := uniqueTemps[sf.sha]; !exists {
+		if old, exists := uniqueTemps[sf.sha]; !exists || (old == nil && sf.temp != nil) {
 			uniqueTemps[sf.sha] = sf.temp
 			uniqueMedia[sf.sha] = "application/octet-stream"
 		}
@@ -334,13 +334,23 @@ func (s *Service) commitStagedDataset(ctx context.Context, stagedFiles []stagedD
 	err = store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, digest := range sortedDigests {
 			tmp := uniqueTemps[digest]
-			_, promote, err := s.lockOrInsertBlobTx(ctx, tx, digest, tmp.SizeBytes, uniqueMedia[digest], now)
-			if err != nil {
-				return err
-			}
-			if promote {
-				if _, err := s.backend.PromoteTemp(ctx, tmp); err != nil {
+			if tmp == nil {
+				obj, err := s.dbStore.LockObjectForUpdateTx(ctx, tx, digest)
+				if err != nil {
 					return err
+				}
+				if obj.Status == store.BlobStatusDeleting {
+					return ErrBlobDeleting
+				}
+			} else {
+				_, promote, err := s.lockOrInsertBlobTx(ctx, tx, digest, tmp.SizeBytes, uniqueMedia[digest], now)
+				if err != nil {
+					return err
+				}
+				if promote {
+					if _, err := s.backend.PromoteTemp(ctx, tmp); err != nil {
+						return err
+					}
 				}
 			}
 		}
@@ -377,7 +387,9 @@ func (s *Service) commitStagedDataset(ctx context.Context, stagedFiles []stagedD
 
 	// Clean up any redundant temp files (e.g., deduplicated entries).
 	for _, sf := range stagedFiles {
-		sf.temp.Cleanup()
+		if sf.temp != nil {
+			sf.temp.Cleanup()
+		}
 	}
 	manifestTemp.Cleanup()
 

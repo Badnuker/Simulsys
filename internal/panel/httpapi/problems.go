@@ -49,6 +49,8 @@ func (h *ProblemHandler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/v1/problems/{problem_id}/dataset", h.middleware.RequireAuth(http.HandlerFunc(h.handleUploadDataset)))
 	mux.Handle("GET /api/v1/problems/{problem_id}/dataset", h.middleware.RequireAuth(http.HandlerFunc(h.handleDownloadDataset)))
 	mux.Handle("GET /api/v1/problems/{problem_id}/dataset/summary", h.middleware.RequireAuth(http.HandlerFunc(h.handleGetDatasetSummary)))
+	mux.Handle("POST /api/v1/problems/{problem_id}/dataset/changes", h.middleware.RequireAuth(http.HandlerFunc(h.handleChangeDataset)))
+	mux.Handle("GET /api/v1/problems/{problem_id}/dataset/file", h.middleware.RequireAuth(http.HandlerFunc(h.handleReadDatasetFile)))
 
 	mux.Handle("POST /api/v1/problems/{problem_id}/publish", h.middleware.RequireAuth(http.HandlerFunc(h.handlePublish)))
 	mux.Handle("GET /api/v1/problems/{problem_id}/revisions", h.middleware.RequireAuth(http.HandlerFunc(h.handleListRevisions)))
@@ -327,7 +329,7 @@ func (h *ProblemHandler) handleUploadDataset(w http.ResponseWriter, r *http.Requ
 				Reader: bytes.NewReader(body),
 			})
 		}
-		dsRes, draftVer, err = h.problems.BindDraftDatasetFromFiles(r.Context(), p, probID, files)
+		dsRes, draftVer, err = h.problems.ChangeDraftDataset(r.Context(), p, probID, files, nil, nil, nil)
 
 	case strings.HasPrefix(ct, "application/gzip"),
 		strings.HasPrefix(ct, "application/x-gzip"),

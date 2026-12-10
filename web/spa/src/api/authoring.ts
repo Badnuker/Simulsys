@@ -32,7 +32,8 @@ export interface UpdateProblemDraftRequest {
 
 export interface DatasetFileUploadInput {
   path: string;
-  content: string;
+  content?: string;
+  content_base64?: string;
   mode?: '0644' | '0755';
 }
 
@@ -112,6 +113,13 @@ export const authoringApi = {
     apiClient
       .post<DatasetUploadResponse>(`/api/v1/problems/${encodeURIComponent(problemId)}/dataset`, { files })
       .then(toDatasetUploadResult),
+
+  changeDataset: (problemId: string, changes: { delete?: string[]; moves?: { from: string; to: string }[]; create_directories?: string[] }) =>
+    apiClient.post<DatasetUploadResponse>(`/api/v1/problems/${encodeURIComponent(problemId)}/dataset/changes`, changes)
+      .then(toDatasetUploadResult),
+
+  readDatasetFile: (problemId: string, path: string) =>
+    apiClient.get<{ content_base64: string }>(`/api/v1/problems/${encodeURIComponent(problemId)}/dataset/file?path=${encodeURIComponent(path)}`),
 
   getDatasetDownloadUrl: (problemId: string, revisionId?: string) => {
     const qs = revisionId ? `?revision_id=${encodeURIComponent(revisionId)}` : '';

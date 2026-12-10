@@ -412,6 +412,7 @@ export interface DatasetSummaryView {
   file_count: number;
   total_bytes: number;
   files: DatasetSummaryFile[];
+  directories?: string[];
 }
 
 export interface ProblemRevisionAuthor {
