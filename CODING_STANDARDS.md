@@ -16,6 +16,7 @@
 - **领域常量统一**：分支判定权限或写入审计事件时，统一使用共享常量（`store.AssessmentRole*`、`rbac.SubmissionRole` 类型的 `rbac.SubmissionRole*`、`auth.AuditAction*`）。
 - **系统级故障不伪装为普通 `CaseRun`**：外置或内置插件遭遇不可恢复基础设施/系统异常（如交互器非用户早退所致意外崩溃）时，须返回 `StructuredError` 中止当前单元以驱动 `Evaluation` 进入 `Failed (SystemError)`，不得将其作为正常 `CaseRun` 流入 `Aggregate`。
 - **可视化配置编辑器 Schema 保真**：面向 `problem_config_schema` 的可视化表单在 `read -> edit -> serialize` 往返中须无损保留既有字段与互斥错误（保留冲突分支交由校验器提示），对空白草稿 `{}` 缺失的必填项以占位提示呈现而非伪造默认值，并确保所有已配置数据路径（含数据包中已失效路径）均可见可移除。
+- **草稿与数据集的跨层一致性**：审查编辑、保存、发布和回滚时，核对事务边界、并发版本来源、失败后的持久状态，以及重新打开和并发编辑时的行为；确保文件与配置不会部分提交或覆盖更新。
 
 ## 4. 已接受例外与延期清单
 - **持久化层（`ADR-0009`）**：Slice 1–2 在 `internal/panel/store/` 统一采用手写 SQL-first 强类型 `pgx/v5` 仓储，`sqlc` 代码生成为可选项而非强制要求。
