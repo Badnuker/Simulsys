@@ -64,6 +64,18 @@ _Avoid_: Problem Version, Snapshot, 题目副本
 新建 **Problem** 时可选用的一份起始内容。创建后可独立修改，不随模板更新，也不代表题目已可发布。
 _Avoid_: 可发布样题, 题目副本
 
+**Problem Code（题号/短标识）**:
+**Problem** 在控制面中面向出题人与学生的紧凑可读标识（缺省由系统自增生成如 `P1000`），支持出题人自定义别名并在 URL 与题单中稳定引用。
+_Avoid_: Slug, 题号别名, Short ID
+
+**Problem Draft（题目草稿）**:
+某道 **Problem** 在未发布状态下的可变编辑状态；发布时冻结为不可变 **Problem Revision**，未发布草稿可被物理销毁或重置回最新发布版本。
+_Avoid_: 临时题目, 草稿副本, Draft State
+
+**Dataset Workspace（测试数据工作区）**:
+出题人在编辑 **Problem Draft** 时操作的轻量级虚拟文件目录，支持增量文件增删改重命名与规范测试包自动识别，发布时物化并哈希冻结为不可变 **Dataset Manifest**。
+_Avoid_: 临时文件池, 测试数据目录, Data Workspace
+
 **Dataset Manifest（数据包清单）**:
 描述单个 `Problem Revision` 测试数据包内全部文件相对路径、权限模式与内容摘要的不可变规范化清单，其自身摘要唯一标识该版本测试数据包。
 _Avoid_: Testcase Index, Data Zip, 数据包目录
