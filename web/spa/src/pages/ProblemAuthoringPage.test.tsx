@@ -120,7 +120,12 @@ describe('direct case data', () => {
     fireEvent.click(screen.getByTestId('coding-tab-testdata'));
     fireEvent.click(screen.getByRole('button', { name: 'case/' }));
     fireEvent.click(screen.getByRole('button', { name: '01.in' }));
-    const editor = await screen.findByDisplayValue(/hello/);
+    const editor = await waitFor(() => {
+      const matches = screen.getAllByDisplayValue(/hello/);
+      const fileEditor = matches.find((element) => !element.hasAttribute('aria-label'));
+      expect(fileEditor).toBeDefined();
+      return fileEditor!;
+    });
     fireEvent.change(editor, { target: { value: 'edited\n' } });
     fireEvent.click(within(editor.parentElement!).getByRole('button', { name: '保存草稿' }));
     await waitFor(() => expect(authoringApi.uploadDatasetFiles).toHaveBeenCalled());
