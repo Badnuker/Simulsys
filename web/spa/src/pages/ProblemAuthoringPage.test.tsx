@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { authoringApi } from '../api/authoring';
@@ -135,5 +135,71 @@ describe('direct case data', () => {
     await waitFor(() => expect(authoringApi.updateDraft).toHaveBeenCalledWith('p1', expect.objectContaining({
       expected_draft_version: 3, dataset_files: [],
     })));
+  });
+
+  it('keeps unsaved direct data when an unrelated workspace file is edited', async () => {
+    const changed = { ...dataset, files: [{ ...dataset.files[0], sha256: 'updated' }] };
+    vi.mocked(authoringApi.readDatasetFile).mockResolvedValue({ content_base64: btoa('old') });
+    vi.mocked(authoringApi.getDatasetSummary).mockResolvedValueOnce(dataset).mockResolvedValue(changed);
+    vi.mocked(authoringApi.uploadDatasetFiles).mockResolvedValue({ dataset: changed, draftVersion: 3 });
+    await enterDirectCase();
+    fireEvent.click(screen.getByTestId('coding-tab-testdata'));
+    fireEvent.click(screen.getByRole('button', { name: 'keep.txt' }));
+    const editor = await screen.findByDisplayValue('old');
+    fireEvent.change(editor, { target: { value: 'new' } });
+    fireEvent.click(within(editor.parentElement!).getByRole('button', { name: '保存草稿' }));
+    await waitFor(() => expect(authoringApi.uploadDatasetFiles).toHaveBeenCalled());
+    await waitFor(() => expect(screen.queryByDisplayValue('new')).not.toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('coding-tab-judge'));
+    expect(screen.getByLabelText('直接填写输入数据')).toHaveValue('hello\n');
+    fireEvent.click(screen.getByRole('button', { name: '保存草稿' }));
+    await waitFor(() => expect(authoringApi.updateDraft).toHaveBeenCalledWith('p1', expect.objectContaining({
+      expected_draft_version: 3,
+      dataset_files: [{ path: 'case/01.in', content: 'hello\n' }, { path: 'case/01.out', content: 'world\n' }],
+    })));
+  });
+
+  it('does not replace direct edits made while old file contents are loading', async () => {
+    const savedConfig = { ...config, cases: [{ ...config.cases[0], input: 'case/01.in', output: 'case/01.out' }] };
+    const savedDataset = { ...dataset, files: [
+      { path: 'case/01.in', size_bytes: 3, mode: '0644', sha256: 'a' },
+      { path: 'case/01.out', size_bytes: 3, mode: '0644', sha256: 'b' },
+    ] };
+    let resolveInput!: (value: { content_base64: string }) => void;
+    vi.mocked(authoringApi.getProblem).mockResolvedValue({ problem: { ...problem, draft_config: savedConfig } });
+    vi.mocked(authoringApi.getDatasetSummary).mockResolvedValue(savedDataset);
+    vi.mocked(authoringApi.readDatasetFile).mockImplementation((_id, path) => path.endsWith('.in')
+      ? new Promise((resolve) => { resolveInput = resolve; })
+      : Promise.resolve({ content_base64: btoa('old output') }));
+    render(<LocaleProvider><MemoryRouter initialEntries={['/authoring/problems/p1']}><Routes>
+      <Route path="/authoring/problems/:problemId" element={<ProblemAuthoringPage />} />
+    </Routes></MemoryRouter></LocaleProvider>);
+    fireEvent.click(await screen.findByTestId('coding-tab-judge'));
+    await waitFor(() => expect(resolveInput).toBeDefined());
+    fireEvent.change(screen.getByLabelText('测试点数据模式'), { target: { value: 'direct' } });
+    fireEvent.change(screen.getByLabelText('直接填写输入数据'), { target: { value: 'new input' } });
+    await act(async () => { resolveInput({ content_base64: btoa('old input') }); });
+    expect(screen.getByLabelText('直接填写输入数据')).toHaveValue('new input');
+  });
+
+  it('reopens readable direct cases even when another case cannot be read', async () => {
+    const savedConfig = { ...config, cases: [
+      { id: '01', input: 'case/01.in', output: 'case/01.out', points: 50 },
+      { id: '02', input: 'case/02.in', output: 'case/02.out', points: 50 },
+    ] };
+    const files = ['case/01.in', 'case/01.out', 'case/02.in', 'case/02.out'].map((path) =>
+      ({ path, size_bytes: 1, mode: '0644', sha256: path }));
+    vi.mocked(authoringApi.getProblem).mockResolvedValue({ problem: { ...problem, draft_config: savedConfig } });
+    vi.mocked(authoringApi.getDatasetSummary).mockResolvedValue({ ...dataset, files });
+    vi.mocked(authoringApi.readDatasetFile).mockImplementation(async (_id, path) => {
+      if (path === 'case/01.in') throw new Error('file too large');
+      return { content_base64: btoa(path.endsWith('.in') ? 'readable input' : 'readable output') };
+    });
+    render(<LocaleProvider><MemoryRouter initialEntries={['/authoring/problems/p1']}><Routes>
+      <Route path="/authoring/problems/:problemId" element={<ProblemAuthoringPage />} />
+    </Routes></MemoryRouter></LocaleProvider>);
+    fireEvent.click(await screen.findByTestId('coding-tab-judge'));
+    expect(await screen.findByLabelText('直接填写输入数据')).toHaveValue('readable input');
+    expect(screen.getByText('file too large')).toBeInTheDocument();
   });
 });

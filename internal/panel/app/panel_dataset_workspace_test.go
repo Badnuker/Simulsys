@@ -1,6 +1,7 @@
 package app_test
 
 import (
+ "context"
  "encoding/base64"
  "encoding/json"
  "net/http"
@@ -89,4 +90,34 @@ func TestPanel_DirectDataAtomicDraftSave(t *testing.T) {
  var after struct { Base64 string `json:"content_base64"` }
  if err := json.NewDecoder(file.Body).Decode(&after); err != nil { t.Fatal(err) }; file.Body.Close()
  if after.Base64 != content.Base64 { t.Fatal("failed save changed dataset file") }
+}
+
+func TestPanel_DirectDataFailedSaveRollsBackReferences(t *testing.T) {
+ h := testkit.NewPanelHarness(t)
+ admin := h.Login(t, h.AdminUsername, h.AdminPassword)
+ reg := admin.DoJSON(t, http.MethodPost, "/api/v1/admin/plugins", map[string]any{"manifest": sampleObjectiveManifest("1.0.0")})
+ reg.Body.Close()
+ created := admin.DoJSON(t, http.MethodPost, "/api/v1/problems", map[string]any{"title": "Direct", "plugin_id": "builtin.objective", "plugin_version": "1.0.0", "draft_config": validObjectiveDraftConfig("4")})
+ var body struct { Problem struct { ID string `json:"id"` } `json:"problem"` }
+ if err := json.NewDecoder(created.Body).Decode(&body); err != nil { t.Fatal(err) }; created.Body.Close()
+ root := "/api/v1/problems/" + body.Problem.ID
+ folder := admin.DoJSON(t, http.MethodPost, root+"/dataset/changes", map[string]any{"create_directories": []string{"blocked"}})
+ var change struct { Version int64 `json:"draft_version"` }
+ if err := json.NewDecoder(folder.Body).Decode(&change); err != nil { t.Fatal(err) }; folder.Body.Close()
+ if folder.StatusCode != http.StatusOK { t.Fatalf("create directory: %d", folder.StatusCode) }
+ count := func() int {
+  t.Helper()
+  var n int
+  if err := h.DB.Pool.QueryRow(context.Background(), "SELECT count(*) FROM blob_references WHERE owner_type = 'draft_dataset' AND owner_id = $1", body.Problem.ID).Scan(&n); err != nil { t.Fatal(err) }
+  return n
+ }
+ before := count()
+ failed := admin.DoJSON(t, http.MethodPatch, root, map[string]any{"title": "Changed", "expected_draft_version": change.Version, "dataset_files": []map[string]string{{"path": "blocked", "content": "failed save content"}}})
+ failed.Body.Close()
+ if failed.StatusCode < 400 { t.Fatalf("collision accepted: %d", failed.StatusCode) }
+ if got := count(); got != before { t.Fatalf("failed save retained references: before=%d after=%d", before, got) }
+ get := admin.DoJSON(t, http.MethodGet, root, nil)
+ var after struct { Problem struct { Title string `json:"title"`; Version int64 `json:"draft_version"` } `json:"problem"` }
+ if err := json.NewDecoder(get.Body).Decode(&after); err != nil { t.Fatal(err) }; get.Body.Close()
+ if after.Problem.Title != "Direct" || after.Problem.Version != change.Version { t.Fatalf("failed save changed draft: %+v", after.Problem) }
 }

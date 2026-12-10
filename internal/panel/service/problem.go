@@ -539,7 +539,7 @@ func (s *ProblemService) UpdateProblemDraft(ctx context.Context, actor *auth.Pri
 			if err != nil {
 				return err
 			}
-			result, err := s.blobSvc.MergeDataset(ctx, base, in.DatasetFiles, nil, nil, blobstore.DatasetOptions{OwnerType: store.BlobOwnerDraftDataset, OwnerID: problemID.String()})
+			result, err := s.blobSvc.MergeDataset(ctx, base, in.DatasetFiles, nil, nil, blobstore.DatasetOptions{OwnerType: store.BlobOwnerDraftDataset, OwnerID: problemID.String(), Tx: tx})
 			if err != nil {
 				return err
 			}

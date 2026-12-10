@@ -70,6 +70,8 @@ export function ProblemAuthoringPage() {
   const [configObj, setConfigObj] = useState<Record<string, unknown>>({});
   const [directData, setDirectData] = useState<Record<string, { input: string; output: string }>>({});
   const directBaseline = useRef<Record<string, { input: string; output: string }>>({});
+  const directCurrent = useRef(directData);
+  const directLoadSequence = useRef(0);
   const [configMode, setConfigMode] = useState<'slot' | 'form' | 'json'>('form');
   const [codingTab, setCodingTab] = useState<CodingWorkbenchTab>('statement');
   const [configJsonText, setConfigJsonText] = useState('{}');
@@ -132,10 +134,12 @@ export function ProblemAuthoringPage() {
   }, [routeProblemId, selectedId]);
 
   const loadDirectData = useCallback(async (id: string, cfg: Record<string, unknown>, summary: DatasetSummaryView) => {
+    const sequence = ++directLoadSequence.current;
+    const snapshot = directCurrent.current;
     const coding = readCodingConfig(cfg);
     const cases = [...(coding.cases ?? []), ...(coding.subtasks ?? []).flatMap((subtask) => subtask.cases)];
     const paths = new Set(summary.files.map((file) => file.path));
-    const entries = await Promise.all(cases.filter((tc) =>
+    const results = await Promise.allSettled(cases.filter((tc) =>
       /^case\/[^/]+\.in$/.test(tc.input) &&
       tc.output !== undefined && tc.output === `${tc.input.slice(0, -3)}.out` &&
       paths.has(tc.input) && paths.has(tc.output)
@@ -146,10 +150,25 @@ export function ProblemAuthoringPage() {
       };
       return [tc.input, { input: await read(tc.input), output: await read(tc.output!) }] as const;
     }));
-    const next = Object.fromEntries(entries);
-    directBaseline.current = next;
+    if (sequence !== directLoadSequence.current) return;
+    const next = { ...directCurrent.current };
+    const baseline = { ...directBaseline.current };
+    for (const result of results) {
+      if (result.status === 'rejected') {
+        setError(result.reason instanceof Error ? result.reason.message : t('common.unknownError'));
+        continue;
+      }
+      const [path, value] = result.value;
+      const current = directCurrent.current[path];
+      const previous = directBaseline.current[path];
+      if (current !== snapshot[path] || (current && (!previous || current.input !== previous.input || current.output !== previous.output))) continue;
+      next[path] = value;
+      baseline[path] = value;
+    }
+    directBaseline.current = baseline;
+    directCurrent.current = next;
     setDirectData(next);
-  }, []);
+  }, [t]);
 
   const loadProblemDetail = useCallback(
     async (id: string) => {
@@ -190,6 +209,7 @@ export function ProblemAuthoringPage() {
         setConfigJsonText(JSON.stringify(cfg, null, 2));
         setJsonError(null);
         directBaseline.current = {};
+        directCurrent.current = {};
         setDirectData({});
         await loadDirectData(id, cfg, dsRes);
       } catch (err) {
@@ -261,6 +281,40 @@ export function ProblemAuthoringPage() {
       setJsonError(t('authoring.jsonParseError'));
     }
   }
+  function handleDirectDataChange(next: typeof directData) {
+    directCurrent.current = next;
+    setDirectData(next);
+  }
+
+  function datasetChanged(version: number, summary: DatasetSummaryView) {
+    if (!detail) return;
+    const before = new Map((dataset?.files ?? []).map((file) => [file.path, file.sha256]));
+    const after = new Map(summary.files.map((file) => [file.path, file.sha256]));
+    const changed = (path: string) => before.get(path) !== after.get(path);
+    const next = { ...directCurrent.current };
+    const baseline = { ...directBaseline.current };
+    let conflicting = false;
+    for (const [path, value] of Object.entries(next)) {
+      if (!changed(path) && !changed(`${path.slice(0, -3)}.out`)) continue;
+      const original = baseline[path];
+      if (!original || original.input !== value.input || original.output !== value.output) {
+        conflicting = true;
+      } else {
+        delete next[path];
+        delete baseline[path];
+      }
+    }
+    directCurrent.current = next;
+    directBaseline.current = baseline;
+    setDirectData(next);
+    if (!conflicting) {
+      setDetail((prev) => prev && prev.id === detail.id && version === (prev.draft_version ?? 0) + 1
+        ? { ...prev, draft_version: version } : prev);
+    }
+    setDataset(summary);
+    void loadDirectData(detail.id, configObj, summary);
+  }
+
 
   function directFiles() {
     const referenced = collectReferencedDatasetFiles(readCodingConfig(configObj));
@@ -382,19 +436,14 @@ export function ProblemAuthoringPage() {
 
   async function handleUploadArchive(file: File | undefined) {
     if (!detail || !file) return;
-    const capturedVersion = detail.draft_version;
+
     setUploadingDataset(true);
     setError(null);
     setNotice(null);
     try {
       const { dataset, draftVersion } = await authoringApi.uploadDatasetArchive(detail.id, file);
       // Keep the current form edits; only the persisted dataset and draft version changed.
-      if (directFiles().length === 0) setDetail((prev) => {
-        if (!prev || prev.id !== detail.id || prev.draft_version !== capturedVersion) return prev;
-        return { ...prev, draft_version: draftVersion };
-      });
-      setDataset(dataset);
-      if (directFiles().length === 0) void loadDirectData(detail.id, configObj, dataset).catch((err) => setError(err instanceof Error ? err.message : t('common.unknownError')));
+      datasetChanged(draftVersion, dataset);
     } catch (err) {
       setError(err instanceof Error ? err.message : t('common.unknownError'));
     } finally {
@@ -405,19 +454,14 @@ export function ProblemAuthoringPage() {
 
   async function uploadQuickFile(path: string, content: string): Promise<boolean> {
     if (!detail || !path.trim()) return false;
-    const capturedVersion = detail.draft_version;
+
     setUploadingDataset(true);
     setError(null);
     try {
-      const { dataset, draftVersion } = await authoringApi.uploadDatasetFiles(detail.id, [
+      const { dataset: nextDataset, draftVersion } = await authoringApi.uploadDatasetFiles(detail.id, [
         { path: path.trim(), content, mode: '0644' },
       ]);
-      if (directFiles().length === 0) setDetail((prev) => {
-        if (!prev || prev.id !== detail.id || prev.draft_version !== capturedVersion) return prev;
-        return { ...prev, draft_version: draftVersion };
-      });
-      setDataset((prev) => ({ ...dataset, directories: prev?.directories }));
-      if (directFiles().length === 0) void loadDirectData(detail.id, configObj, dataset).catch((err) => setError(err instanceof Error ? err.message : t('common.unknownError')));
+      datasetChanged(draftVersion, { ...nextDataset, directories: dataset?.directories });
       return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : t('common.unknownError'));
@@ -890,20 +934,14 @@ export function ProblemAuthoringPage() {
             onObjChange: handleFormConfigChange,
             onJsonTextChange: handleJsonTextChange,
             directData,
-            onDirectDataChange: setDirectData,
+            onDirectDataChange: handleDirectDataChange,
           }}
           dataset={{
             summary: dataset,
             uploading: uploadingDataset,
             onUploadArchive: handleUploadArchive,
             onUploadQuickFile: uploadQuickFile,
-            onDatasetChanged: (version, summary) => {
-              if (directFiles().length === 0) {
-                setDetail((prev) => prev && prev.id === detail.id ? { ...prev, draft_version: Math.max(prev.draft_version ?? 0, version) } : prev);
-                void loadDirectData(detail.id, configObj, summary).catch((err) => setError(err instanceof Error ? err.message : t('common.unknownError')));
-              }
-              setDataset(summary);
-            },
+            onDatasetChanged: datasetChanged,
           }}
           activeTab={codingTab}
           onTabChange={setCodingTab}
