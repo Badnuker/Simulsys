@@ -27,7 +27,7 @@ async function createProblemViaAuthoringUI(
 
   if (opts.pluginKey.startsWith('plugin.oi_coding')) {
     await page.getByRole('button', { name: /^(OI \/ 交互编程题|OI \/ Interactive Coding)/ }).click();
-  } else if (opts.pluginKey.startsWith('builtin_objective')) {
+  } else if (opts.pluginKey.startsWith('builtin.objective@')) {
     await page.getByRole('button', { name: /^(客观题|Objective Questions)/ }).click();
   } else {
     await page.getByRole('button', { name: /^(主观简答题|Short Answer Questions)/ }).click();
@@ -35,7 +35,8 @@ async function createProblemViaAuthoringUI(
 
   const createResp = await createRespPromise;
   expect(createResp.status()).toBe(201);
-  const body = (await createResp.json()) as { problem: { id: string } };
+  const body = (await createResp.json()) as { problem: { id: string; plugin_id: string; plugin_version: string } };
+  expect(`${body.problem.plugin_id}@${body.problem.plugin_version}`).toBe(opts.pluginKey);
 
   const workbench = page.getByTestId(
     opts.pluginKey.startsWith('plugin.oi_coding@')
@@ -49,19 +50,23 @@ async function createProblemViaAuthoringUI(
   const visSelect = workbench.getByRole('combobox', { name: /^(可见性|Visibility)$/ });
   await visSelect.selectOption('public');
 
-  // Fill statement if provided
-  if (opts.statement) {
-    const stmtInput = workbench.getByRole('textbox', { name: /^(题目正文|Problem Statement)$/ });
-    if (await stmtInput.count() > 0) {
-      await stmtInput.fill(opts.statement);
-    }
+  if (opts.pluginKey.startsWith('plugin.oi_coding@')) {
+    await workbench.getByRole('button', { name: /^(源码编辑|Markdown Source)$/ }).click();
   }
+  await workbench.getByRole('textbox', { name: /^(题目正文|Problem Statement)$/ }).fill(opts.statement);
 
-  // Save the draft changes
-  await page.getByRole('button', { name: /^(保存草稿|Save Draft)$/ }).click();
-  await page.waitForResponse(
+  if (opts.pluginKey.startsWith('plugin.oi_coding@')) {
+    await workbench.getByTestId('coding-tab-visibility').click();
+  } else {
+    await workbench.getByRole('button', { name: /^(源码编辑|JSON Source)$/ }).click();
+  }
+  await workbench.getByTestId('problem-config-json-editor').fill(JSON.stringify(opts.config, null, 2));
+
+  const saveResponse = page.waitForResponse(
     (r) => r.url().includes(`/api/v1/problems/${body.problem.id}`) && r.request().method() === 'PATCH',
   );
+  await page.getByRole('button', { name: /^(保存草稿|Save Draft)$/ }).click();
+  expect((await saveResponse).status()).toBe(200);
 
   return body.problem.id;
 }
@@ -203,7 +208,7 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
     await workbench.getByPlaceholder(/cases\/01\.in/).fill('notes.txt');
     await workbench.getByPlaceholder(/^(输入文件内容\.\.\.|File contents\.\.\.)$/).fill('Example');
     await workbench.getByRole('button', { name: /^(上传并绑定|Upload & Bind)$/ }).click();
-    await expect(workbench.getByRole('cell', { name: 'notes.txt', exact: true })).toBeVisible();
+    await expect(workbench.getByRole('button', { name: 'notes.txt', exact: true })).toBeVisible();
 
     // Upload real tar dataset containing 1.in and interactor.cpp via UI file input.
     const tarBuf = buildTarArchive({
@@ -219,8 +224,8 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
       buffer: tarBuf,
     });
     expect((await uploadDatasetPromise).status()).toBe(201);
-    await expect(workbench.getByRole('cell', { name: 'interactor.cpp', exact: true })).toBeVisible();
-    await expect(workbench.getByRole('cell', { name: '1.in', exact: true })).toBeVisible();
+    await expect(workbench.getByRole('button', { name: 'interactor.cpp', exact: true })).toBeVisible();
+    await expect(workbench.getByRole('button', { name: '1.in', exact: true })).toBeVisible();
 
     // Verify x-student-visible preview strips hidden interactor/cases fields, then publish cleanly.
     await workbench.getByTestId('coding-tab-visibility').click();
