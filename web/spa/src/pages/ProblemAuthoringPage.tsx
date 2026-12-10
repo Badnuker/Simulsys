@@ -7,7 +7,6 @@ import {
   CodingProblemWorkbench,
   type CodingWorkbenchTab,
 } from '../components/authoring/CodingProblemWorkbench';
-import { FirstPublishChecklist } from '../components/authoring/FirstPublishChecklist';
 import { QuickAddDatasetFileForm } from '../components/authoring/QuickAddDatasetFileForm';
 import { StudentVisibilityPanel } from '../components/authoring/StudentVisibilityPanel';
 import { PluginSlotFrame } from '../components/plugin/PluginSlotFrame';
@@ -219,23 +218,6 @@ export function ProblemAuthoringPage() {
     [problemConfigSchema, configObj],
   );
 
-
-  // Navigation handlers for FirstPublishChecklist
-  function handleNavigateToStatement() {
-    if (isCodingWorkbench) setCodingTab('statement');
-  }
-
-  function handleNavigateToConfig() {
-    if (isCodingWorkbench) setCodingTab('judge');
-  }
-
-  function handleNavigateToDataset() {
-    if (isCodingWorkbench) setCodingTab('testdata');
-  }
-
-  function handleNavigateToPreview() {
-    if (isCodingWorkbench) setCodingTab('visibility');
-  }
   function handleFormConfigChange(next: Record<string, unknown>) {
     setConfigObj(next);
     setConfigJsonText(JSON.stringify(next, null, 2));
@@ -899,21 +881,6 @@ export function ProblemAuthoringPage() {
       )}
 
       {loading && <div className="card card-pad">{t('common.loading')}</div>}
-
-      {/* FirstPublishChecklist Component */}
-      {!loading && detail && (
-        <FirstPublishChecklist
-          statementMd={statementMd}
-          configErrors={clientSchemaErrors}
-          jsonError={jsonError}
-          dataset={dataset}
-          activePlugin={activePlugin}
-          onNavigateToStatement={handleNavigateToStatement}
-          onNavigateToConfig={handleNavigateToConfig}
-          onNavigateToDataset={handleNavigateToDataset}
-          onNavigateToPreview={handleNavigateToPreview}
-        />
-      )}
 
       {/* Authoring Workbench: LibreOJ Multi-Tab Workbench for plugin.oi_coding, 3-Column Workbench for other plugins */}
       {!loading && detail && isCodingWorkbench && (

@@ -34,6 +34,20 @@ func writeDatasetFiles(t *testing.T, files map[string]string) string {
 	return dir
 }
 
+func TestManifest_DefaultTemplateLanguages(t *testing.T) {
+	var manifest struct {
+		DefaultTemplate struct {
+			AllowedLanguages []string `json:"allowed_languages"`
+		} `json:"default_template"`
+	}
+	if err := json.Unmarshal(oi_coding.ManifestJSON(), &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(manifest.DefaultTemplate.AllowedLanguages, []string{"cpp", "c", "python3"}) {
+		t.Fatalf("unexpected default languages: %v", manifest.DefaultTemplate.AllowedLanguages)
+	}
+}
+
 func TestManifest_RuntimeSeparation_SchemaCompile_AndStudentVisibleProjection(t *testing.T) {
 	// 1. Validate manifest.json & runtime.json adhere strictly to Plugin Package separation via pluginhost.DiscoverPackages.
 	pluginsDir := t.TempDir()

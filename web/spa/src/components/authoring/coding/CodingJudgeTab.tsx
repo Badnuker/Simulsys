@@ -146,6 +146,7 @@ export function CodingJudgeTab({
 }: CodingJudgeTabProps) {
   const { locale, t } = useLocale();
   const [customLangInput, setCustomLangInput] = useState('');
+  const [customLanguages, setCustomLanguages] = useState<string[]>([]);
   const [checkerExecMode, setCheckerExecMode] = useState<'source' | 'binary'>(() =>
     codingCfg.checker?.binary_path && !codingCfg.checker?.source_path ? 'binary' : 'source',
   );
@@ -173,11 +174,11 @@ export function CodingJudgeTab({
 
   const allLanguageChips = useMemo(() => {
     const known = new Map<string, string>(DEFAULT_CODING_LANGUAGES.map((l) => [l.id, l.label]));
-    for (const id of codingCfg.allowed_languages) {
+    for (const id of [...customLanguages, ...codingCfg.allowed_languages]) {
       if (!known.has(id)) known.set(id, id);
     }
     return Array.from(known.entries()).map(([id, label]) => ({ id, label }));
-  }, [codingCfg.allowed_languages]);
+  }, [customLanguages, codingCfg.allowed_languages]);
 
   const extraCompileEntries = useMemo(() => {
     const datasetPathSet = new Set(datasetFiles.map((f) => f.path));
@@ -200,6 +201,9 @@ export function CodingJudgeTab({
   }, [datasetFiles, codingCfg.extra_compile_files]);
 
   const toggleLanguage = (langId: string) => {
+    if (!DEFAULT_CODING_LANGUAGES.some((language) => language.id === langId)) {
+      setCustomLanguages((prev) => prev.includes(langId) ? prev : [...prev, langId]);
+    }
     patchCodingConfig((prev) => {
       const exists = prev.allowed_languages.includes(langId);
       return {
@@ -214,6 +218,9 @@ export function CodingJudgeTab({
   const handleAddCustomLanguage = () => {
     const id = customLangInput.trim();
     if (!id) return;
+    if (!DEFAULT_CODING_LANGUAGES.some((language) => language.id === id)) {
+      setCustomLanguages((prev) => prev.includes(id) ? prev : [...prev, id]);
+    }
     if (!codingCfg.allowed_languages.includes(id)) {
       patchCodingConfig((prev) => ({
         ...prev,
@@ -518,6 +525,7 @@ export function CodingJudgeTab({
                       key={lang.id}
                       type="button"
                       className={`btn btn-sm${active ? ' btn-primary' : ''}`}
+                      aria-pressed={active}
                       onClick={() => toggleLanguage(lang.id)}
                     >
                       <span>{lang.label}</span>
