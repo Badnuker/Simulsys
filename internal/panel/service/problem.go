@@ -285,7 +285,7 @@ func (s *ProblemService) CreateProblem(ctx context.Context, actor *auth.Principa
 
 	title := strings.TrimSpace(in.Title)
 	if title == "" {
-		return ProblemAuthoringView{}, fmt.Errorf("%w: title is required", ErrInvalidInput)
+		title = "Untitled Problem"
 	}
 	vis := strings.TrimSpace(in.Visibility)
 	if vis == "" {
@@ -336,6 +336,13 @@ func (s *ProblemService) CreateProblem(ctx context.Context, actor *auth.Principa
 	}
 
 	err = store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if prob.Slug == nil {
+			autoCode, err := s.problems.NextProblemCodeTx(ctx, tx)
+			if err != nil {
+				return err
+			}
+			prob.Slug = &autoCode
+		}
 		if err := s.problems.CreateProblemTx(ctx, tx, prob); err != nil {
 			return err
 		}
@@ -374,6 +381,20 @@ func (s *ProblemService) ListProblems(ctx context.Context, actor *auth.Principal
 
 	out := make([]any, 0, len(items))
 	for _, prob := range items {
+		var latestAuthorRev *RevisionAuthorView
+		var latestPubRev *RevisionPublicView
+		if prob.LatestRevisionID != nil {
+			if rev, err := s.problems.GetRevision(ctx, *prob.LatestRevisionID); err == nil {
+				aRev := toRevisionAuthorView(rev)
+				latestAuthorRev = &aRev
+				if rev.ArchivedAt == nil {
+					if pRev, err := s.projectRevisionForStudent(ctx, rev); err == nil {
+						latestPubRev = &pRev
+					}
+				}
+			}
+		}
+
 		isMaint := isAdmin
 		if !isMaint {
 			isMaint, err = s.problems.IsMaintainer(ctx, prob.ID, actor.User.ID)
@@ -382,9 +403,9 @@ func (s *ProblemService) ListProblems(ctx context.Context, actor *auth.Principal
 			}
 		}
 		if isMaint {
-			out = append(out, toProblemAuthoringView(prob, nil, true))
+			out = append(out, toProblemAuthoringView(prob, latestAuthorRev, true))
 		} else {
-			out = append(out, toProblemPublicView(prob, nil))
+			out = append(out, toProblemPublicView(prob, latestPubRev))
 		}
 	}
 	return out, nil

@@ -9,6 +9,7 @@ import { LoginPage } from './pages/LoginPage';
 import { AssessmentDetailPage } from './pages/AssessmentDetailPage';
 import { AssessmentsPage } from './pages/AssessmentsPage';
 import { ProblemAuthoringPage } from './pages/ProblemAuthoringPage';
+import { AuthoringProblemsPage } from './pages/AuthoringProblemsPage';
 import { ReviewWorkbenchPage } from './pages/ReviewWorkbenchPage';
 import { ProblemDetailPage } from './pages/ProblemDetailPage';
 import { ProblemsPage } from './pages/ProblemsPage';
@@ -155,10 +156,14 @@ export function AppRoutes() {
       />
 
       <Route
+        path="/authoring"
+        element={<Navigate to="/authoring/problems" replace />}
+      />
+      <Route
         path="/authoring/problems"
         element={
           <RequireAuth allowedRoles={STAFF_ROLES}>
-            <ProblemAuthoringPage />
+            <AuthoringProblemsPage />
           </RequireAuth>
         }
       />

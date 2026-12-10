@@ -19,30 +19,50 @@ async function createProblemViaAuthoringUI(
   },
 ): Promise<string> {
   await page.goto(`${stack.baseUrl}/authoring/problems`, { waitUntil: 'domcontentloaded' });
-  await page.getByRole('button', { name: /^(新建题目草稿|New Problem Draft)$/ }).click();
-
-  const createButton = page.getByRole('button', { name: /^(创建草稿|Create Draft)$/ });
-  const drawer = page.locator('.card.card-pad').filter({ has: createButton });
-  await drawer.getByRole('textbox', { name: /^(题目标题|Title)$/ }).fill(opts.title);
-  await drawer.getByRole('combobox', { name: /^(可见性|Visibility)$/ }).selectOption('public');
-  await drawer.getByRole('combobox', { name: /^(题型插件|Problem Plugin)$/ }).selectOption(opts.pluginKey);
-  await drawer.getByRole('textbox', { name: /^(题目正文|Problem Statement)$/ }).fill(opts.statement);
-  await drawer.getByRole('radio', { name: /^(从空白开始|Start from blank)$/ }).check();
-  await drawer.getByRole('textbox', { name: 'draft_config (JSON)', exact: true }).fill(JSON.stringify(opts.config, null, 2));
+  await page.getByTestId('authoring-new-problem-btn').click();
 
   const createRespPromise = page.waitForResponse(
     (r) => r.url().endsWith('/api/v1/problems') && r.request().method() === 'POST',
   );
-  await createButton.click();
+
+  if (opts.pluginKey.startsWith('plugin.oi_coding')) {
+    await page.getByRole('button', { name: /^(OI \/ 交互编程题|OI \/ Interactive Coding)/ }).click();
+  } else if (opts.pluginKey.startsWith('builtin_objective')) {
+    await page.getByRole('button', { name: /^(客观题|Objective Questions)/ }).click();
+  } else {
+    await page.getByRole('button', { name: /^(主观简答题|Short Answer Questions)/ }).click();
+  }
+
   const createResp = await createRespPromise;
   expect(createResp.status()).toBe(201);
   const body = (await createResp.json()) as { problem: { id: string } };
+
   const workbench = page.getByTestId(
     opts.pluginKey.startsWith('plugin.oi_coding@')
       ? 'coding-authoring-workbench'
       : 'authoring-workbench-3col',
   );
-  await expect(workbench.getByRole('textbox', { name: /^(题目标题|Title)$/ })).toHaveValue(opts.title);
+  const titleInput = workbench.getByRole('textbox', { name: /^(题目标题|Title)$/ });
+  await titleInput.fill(opts.title);
+
+  // Update visibility to public
+  const visSelect = workbench.getByRole('combobox', { name: /^(可见性|Visibility)$/ });
+  await visSelect.selectOption('public');
+
+  // Fill statement if provided
+  if (opts.statement) {
+    const stmtInput = workbench.getByRole('textbox', { name: /^(题目正文|Problem Statement)$/ });
+    if (await stmtInput.count() > 0) {
+      await stmtInput.fill(opts.statement);
+    }
+  }
+
+  // Save the draft changes
+  await page.getByRole('button', { name: /^(保存草稿|Save Draft)$/ }).click();
+  await page.waitForResponse(
+    (r) => r.url().includes(`/api/v1/problems/${body.problem.id}`) && r.request().method() === 'PATCH',
+  );
+
   return body.problem.id;
 }
 

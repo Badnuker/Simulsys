@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import { authoringApi } from '../api/authoring';
 import { ApiError } from '../api/client';
 import { problemsApi } from '../api/problems';
@@ -20,7 +20,6 @@ import type {
   ProblemAuthoringDetail,
   ProblemMaintainer,
   ProblemRevisionAuthor,
-  ProblemSummary,
   ValidationDiagnostic,
 } from '../types/api';
 import { isCodingPlugin } from '../utils/codingAuthoring';
@@ -53,7 +52,6 @@ export function ProblemAuthoringPage() {
   const { locale, t } = useLocale();
   const archiveInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [problems, setProblems] = useState<ProblemSummary[]>([]);
   const [plugins, setPlugins] = useState<PluginListItem[]>([]);
   const [selectedId, setSelectedId] = useState<string>(routeProblemId || '');
   const [detail, setDetail] = useState<ProblemAuthoringDetail | null>(null);
@@ -109,7 +107,6 @@ export function ProblemAuthoringPage() {
         authoringApi.listPlugins(true),
       ]);
       const maintainable = (probRes.problems ?? []).filter((p) => p.is_maintainer !== false);
-      setProblems(maintainable);
       const plugList = plugRes.plugins ?? [];
       setPlugins(plugList);
       if (routeProblemId) {
@@ -283,15 +280,13 @@ export function ProblemAuthoringPage() {
       });
       setDetail(res.problem);
       setNotice(t('authoring.draftSaved'));
-      setProblems((prev) =>
-        prev.map((item) =>
-          item.id === res.problem.id
-            ? { ...item, title: res.problem.title, visibility: res.problem.visibility }
-            : item,
-        ),
-      );
+
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('common.unknownError'));
+      if (err instanceof ApiError && err.status === 409) {
+        setError(t('authoring.slugConflictError'));
+      } else {
+        setError(err instanceof Error ? err.message : t('common.unknownError'));
+      }
     } finally {
       setSaving(false);
     }
@@ -333,13 +328,7 @@ export function ProblemAuthoringPage() {
       });
       setDetail(res.problem);
       savedDraftVersion = res.problem.draft_version;
-      setProblems((prev) =>
-        prev.map((item) =>
-          item.id === res.problem.id
-            ? { ...item, title: res.problem.title, visibility: res.problem.visibility }
-            : item,
-        ),
-      );
+
     } catch (err) {
       // Save failed (e.g., conflict) - do not publish
       setError(err instanceof Error ? err.message : t('common.unknownError'));
@@ -522,7 +511,6 @@ export function ProblemAuthoringPage() {
       setCreateStatement('');
       setCreateUseDefaultTemplate(true);
       setCreateConfigText('{}');
-      setProblems((prev) => [res.problem, ...prev]);
       setSelectedId(res.problem.id);
       navigate(`/authoring/problems/${res.problem.id}`, { replace: true });
     } catch (err) {
@@ -544,33 +532,17 @@ export function ProblemAuthoringPage() {
           padding: '14px 18px',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-          <h1 style={{ margin: 0, fontSize: '18px', fontWeight: 700 }}>{t('authoring.title')}</h1>
-          <select
-            className="input"
-            aria-label={t('authoring.selectProblem')}
-            style={{ width: 'auto', minWidth: '240px' }}
-            value={selectedId}
-            onChange={(e) => {
-              const id = e.target.value;
-              setSelectedId(id);
-              if (id) navigate(`/authoring/problems/${id}`, { replace: true });
-            }}
-          >
-            {problems.length === 0 && <option value="">{t('authoring.noProblems')}</option>}
-            {problems.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.title} ({p.plugin_id})
-              </option>
-            ))}
-          </select>
-          <button
-            type="button"
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+          <Link
+            to="/authoring/problems"
             className="btn btn-sm"
-            onClick={() => setActiveDrawer(activeDrawer === 'create' ? 'none' : 'create')}
+            style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
           >
-            {t('authoring.newProblem')}
-          </button>
+            &larr; {t('authoring.backToList')}
+          </Link>
+          <h1 style={{ margin: 0, fontSize: '18px', fontWeight: 700 }}>
+            {detail?.slug ? `${detail.slug} - ` : ''}{detail?.title || t('authoring.title')}
+          </h1>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
@@ -1119,12 +1091,18 @@ export function ProblemAuthoringPage() {
               </div>
             </div>
             <div className="va-pane-body" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr', gap: '10px' }}>
                 <label>
                   <div style={{ fontSize: '12.5px', fontWeight: 600, marginBottom: '4px' }}>
                     {t('authoring.fieldTitle')}
                   </div>
                   <input className="input" value={title} onChange={(e) => setTitle(e.target.value)} />
+                </label>
+                <label>
+                  <div style={{ fontSize: '12.5px', fontWeight: 600, marginBottom: '4px' }}>
+                    {t('authoring.fieldSlug')}
+                  </div>
+                  <input className="input mono" aria-label={t('authoring.fieldSlug')} value={slug} onChange={(e) => setSlug(e.target.value)} />
                 </label>
                 <label>
                   <div style={{ fontSize: '12.5px', fontWeight: 600, marginBottom: '4px' }}>

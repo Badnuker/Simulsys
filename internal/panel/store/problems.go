@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -89,6 +90,24 @@ func (s *ProblemStore) CreateProblemTx(ctx context.Context, tx pgx.Tx, p Problem
 		return ErrConflict
 	}
 	return err
+}
+
+func (s *ProblemStore) NextProblemCodeTx(ctx context.Context, tx pgx.Tx) (string, error) {
+	for {
+		var seq int64
+		if err := tx.QueryRow(ctx, `SELECT nextval('problem_code_seq')`).Scan(&seq); err != nil {
+			return "", err
+		}
+		code := fmt.Sprintf("P%d", seq)
+		var exists bool
+		err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM problems WHERE slug = $1)`, code).Scan(&exists)
+		if err != nil {
+			return "", err
+		}
+		if !exists {
+			return code, nil
+		}
+	}
 }
 
 func (s *ProblemStore) GetProblem(ctx context.Context, id uuid.UUID) (Problem, error) {
