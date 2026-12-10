@@ -22,11 +22,12 @@ export function CodingTestdataTab({ problemId, dataset, uploading, referencedFil
   const [directory, setDirectory] = useState('');
   const [selected, setSelected] = useState<string[]>([]);
   const [showQuickFile, setShowQuickFile] = useState(false);
-  const [editing, setEditing] = useState<{ path: string; content: string } | null>(null);
+  const [editing, setEditing] = useState<{ path: string; content: string; mode: '0644' | '0755' } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const uploadRef = useRef<HTMLInputElement>(null);
   const files = dataset?.files ?? [];
+  const filesByPath = new Map(files.map((file) => [file.path, file]));
   const prefix = directory ? `${directory}/` : '';
   const children = new Map<string, { path: string; folder: boolean; size?: number }>();
   for (const path of [...(dataset?.directories ?? []), ...files.map((f) => f.path)]) {
@@ -36,7 +37,7 @@ export function CodingTestdataTab({ problemId, dataset, uploading, referencedFil
     const slash = rest.indexOf('/');
     const name = slash < 0 ? rest : rest.slice(0, slash);
     const child = prefix + name;
-    const file = files.find((f) => f.path === child);
+    const file = filesByPath.get(child);
     children.set(child, { path: child, folder: slash >= 0 || !file, size: file?.size_bytes });
   }
   const entries = [...children.values()].sort((a, b) => Number(b.folder) - Number(a.folder) || a.path.localeCompare(b.path));
@@ -60,7 +61,7 @@ export function CodingTestdataTab({ problemId, dataset, uploading, referencedFil
       const bytes = Uint8Array.from(atob(content_base64), (c) => c.charCodeAt(0));
       const content = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
       if (content.includes('\0')) throw new Error(t('authoring.workspaceBinary'));
-      setEditing({ path, content });
+      setEditing({ path, content, mode: files.find((file) => file.path === path)?.mode === '0755' ? '0755' : '0644' });
     } catch (err) { setError(err instanceof Error ? err.message : t('common.unknownError')); }
     finally { setBusy(false); }
   };
@@ -100,7 +101,7 @@ export function CodingTestdataTab({ problemId, dataset, uploading, referencedFil
       <p>{t('authoring.workspaceDropHint')}</p>
       {error && <div role="alert" className="alert">{error}</div>}
       {showQuickFile && <QuickAddDatasetFileForm uploading={disabled} onCancel={() => setShowQuickFile(false)} onSubmit={(path, content) => onUploadQuickFile(prefix + path, content)} variant="elevated" />}
-      {editing && <div className="card-pad"><strong>{editing.path}</strong><textarea className="input mono" rows={10} value={editing.content} onChange={(e) => setEditing({ ...editing, content: e.target.value })} /><button type="button" className="btn btn-sm" onClick={() => setEditing(null)}>{t('authoring.cancel')}</button><button type="button" className="btn btn-sm" disabled={disabled} onClick={() => { const current = editing; void run(async () => { const result = await authoringApi.uploadDatasetFiles(problemId, [{ path: current.path, content: current.content }]); setEditing(null); return result; }); }}>{t('authoring.saveDraft')}</button></div>}
+      {editing && <div className="card-pad"><strong>{editing.path}</strong><textarea className="input mono" rows={10} value={editing.content} onChange={(e) => setEditing({ ...editing, content: e.target.value })} /><button type="button" className="btn btn-sm" onClick={() => setEditing(null)}>{t('authoring.cancel')}</button><button type="button" className="btn btn-sm" disabled={disabled} onClick={() => { const current = editing; void run(async () => { const result = await authoringApi.uploadDatasetFiles(problemId, [{ path: current.path, content: current.content, mode: current.mode }]); setEditing(null); return result; }); }}>{t('authoring.saveDraft')}</button></div>}
       <table className="tbl"><thead><tr><th>{t('authoring.datasetPath')}</th><th>{t('authoring.coding.fileRoleCol')}</th><th>{t('authoring.coding.fileBindingCol')}</th><th>{t('authoring.datasetSize')}</th><th>{t('authoring.colAction')}</th></tr></thead><tbody>
         {entries.map((entry) => {
           const role = classifyDatasetFile(entry.path);

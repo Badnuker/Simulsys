@@ -856,7 +856,7 @@ export function ProblemAuthoringPage() {
             onUploadArchive: handleUploadArchive,
             onUploadQuickFile: uploadQuickFile,
             onDatasetChanged: (version, summary) => {
-              setDetail((prev) => prev && prev.id === detail.id ? { ...prev, draft_version: version } : prev);
+              setDetail((prev) => prev && prev.id === detail.id ? { ...prev, draft_version: Math.max(prev.draft_version ?? 0, version) } : prev);
               setDataset(summary);
             },
           }}

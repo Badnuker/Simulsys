@@ -28,3 +28,16 @@ func (s *ProblemStore) ReplaceDraftDatasetDirectoriesTx(ctx context.Context, tx 
  for _, p := range paths { if _, err := tx.Exec(ctx, `INSERT INTO draft_dataset_directories (problem_id,path) VALUES ($1,$2)`, id,p); err != nil { return err } }
  return nil
 }
+
+// SnapshotDatasetDirectoriesTx freezes workspace directory metadata with a revision.
+func (s *ProblemStore) SnapshotDatasetDirectoriesTx(ctx context.Context, tx pgx.Tx, problemID, revisionID uuid.UUID) error {
+ _, err := tx.Exec(ctx, `INSERT INTO revision_dataset_directories (revision_id,path) SELECT $2,path FROM draft_dataset_directories WHERE problem_id=$1`, problemID, revisionID)
+ return err
+}
+
+// RestoreDatasetDirectoriesTx replaces workspace directories with a revision snapshot.
+func (s *ProblemStore) RestoreDatasetDirectoriesTx(ctx context.Context, tx pgx.Tx, problemID, revisionID uuid.UUID) error {
+ if _, err := tx.Exec(ctx, `DELETE FROM draft_dataset_directories WHERE problem_id=$1`, problemID); err != nil { return err }
+ _, err := tx.Exec(ctx, `INSERT INTO draft_dataset_directories (problem_id,path) SELECT $1,path FROM revision_dataset_directories WHERE revision_id=$2`, problemID, revisionID)
+ return err
+}

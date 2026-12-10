@@ -25,6 +25,10 @@ func TestPanel_DatasetWorkspaceIncrementalChanges(t *testing.T) {
  var summary struct { Files []struct { Path string `json:"path"`; SHA string `json:"sha256"` } `json:"files"`; Directories []string `json:"directories"` }
  if err:=json.NewDecoder(r.Body).Decode(&summary); err!=nil { t.Fatal(err) }; r.Body.Close()
  if len(summary.Files)!=3 || len(summary.Directories)!=1 || summary.Directories[0]!="samples/empty/nested" { t.Fatalf("unexpected workspace: %+v",summary) }
+ file := admin.DoJSON(t,http.MethodGet,root+"/file?path=samples%2Fone.in",nil)
+ var content struct { Base64 string `json:"content_base64"` }
+ if err:=json.NewDecoder(file.Body).Decode(&content); err!=nil { t.Fatal(err) }; file.Body.Close()
+ if file.StatusCode!=http.StatusOK || content.Base64!="b3JpZ2luYWw=" { t.Fatalf("renamed file contents: status=%d content=%q",file.StatusCode,content.Base64) }
  send(root+"/changes",map[string]any{"delete":[]string{"samples"}})
  summary.Directories = nil
  r=admin.DoJSON(t,http.MethodGet,root+"/summary",nil); if err:=json.NewDecoder(r.Body).Decode(&summary); err!=nil { t.Fatal(err) }; r.Body.Close()

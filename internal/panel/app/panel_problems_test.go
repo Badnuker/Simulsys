@@ -412,6 +412,9 @@ func TestPanel_ProblemDraftImmutableAndDiscard(t *testing.T) {
 		return body.Digest
 	}
 	publishedDigest := upload("original")
+	r = admin.DoJSON(t, http.MethodPost, "/api/v1/problems/"+id+"/dataset/changes", map[string]any{"create_directories": []string{"published/empty"}})
+	r.Body.Close()
+	if r.StatusCode != http.StatusOK { t.Fatalf("create published directory: %d", r.StatusCode) }
 	r = admin.DoJSON(t, http.MethodPost, "/api/v1/problems/"+id+"/publish", nil)
 	var published struct { Revision struct { ID string `json:"id"` } `json:"revision"` }
 	if err := json.NewDecoder(r.Body).Decode(&published); err != nil || r.StatusCode != http.StatusCreated {
@@ -424,6 +427,9 @@ func TestPanel_ProblemDraftImmutableAndDiscard(t *testing.T) {
 	r.Body.Close()
 	if r.StatusCode != http.StatusOK { t.Fatalf("change draft: %d", r.StatusCode) }
 	upload("changed")
+	r = admin.DoJSON(t, http.MethodPost, "/api/v1/problems/"+id+"/dataset/changes", map[string]any{"delete": []string{"published"}, "create_directories": []string{"changed"}})
+	r.Body.Close()
+	if r.StatusCode != http.StatusOK { t.Fatalf("change directories: %d", r.StatusCode) }
 	r = admin.DoJSON(t, http.MethodPost, "/api/v1/problems/"+id+"/draft/discard", map[string]any{"latest_revision_id": nil})
 	r.Body.Close()
 	if r.StatusCode != http.StatusConflict { t.Fatalf("stale delete confirmation: %d", r.StatusCode) }
@@ -447,4 +453,9 @@ func TestPanel_ProblemDraftImmutableAndDiscard(t *testing.T) {
 		restored.Problem.Config["items"] == nil || restored.Problem.Config["changed"] != nil {
 		t.Fatalf("incorrect restored draft: %+v", restored.Problem)
 	}
+	r = admin.DoJSON(t, http.MethodGet, "/api/v1/problems/"+id+"/dataset/summary", nil)
+	var workspace struct { Directories []string `json:"directories"` }
+	if err := json.NewDecoder(r.Body).Decode(&workspace); err != nil { t.Fatal(err) }
+	r.Body.Close()
+	if len(workspace.Directories) != 1 || workspace.Directories[0] != "published/empty" { t.Fatalf("incorrect restored directories: %v", workspace.Directories) }
 }

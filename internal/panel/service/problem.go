@@ -586,6 +586,9 @@ func (s *ProblemService) DiscardDraft(ctx context.Context, actor *auth.Principal
 			if _, err := s.problems.UpdateProblemDraftTx(ctx, tx, cur); err != nil {
 				return err
 			}
+			if err := s.problems.RestoreDatasetDirectoriesTx(ctx, tx, problemID, rev.ID); err != nil {
+				return err
+			}
 		}
 		return s.auditSvc.RecordTx(ctx, tx, auth.AuditEntry{
 			ActorUserID: actorID, ActorType: actorType, Action: action,
@@ -747,25 +750,6 @@ func (s *ProblemService) BindDraftDatasetFromTar(ctx context.Context, actor *aut
 	} else {
 		dsRes, err = s.blobSvc.CreateDatasetFromTar(ctx, r, opts)
 	}
-	if err != nil {
-		return blobstore.DatasetResult{}, 0, err
-	}
-	draftVer, err := s.bindDraftDatasetDigest(ctx, problemID, dsRes.DatasetDigest)
-	if err != nil {
-		return blobstore.DatasetResult{}, 0, err
-	}
-	return dsRes, draftVer, nil
-}
-
-// BindDraftDatasetFromFiles ingests files into CAS BlobStore and binds draft_dataset_digest on problemID.
-func (s *ProblemService) BindDraftDatasetFromFiles(ctx context.Context, actor *auth.Principal, problemID uuid.UUID, files []blobstore.DatasetFileInput) (blobstore.DatasetResult, int64, error) {
-	if err := s.authorizeProblemWrite(ctx, actor, problemID); err != nil {
-		return blobstore.DatasetResult{}, 0, err
-	}
-	dsRes, err := s.blobSvc.CreateDatasetFromFiles(ctx, files, blobstore.DatasetOptions{
-		OwnerType: store.BlobOwnerDraftDataset,
-		OwnerID:   problemID.String(),
-	})
 	if err != nil {
 		return blobstore.DatasetResult{}, 0, err
 	}
@@ -1111,6 +1095,9 @@ func (s *ProblemService) PublishRevision(ctx context.Context, actor *auth.Princi
 			CreatedAt:          now,
 		}
 		if err := s.problems.CreateRevisionTx(ctx, tx, rev); err != nil {
+			return err
+		}
+		if err := s.problems.SnapshotDatasetDirectoriesTx(ctx, tx, problemID, rev.ID); err != nil {
 			return err
 		}
 		if err := s.problems.SetLatestRevisionTx(ctx, tx, problemID, &rev.ID, now); err != nil {
