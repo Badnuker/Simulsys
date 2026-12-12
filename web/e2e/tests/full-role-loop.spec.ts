@@ -7,6 +7,8 @@ import {
   type StackInfo,
 } from '../support/stack';
 import type { Page } from '@playwright/test';
+import { gzipSync } from 'node:zlib';
+import { readFile } from 'node:fs/promises';
 
 async function createProblemViaAuthoringUI(
   page: Page,
@@ -75,6 +77,210 @@ async function confirmPublishViaUI(page: Page): Promise<void> {
   await page.getByTestId('publish-revision-btn').click();
   await page.getByRole('button', { name: /^(保存并发布|Save & Publish)$/ }).click();
 }
+
+test('OI editor preserves pairs across flat and grouped removals', async ({ page, stack }) => {
+  await loginViaUI(page, stack.baseUrl, stack.adminUser, stack.adminPass);
+  const id = await createProblemViaAuthoringUI(page, stack, {
+    title: 'OI case ordering', pluginKey: 'plugin.oi_coding@1.0.0', statement: 'Ordering',
+    config: { judge_mode: 'standard', allowed_languages: ['cpp'], time_limit_ms: 1000, memory_limit_mb: 256 },
+  });
+  const judge = page.getByTestId('coding-tab-judge');
+  const add = page.getByRole('button', { name: /添加测试点/ });
+  const modes = page.getByLabel('测试点数据模式');
+  const inputs = page.getByLabel('直接填写输入数据');
+  const outputs = page.getByLabel('直接填写期望输出');
+  const save = async () => {
+    const patch = page.waitForResponse((r) => r.url().endsWith(`/api/v1/problems/${id}`) && r.request().method() === 'PATCH');
+    const button = page.getByRole('button', { name: '保存草稿', exact: true });
+    await button.click();
+    expect((await patch).status()).toBe(200);
+    await expect(add.first()).toBeEnabled();
+    await page.reload();
+    await judge.click();
+  };
+  await page.getByTestId('coding-tab-statement').click();
+  const description = page.getByLabel(/题目描述/);
+  await description.fill('');
+  await description.pressSequentially('Given a tree ');
+  await description.press('Enter');
+  await description.pressSequentially('  Keep indentation.');
+  await expect(description).toHaveValue('Given a tree \n  Keep indentation.');
+  await judge.click();
+  await expect(modes).toHaveCount(0);
+  for (const n of [1, 2, 3]) {
+    await add.click();
+    await expect(modes.last()).toHaveValue('direct');
+    await inputs.last().fill(`input ${n}`);
+    await outputs.last().fill(`output ${n}`);
+    if (n === 1) {
+      await page.getByLabel('分值', { exact: true }).fill('37');
+      await page.getByTestId('coding-tab-testdata').click();
+      await expect(page.getByRole('textbox', { name: 'dataset.json' })).toHaveValue(/"points": 37/);
+      await expect(page.getByRole('button', { name: '导出数据包' })).toBeDisabled();
+      await judge.click();
+    }
+    await expect(page.getByText(/未找到测试输入文件|未找到测试输出文件/)).toHaveCount(0);
+    await page.getByRole('button', { name: '保存', exact: true }).click();
+    await expect(modes.last()).toHaveValue('path');
+  }
+  await page.getByRole('button', { name: '移除', exact: true }).nth(1).click();
+  await page.getByTestId('coding-tab-testdata').click();
+  await page.getByRole('button', { name: 'cases/', exact: true }).click();
+  await expect(page.getByRole('button', { name: /^3\.(in|out)$/ })).toHaveCount(0);
+  await expect(page.getByText('测试数据已调整，保存草稿后生效。')).toHaveCount(1);
+  await page.getByRole('button', { name: '2.in', exact: true }).click();
+  await expect(page.getByRole('textbox', { name: 'cases/2.in' })).toHaveValue('input 3');
+  await page.getByRole('button', { name: '2.out', exact: true }).click();
+  await expect(page.getByRole('textbox', { name: 'cases/2.out' })).toHaveValue('output 3');
+  await page.getByLabel('题目标题').fill('Unsaved title survives undo');
+  await page.reload();
+  await judge.click();
+  await expect(modes).toHaveCount(2);
+  await page.getByRole('button', { name: '撤销结构调整' }).click();
+  await expect(modes).toHaveCount(3);
+  await expect(page.getByLabel('题目标题')).toHaveValue('Unsaved title survives undo');
+  await page.getByRole('button', { name: '移除', exact: true }).nth(1).click();
+  await save();
+  await expect(modes).toHaveCount(2);
+  await expect(page.getByLabel('输入文件', { exact: true }).last()).toHaveValue('cases/2.in');
+  await modes.last().selectOption('direct');
+  await expect(inputs).toHaveValue('input 3');
+  await expect(outputs).toHaveValue('output 3');
+  await page.getByRole('button', { name: '子任务模式' }).click();
+  await page.getByRole('button', { name: /新增子任务/ }).click();
+  await expect(modes).toHaveCount(2);
+  await save();
+  await expect(add).toHaveCount(2);
+  await add.last().click();
+  await inputs.last().fill('four');
+  await outputs.last().fill('answer');
+  await save();
+  await add.first().click();
+  await expect(page.getByText('测试数据已调整，保存草稿后生效。')).toBeVisible();
+  await page.getByRole('button', { name: '移除', exact: true }).nth(2).click();
+  await expect(page.getByText('测试数据已调整，保存草稿后生效。')).toHaveCount(0);
+  await page.getByRole('button', { name: '删除子任务' }).first().click();
+  await save();
+  await expect(modes).toHaveCount(1);
+  await expect(page.getByLabel('输入文件', { exact: true })).toHaveValue('cases/1.in');
+  await modes.first().selectOption('direct');
+  await expect(inputs).toHaveValue('four');
+  await expect(outputs).toHaveValue('answer');
+  await page.getByRole('button', { name: '移除', exact: true }).click();
+  await page.getByTestId('coding-tab-testdata').click();
+  await expect(page.getByRole('button', { name: 'cases/', exact: true })).toHaveCount(0);
+});
+
+test('OI archive imports scoring and atomically replaces the old test set', async ({ page, stack }) => {
+  await loginViaUI(page, stack.baseUrl, stack.adminUser, stack.adminPass);
+  const id = await createProblemViaAuthoringUI(page, stack, {
+    title: 'Dataset descriptor coverage', pluginKey: 'plugin.oi_coding@1.0.0', statement: 'Test data import',
+    config: { judge_mode: 'standard', allowed_languages: ['cpp'], time_limit_ms: 1000, memory_limit_mb: 256 },
+  });
+  const tab = page.getByTestId('coding-tab-testdata');
+  const fileInput = page.locator('input[type="file"][accept=".tar,.tar.gz,.tgz,.zip"]');
+  const upload = async (files: Record<string, string>, status: number, gzip = false) => {
+    await tab.click();
+    page.once('dialog', (dialog) => dialog.accept());
+    const response = page.waitForResponse((r) =>
+      r.request().method() === 'POST' && r.url().includes(`/api/v1/problems/${id}/dataset?expected_draft_version=`));
+    const tar = buildTarArchive(files);
+    await fileInput.setInputFiles({
+      name: gzip ? 'dataset.tar.gz' : 'dataset.tar',
+      mimeType: gzip ? 'application/gzip' : 'application/x-tar',
+      buffer: gzip ? gzipSync(tar) : tar,
+    });
+    expect((await response).status()).toBe(status);
+  };
+  await tab.click();
+  await page.getByText('数据包格式说明', { exact: true }).click();
+  await expect(page.getByText('平铺测试点示例')).toBeVisible();
+  await expect(page.getByText('子任务示例')).toBeVisible();
+  await upload({
+    'dataset.json': '{"cases":[{"points":25},{"points":75}]}',
+    'cases/1.in': 'first', 'cases/1.out': 'A',
+    'cases/2.in': 'second', 'cases/2.out': 'B',
+    'old.txt': 'old helper',
+  }, 201);
+  await expect(page.getByRole('textbox', { name: 'dataset.json' })).toHaveValue(/"points": 25/);
+  await page.getByRole('button', { name: 'cases/', exact: true }).click();
+  await expect(page.getByRole('button', { name: /dataset\.json/ })).toHaveCount(0);
+  await expect(page.getByRole('textbox', { name: 'dataset.json' })).toHaveCount(0);
+  await page.getByRole('button', { name: '根目录', exact: true }).click();
+  await expect(page.getByRole('textbox', { name: 'dataset.json' })).toHaveValue(/"points": 25/);
+  await page.getByTestId('coding-tab-judge').click();
+  await expect(page.getByLabel('分值', { exact: true }).first()).toHaveValue('25');
+  await expect(page.getByLabel('分值', { exact: true }).last()).toHaveValue('75');
+  await page.getByLabel('时间限制（毫秒）').fill('1800');
+  await upload({ 'cases/1.in': 'wrong', 'cases/1.out': 'wrong' }, 400);
+  await expect(page.getByRole('button', { name: 'old.txt', exact: true })).toBeVisible();
+
+  await upload({
+    'dataset.json': '{"subtasks":[{"id":"single","points":77,"count":1}]}',
+    'cases/1.in': 'replacement', 'cases/1.out': 'C',
+  }, 201, true);
+  await expect(page.getByRole('button', { name: 'old.txt', exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: 'cases/', exact: true }).click();
+  await expect(page.getByRole('button', { name: '2.in', exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: '1.in', exact: true }).click();
+  const preview = page.getByRole('textbox', { name: 'cases/1.in' });
+  await expect(preview).toHaveValue('replacement');
+  await expect(preview).toHaveAttribute('readonly', '');
+  await page.getByTestId('coding-tab-judge').click();
+  await expect(page.getByLabel('时间限制（毫秒）')).toHaveValue('1800');
+  await page.getByTestId('coding-tab-visibility').click();
+  const config = page.getByTestId('problem-config-json-editor');
+  await expect(config).toHaveValue(/"points": 77/);
+  await expect(config).toHaveValue(/"id": "single"/);
+  await page.reload();
+  await page.getByTestId('coding-tab-visibility').click();
+  await expect(config).toHaveValue(/"points": 77/);
+  await expect(config).toHaveValue(/"time_limit_ms": 1800/);
+  await tab.click();
+  await expect(page.getByRole('textbox', { name: 'dataset.json' })).toHaveValue(/"count": 1/);
+  await test.info().attach('dataset-browser', { body: await page.screenshot(), contentType: 'image/png' });
+  const exportFormat = page.getByRole('combobox', { name: '导出格式' });
+  await expect(exportFormat).toHaveValue('tar');
+  const archives = [];
+  for (const format of ['tar', 'zip']) {
+    await exportFormat.selectOption(format);
+    const downloading = page.waitForEvent('download');
+    await page.getByRole('link', { name: '导出数据包' }).click();
+    const download = await downloading;
+    expect(download.suggestedFilename()).toMatch(new RegExp(`\\.${format}$`));
+    const path = await download.path();
+    if (!path) throw new Error('Dataset archive download failed');
+    archives.push({
+      name: download.suggestedFilename(),
+      mimeType: format === 'zip' ? 'application/zip' : 'application/x-tar',
+      buffer: await readFile(path),
+    });
+  }
+  await page.getByTestId('coding-tab-judge').click();
+  await page.getByRole('button', { name: '删除子任务' }).click();
+  await tab.click();
+  await expect(page.getByRole('textbox', { name: 'dataset.json' })).toHaveValue('{}');
+
+  for (const archive of archives) {
+    page.once('dialog', (dialog) => dialog.accept());
+    const reimport = page.waitForResponse((r) =>
+      r.request().method() === 'POST' && r.url().includes(`/api/v1/problems/${id}/dataset?expected_draft_version=`));
+    await fileInput.setInputFiles(archive);
+    expect((await reimport).status()).toBe(201);
+    await expect(page.getByRole('textbox', { name: 'dataset.json' })).toHaveValue(/"points": 77/);
+  }
+  await page.getByRole('button', { name: 'cases/', exact: true }).click();
+  await page.getByRole('button', { name: '1.in', exact: true }).click();
+  await expect(page.getByRole('textbox', { name: 'cases/1.in' })).toHaveValue('replacement');
+  await page.getByTestId('coding-tab-judge').click();
+  await page.getByRole('button', { name: /新增子任务/ }).click();
+  await page.getByRole('button', { name: /添加测试点/ }).last().click();
+  await page.getByLabel('直接填写输入数据').fill('new group input');
+  await page.getByLabel('直接填写期望输出').fill('new group output');
+  await page.getByRole('button', { name: '保存', exact: true }).click();
+  await expect(page.getByLabel('测试点数据模式').last()).toHaveValue('path');
+
+});
 
 test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
   test('Admin -> Instructor -> Student (3 types + interactive report_viewer) -> Grader (Rubric + internal_note isolation) -> Admin Ops & SystemError Troubleshooting', async ({
@@ -194,7 +400,7 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
           export_log: true,
           log_visibility: 'public',
         },
-        cases: [{ id: 'g1', input: '1.in', points: 100 }],
+        cases: [{ id: '1', input: 'cases/1.in', output: 'cases/1.out', points: 100 }],
       },
     });
 
@@ -204,27 +410,25 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
 
     const workbench = page.getByTestId('coding-authoring-workbench');
     await workbench.getByTestId('coding-tab-testdata').click();
-    await workbench.getByRole('button', { name: /^(快速添加文件|Quick Add File)$/ }).click();
-    await workbench.getByPlaceholder(/cases\/01\.in/).fill('notes.txt');
-    await workbench.getByPlaceholder(/^(输入文件内容\.\.\.|File contents\.\.\.)$/).fill('Example');
-    await workbench.getByRole('button', { name: /^(上传并绑定|Upload & Bind)$/ }).click();
-    await expect(workbench.getByRole('button', { name: 'notes.txt', exact: true })).toBeVisible();
-
-    // Upload real tar dataset containing 1.in and interactor.cpp via UI file input.
+    // Upload the descriptor, paired files and the interactor together.
     const tarBuf = buildTarArchive({
-      '1.in': '42\n',
+      'dataset.json': '{"cases":[{"points":100}]}',
+      'cases/1.in': '42\n',
+      'cases/1.out': '42\n',
       'interactor.cpp': '#include "testlib.h"\nint main() { return 0; }\n',
     });
     const uploadDatasetPromise = page.waitForResponse(
       (r) => r.url().includes(`/api/v1/problems/${oiProblemId}/dataset`) && r.request().method() === 'POST',
     );
-    await page.locator('input[type="file"][accept=".tar,.tar.gz,.tgz"]').setInputFiles({
+    page.once('dialog', (dialog) => dialog.accept());
+    await page.locator('input[type="file"][accept=".tar,.tar.gz,.tgz,.zip"]').setInputFiles({
       name: 'interactive-dataset.tar',
       mimeType: 'application/x-tar',
       buffer: tarBuf,
     });
     expect((await uploadDatasetPromise).status()).toBe(201);
     await expect(workbench.getByRole('button', { name: 'interactor.cpp', exact: true })).toBeVisible();
+    await workbench.getByRole('button', { name: 'cases/', exact: true }).click();
     await expect(workbench.getByRole('button', { name: '1.in', exact: true })).toBeVisible();
 
     // Verify x-student-visible preview strips hidden interactor/cases fields, then publish cleanly.
@@ -378,7 +582,7 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
     });
     await expect(page.getByTestId('report-verdict-value')).toContainText(/Accepted|通过/);
 
-    // Verify plugin.oi_coding report_viewer iframe reads interactive-g1.log via readArtifact Range chunks!
+    // Verify the report viewer reads the interaction log via readArtifact Range chunks.
     const oiReportIframe = page.getByTestId('plugin-slot-iframe-report_viewer');
     await expect(oiReportIframe).toBeVisible();
     expect(await oiReportIframe.getAttribute('sandbox')).toBe('allow-scripts');

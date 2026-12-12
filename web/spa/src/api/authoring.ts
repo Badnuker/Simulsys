@@ -29,6 +29,7 @@ export interface UpdateProblemDraftRequest {
   draft_config?: Record<string, unknown>;
   expected_draft_version?: number;
   dataset_files?: DatasetFileUploadInput[];
+  dataset_case_sources?: number[];
 }
 
 export interface DatasetFileUploadInput {
@@ -40,17 +41,18 @@ export interface DatasetFileUploadInput {
 
 interface DatasetUploadResponse extends Omit<DatasetSummaryView, 'files'> {
   draft_version: number;
+  draft_config?: Record<string, unknown>;
   manifest: {
     entries: Array<Omit<DatasetSummaryFile, 'size_bytes'> & { size: number }>;
   };
 }
 
-function toDatasetUploadResult({ draft_version, manifest, ...summary }: DatasetUploadResponse) {
+function toDatasetUploadResult({ draft_version, draft_config, manifest, ...summary }: DatasetUploadResponse) {
   const dataset: DatasetSummaryView = {
     ...summary,
     files: manifest.entries.map(({ size, ...file }) => ({ ...file, size_bytes: size })),
   };
-  return { draftVersion: draft_version, dataset };
+  return { draftVersion: draft_version, draftConfig: draft_config, dataset };
 }
 
 export const authoringApi = {
@@ -102,11 +104,12 @@ export const authoringApi = {
     );
   },
 
-  uploadDatasetArchive: (problemId: string, file: File) => {
+  uploadDatasetArchive: (problemId: string, file: File, expectedVersion?: number) => {
     const form = new FormData();
     form.append('file', file, file.name);
+    const query = expectedVersion === undefined ? '' : `?expected_draft_version=${expectedVersion}`;
     return apiClient
-      .post<DatasetUploadResponse>(`/api/v1/problems/${encodeURIComponent(problemId)}/dataset`, form)
+      .post<DatasetUploadResponse>(`/api/v1/problems/${encodeURIComponent(problemId)}/dataset${query}`, form)
       .then(toDatasetUploadResult);
   },
 
@@ -115,12 +118,11 @@ export const authoringApi = {
       .post<DatasetUploadResponse>(`/api/v1/problems/${encodeURIComponent(problemId)}/dataset`, { files })
       .then(toDatasetUploadResult),
 
-  changeDataset: (problemId: string, changes: { delete?: string[]; moves?: { from: string; to: string }[]; create_directories?: string[] }) =>
-    apiClient.post<DatasetUploadResponse>(`/api/v1/problems/${encodeURIComponent(problemId)}/dataset/changes`, changes)
-      .then(toDatasetUploadResult),
-
-  readDatasetFile: (problemId: string, path: string) =>
-    apiClient.get<{ content_base64: string }>(`/api/v1/problems/${encodeURIComponent(problemId)}/dataset/file?path=${encodeURIComponent(path)}`),
+  readDatasetFile: (problemId: string, path: string, datasetDigest?: string) => {
+    const query = new URLSearchParams({ path });
+    if (datasetDigest) query.set('dataset_digest', datasetDigest);
+    return apiClient.get<{ content_base64: string }>(`/api/v1/problems/${encodeURIComponent(problemId)}/dataset/file?${query}`);
+  },
 
   getDatasetDownloadUrl: (problemId: string, revisionId?: string) => {
     const qs = revisionId ? `?revision_id=${encodeURIComponent(revisionId)}` : '';
