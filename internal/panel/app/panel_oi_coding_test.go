@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -107,7 +108,15 @@ func registerOICodingManifest(t *testing.T, admin *testkit.CookieClient) {
 
 func uploadOIDataset(t *testing.T, h *testkit.PanelHarness, actor *testkit.CookieClient, problemID string, files map[string]string) string {
 	t.Helper()
-	resp := doRawDataReq(t, http.MethodPost, h.BaseURL()+"/api/v1/problems/"+problemID+"/dataset", buildTestTar(t, files), map[string]string{
+	root := "/api/v1/problems/" + problemID
+	var current struct {
+		Problem struct {
+			Version int64 `json:"draft_version"`
+		} `json:"problem"`
+	}
+	responseJSON(t, actor.DoJSON(t, http.MethodGet, root, nil), http.StatusOK, &current)
+	url := h.BaseURL() + root + "/dataset?expected_draft_version=" + strconv.FormatInt(current.Problem.Version, 10)
+	resp := doRawDataReq(t, http.MethodPost, url, buildTestTar(t, files), map[string]string{
 		httpapi.CSRFHeaderName: actor.CSRFToken,
 		"Content-Type":         "application/x-tar",
 	}, []*http.Cookie{actor.SessionCookie, actor.CSRFCookie})
@@ -616,8 +625,8 @@ func TestPanel_OICoding_E2E_Validate_Projection_Languages_Verdicts_FileIO_SPJ_An
 				"scoring_mode": "min",
 				"fail_fast":    false,
 				"cases": []map[string]any{
-					{"id": "c1", "input": "1.in", "output": "1.ans", "visibility": "public"},
-					{"id": "c2", "input": "2.in", "output": "2.ans", "visibility": "hidden"},
+					{"id": "1", "input": "cases/1.in", "output": "cases/1.out", "visibility": "public"},
+					{"id": "2", "input": "cases/2.in", "output": "cases/2.out", "visibility": "hidden"},
 				},
 			},
 		},
@@ -638,14 +647,17 @@ func TestPanel_OICoding_E2E_Validate_Projection_Languages_Verdicts_FileIO_SPJ_An
 	}), http.StatusCreated, &probCreated)
 	stdProbID := probCreated.Problem.ID
 
-	// Upload INCOMPLETE dataset (missing 2.in) -> ValidateProblem MUST block publish with 422 PROBLEM_CONFIG_INVALID!
+	// Add an unfilled second case after importing a valid one-case package.
 	uploadOIDataset(t, h, admin, stdProbID, map[string]string{
-		"1.in":       "case1",
-		"1.ans":      "OK:case1\n",
-		"2.ans":      "OK:case2\n",
-		"grader.cpp": "int g(){return 1;}",
-		"grader.h":   "int g();",
+		"dataset.json": `{"cases":[{"points":100}]}`,
+		"cases/1.in":   "case1",
+		"cases/1.out":  "OK:case1\n",
+		"grader.cpp":   "int g(){return 1;}",
+		"grader.h":     "int g();",
 	})
+	responseJSON(t, admin.DoJSON(t, http.MethodPatch, "/api/v1/problems/"+stdProbID, map[string]any{
+		"draft_config": stdConfig,
+	}), http.StatusOK, nil)
 	badPub := admin.DoJSON(t, http.MethodPost, "/api/v1/problems/"+stdProbID+"/publish", nil)
 	var badBody map[string]any
 	responseJSON(t, badPub, http.StatusBadRequest, &badBody)
@@ -659,12 +671,13 @@ func TestPanel_OICoding_E2E_Validate_Projection_Languages_Verdicts_FileIO_SPJ_An
 
 	// Upload complete dataset -> publish succeeds!
 	uploadOIDataset(t, h, admin, stdProbID, map[string]string{
-		"1.in":       "case1",
-		"1.ans":      "OK:case1\n",
-		"2.in":       "case2",
-		"2.ans":      "OK:case2\n",
-		"grader.cpp": "int g(){return 1;}",
-		"grader.h":   "int g();",
+		"dataset.json": `{"subtasks":[{"id":"st1","label":"Basic","points":100,"count":2}]}`,
+		"cases/1.in":   "case1",
+		"cases/1.out":  "OK:case1\n",
+		"cases/2.in":   "case2",
+		"cases/2.out":  "OK:case2\n",
+		"grader.cpp":   "int g(){return 1;}",
+		"grader.h":     "int g();",
 	})
 	responseJSON(t, admin.DoJSON(t, http.MethodPost, "/api/v1/problems/"+stdProbID+"/publish", nil), http.StatusCreated, nil)
 
@@ -673,7 +686,7 @@ func TestPanel_OICoding_E2E_Validate_Projection_Languages_Verdicts_FileIO_SPJ_An
 	var stuProbRaw map[string]any
 	responseJSON(t, stuProbResp, http.StatusOK, &stuProbRaw)
 	stuStr := stringMustJSON(stuProbRaw)
-	for _, secret := range []string{"batch_size", "extra_compile_files", "grader.cpp", "1.in", "2.ans", `"checker"`} {
+	for _, secret := range []string{"batch_size", "extra_compile_files", "grader.cpp", "cases/1.in", "cases/2.out", `"checker"`} {
 		if strings.Contains(stuStr, secret) {
 			t.Fatalf("student problem view leaked forbidden secret %q: %s", secret, stuStr)
 		}
@@ -749,13 +762,14 @@ func TestPanel_OICoding_E2E_Validate_Projection_Languages_Verdicts_FileIO_SPJ_An
 			"input_filename":    "game.in",
 			"output_filename":   "game.out",
 			"checker":           map[string]any{"kind": "custom_testlib", "source_path": "checker.cpp"},
-			"cases":             []map[string]any{{"id": "c1", "input": "1.in", "output": "1.ans", "points": 100}},
+			"cases":             []map[string]any{{"id": "1", "input": "cases/1.in", "output": "cases/1.out", "points": 100}},
 		},
 	}), http.StatusCreated, &spjProb)
 	uploadOIDataset(t, h, admin, spjProb.Problem.ID, map[string]string{
-		"1.in":        "spj1",
-		"1.ans":       "OK:spj1\n",
-		"checker.cpp": "#include \"testlib.h\"\nint main(){}",
+		"dataset.json": `{"cases":[{"points":100}]}`,
+		"cases/1.in":   "spj1",
+		"cases/1.out":  "OK:spj1\n",
+		"checker.cpp":  "#include \"testlib.h\"\nint main(){}",
 	})
 	responseJSON(t, admin.DoJSON(t, http.MethodPost, "/api/v1/problems/"+spjProb.Problem.ID+"/publish", nil), http.StatusCreated, nil)
 
@@ -791,11 +805,13 @@ func TestPanel_OICoding_E2E_Validate_Projection_Languages_Verdicts_FileIO_SPJ_An
 				"export_log":     true,
 				"log_visibility": "after_close",
 			},
-			"cases": []map[string]any{{"id": "g1", "input": "1.in", "points": 100}},
+			"cases": []map[string]any{{"id": "1", "input": "cases/1.in", "output": "cases/1.out", "points": 100}},
 		},
 	}), http.StatusCreated, &intProb)
 	uploadOIDataset(t, h, admin, intProb.Problem.ID, map[string]string{
-		"1.in":           "42\n",
+		"dataset.json":   `{"cases":[{"points":100}]}`,
+		"cases/1.in":     "42\n",
+		"cases/1.out":    "42\n",
 		"interactor.cpp": "#include \"testlib.h\"\nint main(){}",
 	})
 	responseJSON(t, admin.DoJSON(t, http.MethodPost, "/api/v1/problems/"+intProb.Problem.ID+"/publish", nil), http.StatusCreated, nil)
@@ -934,8 +950,8 @@ func TestPanel_OICoding_E2E_TwoNodes_SubtaskDeps_CrossNodeFailFast_AndMultiRoleV
 					"fail_fast":    true,
 					"visibility":   "public",
 					"cases": []map[string]any{
-						{"id": "c1", "input": "c1.in", "output": "c1.ans", "visibility": "public"},
-						{"id": "c2", "input": "c2.in", "output": "c2.ans", "visibility": "public"},
+						{"id": "1", "input": "cases/1.in", "output": "cases/1.out", "visibility": "public"},
+						{"id": "2", "input": "cases/2.in", "output": "cases/2.out", "visibility": "public"},
 					},
 				},
 				{
@@ -946,7 +962,7 @@ func TestPanel_OICoding_E2E_TwoNodes_SubtaskDeps_CrossNodeFailFast_AndMultiRoleV
 					"depends_on":   []string{"st1"},
 					"visibility":   "after_close",
 					"cases": []map[string]any{
-						{"id": "c3", "input": "c3.in", "output": "c3.ans", "visibility": "after_close"},
+						{"id": "3", "input": "cases/3.in", "output": "cases/3.out", "visibility": "after_close"},
 					},
 				},
 				{
@@ -956,8 +972,8 @@ func TestPanel_OICoding_E2E_TwoNodes_SubtaskDeps_CrossNodeFailFast_AndMultiRoleV
 					"scoring_mode": "sum",
 					"visibility":   "hidden",
 					"cases": []map[string]any{
-						{"id": "c4", "input": "c4.in", "output": "c4.ans", "visibility": "hidden"},
-						{"id": "c5", "input": "c5.in", "output": "c5.ans", "visibility": "hidden"},
+						{"id": "4", "input": "cases/4.in", "output": "cases/4.out", "visibility": "hidden"},
+						{"id": "5", "input": "cases/5.in", "output": "cases/5.out", "visibility": "hidden"},
 					},
 				},
 			},
@@ -966,11 +982,16 @@ func TestPanel_OICoding_E2E_TwoNodes_SubtaskDeps_CrossNodeFailFast_AndMultiRoleV
 	probID := createdProb.Problem.ID
 
 	uploadOIDataset(t, h, mgr, probID, map[string]string{
-		"c1.in": "C1", "c1.ans": "OK:C1\n",
-		"c2.in": "C2", "c2.ans": "OK:C2\n",
-		"c3.in": "C3", "c3.ans": "OK:C3\n",
-		"c4.in": "C4", "c4.ans": "OK:C4\n",
-		"c5.in": "C5", "c5.ans": "OK:C5\n",
+		"dataset.json": `{"subtasks":[
+			{"id":"st1","points":40,"count":2,"fail_fast":true,"visibility":"public"},
+			{"id":"st2","points":30,"count":1,"depends_on":["st1"],"visibility":"after_close"},
+			{"id":"st3","points":30,"count":2,"scoring_mode":"sum"}
+		]}`,
+		"cases/1.in": "C1", "cases/1.out": "OK:C1\n",
+		"cases/2.in": "C2", "cases/2.out": "OK:C2\n",
+		"cases/3.in": "C3", "cases/3.out": "OK:C3\n",
+		"cases/4.in": "C4", "cases/4.out": "OK:C4\n",
+		"cases/5.in": "C5", "cases/5.out": "OK:C5\n",
 	})
 	responseJSON(t, mgr.DoJSON(t, http.MethodPost, "/api/v1/problems/"+probID+"/publish", nil), http.StatusCreated, nil)
 

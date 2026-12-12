@@ -398,6 +398,7 @@ func TestPanel_ProblemDraftImmutableAndDiscard(t *testing.T) {
 		t.Fatalf("deleted problem remains: %d", r.StatusCode)
 	}
 
+	create("another pending draft")
 	id := create("published")
 	upload := func(content string) string {
 		t.Helper()
@@ -417,8 +418,17 @@ func TestPanel_ProblemDraftImmutableAndDiscard(t *testing.T) {
 	if r.StatusCode != http.StatusOK { t.Fatalf("create published directory: %d", r.StatusCode) }
 	r = admin.DoJSON(t, http.MethodPost, "/api/v1/problems/"+id+"/publish", nil)
 	var published struct { Revision struct { ID string `json:"id"` } `json:"revision"` }
+	var numbered struct {
+		Problem struct {
+			ProblemCode string `json:"slug"`
+		} `json:"problem"`
+	}
 	if err := json.NewDecoder(r.Body).Decode(&published); err != nil || r.StatusCode != http.StatusCreated {
 		t.Fatalf("publish: status=%d err=%v", r.StatusCode, err)
+	}
+	responseJSON(t, admin.DoJSON(t, http.MethodGet, "/api/v1/problems/"+id, nil), http.StatusOK, &numbered)
+	if numbered.Problem.ProblemCode != "P1000" {
+		t.Fatalf("first publish after creating and deleting unpublished drafts: got Problem Code %q, want P1000", numbered.Problem.ProblemCode)
 	}
 	r.Body.Close()
 	r = admin.DoJSON(t, http.MethodPatch, "/api/v1/problems/"+id, map[string]any{
@@ -459,4 +469,63 @@ func TestPanel_ProblemDraftImmutableAndDiscard(t *testing.T) {
 	if err := json.NewDecoder(r.Body).Decode(&workspace); err != nil { t.Fatal(err) }
 	r.Body.Close()
 	if len(workspace.Directories) != 1 || workspace.Directories[0] != "published/empty" { t.Fatalf("incorrect restored directories: %v", workspace.Directories) }
+}
+
+func TestPanel_ProblemCodeSkipsReservedCodeAndSurvivesPublish(t *testing.T) {
+	h := testkit.NewPanelHarness(t)
+	admin := h.Login(t, h.AdminUsername, h.AdminPassword)
+	registerRealObjectiveManifest(t, admin)
+	h.StartJudgeNode(t, func(cfg *nodeconfig.NodeConfig) {
+		cfg.NodeName = "problem-code-node"
+		cfg.EnabledPlugins = []string{"builtin.objective"}
+	})
+
+	const problems = "/api/v1/problems"
+	type problemResponse struct {
+		Problem struct {
+			ID          string `json:"id"`
+			ProblemCode string `json:"slug"`
+		} `json:"problem"`
+	}
+	create := func(title, code string) string {
+		t.Helper()
+		req := map[string]any{
+			"title":          title,
+			"plugin_id":      "builtin.objective",
+			"plugin_version": "1.0.0",
+			"draft_config":   validObjectiveDraftConfig("4"),
+		}
+		if code != "" {
+			req["slug"] = code
+		}
+		var body problemResponse
+		responseJSON(t, admin.DoJSON(t, http.MethodPost, problems, req), http.StatusCreated, &body)
+		if body.Problem.ProblemCode != code {
+			t.Fatalf("create %s: got Problem Code %q, want %q", title, body.Problem.ProblemCode, code)
+		}
+		return problems + "/" + body.Problem.ID
+	}
+	publish := func(path, wantCode string, wantRevision int) {
+		t.Helper()
+		var published struct {
+			Revision struct {
+				Number int `json:"revision_no"`
+			} `json:"revision"`
+		}
+		responseJSON(t, admin.DoJSON(t, http.MethodPost, path+"/publish", nil), http.StatusCreated, &published)
+		var body problemResponse
+		responseJSON(t, admin.DoJSON(t, http.MethodGet, path, nil), http.StatusOK, &body)
+		if published.Revision.Number != wantRevision || body.Problem.ProblemCode != wantCode {
+			t.Fatalf("publish %s: got revision %d with Problem Code %q, want revision %d with %q",
+				path, published.Revision.Number, body.Problem.ProblemCode, wantRevision, wantCode)
+		}
+	}
+
+	manual := create("Manually numbered", "P1000")
+	first := create("First unnumbered", "")
+	next := create("Next unnumbered", "")
+	publish(first, "P1001", 1)
+	publish(manual, "P1000", 1)
+	publish(first, "P1001", 2)
+	publish(next, "P1002", 1)
 }

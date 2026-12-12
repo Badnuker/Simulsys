@@ -1,51 +1,76 @@
 package blobstore
 
 import (
+	"bytes"
 	"context"
 	"fmt"
-	"strings"
 )
 
 // DatasetMove renames a file or an entire directory prefix.
 type DatasetMove struct {
 	From string `json:"from"`
-	To string `json:"to"`
+	To   string `json:"to"`
 }
 
-// MergeDataset applies changes to a manifest while retaining unchanged CAS blobs.
-func (s *Service) MergeDataset(ctx context.Context, base string, files []DatasetFileInput, deletes []string, moves []DatasetMove, opts DatasetOptions) (DatasetResult, error) {
-	entries := map[string]stagedDatasetFile{}
-	if base != "" {
-		m, _, err := s.GetDatasetManifest(ctx, base)
-		if err != nil { return DatasetResult{}, err }
-		for _, e := range m.Entries {
-			entries[e.Path] = stagedDatasetFile{path: e.Path, mode: e.Mode, size: e.Size, sha: e.SHA256}
+// StageDatasetMerge applies uploads over retained manifest entries keyed by
+// their destination paths. Retained data never needs to be read or rehashed.
+// The caller must defer Cleanup on success.
+func (s *Service) StageDatasetMerge(ctx context.Context, retained map[string]DatasetManifestEntry, files []DatasetFileInput) (*StagedDataset, error) {
+	if len(files) > s.quotas.MaxDatasetFiles {
+		return nil, fmt.Errorf("%w: dataset file count %d exceeds limit %d", ErrQuotaExceeded, len(files), s.quotas.MaxDatasetFiles)
+	}
+	seen := make(map[string]bool, len(files))
+	count := len(retained)
+	for _, f := range files {
+		if _, err := ValidateRelativePath(f.Path); err != nil {
+			return nil, err
+		}
+		if seen[f.Path] {
+			return nil, fmt.Errorf("%w: duplicate path %q", ErrInvalidArchive, f.Path)
+		}
+		seen[f.Path] = true
+		if _, exists := retained[f.Path]; !exists {
+			count++
 		}
 	}
-	for _, raw := range deletes {
-		p, err := ValidateRelativePath(raw); if err != nil { return DatasetResult{}, err }
-		for name := range entries { if name == p || strings.HasPrefix(name, p+"/") { delete(entries, name) } }
+	if count > s.quotas.MaxDatasetFiles {
+		return nil, fmt.Errorf("%w: too many files", ErrQuotaExceeded)
 	}
-	for _, move := range moves {
-		from, err := ValidateRelativePath(move.From); if err != nil { return DatasetResult{}, err }
-		to, err := ValidateRelativePath(move.To); if err != nil { return DatasetResult{}, err }
-		if from == to || strings.HasPrefix(to, from+"/") { return DatasetResult{}, fmt.Errorf("%w: invalid rename", ErrInvalidPath) }
-		changed := map[string]stagedDatasetFile{}
-		for name, e := range entries { if name == from || strings.HasPrefix(name, from+"/") { e.path = to + strings.TrimPrefix(name, from); changed[e.path] = e } }
-		for name := range entries { if name == from || strings.HasPrefix(name, from+"/") { delete(entries, name) } }
-		for name, e := range changed { if _, exists := entries[name]; exists { return DatasetResult{}, fmt.Errorf("%w: destination exists", ErrInvalidArchive) }; entries[name] = e }
+
+	d := &StagedDataset{files: make([]stagedDatasetFile, 0, count)}
+	for dest, entry := range retained {
+		if seen[dest] {
+			continue
+		}
+		if dest != entry.Path {
+			if _, err := ValidateRelativePath(dest); err != nil {
+				return nil, err
+			}
+		}
+		d.totalBytes += entry.Size
+		d.files = append(d.files, stagedDatasetFile{path: dest, mode: entry.Mode, size: entry.Size, sha: entry.SHA256})
 	}
-	added, _, err := s.stageDatasetFiles(ctx, files)
-	if err != nil { return DatasetResult{}, err }
-	defer func() { for _, f := range added { f.temp.Cleanup() } }()
-	for _, e := range added { entries[e.path] = e }
-	if len(entries) > s.quotas.MaxDatasetFiles { return DatasetResult{}, fmt.Errorf("%w: too many files", ErrQuotaExceeded) }
-	staged := make([]stagedDatasetFile, 0, len(entries))
-	var total int64
-	for _, e := range entries {
-		total += e.size
-		if total > s.quotas.MaxDatasetTotalBytes { return DatasetResult{}, fmt.Errorf("%w: dataset too large", ErrQuotaExceeded) }
-		staged = append(staged, e)
+	if d.totalBytes > s.quotas.MaxDatasetTotalBytes {
+		return nil, fmt.Errorf("%w: dataset too large", ErrQuotaExceeded)
 	}
-	return s.commitStagedDataset(ctx, staged, total, opts)
+	for _, f := range files {
+		r := f.Reader
+		if r == nil {
+			r = bytes.NewReader(nil)
+		}
+		remaining := s.quotas.MaxDatasetTotalBytes - d.totalBytes
+		// A zero MaxSize disables the stream limit; still allow empty files at quota.
+		temp, err := s.backend.StageStream(ctx, r, PutOptions{MaxSize: max(1, remaining)})
+		if err != nil {
+			d.Cleanup()
+			return nil, err
+		}
+		d.totalBytes += temp.SizeBytes
+		d.files = append(d.files, stagedDatasetFile{path: f.Path, mode: canonicalFileMode(f.Mode), temp: temp, size: temp.SizeBytes, sha: temp.SHA256})
+		if d.totalBytes > s.quotas.MaxDatasetTotalBytes {
+			d.Cleanup()
+			return nil, fmt.Errorf("%w: dataset too large", ErrQuotaExceeded)
+		}
+	}
+	return d, nil
 }

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -129,6 +130,20 @@ func (h *ProblemHandler) handleGetProblem(w http.ResponseWriter, r *http.Request
 	WriteJSON(w, http.StatusOK, map[string]any{"problem": view})
 }
 
+// A nil slice means the field was omitted; an empty array removes all pairs.
+type datasetCaseSources []int
+
+func (s *datasetCaseSources) UnmarshalJSON(raw []byte) error {
+	if err := json.Unmarshal(raw, (*[]int)(s)); err != nil {
+		return err
+	}
+	// encoding/json otherwise accepts null as a nil slice or a zero (new case).
+	if bytes.Contains(raw, []byte("null")) {
+		return errors.New("dataset_case_sources must be an array of integers")
+	}
+	return nil
+}
+
 func (h *ProblemHandler) handleUpdateDraft(w http.ResponseWriter, r *http.Request) {
 	p, ok := auth.PrincipalFromContext(r.Context())
 	if !ok {
@@ -142,16 +157,17 @@ func (h *ProblemHandler) handleUpdateDraft(w http.ResponseWriter, r *http.Reques
 	}
 
 	var req struct {
-		Slug                 *string         `json:"slug"`
-		Title                *string         `json:"title"`
-		StatementMD          *string         `json:"statement_md"`
-		Visibility           *string         `json:"visibility"`
-		PluginID             *string         `json:"plugin_id"`
-		PluginVersion        *string         `json:"plugin_version"`
-		DraftConfig          json.RawMessage `json:"draft_config"`
-		ExpectedDraftVersion *int64          `json:"expected_draft_version"`
-		DatasetFiles []struct {
-			Path string `json:"path"`
+		Slug                 *string            `json:"slug"`
+		Title                *string            `json:"title"`
+		StatementMD          *string            `json:"statement_md"`
+		Visibility           *string            `json:"visibility"`
+		PluginID             *string            `json:"plugin_id"`
+		PluginVersion        *string            `json:"plugin_version"`
+		DraftConfig          json.RawMessage    `json:"draft_config"`
+		ExpectedDraftVersion *int64             `json:"expected_draft_version"`
+		DatasetCaseSources   datasetCaseSources `json:"dataset_case_sources"`
+		DatasetFiles         []struct {
+			Path    string `json:"path"`
 			Content string `json:"content"`
 		} `json:"dataset_files"`
 	}
@@ -173,7 +189,8 @@ func (h *ProblemHandler) handleUpdateDraft(w http.ResponseWriter, r *http.Reques
 		PluginVersion:        req.PluginVersion,
 		DraftConfig:          req.DraftConfig,
 		ExpectedDraftVersion: req.ExpectedDraftVersion,
-		DatasetFiles: files,
+		DatasetCaseSources:   req.DatasetCaseSources,
+		DatasetFiles:         files,
 	})
 	if err != nil {
 		writeServiceError(w, r, "problem", err)
@@ -298,9 +315,19 @@ func (h *ProblemHandler) handleUploadDataset(w http.ResponseWriter, r *http.Requ
 
 	ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
 	var (
-		dsRes    blobstore.DatasetResult
-		draftVer int64
+		dsRes           blobstore.DatasetResult
+		draftVer        int64
+		config          json.RawMessage
+		expectedVersion *int64
 	)
+	if version := r.URL.Query().Get("expected_draft_version"); version != "" {
+		n, err := strconv.ParseInt(version, 10, 64)
+		if err != nil || n < 1 {
+			WriteError(w, r, http.StatusBadRequest, CodeBadRequest, "invalid expected_draft_version", nil)
+			return
+		}
+		expectedVersion = &n
+	}
 
 	switch {
 	case strings.HasPrefix(ct, "application/json"):
@@ -340,10 +367,13 @@ func (h *ProblemHandler) handleUploadDataset(w http.ResponseWriter, r *http.Requ
 		}
 		dsRes, draftVer, err = h.problems.ChangeDraftDataset(r.Context(), p, probID, files, nil, nil, nil)
 
+	case strings.HasPrefix(ct, "application/zip"):
+		dsRes, draftVer, config, err = h.problems.BindDraftDatasetArchive(r.Context(), p, probID, r.Body, "zip", expectedVersion)
+
 	case strings.HasPrefix(ct, "application/gzip"),
 		strings.HasPrefix(ct, "application/x-gzip"),
 		strings.HasPrefix(ct, "application/tar+gzip"):
-		dsRes, draftVer, err = h.problems.BindDraftDatasetFromTar(r.Context(), p, probID, r.Body, true)
+		dsRes, draftVer, config, err = h.problems.BindDraftDatasetArchive(r.Context(), p, probID, r.Body, "tgz", expectedVersion)
 
 	case strings.HasPrefix(ct, "multipart/form-data"):
 		mr, mErr := r.MultipartReader()
@@ -360,11 +390,17 @@ func (h *ProblemHandler) handleUploadDataset(w http.ResponseWriter, r *http.Requ
 		fn := strings.ToLower(part.FileName())
 		gzipped := strings.HasSuffix(fn, ".tar.gz") || strings.HasSuffix(fn, ".tgz") ||
 			strings.Contains(strings.ToLower(part.Header.Get("Content-Type")), "gzip")
-		dsRes, draftVer, err = h.problems.BindDraftDatasetFromTar(r.Context(), p, probID, part, gzipped)
+		format := "tar"
+		if strings.HasSuffix(fn, ".zip") || strings.HasPrefix(part.Header.Get("Content-Type"), "application/zip") {
+			format = "zip"
+		} else if gzipped {
+			format = "tgz"
+		}
+		dsRes, draftVer, config, err = h.problems.BindDraftDatasetArchive(r.Context(), p, probID, part, format, expectedVersion)
 
 	default:
 		// Default binary stream: raw tar archive ("application/x-tar" or "application/octet-stream").
-		dsRes, draftVer, err = h.problems.BindDraftDatasetFromTar(r.Context(), p, probID, r.Body, false)
+		dsRes, draftVer, config, err = h.problems.BindDraftDatasetArchive(r.Context(), p, probID, r.Body, "tar", expectedVersion)
 	}
 
 	if err != nil {
@@ -372,13 +408,17 @@ func (h *ProblemHandler) handleUploadDataset(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	WriteJSON(w, http.StatusCreated, map[string]any{
+	response := map[string]any{
 		"dataset_digest": dsRes.DatasetDigest,
 		"file_count":     dsRes.FileCount,
 		"total_bytes":    dsRes.TotalBytes,
 		"manifest":       dsRes.Manifest,
 		"draft_version":  draftVer,
-	})
+	}
+	if config != nil {
+		response["draft_config"] = config
+	}
+	WriteJSON(w, http.StatusCreated, response)
 }
 
 func (h *ProblemHandler) handleGetDatasetSummary(w http.ResponseWriter, r *http.Request) {
@@ -431,18 +471,49 @@ func (h *ProblemHandler) handleDownloadDataset(w http.ResponseWriter, r *http.Re
 		revIDPtr = &revID
 	}
 
-	var buf bytes.Buffer
+	var packageVersion *int64
+	if raw := r.URL.Query().Get("package_version"); raw != "" {
+		n, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || n < 1 {
+			WriteError(w, r, http.StatusBadRequest, CodeValidationError, "invalid package_version", nil)
+			return
+		}
+		packageVersion = &n
+	}
+	format := r.URL.Query().Get("format")
+	contentType := "application/x-tar"
+	switch format {
+	case "", "tar":
+		format = "tar"
+	case "zip":
+		contentType = "application/zip"
+	default:
+		WriteError(w, r, http.StatusBadRequest, CodeValidationError, "unsupported dataset export format", nil)
+		return
+	}
 	ip := ExtractClientIP(r, h.trustedProxies)
-	digest, err := h.problems.WriteProblemDatasetTar(r.Context(), p, probID, revIDPtr, &buf, ip)
+	// A failed read must not look like a successful partial download.
+	archive, err := os.CreateTemp("", "simulsys-export-*")
 	if err != nil {
 		writeServiceError(w, r, "problem", err)
 		return
 	}
-	w.Header().Set("Content-Type", "application/x-tar")
+	defer os.Remove(archive.Name())
+	defer archive.Close()
+	digest, err := h.problems.WriteProblemDatasetArchive(r.Context(), p, probID, revIDPtr, packageVersion, format, archive, ip)
+	if err != nil {
+		writeServiceError(w, r, "problem", err)
+		return
+	}
+	if _, err := archive.Seek(0, io.SeekStart); err != nil {
+		writeServiceError(w, r, "problem", err)
+		return
+	}
+	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("X-Dataset-Digest", digest)
-	w.Header().Set("Content-Disposition", `attachment; filename="dataset-`+digest[:12]+`.tar"`)
+	w.Header().Set("Content-Disposition", `attachment; filename="dataset-`+digest[:12]+`.`+format+`"`)
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(buf.Bytes())
+	_, _ = io.Copy(w, archive)
 }
 
 func (h *ProblemHandler) handlePublish(w http.ResponseWriter, r *http.Request) {
