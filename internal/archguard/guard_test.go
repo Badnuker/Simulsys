@@ -25,8 +25,7 @@ func repoRoot(t *testing.T) string {
 	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", ".."))
 }
 
-// TestPanelNeverImportsPlugins checks that Panel control-plane packages
-// must never import internal/plugins, external plugins, or the plugin SDK directly or transitively.
+// The Panel must not depend on plugin implementations or the plugin SDK, even transitively.
 func TestPanelNeverImportsPlugins(t *testing.T) {
 	root := repoRoot(t)
 	cmd := exec.Command("go", "list", "-buildvcs=false", "-f", `{{.ImportPath}}|{{join .Deps " "}}`, "./internal/panel/...", "./cmd/simulsys-panel/...")
@@ -351,9 +350,7 @@ func TestClockOwningPackages_AvoidRawTimers(t *testing.T) {
 	}
 }
 
-// TestPanelRBACAndHandlers_NoRawRoleLiterals checks the use of shared constants for
-// role comparisons: branching on raw role string literals is forbidden in control-plane RBAC,
-// service, and HTTP handler packages; use shared store.AssessmentRole* / rbac.Role* constants.
+// Use shared role constants in control-plane RBAC, service and HTTP handler packages.
 func TestPanelRBACAndHandlers_NoRawRoleLiterals(t *testing.T) {
 	root := repoRoot(t)
 	dirs := []string{
@@ -531,7 +528,7 @@ func evalSimpleIntExpr(expr ast.Expr) (int64, bool) {
 // docs and broken relative Markdown links:
 //  1. Every immediate subdirectory under cmd/, internal/panel/, internal/node/, plugins/, sdk/,
 //     web/, and docker/ must appear in docs/architecture.md.
-//  2. Every relative file link in top-level and docs/ Markdown files must resolve on disk.
+//  2. Relative links in public Markdown files must resolve in a clean checkout.
 func TestDocs_ArchitectureTreeAndLinksCurrent(t *testing.T) {
 	root := repoRoot(t)
 
@@ -566,29 +563,41 @@ func TestDocs_ArchitectureTreeAndLinksCurrent(t *testing.T) {
 		}
 	}
 
-	var mdFiles []string
-	for _, top := range []string{"README.md", "CONTRIBUTING.md"} {
-		mdFiles = append(mdFiles, filepath.Join(root, top))
+	// A source archive has no index; in that case only check files on disk.
+	mdFiles := []string{"README.md", "CONTRIBUTING.md", filepath.FromSlash("web/spa/README.md")}
+	docs, err := filepath.Glob(filepath.Join(root, "docs", "*.md"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, relDir := range []string{"docs"} {
-		entries, err := os.ReadDir(filepath.Join(root, filepath.FromSlash(relDir)))
+	for _, path := range docs {
+		mdFiles = append(mdFiles, filepath.Join("docs", filepath.Base(path)))
+	}
+	var tracked map[string]bool
+	if _, err := os.Stat(filepath.Join(root, ".git")); err == nil {
+		cmd := exec.Command("git", "ls-files", "-z")
+		cmd.Dir = root
+		out, err := cmd.Output()
 		if err != nil {
-			t.Fatalf("read dir %s: %v", relDir, err)
+			t.Fatalf("git ls-files: %v", err)
 		}
-		for _, entry := range entries {
-			if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".md") {
-				mdFiles = append(mdFiles, filepath.Join(root, filepath.FromSlash(relDir), entry.Name()))
+		tracked = make(map[string]bool)
+		for _, name := range strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00") {
+			for path := filepath.FromSlash(name); !tracked[path]; path = filepath.Dir(path) {
+				tracked[path] = true
 			}
 		}
 	}
 
 	linkRe := regexp.MustCompile(`!?\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)`)
-	for _, mdPath := range mdFiles {
+	for _, relMD := range mdFiles {
+		if tracked != nil && !tracked[relMD] {
+			continue
+		}
+		mdPath := filepath.Join(root, relMD)
 		raw, err := os.ReadFile(mdPath)
 		if err != nil {
 			t.Fatalf("read %s: %v", mdPath, err)
 		}
-		relMD, _ := filepath.Rel(root, mdPath)
 		inFence := false
 		for lineNo, line := range strings.Split(string(raw), "\n") {
 			trimmed := strings.TrimSpace(line)
@@ -612,6 +621,11 @@ func TestDocs_ArchitectureTreeAndLinksCurrent(t *testing.T) {
 					continue
 				}
 				resolved := filepath.Clean(filepath.Join(filepath.Dir(mdPath), filepath.FromSlash(targetPath)))
+				rel, err := filepath.Rel(root, resolved)
+				if err != nil || !filepath.IsLocal(rel) || (tracked != nil && !tracked[rel]) {
+					t.Errorf("%s:%d links outside the published tree: %q", filepath.ToSlash(relMD), lineNo+1, target)
+					continue
+				}
 				if _, err := os.Stat(resolved); err != nil {
 					t.Errorf("%s:%d broken relative link %q (resolved %s): %v", filepath.ToSlash(relMD), lineNo+1, target, filepath.ToSlash(resolved), err)
 				}
@@ -620,7 +634,7 @@ func TestDocs_ArchitectureTreeAndLinksCurrent(t *testing.T) {
 	}
 }
 
-// TestDeploy_ComposeSecurityInvariants mechanically guards security boundaries
+// TestDeploy_ComposeSecurityInvariants checks the sandbox isolation settings
 // in docker-compose.yml and .github/workflows/ci.yml: never privileged, never host cgroupns,
 // never mount docker.sock, and require systempaths=unconfined for non-privileged go-judge on Linux.
 func TestDeploy_ComposeSecurityInvariants(t *testing.T) {
@@ -634,9 +648,9 @@ func TestDeploy_ComposeSecurityInvariants(t *testing.T) {
 		pattern *regexp.Regexp
 		reason  string
 	}{
-		{regexp.MustCompile(`(?i)\bprivileged\s*:\s*true\b`), "privileged: true violates minimal sandbox capabilities"},
-		{regexp.MustCompile(`(?i)\bcgroup\s*:\s*host\b`), "cgroup: host violates private cgroupns requirement"},
-		{regexp.MustCompile(`(?i)docker\.sock`), "mounting docker.sock is strictly forbidden by the sandbox policy"},
+		{regexp.MustCompile(`(?i)\bprivileged\s*:\s*true\b`), "grant only the sandbox capabilities needed, not privileged mode"},
+		{regexp.MustCompile(`(?i)\bcgroup\s*:\s*host\b`), "use a private cgroup namespace"},
+		{regexp.MustCompile(`(?i)docker\.sock`), "do not expose the host Docker socket to containers"},
 	}
 	for lineNo, line := range strings.Split(string(raw), "\n") {
 		code, _, _ := strings.Cut(line, "#")
@@ -655,6 +669,60 @@ func TestDeploy_ComposeSecurityInvariants(t *testing.T) {
 		}
 		if !strings.Contains(string(b), "systempaths=unconfined") {
 			t.Errorf("%s must include systempaths=unconfined so non-privileged go-judge can mount nested proc[ro] on Linux", relFile)
+		}
+	}
+}
+
+// TestDeploy_DockerfilesCopyImportedTopLevelDirs enforces that docker/panel/Dockerfile and
+// docker/judge-node/Dockerfile COPY every repo top-level directory imported by their Go binaries.
+func TestDeploy_DockerfilesCopyImportedTopLevelDirs(t *testing.T) {
+	root := repoRoot(t)
+	cases := []struct {
+		dockerfile string
+		targets    []string
+	}{
+		{"docker/panel/Dockerfile", []string{"./cmd/simulsys-panel"}},
+		{"docker/judge-node/Dockerfile", []string{"./cmd/simulsys-node", "./cmd/simulsys-plugin-oi-coding"}},
+	}
+
+	for _, tc := range cases {
+		args := append([]string{"list", "-buildvcs=false", "-f", `{{join .Deps "\n"}}`}, tc.targets...)
+		cmd := exec.Command("go", args...)
+		cmd.Dir = root
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		if err := cmd.Run(); err != nil {
+			t.Fatalf("go list %v failed: %v\n%s", tc.targets, err, stderr.String())
+		}
+
+		topDirs := make(map[string]struct{})
+		for _, dep := range strings.Fields(stdout.String()) {
+			rest, ok := strings.CutPrefix(dep, "simulsys/")
+			if !ok || rest == "" {
+				continue
+			}
+			top, _, _ := strings.Cut(rest, "/")
+			topDirs[top] = struct{}{}
+		}
+
+		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(tc.dockerfile)))
+		if err != nil {
+			t.Fatalf("read %s: %v", tc.dockerfile, err)
+		}
+		lines := strings.Split(string(raw), "\n")
+		for dir := range topDirs {
+			re := regexp.MustCompile(`^COPY\s+` + regexp.QuoteMeta(dir) + `(?:\s|/)`)
+			found := false
+			for _, line := range lines {
+				if re.MatchString(strings.TrimSpace(line)) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Errorf("%s does not COPY imported top-level directory %q (required by %v)", tc.dockerfile, dir, tc.targets)
+			}
 		}
 	}
 }

@@ -20,7 +20,16 @@ try {
 #!/bin/sh
 set -e
 
-echo "[pre-commit] Running go vet, archguard, and buf lint..."
+echo "[pre-commit] Running gofmt, go vet, archguard, and buf lint..."
+staged_go=$(git diff --cached --name-only --diff-filter=ACM -- '*.go' ':!gen/' 2>/dev/null || true)
+if [ -n "$staged_go" ]; then
+  unformatted=$(gofmt -l $staged_go)
+  if [ -n "$unformatted" ]; then
+    echo "[pre-commit] Unformatted Go files (run gofmt -w):"
+    echo "$unformatted"
+    exit 1
+  fi
+fi
 go vet ./...
 go test -count=1 ./internal/archguard
 if command -v buf >/dev/null 2>&1; then

@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
@@ -26,7 +27,37 @@ interface ReadyPayload {
   node_name: string;
 }
 
+function newestMtimeMs(dir: string): number {
+  let latest = 0;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      latest = Math.max(latest, newestMtimeMs(full));
+    } else if (!/\.test\.(ts|tsx)$/.test(entry.name)) {
+      latest = Math.max(latest, fs.statSync(full).mtimeMs);
+    }
+  }
+  return latest;
+}
+
+function assertFreshEmbeddedSPA(): void {
+  const distIndex = path.join(REPO_ROOT, 'internal/panel/webui/dist/index.html');
+  if (!fs.existsSync(distIndex)) {
+    throw new Error('Embedded SPA dist is missing. Run `pnpm -r build` before `test:e2e`.');
+  }
+  const distMtime = fs.statSync(distIndex).mtimeMs;
+  const srcMtime = Math.max(
+    newestMtimeMs(path.join(REPO_ROOT, 'web/spa/src')),
+    newestMtimeMs(path.join(REPO_ROOT, 'web/plugin-bridge-sdk/src')),
+    fs.statSync(path.join(REPO_ROOT, 'web/spa/index.html')).mtimeMs,
+  );
+  if (srcMtime > distMtime + 1000) {
+    throw new Error('Embedded SPA dist is older than web/spa/src. Run `pnpm -r build` before `test:e2e`.');
+  }
+}
+
 async function startGoHarness(): Promise<{ info: StackInfo; stop: () => Promise<void> }> {
+  assertFreshEmbeddedSPA();
   const child: ChildProcess = spawn('go', ['run', './web/e2e/harness'], {
     cwd: REPO_ROOT,
     env: process.env,
