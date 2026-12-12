@@ -46,6 +46,9 @@ Simulsys 将题目拆分为**可编辑草稿（`Problem`）**与**不可变版�
 
 1. **草稿编辑**：创建题目时默认为私有（`private`），仅该题的 `Problem Maintainer` 与 `Admin` 可见；公开（`public`）题目可被其他教师引用到活动中，也允许学生自由练习。保存草稿配置时，面板会依据所选插件的 JSON Schema 立即校验字段结构。
 2. **测试数据包**：通过 `POST /api/v1/problems/{problem_id}/dataset` 上传测试数据，系统按文件内容哈希去重存储。出于安全考虑，上传归档严禁包含符号链接、绝对路径或路径穿越（`..`）。
+   - **整包导入**：编程题（`plugin.oi_coding`）必须在查询参数 `expected_draft_version` 中传入读取题目时返回的 `draft_version`；其他题型可选传。草稿版本不一致时返回 `409 Conflict`。编程题导入成功时，测试点、子任务及分值与数据包清单一起替换，其他设置不变；响应同时返回新的 `draft_version`、`draft_config` 和 `dataset_digest`。失败不会修改草稿。
+   - **读取测试点文件**：从 `GET /api/v1/problems/{problem_id}/dataset/summary` 取得 `dataset_digest`，再通过 `GET /api/v1/problems/{problem_id}/dataset/file?path=…&dataset_digest=…` 读取文件。虽然摘要参数可省略，但分别读取同一测试点的输入和输出时，应为两个请求传入同一个摘要，避免混用不同数据包中的文件。如果已保存的数据包发生变化，摘要不符的请求返回 `409 Conflict`；重新获取清单后再读取整对文件。保存草稿后，如另行读取清单，应核对清单摘要与保存响应中的 `problem.draft_dataset_digest` 一致。
+   - **导出编程题草稿数据包**：调用 `GET /api/v1/problems/{problem_id}/dataset?package_version=…&format=zip`，把已保存的 `draft_version` 作为 `package_version` 参数传入，格式可选 `tar` 或 `zip`。服务端从同一草稿版本导出数据文件和生成的 `dataset.json`；版本已变更时返回 `409 Conflict`。
 3. **发布校验与固化版本**：调用 `POST /api/v1/problems/{problem_id}/publish` 时，面板会把当前草稿快照发往在线测评节点执行语义校验（`ValidateProblem`，例如检查单选题的 `answer_key` 是否落在 `options` 内）。校验通过后，系统生成版本号递增的不可变 `Problem Revision`。
 4. **为什么不能直接删除已使用的版本**：一旦某个 `Problem Revision` 已被学生提交或被测评活动引用，系统禁止硬删除（仅允许归档），从而保证历史成绩与日后重测始终可复现。
 5. **答案防泄露**：普通参与者（无对应题目维护或活动评阅角色时）拉取题目信息时，服务端仅下发插件 Schema 中显式标记了 `x-student-visible: true` 的公开字段，客观题标准答案（`answer_key`）与主观题参考答案（`reference_solution`）不会下发；具备对应资源协作角色的账号（如该活动的 `Assessment Grader` 或该题的 `Problem Maintainer`，即便其全局角色是 `student`）可在对应上下文读取所需配置。
@@ -174,7 +177,14 @@ Simulsys 不区分“作业系统”和“考试系统”，而是用统一的 *
 - **认证与个人中心**：支持登录、受站点开关控制的自注册、修改密码以及个人 API Token（PAT）的创建、一次性明文展示与吊销；所有写操作自动携带 `HttpOnly` 会话 Cookie 与 `X-CSRF-Token`。
 - **学生统一三子页与实时评测**：所有题目与活动题项统一提供 **题目与作答**、**评测报告**、**提交历史** 三子页——客观题采用 `inline_sheet` 单据式布局与答题卡，编程/简答题采用等高视口锁定 `split` 双栏布局；提交前执行客户端 JSON Schema 二次校验，提交后自动跳转全宽评测报告页并通过受鉴权 SSE 实时追踪进度（断流自动降级短轮询）；活动作答期间顶栏显示个人有效截止倒计时，归零后自动切为只读。
 - **出题与人工评阅工作台**：
-  - **编程题（`plugin.oi_coding`）LibreOJ 风格四标签出题工作台**：面向第一方 `plugin.oi_coding` 编程/交互题提供四标签原生工作台——**题面与样例**（结构化编辑与原始 Markdown 切换及实时考生视图）、**评测配置与子任务**（语言/时空限制、Checker/Interactor、Subtask 与测试点编排及基于 `Dataset Manifest` 的数据包自动配对）、**测试数据与文件**（查看文件清单和引用状态，上传、创建、编辑、重命名和删除文件，以及创建和管理目录）、**考生可见性与源码**（剥离敏感字段后的 `x-student-visible` 考生预览、实时校验诊断与完整配置 JSON 源码）。清单摘要不触发下载审计；读取文件内容与下载原始数据包一样需要权限并记录审计，审计失败时拒绝读取。发布时统一由 `Judge Node` 的 `ValidateProblem` 输出权威诊断；
+  - 新建草稿可留空短标识，首次发布时自动分配；删除从未发布的草稿不会消耗编号。已手动填写或已分配的短标识不变。
+  - 同一账号在同一浏览器重新打开题目时，可恢复尚未提交的草稿修改。服务器草稿已被更新时，可下载本地恢复备份，不会自动覆盖服务器。浏览器备份不等同于「保存草稿」，不会发布题目，也不会同步到其他设备。
+  - **编程题（`plugin.oi_coding`）四标签出题工作台**：包含 **题面与样例**、**评测配置与子任务**、**测试数据与文件**（压缩包导入和文件只读预览）、**考生可见性与源码**。清单摘要不触发下载审计；读取文件内容需要权限并记录审计。发布时由 `Judge Node` 的 `ValidateProblem` 输出权威诊断。
+    - 导入支持 `.tar`、`.tar.gz`、`.tgz` 和 `.zip`。把 `dataset.json`（UTF-8，不超过 1 MiB）放在压缩包根目录。每个测试点必须有 `cases/N.in` 和 `cases/N.out`，从 `1` 连续编号，跨子任务不重新计数。辅助源码、二进制文件放在 `cases/` 之外，不使用 `.in`、`.out` 或 `.ans` 扩展名。
+    - `dataset.json` 只能选择一种结构：平铺例 `{"cases":[{"points":40},{"points":60}]}`；子任务例 `{"subtasks":[{"id":"basic","points":40,"count":1},{"id":"extra","points":60,"count":1,"depends_on":["basic"]}]}`。两个示例都对应 `cases/1.*`、`cases/2.*`。分值必须为正数；各子任务的 `count` 合计必须与文件对数相等。可选字段及默认值见「测试数据与文件」中的「数据包格式说明」。
+    - 确认导入后，按[测试数据包规则](#2-题库管理与不可变版本)更新草稿。「测试数据与文件」可实时预览由当前编辑内容生成的 `dataset.json`，但不会将它存为评测文件。「导出数据包」可选 `.tar` 或 `.zip`，导出的压缩包可重新导入。
+    - 点击「添加测试点」后默认直接填写数据。可见性右侧的「保存」只提交本行配置和文件，刷新清单并切换为「关联数据文件路径」。其他修改留在编辑器中。要修改已保存的数据，切回「直接填写用例数据」即可读入原文。
+    - 移除测试点或子任务后，文件列表立即以新路径预览保留的文件。点击「撤销结构调整」可恢复原顺序和被移除的测试点，不影响其他题目设置；点击「保存草稿」才会提交重排。文件内容统一在「评测配置与子任务」中编辑。
   - **其余 `Problem Plugin` 等高三栏出题工作台**：面向 `builtin.objective`、`builtin.short_answer` 及提供自定义 `problem_editor` `Plugin UI Slot` 的其他 `Problem Plugin`，保留等高三栏布局，并行展示只读 `Dataset Manifest` 摘要（不触发原始数据包下载审计）、`problem_editor` 槽位/`ui_schema` 表单/JSON 源码切换与 `ValidateProblem` 发布诊断，以及剥离敏感字段后的实时 `x-student-visible` 考生预览；
   - **人工评阅工作台**：按活动筛选 `AwaitingReview` 与全部提交，由宿主 SPA 原生独占掌控 `Review Record` Rubric 表单（实时校验分项之和与归一化总分一致、禁止自评、仅 `Assessment Manager`/`Admin` 可见迟交豁免、`internal_note` 永不下发考生）。
 - **Plugin Package 上传与沙箱 `Plugin UI Slot`**：管理员可在插件管理页上传 `.tar.gz`/`.zip` `Plugin Package`（含 `manifest.json` 与 `web/` 静态资产，忽略 `runtime.json`），宿主通过 `/plugin-assets/{plugin_id}/{version}/...`（`connect-src 'none'` CSP + `Access-Control-Allow-Origin: *`）在禁用 `allow-same-origin` 的 `sandbox="allow-scripts"` `iframe` 中安全挂载自定义槽位（如 `plugin.oi_coding` 交互对局回放器），遇 `5s` 超时或异常自动确定性降级为宿主基础视图。

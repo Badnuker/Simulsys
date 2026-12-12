@@ -73,7 +73,7 @@ _Avoid_: Slug, 题号别名, Short ID
 _Avoid_: 临时题目, 草稿副本, Draft State
 
 **Dataset Workspace（测试数据工作区）**:
-出题人在编辑 **Problem Draft** 时操作的轻量级虚拟文件目录，支持增量文件增删改重命名与规范测试包自动识别，发布时物化并哈希冻结为不可变 **Dataset Manifest**。
+出题人在编辑 **Problem Draft** 时导入、预览或维护测试文件的工作区。不同题型可约束操作与导入格式；发布时文件由不可变 **Dataset Manifest** 引用。
 _Avoid_: 临时文件池, 测试数据目录, Data Workspace
 
 **Dataset Manifest（数据包清单）**:

@@ -20,6 +20,6 @@ Web 前端采用双轨渲染边界：高频基础交互与核心业务外壳（�
 
 ## Amendments / Clarifications
 
-- **第一方 `plugin.oi_coding` 原生四标签出题工作台边界细化**：针对第一方 `plugin.oi_coding` 编程题，出题流程在多个视图间紧密耦合宿主独占持有的 `statement_md`（结构化题面与样例）、只读 `Dataset Manifest` 自动配对以及 `x-student-visible` 考生可见性预览，因此宿主 SPA 为第一方 `plugin.oi_coding` 提供专用的原生 LibreOJ 风格四标签出题工作台（在可见性与源码页提供完整 JSON 源码编辑与实时校验诊断）。该细化严格维持既定安全与执行边界：
+- **第一方 `plugin.oi_coding` 原生四标签出题工作台边界细化**：针对第一方 `plugin.oi_coding` 编程题，出题流程在多个视图间紧密耦合宿主独占持有的 `statement_md`（结构化题面与样例）、[数据包导入与预览](./0011-problem-authoring-lifecycle-and-dataset-workspace.md)以及 `x-student-visible` 考生可见性预览，因此宿主 SPA 为第一方 `plugin.oi_coding` 提供专用的原生 LibreOJ 风格四标签出题工作台（在可见性与源码页提供完整 JSON 源码编辑与实时校验诊断）。该细化严格维持既定安全与执行边界：
   - **保留 `ADR-0008` 安全隔离边界**：第一方 SPA 代码本就构建并运行在宿主 Origin 下，不引入动态外链或不可信脚本；所有经由 `Plugin Package` 安装的第三方自定义 `Plugin UI Slot` 仍一律严格隔离在禁用 `allow-same-origin` 的 `sandbox="allow-scripts"` `iframe` 与 `connect-src 'none'` CSP 之中。
-  - **保留 [ADR-0002](./0002-tech-stack-and-plugin-execution-model.md) 执行边界**：浏览器端提供的测试数据自动配对与编程题语义提示仅作为纯建议性交互反馈（advisory UX），不替代权威校验；`Panel` 服务端仍零执行任何插件后端代码，`Judge Node` 侧的 `ValidateProblem` 始终是发布 `Problem Revision` 的唯一权威门禁。
+  - **保留 [ADR-0002](./0002-tech-stack-and-plugin-execution-model.md) 执行边界**：浏览器端编程题语义提示仅作为建议性交互反馈。导入校验只检查数据包的声明式结构；`Panel` 服务端不执行插件后端代码，`Judge Node` 侧的 `ValidateProblem` 仍负责发布 `Problem Revision` 时的权威语义校验。
