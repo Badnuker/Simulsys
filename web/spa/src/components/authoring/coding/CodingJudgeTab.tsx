@@ -8,30 +8,34 @@ import {
   type CaseVisibility,
   type CheckerKind,
   type CodingSemanticIssue,
+  type DirectCaseData,
   type OICodingConfig,
   type ScoringMode,
   type SubtaskSpec,
   type TestCaseSpec,
 } from '../../../utils/codingAuthoring';
 
-type DirectCaseData = Record<string, { input: string; output: string }>;
+interface CaseEditor {
+  directData: DirectCaseData;
+  onDirectDataChange: (next: DirectCaseData) => void;
+  onEditCase: (inputPath: string) => void;
+  onSaveDirectCase: ((inputPath: string) => void) | null;
+}
 
 interface TestCaseRowsTableProps {
   cases: TestCaseSpec[];
   showPoints?: boolean;
-  directData: DirectCaseData;
-  onDirectDataChange: (next: DirectCaseData) => void;
-  occupiedPaths: ReadonlySet<string>;
-  onUpdateCase: (index: number, patch: Partial<TestCaseSpec>) => void;
+  caseEditor: CaseEditor;
+  busy: boolean;
+  onUpdateCase: (index: number, patch: Pick<TestCaseSpec, 'points' | 'visibility'>) => void;
   onRemoveCase: (index: number) => void;
 }
 
 function TestCaseRowsTable({
   cases,
   showPoints = false,
-  directData,
-  onDirectDataChange,
-  occupiedPaths,
+  caseEditor: { directData, onDirectDataChange, onEditCase, onSaveDirectCase },
+  busy,
   onUpdateCase,
   onRemoveCase,
 }: TestCaseRowsTableProps) {
@@ -47,7 +51,7 @@ function TestCaseRowsTable({
           <th>{t('authoring.coding.caseOutputCol')}</th>
           {showPoints && <th style={{ width: '90px' }}>{t('authoring.coding.casePointsCol')}</th>}
           <th style={{ width: '130px' }}>{t('authoring.coding.caseVisibilityCol')}</th>
-          <th style={{ width: '70px' }} />
+          <th style={{ width: '120px' }}>{t('authoring.colAction')}</th>
         </tr>
       </thead>
       <tbody>
@@ -57,25 +61,19 @@ function TestCaseRowsTable({
               <input
                 className="input mono"
                 style={{ padding: '4px 7px', fontSize: '12.5px' }}
+                aria-label={t('authoring.coding.caseIdCol')}
                 value={tc.id}
-                onChange={(e) => onUpdateCase(idx, { id: e.target.value })}
+                readOnly
               />
             </td>
             <td>
               <select
                 aria-label={t('authoring.coding.caseDataMode')}
                 value={directData[tc.input] ? 'direct' : 'path'}
+                disabled={busy}
                 onChange={(e) => {
                   if (e.target.value === 'direct') {
-                    const base = tc.id.replace(/[^a-zA-Z0-9_-]/g, '_') || 'case';
-                    let stem = `case/${base}`;
-                    let suffix = 2;
-                    while (occupiedPaths.has(`${stem}.in`) || occupiedPaths.has(`${stem}.out`) || directData[`${stem}.in`]) {
-                      stem = `case/${base}_${suffix++}`;
-                    }
-                    const input = `${stem}.in`;
-                    onDirectDataChange({ ...directData, [input]: { input: '', output: '' } });
-                    onUpdateCase(idx, { input, output: `${stem}.out` });
+                    onEditCase(tc.input);
                   } else {
                     const next = { ...directData };
                     delete next[tc.input];
@@ -94,12 +92,11 @@ function TestCaseRowsTable({
                 value={directData[tc.input].input}
                 onChange={(e) => onDirectDataChange({ ...directData, [tc.input]: { ...directData[tc.input], input: e.target.value } })}
               /> : <input
-                list="coding-dataset-inputs"
                 className="input mono"
                 style={{ padding: '4px 7px', fontSize: '12.5px' }}
-                placeholder={t('authoring.coding.selectDatasetFile')}
+                aria-label={t('authoring.coding.caseInputCol')}
                 value={tc.input}
-                onChange={(e) => onUpdateCase(idx, { input: e.target.value })}
+                readOnly
               />}
             </td>
             <td>
@@ -109,12 +106,11 @@ function TestCaseRowsTable({
                 value={directData[tc.input].output}
                 onChange={(e) => onDirectDataChange({ ...directData, [tc.input]: { ...directData[tc.input], output: e.target.value } })}
               /> : <input
-                list="coding-dataset-outputs"
                 className="input mono"
                 style={{ padding: '4px 7px', fontSize: '12.5px' }}
-                placeholder={t('authoring.coding.noOutputOption')}
+                aria-label={t('authoring.coding.caseOutputCol')}
                 value={tc.output ?? ''}
-                onChange={(e) => onUpdateCase(idx, { output: e.target.value || undefined })}
+                readOnly
               />}
             </td>
             {showPoints && (
@@ -148,10 +144,23 @@ function TestCaseRowsTable({
                 <option value="hidden">{t('authoring.coding.visHidden')}</option>
               </select>
             </td>
-            <td>
+            <td style={{ whiteSpace: 'nowrap' }}>
+              {directData[tc.input] && (
+                <button
+                  type="button"
+                  className="btn btn-xs btn-primary"
+                  style={{ marginRight: '6px' }}
+                  title={t('authoring.coding.saveCaseHint')}
+                  disabled={!onSaveDirectCase || tc.output !== `${tc.input.slice(0, -3)}.out`}
+                  onClick={() => onSaveDirectCase?.(tc.input)}
+                >
+                  {t('authoring.coding.saveCase')}
+                </button>
+              )}
               <button
                 type="button"
                 className="btn btn-xs btn-danger"
+                disabled={busy}
                 onClick={() => onRemoveCase(idx)}
               >
                 {t('authoring.coding.removeCase')}
@@ -167,31 +176,25 @@ function TestCaseRowsTable({
 export interface CodingJudgeTabProps {
   codingCfg: OICodingConfig;
   datasetFiles: readonly DatasetSummaryFile[];
-  inputFiles: readonly DatasetSummaryFile[];
-  outputFiles: readonly DatasetSummaryFile[];
+  busy: boolean;
   sourceFiles: readonly DatasetSummaryFile[];
   totalPoints: number;
   semanticIssues: readonly CodingSemanticIssue[];
   patchCodingConfig: (updater: (prev: OICodingConfig) => OICodingConfig) => void;
   onInitDefaults: () => void;
-  onAutoPairFromDataset: () => void;
-  directData: DirectCaseData;
-  onDirectDataChange: (next: DirectCaseData) => void;
+  caseEditor: CaseEditor;
 }
 
 export function CodingJudgeTab({
   codingCfg,
   datasetFiles,
-  inputFiles,
-  outputFiles,
+  busy,
   sourceFiles,
   totalPoints,
   semanticIssues,
   patchCodingConfig,
   onInitDefaults,
-  onAutoPairFromDataset,
-  directData,
-  onDirectDataChange,
+  caseEditor,
 }: CodingJudgeTabProps) {
   const { locale, t } = useLocale();
   const [customLangInput, setCustomLangInput] = useState('');
@@ -292,22 +295,7 @@ export function CodingJudgeTab({
           scoring_mode: 'min',
           fail_fast: true,
           visibility: 'hidden',
-          cases:
-            flat.length > 0
-              ? flat.map(({ id, input, output, visibility: v }) => ({
-                  id,
-                  input,
-                  ...(output ? { output } : {}),
-                  ...(v ? { visibility: v } : {}),
-                }))
-              : [
-                  {
-                    id: 'c1',
-                    input: inputFiles[0]?.path ?? '1.in',
-                    ...(outputFiles[0]?.path ? { output: outputFiles[0].path } : {}),
-                    visibility: 'hidden',
-                  },
-                ],
+          cases: flat,
         };
         const next: OICodingConfig = { ...prev, subtasks: [subtask] };
         delete next.cases;
@@ -319,21 +307,7 @@ export function CodingJudgeTab({
         const per = Math.max(1, Math.round(st.points / Math.max(1, st.cases.length)));
         return st.cases.map((tc) => ({ ...tc, points: per }));
       });
-      const next: OICodingConfig = {
-        ...prev,
-        cases:
-          flattened.length > 0
-            ? flattened
-            : [
-                {
-                  id: 'c1',
-                  input: inputFiles[0]?.path ?? '1.in',
-                  ...(outputFiles[0]?.path ? { output: outputFiles[0].path } : {}),
-                  points: 100,
-                  visibility: 'hidden',
-                },
-              ],
-      };
+      const next: OICodingConfig = { ...prev, cases: flattened };
       delete next.subtasks;
       return next;
     });
@@ -1304,6 +1278,7 @@ export function CodingJudgeTab({
               <button
                 type="button"
                 className={`btn btn-xs${isSubtaskMode ? ' btn-primary' : ''}`}
+                disabled={busy}
                 onClick={() => switchScoringStructure('subtasks')}
               >
                 {t('authoring.coding.structureSubtasks')}
@@ -1311,6 +1286,7 @@ export function CodingJudgeTab({
               <button
                 type="button"
                 className={`btn btn-xs${!isSubtaskMode ? ' btn-primary' : ''}`}
+                disabled={busy}
                 onClick={() => switchScoringStructure('cases')}
               >
                 {t('authoring.coding.structureCases')}
@@ -1322,41 +1298,29 @@ export function CodingJudgeTab({
             <span className={`badge mono ${totalPoints === 100 ? 'badge-ok' : 'badge-warn'}`}>
               {t('authoring.coding.totalPointsLabel', { points: totalPoints })}
             </span>
-            <button
-              type="button"
-              className="btn btn-sm"
-              data-testid="coding-auto-pair-btn"
-              onClick={onAutoPairFromDataset}
-            >
-              {t('authoring.coding.autoPairBtn')}
-            </button>
             {isSubtaskMode ? (
               <button
                 type="button"
                 className="btn btn-sm btn-primary"
+                disabled={busy}
                 onClick={() =>
                   patchCodingConfig((prev) => {
                     const list = prev.subtasks ?? [];
-                    const nextId = `sub${list.length + 1}`;
+                    const ids = new Set(list.map((st) => st.id));
+                    let index = list.length + 1;
+                    while (ids.has(`sub${index}`)) index++;
                     return {
                       ...prev,
                       subtasks: [
                         ...list,
                         {
-                          id: nextId,
-                          label: `Subtask ${list.length + 1}`,
+                          id: `sub${index}`,
+                          label: `Subtask ${index}`,
                           points: 10,
                           scoring_mode: 'min',
                           fail_fast: true,
                           visibility: 'hidden',
-                          cases: [
-                            {
-                              id: `${nextId}_c1`,
-                              input: inputFiles[0]?.path ?? '',
-                              ...(outputFiles[0]?.path ? { output: outputFiles[0].path } : {}),
-                              visibility: 'hidden',
-                            },
-                          ],
+                          cases: [],
                         },
                       ],
                     };
@@ -1369,25 +1333,12 @@ export function CodingJudgeTab({
               <button
                 type="button"
                 className="btn btn-sm btn-primary"
+                disabled={busy}
                 onClick={() =>
-                  patchCodingConfig((prev) => {
-                    const list = prev.cases ?? [];
-                    return {
-                      ...prev,
-                      cases: [
-                        ...list,
-                        {
-                          id: `c${list.length + 1}`,
-                          input: inputFiles[list.length]?.path ?? '',
-                          ...(outputFiles[list.length]?.path
-                            ? { output: outputFiles[list.length].path }
-                            : {}),
-                          points: 10,
-                          visibility: 'hidden',
-                        },
-                      ],
-                    };
-                  })
+                  patchCodingConfig((prev) => ({
+                    ...prev,
+                    cases: [...(prev.cases ?? []), { id: '', input: '', visibility: 'hidden', points: 10 }],
+                  }))
                 }
               >
                 + {t('authoring.coding.addCase')}
@@ -1524,6 +1475,7 @@ export function CodingJudgeTab({
                     <button
                       type="button"
                       className="btn btn-xs"
+                      disabled={busy}
                       onClick={() =>
                         patchCodingConfig((prev) => ({
                           ...prev,
@@ -1534,7 +1486,7 @@ export function CodingJudgeTab({
                                   cases: [
                                     ...item.cases,
                                     {
-                                      id: `${item.id}_c${item.cases.length + 1}`,
+                                      id: '',
                                       input: '',
                                       visibility: item.visibility ?? 'hidden',
                                     },
@@ -1550,10 +1502,15 @@ export function CodingJudgeTab({
                     <button
                       type="button"
                       className="btn btn-xs btn-danger"
+                      disabled={busy}
                       onClick={() =>
                         patchCodingConfig((prev) => ({
                           ...prev,
-                          subtasks: (prev.subtasks ?? []).filter((_, i) => i !== stIdx),
+                          subtasks: (prev.subtasks ?? [])
+                            .filter((_, i) => i !== stIdx)
+                            .map((item) => item.depends_on?.includes(st.id)
+                              ? { ...item, depends_on: item.depends_on.filter((id) => id !== st.id) }
+                              : item),
                         }))
                       }
                     >
@@ -1622,9 +1579,8 @@ export function CodingJudgeTab({
 
                 <TestCaseRowsTable
                   cases={st.cases}
-                  directData={directData}
-                  onDirectDataChange={onDirectDataChange}
-                  occupiedPaths={new Set([...datasetFiles.map((file) => file.path), ...(codingCfg.cases ?? []).flatMap((c) => [c.input, c.output ?? '']), ...(codingCfg.subtasks ?? []).flatMap((s) => s.cases.flatMap((c) => [c.input, c.output ?? '']))])}
+                  caseEditor={caseEditor}
+                  busy={busy}
                   showPoints={false}
                   onUpdateCase={(cIdx, patch) =>
                     patchCodingConfig((prev) => ({
@@ -1655,9 +1611,8 @@ export function CodingJudgeTab({
           ) : (
             <TestCaseRowsTable
               cases={codingCfg.cases ?? []}
-              directData={directData}
-              onDirectDataChange={onDirectDataChange}
-              occupiedPaths={new Set([...datasetFiles.map((file) => file.path), ...(codingCfg.cases ?? []).flatMap((c) => [c.input, c.output ?? '']), ...(codingCfg.subtasks ?? []).flatMap((s) => s.cases.flatMap((c) => [c.input, c.output ?? '']))])}
+              caseEditor={caseEditor}
+              busy={busy}
               showPoints
               onUpdateCase={(idx, patch) =>
                 patchCodingConfig((prev) => ({

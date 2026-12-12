@@ -1,20 +1,21 @@
 import { describe, expect, it } from 'vitest';
 import type { DatasetSummaryFile } from '../types/api';
 import {
-  autoPairDatasetFiles,
   buildDefaultCodingConfig,
   checkCodingSemantics,
   classifyDatasetFile,
   cleanCodingConfig,
   collectReferencedDatasetFiles,
-  composeStructuredStatement,
   computeCodingTotalPoints,
+  draftWithDirectCase,
+  projectCaseFiles,
+  reindexCodingCases,
   hasMissingRequiredCodingFields,
   isCodingPlugin,
-  parseStructuredStatement,
   readCodingConfig,
   type OICodingConfig,
 } from './codingAuthoring';
+import { composeStructuredStatement, parseStructuredStatement } from './codingStatement';
 
 function makeFiles(paths: string[]): DatasetSummaryFile[] {
   return paths.map((path) => ({
@@ -26,6 +27,76 @@ function makeFiles(paths: string[]): DatasetSummaryFile[] {
 }
 
 describe('codingAuthoring core utilities', () => {
+  describe('draftWithDirectCase', () => {
+    const selected = { id: '2', input: 'cases/2.in', output: 'cases/2.out', visibility: 'hidden' as const };
+    const first = { id: '1', input: 'cases/1.in', output: 'cases/1.out' };
+    const group = { id: 's1', points: 100, label: 'Original', cases: [first] };
+
+    it('appends one case without persisting sibling, parent or unrelated configuration edits', () => {
+      const saved = { subtasks: [group], extra_compile_files: ['lib.h'] };
+      const current = { subtasks: [{
+        ...group, label: 'Pending', points: 80, cases: [{ ...first, visibility: 'public' }, selected],
+      }] };
+      expect(draftWithDirectCase(saved, current, selected.input)).toEqual({
+        ...saved, subtasks: [{ ...group, cases: [first, selected] }],
+      });
+    });
+
+    it('updates just the selected row, keeping extensions and allowing an override to be cleared', () => {
+      const original = { ...selected, extra: { data: 'keep' } };
+      const saved = { subtasks: [{ ...group, cases: [first, original] }], output_limit_kb: 100 };
+      const current = {
+        subtasks: [{
+          ...group, points: 40, cases: [
+            { ...first, visibility: 'public' },
+            { id: selected.id, input: selected.input, output: selected.output, annotation: 'added' },
+          ],
+        }],
+        output_limit_kb: 200,
+      };
+      expect(draftWithDirectCase(saved, current, selected.input)).toEqual({
+        ...saved,
+        subtasks: [{
+          ...group, cases: [
+            first, { id: selected.id, input: selected.input, output: selected.output, extra: original.extra, annotation: 'added' },
+          ],
+        }],
+      });
+    });
+
+    it('creates only the required parent and selected case from a canonical prefix', () => {
+      const saved = { subtasks: [group], output_limit_kb: 100 };
+      const current = {
+        subtasks: [
+          { ...group, label: 'Keep original' },
+          { id: 'empty-pending', points: 10, cases: [] },
+          {
+            id: 'new', points: 30, label: 'Not required', visibility: 'public',
+            cases: [selected, { id: '3', input: '', output: '' }],
+          },
+        ],
+        output_limit_kb: 200,
+      };
+      expect(draftWithDirectCase(saved, current, selected.input)).toEqual({
+        ...saved, subtasks: [group, { id: 'new', points: 30, cases: [selected] }],
+      });
+    });
+
+    it('refuses ambiguous IDs, gaps, another scoring structure, and implicit moves of saved pairs', () => {
+      const current = { cases: [first, selected] };
+      expect(draftWithDirectCase({ subtasks: [group] }, current, selected.input)).toBeNull();
+      expect(draftWithDirectCase({}, current, selected.input)).toBeNull();
+      expect(draftWithDirectCase({}, { cases: [selected, { ...first, id: '2' }] }, selected.input)).toBeNull();
+      expect(draftWithDirectCase({ cases: [first] }, { cases: [first, selected, selected] }, selected.input)).toBeNull();
+
+      const secondGroup = { id: 's2', points: 50, cases: [selected] };
+      expect(draftWithDirectCase({ subtasks: [group, secondGroup] }, { subtasks: [
+        { ...group, cases: [first, selected] },
+        { ...secondGroup, cases: [{ id: '3', input: 'cases/3.in', output: 'cases/3.out' }] },
+      ] }, selected.input)).toBeNull();
+    });
+  });
+
   describe('isCodingPlugin', () => {
     it('matches only plugin.oi_coding', () => {
       expect(isCodingPlugin('plugin.oi_coding')).toBe(true);
@@ -80,15 +151,15 @@ describe('codingAuthoring core utilities', () => {
         time_limit_ms: 1000,
         memory_limit_mb: 256,
         subtasks: [],
-        cases: [{ id: 'c1', input: '1.in', output: '1.out', points: 100 }],
+        cases: [{ id: 'c1', input: '1.in', output: '1.out', points: 100, annotation: 'keep' }],
       };
       const cfg = readCodingConfig(raw);
       expect(cfg.subtasks).toEqual([]);
-      expect(cfg.cases).toEqual([{ id: 'c1', input: '1.in', output: '1.out', points: 100 }]);
+      expect(cfg.cases).toEqual(raw.cases);
 
       const cleaned = cleanCodingConfig(cfg);
       expect(cleaned.subtasks).toBeUndefined();
-      expect(cleaned.cases).toEqual([{ id: 'c1', input: '1.in', output: '1.out', points: 100 }]);
+      expect(cleaned.cases).toEqual(raw.cases);
     });
 
     it('preserves both non-empty cases[] and subtasks[] so validation catches AMBIGUOUS_CASES', () => {
@@ -186,13 +257,59 @@ describe('codingAuthoring core utilities', () => {
         expect(parsed).toEqual(sample);
       }
     });
+
+    it('recognizes legacy headings only outside fenced code, including sample blocks', () => {
+      const md = [
+        '## Problem Description', '',
+        '  Intro', '````markdown', '## Background <!-- simulsys-statement:background -->', '```', '## Input', '````', '',
+        '## Sample #1', '',
+        '### Sample Input #1', '',
+        '~~~~text', '## Output', '### Explanation #1', '  ', '~~~~', '',
+        '### Sample Output #1', '',
+        '```text', '  17  ', '```', '',
+        '### Explanation #1', '',
+        '  Real explanation  ', '',
+        '## Input Format', '',
+        'One line.',
+      ].join('\r\n');
+      expect(parseStructuredStatement(md)).toEqual({
+        background: '',
+        description: [
+          '  Intro', '````markdown', '## Background <!-- simulsys-statement:background -->', '```', '## Input', '````',
+        ].join('\r\n'),
+        inputFormat: 'One line.',
+        outputFormat: '',
+        samples: [{
+          id: 'sample-1', input: '## Output\r\n### Explanation #1\r\n  ',
+          output: '  17  ', explanation: '  Real explanation  ',
+        }],
+        constraintsAndHints: '',
+      });
+    });
+
+    it('round-trips exact field and sample whitespace even with Markdown headings, fences and marker text', () => {
+      const statement = {
+        background: '\n  \t\n',
+        description: '  Keep this.\r\n\r\n## Input Format\n\n  More text.\n\n## Input <!-- simulsys-statement:inputFormat -->\n\n',
+        inputFormat: '  The input.\n\n````unclosed\n## Output Format',
+        outputFormat: '  The output.  \n\n',
+        samples: [{
+          id: 'sample-1',
+          input: '\n  1 2\n```text\n## Sample #2\n```\n\n',
+          output: '  3  \n',
+          explanation: '\n### Explanation #2\n\n## Constraints and Hints\n\t  \n',
+        }],
+        constraintsAndHints: '\n  Final text.\n  \n',
+      };
+      expect(parseStructuredStatement(composeStructuredStatement(statement, 'en-US'))).toEqual(statement);
+    });
   });
 
   describe('dataset classification & reference collection', () => {
     it('classifies dataset files accurately', () => {
       expect(classifyDatasetFile('cases/1.in')).toBe('input');
       expect(classifyDatasetFile('cases/1.OUT')).toBe('output');
-      expect(classifyDatasetFile('cases/1.ans')).toBe('output');
+      expect(classifyDatasetFile('cases/1.ans')).toBe('other');
       expect(classifyDatasetFile('spj/checker.cpp')).toBe('source');
       expect(classifyDatasetFile('include/testlib.h')).toBe('header');
       expect(classifyDatasetFile('bin/interactor')).toBe('other');
@@ -225,40 +342,47 @@ describe('codingAuthoring core utilities', () => {
     });
   });
 
-  describe('autoPairDatasetFiles', () => {
-    it('pairs .in with .out/.ans and preserves clean basenames when unique', () => {
-      const files = makeFiles(['data/2.in', 'data/2.ans', 'data/1.in', 'data/1.out', 'readme.txt']);
-      expect(autoPairDatasetFiles(files)).toEqual([
-        { id: '1', input: 'data/1.in', output: 'data/1.out', subtaskHint: 'data' },
-        { id: '2', input: 'data/2.in', output: 'data/2.ans', subtaskHint: 'data' },
-      ]);
+  describe('strict case layout', () => {
+    it.each([
+      ['old.in', 'old.out'], ['cases/01.in', 'cases/01.out'], ['cases/1.in', 'cases/1.ans'],
+      ['cases/1.in'], ['cases/2.in', 'cases/2.out'], ['cases/s1/1.in', 'cases/s1/1.out'],
+      ['cases/1.in', 'cases/1.out', 'extra.in'], ['cases/1.in', 'cases/1.out', 'cases/checker.cpp'],
+    ])('rejects the entire malformed set starting with %s', (...paths) => {
+      const files = makeFiles(paths);
+      expect(checkCodingSemantics(buildDefaultCodingConfig(), files).some((issue) => issue.code === 'INVALID_CASE_FORMAT')).toBe(true);
     });
 
-    it('disambiguates colliding basenames across directories using parent segments', () => {
-      const files = makeFiles([
-        'sub2/1.in',
-        'sub2/1.out',
-        'sub1/1.in',
-        'sub1/1.out',
-        'sub1/2.in',
-        'sub1/2.out',
-      ]);
-      const pairs = autoPairDatasetFiles(files);
-      expect(pairs).toEqual([
-        { id: 'sub1_1', input: 'sub1/1.in', output: 'sub1/1.out', subtaskHint: 'sub1' },
-        { id: '2', input: 'sub1/2.in', output: 'sub1/2.out', subtaskHint: 'sub1' },
-        { id: 'sub2_1', input: 'sub2/1.in', output: 'sub2/1.out', subtaskHint: 'sub2' },
-      ]);
-      expect(new Set(pairs.map((p) => p.id)).size).toBe(pairs.length);
+    it('counts direct pairs between persisted files during a subtask insertion', () => {
+      const cfg = { ...buildDefaultCodingConfig(), cases: [1, 2, 3].map((n) => ({
+        id: String(n), input: `cases/${n}.in`, output: `cases/${n}.out`, points: n === 1 ? 40 : 30,
+      })) };
+      const files = makeFiles(['cases/1.in', 'cases/1.out', 'cases/2.in', 'cases/2.out']);
+      expect(checkCodingSemantics(cfg, projectCaseFiles(files, [1, 0, 2]),
+        [{ path: 'cases/2.in' }, { path: 'cases/2.out' }])).toEqual([]);
     });
 
-    it('ignores incomplete and nonstandard paths and prefers .out to .ans', () => {
-      const files = makeFiles([
-        'case/group/01.in', 'case/group/01.out', 'case/group/01.ans',
-        'orphan.in', 'elsewhere/deep/02.in', 'elsewhere/deep/02.out',
-      ]);
-      expect(autoPairDatasetFiles(files)).toEqual([
-        { id: '01', input: 'case/group/01.in', output: 'case/group/01.out', subtaskHint: 'group' },
+    it('preserves direct text and projects saved file digests when removing across subtasks', () => {
+      const last = { id: '3', input: 'cases/3.in', output: 'cases/3.out', annotation: 'retain' };
+      const cfg = { extra: { limit: 10 }, subtasks: [
+        { id: 'a', points: 50, cases: [{ id: '1', input: 'cases/1.in', output: 'cases/1.out', other: true }] },
+        { id: 'b', points: 50, metadata: { note: 'original' }, cases: [last] },
+      ] };
+      const next = reindexCodingCases(cfg, {
+        'cases/2.in': { input: 'removed', output: 'gone' },
+        'cases/3.in': { input: 'third', output: 'value' },
+      });
+      expect(next.sources).toEqual([1, 3]);
+      expect(next.config).toEqual({
+        ...cfg, subtasks: [cfg.subtasks[0], {
+          ...cfg.subtasks[1], cases: [{ ...last, id: '2', input: 'cases/2.in', output: 'cases/2.out' }],
+        }],
+      });
+      expect(next.directData).toEqual({ 'cases/2.in': { input: 'third', output: 'value' } });
+      const files = makeFiles(['cases/1.in', 'cases/1.out', 'cases/2.in', 'cases/2.out', 'cases/3.in', 'cases/3.out']);
+      files[4].sha256 = 'third-input';
+      expect(projectCaseFiles(files, next.sources).map((f) => [f.path, f.sha256])).toEqual([
+        ['cases/1.in', 'deadbeef'], ['cases/1.out', 'deadbeef'],
+        ['cases/2.in', 'third-input'], ['cases/2.out', 'deadbeef'],
       ]);
     });
   });
@@ -268,11 +392,11 @@ describe('codingAuthoring core utilities', () => {
       const cfg: OICodingConfig = {
         ...buildDefaultCodingConfig(),
         cases: [
-          { id: 'c1', input: '1.in', output: '1.out', points: 40 },
-          { id: 'c2', input: '2.in', output: '2.out', points: 60 },
+          { id: '1', input: 'cases/1.in', output: 'cases/1.out', points: 40 },
+          { id: '2', input: 'cases/2.in', output: 'cases/2.out', points: 60 },
         ],
       };
-      const issues = checkCodingSemantics(cfg, makeFiles(['1.in', '1.out', '2.in', '2.out']));
+      const issues = checkCodingSemantics(cfg, makeFiles(['cases/1.in', 'cases/1.out', 'cases/2.in', 'cases/2.out']));
       expect(issues).toEqual([]);
     });
 
@@ -357,8 +481,7 @@ describe('codingAuthoring core utilities', () => {
         makeFiles(['1.in', 'chk.cpp', 'chk']),
       );
       expect(spjBoth.some((i) => i.code === 'INVALID_CHECKER_SOURCE')).toBe(true);
-      // custom_testlib does not require output file on cases.
-      expect(spjBoth.some((i) => i.code === 'MISSING_OUTPUT_PATH')).toBe(false);
+      expect(spjBoth.some((i) => i.code === 'MISSING_OUTPUT_PATH')).toBe(true);
 
       const spjMissingBin = checkCodingSemantics(
         {
@@ -389,9 +512,9 @@ describe('codingAuthoring core utilities', () => {
           ...buildDefaultCodingConfig(),
           judge_mode: 'interactive',
           interactor: { binary_path: 'bin/interactor', clock_limit_ms: 5000 },
-          cases: [{ id: 'c1', input: '1.in', points: 100 }],
+          cases: [{ id: '1', input: 'cases/1.in', output: 'cases/1.out', points: 100 }],
         },
-        makeFiles(['1.in', 'bin/interactor']),
+        makeFiles(['cases/1.in', 'cases/1.out', 'bin/interactor']),
       );
       expect(interValid).toEqual([]);
     });

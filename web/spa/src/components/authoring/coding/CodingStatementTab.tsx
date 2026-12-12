@@ -1,12 +1,8 @@
 import { useState } from 'react';
 import { useLocale } from '../../../contexts/LocaleContext';
 import type { TranslationKey } from '../../../i18n';
-import {
-  composeStructuredStatement,
-  type OICodingConfig,
-  type SamplePair,
-  type StructuredStatement,
-} from '../../../utils/codingAuthoring';
+import type { OICodingConfig } from '../../../utils/codingAuthoring';
+import { composeStructuredStatement, type SamplePair, type StructuredStatement } from '../../../utils/codingStatement';
 import { CheckIcon, CopyIcon } from '../../icons/Icons';
 import { SafeMarkdown } from '../../widgets/SafeMarkdown';
 
@@ -213,8 +209,9 @@ export function CodingStatementTab({
                         onChange={(e) => updateSample(idx, { output: e.target.value })}
                       />
                     </div>
-                    <input
+                    <textarea
                       className="input"
+                      rows={2}
                       style={{ fontSize: '13px' }}
                       placeholder={t('authoring.coding.sampleExplanationPlaceholder')}
                       value={sample.explanation ?? ''}

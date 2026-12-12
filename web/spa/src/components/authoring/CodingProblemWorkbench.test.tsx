@@ -2,6 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { LocaleProvider } from '../../contexts/LocaleContext';
+import { zhCN } from '../../i18n/zh-CN';
 import type {
   DatasetSummaryView,
   PluginListItem,
@@ -9,13 +10,13 @@ import type {
   ValidationDiagnostic,
 } from '../../types/api';
 import {
-  autoPairDatasetFiles,
   checkCodingSemantics,
   cleanCodingConfig,
-  composeStructuredStatement,
-  parseStructuredStatement,
   readCodingConfig,
+  reindexCodingCases,
+  type DirectCaseData,
 } from '../../utils/codingAuthoring';
+import { composeStructuredStatement, parseStructuredStatement } from '../../utils/codingStatement';
 import type { SchemaValidationError } from '../../utils/jsonSchemaValidator';
 import { projectStudentVisible } from '../../utils/studentVisibility';
 import {
@@ -89,10 +90,10 @@ const SAMPLE_DATASET: DatasetSummaryView = {
   file_count: 5,
   total_bytes: 2048,
   files: [
-    { path: 'data/sub1_01.in', size_bytes: 120, mode: '0644', sha256: 'a1' },
-    { path: 'data/sub1_01.ans', size_bytes: 20, mode: '0644', sha256: 'a2' },
-    { path: 'data/sub2_01.in', size_bytes: 400, mode: '0644', sha256: 'a3' },
-    { path: 'data/sub2_01.ans', size_bytes: 80, mode: '0644', sha256: 'a4' },
+    { path: 'cases/2.out', size_bytes: 80, mode: '0644', sha256: 'a4' },
+    { path: 'cases/1.in', size_bytes: 120, mode: '0644', sha256: 'a1' },
+    { path: 'cases/1.out', size_bytes: 20, mode: '0644', sha256: 'a2' },
+    { path: 'cases/2.in', size_bytes: 400, mode: '0644', sha256: 'a3' },
     { path: 'checker/spj.cpp', size_bytes: 1428, mode: '0644', sha256: 'a5' },
   ],
 };
@@ -129,24 +130,6 @@ describe('codingAuthoring pure utilities', () => {
     expect(parsed.constraintsAndHints).toBe('$n \\le 2 \\times 10^5$');
   });
 
-  it('auto-pairs .in and .ans/.out files and extracts subtask hints', () => {
-    const pairs = autoPairDatasetFiles(SAMPLE_DATASET.files);
-    expect(pairs).toEqual([
-      {
-        id: 'sub1_01',
-        input: 'data/sub1_01.in',
-        output: 'data/sub1_01.ans',
-        subtaskHint: 'data',
-      },
-      {
-        id: 'sub2_01',
-        input: 'data/sub2_01.in',
-        output: 'data/sub2_01.ans',
-        subtaskHint: 'data',
-      },
-    ]);
-  });
-
   it('detects subtask dependency cycles and missing checker source files', () => {
     const cfg = readCodingConfig({
       judge_mode: 'standard',
@@ -155,8 +138,8 @@ describe('codingAuthoring pure utilities', () => {
       memory_limit_mb: 256,
       checker: { kind: 'custom_testlib', source_path: 'missing_spj.cpp' },
       subtasks: [
-        { id: 's1', points: 50, depends_on: ['s2'], cases: [{ id: 'c1', input: 'data/sub1_01.in' }] },
-        { id: 's2', points: 50, depends_on: ['s1'], cases: [{ id: 'c2', input: 'data/sub2_01.in' }] },
+        { id: 's1', points: 50, depends_on: ['s2'], cases: [{ id: '1', input: 'cases/1.in', output: 'cases/1.out' }] },
+        { id: 's2', points: 50, depends_on: ['s1'], cases: [{ id: '2', input: 'cases/2.in', output: 'cases/2.out' }] },
       ],
     });
     const issues = checkCodingSemantics(cfg, SAMPLE_DATASET.files);
@@ -186,30 +169,34 @@ describe('codingAuthoring pure utilities', () => {
 
 function WorkbenchHarness({
   initialConfig,
+  initialStatement = '## 题目描述\n\nGiven a tree.',
   initialTab = 'statement',
   dataset = SAMPLE_DATASET,
+  savedCaseData = {},
+  caseSources,
+  uploading = false,
   schemaErrors = [],
   serverDiagnostics = [],
   onConfigSpy,
-  onNotify,
-  onUploadQuickFile,
 }: {
   initialConfig: Record<string, unknown>;
+  initialStatement?: string;
   initialTab?: CodingWorkbenchTab;
   dataset?: DatasetSummaryView | null;
+  savedCaseData?: DirectCaseData;
+  caseSources?: readonly number[] | null;
+  uploading?: boolean;
   schemaErrors?: SchemaValidationError[];
   serverDiagnostics?: ValidationDiagnostic[];
   onConfigSpy?: (next: Record<string, unknown>) => void;
-  onNotify?: (msg: string) => void;
-  onUploadQuickFile?: (path: string, content: string) => Promise<boolean>;
 }) {
   const [tab, setTab] = useState<CodingWorkbenchTab>(initialTab);
   const [title, setTitle] = useState('Tree Partition');
   const [slug, setSlug] = useState('tree-partition');
   const [visibility, setVisibility] = useState<'public' | 'private'>('private');
-  const [statementMd, setStatementMd] = useState('## 题目描述\n\nGiven a tree.');
+  const [statementMd, setStatementMd] = useState(initialStatement);
   const [configObj, setConfigObj] = useState<Record<string, unknown>>(initialConfig);
-  const [directData, setDirectData] = useState<Record<string, { input: string; output: string }>>({});
+  const [directData, setDirectData] = useState<DirectCaseData>({});
   const [configJsonText, setConfigJsonText] = useState(() => JSON.stringify(initialConfig, null, 2));
 
   const studentPreview = projectStudentVisible(OI_SCHEMA, configObj);
@@ -239,12 +226,18 @@ function WorkbenchHarness({
           schemaErrors,
           serverDiagnostics,
           studentPreview,
-          directData,
-          onDirectDataChange: setDirectData,
+          caseEditor: {
+            directData,
+            onDirectDataChange: setDirectData,
+            onEditCase: (path) => setDirectData({ ...directData, [path]: savedCaseData[path] }),
+            onSaveDirectCase: null,
+          },
           onObjChange: (next) => {
-            setConfigObj(next);
-            setConfigJsonText(JSON.stringify(next, null, 2));
-            onConfigSpy?.(next);
+            const indexed = reindexCodingCases(next, directData);
+            setDirectData(indexed.directData);
+            setConfigObj(indexed.config);
+            setConfigJsonText(JSON.stringify(indexed.config, null, 2));
+            onConfigSpy?.(indexed.config);
           },
           onJsonTextChange: (raw) => {
             setConfigJsonText(raw);
@@ -259,65 +252,134 @@ function WorkbenchHarness({
         }}
         dataset={{
           summary: dataset,
-          uploading: false,
+          caseSources,
+          uploading,
           onUploadArchive: async () => {},
-          onUploadQuickFile: onUploadQuickFile ?? (async () => true),
-          onDatasetChanged: () => {},
         }}
         activeTab={tab}
         onTabChange={setTab}
-        onNotify={onNotify}
       />
     </LocaleProvider>
   );
 }
 
 describe('CodingProblemWorkbench (LibreOJ Variant A)', () => {
-  it('edits direct data without replacing existing dataset files', () => {
-    const onConfigSpy = vi.fn();
-    render(<WorkbenchHarness initialTab="judge" onConfigSpy={onConfigSpy} initialConfig={{
+  it('starts explicit additions in direct mode and does not fabricate files in path mode', () => {
+    render(<WorkbenchHarness initialTab="judge" dataset={null} initialConfig={{
       judge_mode: 'standard', allowed_languages: ['cpp'], time_limit_ms: 1000, memory_limit_mb: 256,
-      cases: [{ id: '01', input: 'data/sub1_01.in', output: 'data/sub1_01.ans', points: 100 }],
     }} />);
-    fireEvent.change(screen.getByLabelText('测试点数据模式'), { target: { value: 'direct' } });
-    fireEvent.change(screen.getByLabelText('直接填写输入数据'), { target: { value: '1\n2\n' } });
-    fireEvent.change(screen.getByLabelText('直接填写期望输出'), { target: { value: '3\n' } });
-    expect(screen.getByLabelText('直接填写输入数据')).toHaveValue('1\n2\n');
-    expect(onConfigSpy).toHaveBeenLastCalledWith(expect.objectContaining({
-      cases: [expect.objectContaining({ input: 'case/01.in', output: 'case/01.out' })],
-    }));
-  });
-  it('does not overwrite a file already using the default direct-data path', () => {
-    const onConfigSpy = vi.fn();
-    const dataset = { ...SAMPLE_DATASET, files: [
-      ...SAMPLE_DATASET.files, { path: 'case/01.in', size_bytes: 1, mode: '0644', sha256: 'x' },
-    ] };
-    render(<WorkbenchHarness initialTab="judge" dataset={dataset} onConfigSpy={onConfigSpy} initialConfig={{
-      judge_mode: 'standard', allowed_languages: ['cpp'], time_limit_ms: 1000, memory_limit_mb: 256,
-      cases: [{ id: '01', input: 'other.in', points: 100 }],
-    }} />);
-    fireEvent.change(screen.getByLabelText('测试点数据模式'), { target: { value: 'direct' } });
-    expect(onConfigSpy).toHaveBeenLastCalledWith(expect.objectContaining({
-      cases: [expect.objectContaining({ input: 'case/01_2.in', output: 'case/01_2.out' })],
-    }));
+    fireEvent.click(screen.getByRole('button', { name: /添加测试点/ }));
+    expect(screen.getByLabelText('测试点数据模式')).toHaveValue('direct');
+    fireEvent.change(screen.getByLabelText('分值'), { target: { value: '100' } });
+    fireEvent.change(screen.getByLabelText('直接填写输入数据'), { target: { value: '1 1' } });
+    fireEvent.change(screen.getByLabelText('直接填写期望输出'), { target: { value: '1' } });
+    expect(screen.getByTestId('coding-readiness-badge')).toHaveTextContent('可发布');
+
+    fireEvent.change(screen.getByLabelText('测试点数据模式'), { target: { value: 'path' } });
+    expect(screen.getByText(/未找到测试输入文件/)).toHaveTextContent('cases/1.in');
+    expect(screen.getByText(/未找到测试输出文件/)).toHaveTextContent('cases/1.out');
   });
 
+  it('leaves empty scoring structures empty, even with a complete dataset', () => {
+    render(<WorkbenchHarness initialTab="judge" initialConfig={{}} />);
+    fireEvent.click(screen.getByTestId('coding-init-defaults-btn'));
+    expect(screen.queryByLabelText('测试点数据模式')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '子任务模式' }));
+    fireEvent.click(screen.getByRole('button', { name: /新增子任务/ }));
+    expect(screen.getAllByRole('button', { name: /添加测试点/ })).toHaveLength(2);
+    expect(screen.queryByLabelText('测试点数据模式')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '平铺测试点' }));
+    expect(screen.queryByLabelText('测试点数据模式')).not.toBeInTheDocument();
+  });
 
-  it('generates grouped cases totaling 100 and warns about unpaired files', () => {
+  it('keeps direct data attached to surviving rows across subtask insertions and removals', () => {
     const onConfigSpy = vi.fn();
-    const paths = ['case/alpha/01.in', 'case/alpha/01.out', 'beta/02.in', 'beta/02.ans', 'orphan.in'];
-    const dataset = { ...SAMPLE_DATASET, files: paths.map((path) => ({ path, size_bytes: 1, mode: '0644', sha256: 'x' })) };
-    render(<WorkbenchHarness initialTab="testdata" dataset={dataset} onConfigSpy={onConfigSpy} initialConfig={{
-      judge_mode: 'standard', allowed_languages: ['cpp'], time_limit_ms: 1000, memory_limit_mb: 256,
-    }} />);
-    fireEvent.click(screen.getByRole('button', { name: '自动配对数据包' }));
+    render(<WorkbenchHarness initialTab="judge" dataset={null} initialConfig={{}} onConfigSpy={onConfigSpy} />);
+    fireEvent.click(screen.getByRole('button', { name: /添加测试点/ }));
+    fireEvent.change(screen.getByLabelText('直接填写输入数据'), { target: { value: 'first' } });
+    fireEvent.click(screen.getByTestId('coding-init-defaults-btn'));
+    fireEvent.click(screen.getByRole('button', { name: '子任务模式' }));
+    expect(screen.getByLabelText('直接填写输入数据')).toHaveValue('first');
+    fireEvent.click(screen.getByRole('button', { name: /新增子任务/ }));
+    const add = screen.getAllByRole('button', { name: /添加测试点/ });
+    fireEvent.click(add[1]);
+    fireEvent.change(screen.getAllByLabelText('直接填写输入数据')[1], { target: { value: 'last' } });
+    fireEvent.change(screen.getAllByLabelText('直接填写期望输出')[1], { target: { value: 'answer' } });
+    fireEvent.click(add[0]);
+    const inputs = screen.getAllByLabelText('直接填写输入数据');
+    expect(inputs[0]).toHaveValue('first');
+    expect(inputs[1]).toHaveValue('');
+    expect(inputs[2]).toHaveValue('last');
     expect(onConfigSpy).toHaveBeenLastCalledWith(expect.objectContaining({
       subtasks: [
-        expect.objectContaining({ id: 'beta', points: 50, cases: [expect.objectContaining({ input: 'beta/02.in' })] }),
-        expect.objectContaining({ id: 'alpha', points: 50, cases: [expect.objectContaining({ input: 'case/alpha/01.in' })] }),
+        expect.objectContaining({ cases: [
+          expect.objectContaining({ id: '1', input: 'cases/1.in', output: 'cases/1.out' }),
+          expect.objectContaining({ id: '2', input: 'cases/2.in', output: 'cases/2.out' }),
+        ] }),
+        expect.objectContaining({ cases: [
+          expect.objectContaining({ id: '3', input: 'cases/3.in', output: 'cases/3.out' }),
+        ] }),
       ],
     }));
-    expect(screen.getByRole('alert')).toHaveTextContent('orphan.in');
+
+    fireEvent.click(screen.getAllByRole('button', { name: '移除' })[1]);
+    expect(screen.getAllByLabelText('直接填写输入数据')[1]).toHaveValue('last');
+    fireEvent.click(screen.getAllByRole('button', { name: '删除子任务' })[0]);
+    expect(screen.getByLabelText('直接填写输入数据')).toHaveValue('last');
+    expect(screen.getByLabelText('直接填写期望输出')).toHaveValue('answer');
+    fireEvent.click(screen.getByRole('button', { name: '平铺测试点' }));
+    expect(screen.getByLabelText('直接填写输入数据')).toHaveValue('last');
+    expect(onConfigSpy).toHaveBeenLastCalledWith(expect.objectContaining({
+      cases: [expect.objectContaining({ id: '1', input: 'cases/1.in', output: 'cases/1.out' })],
+    }));
+  });
+
+  it('loads existing data for direct edits without changing the read-only ID or paths', () => {
+    const onConfigSpy = vi.fn();
+    render(<WorkbenchHarness initialTab="judge" onConfigSpy={onConfigSpy}
+      savedCaseData={{ 'cases/1.in': { input: '1\n2\n', output: '3\n' } }}
+      initialConfig={{ cases: [{ id: '1', input: 'cases/1.in', output: 'cases/1.out', points: 100 }] }} />);
+    for (const value of ['1', 'cases/1.in', 'cases/1.out']) {
+      expect(screen.getByDisplayValue(value)).toHaveAttribute('readonly');
+    }
+    const mode = screen.getByLabelText('测试点数据模式');
+    fireEvent.change(mode, { target: { value: 'direct' } });
+    expect(screen.getByLabelText('直接填写输入数据')).toHaveValue('1\n2\n');
+    expect(screen.getByLabelText('直接填写期望输出')).toHaveValue('3\n');
+    fireEvent.change(screen.getByLabelText('直接填写输入数据'), { target: { value: 'edited' } });
+    expect(screen.getByLabelText('直接填写输入数据')).toHaveValue('edited');
+    fireEvent.change(mode, { target: { value: 'path' } });
+    expect(screen.getByDisplayValue('cases/1.in')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('cases/1.out')).toBeInTheDocument();
+    expect(onConfigSpy).not.toHaveBeenCalled();
+  });
+
+  it('blocks structural changes while saving without locking the points editor', () => {
+    render(<WorkbenchHarness initialTab="judge" uploading initialConfig={{
+      cases: [{ id: '1', input: 'cases/1.in', output: 'cases/1.out', points: 100 }],
+    }} />);
+    for (const name of [/添加测试点/, /移除/, /子任务模式/]) {
+      expect(screen.getByRole('button', { name })).toBeDisabled();
+    }
+    expect(screen.getByLabelText('分值')).toBeEnabled();
+  });
+
+  it('previews the surviving pair under its new number during a reorder', () => {
+    render(<WorkbenchHarness initialTab="judge" caseSources={[2]} initialConfig={{
+      judge_mode: 'standard', allowed_languages: ['cpp'], time_limit_ms: 1000, memory_limit_mb: 256,
+      cases: [{ id: '1', input: 'cases/1.in', output: 'cases/1.out', points: 100 }],
+    }} />);
+    expect(screen.getByRole('button', { name: /添加测试点/ })).toBeEnabled();
+    expect(screen.getByRole('button', { name: '移除' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: '自动配对数据包' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('coding-tab-testdata'));
+    expect(screen.queryByRole('button', { name: '自动配对数据包' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'cases/' }));
+    expect(screen.queryByRole('button', { name: '2.in' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '2.out' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '1.in' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: '1.out' })).toBeEnabled();
+    expect(screen.queryByText(zhCN.authoring.coding.removeInEditor)).not.toBeInTheDocument();
   });
 
   it('keeps preset and custom languages available when toggled off', () => {
@@ -356,24 +418,48 @@ describe('CodingProblemWorkbench (LibreOJ Variant A)', () => {
     expect(onConfigSpy).toHaveBeenLastCalledWith(expect.objectContaining({ allowed_languages: ['cpp', 'c', 'python3', 'rust'] }));
   });
 
+  it('keeps an incrementally typed heading and whitespace in its field through Raw editing and reload', () => {
+    const { unmount } = render(<WorkbenchHarness initialConfig={{}} />);
+    const description = screen.getByLabelText(/题目描述/);
+    const inputFormat = screen.getByLabelText(/输入格式/);
+    fireEvent.change(inputFormat, { target: { value: 'One tree. ' } });
+    const prose = '  Given a tree. \n\n';
+    for (const suffix of ['#', '##', '## ', '## 输', '## 输入格式', '## 输入格式\n\n  A nested heading.  \n']) {
+      fireEvent.change(description, { target: { value: prose + suffix } });
+      expect(description).toHaveValue(prose + suffix);
+      expect(inputFormat).toHaveValue('One tree. ');
+    }
+
+    fireEvent.click(screen.getByRole('button', { name: zhCN.authoring.coding.statementModeRaw }));
+    const raw = screen.getByRole<HTMLTextAreaElement>('textbox', { name: zhCN.authoring.fieldStatement });
+    const saved = raw.value.replace('One tree. ', '\n  Updated in Raw.  \n');
+    fireEvent.change(raw, { target: { value: saved } });
+    fireEvent.click(screen.getByRole('button', { name: zhCN.authoring.coding.statementModeStructured }));
+    expect(screen.getByLabelText(/输入格式/)).toHaveValue('\n  Updated in Raw.  \n');
+
+    unmount();
+    render(<WorkbenchHarness initialConfig={{}} initialStatement={saved} />);
+    expect(screen.getByLabelText(/题目描述/)).toHaveValue(prose + '## 输入格式\n\n  A nested heading.  \n');
+    expect(screen.getByLabelText(/输入格式/)).toHaveValue('\n  Updated in Raw.  \n');
+  });
+
   it('shows the selected plugin without a plugin selector', () => {
     render(<WorkbenchHarness initialConfig={{}} />);
     expect(screen.getAllByText('plugin.oi_coding@1.0.0').length).toBeGreaterThan(0);
     expect(screen.queryByRole('combobox', { name: '题型插件' })).not.toBeInTheDocument();
   });
 
-  it('auto-pairs dataset files into grouped subtasks and projects x-student-visible preview', () => {
-    const notify = vi.fn();
+  it('projects the student-visible preview after grouping cases', () => {
     render(
       <WorkbenchHarness
         initialTab="judge"
-        onNotify={notify}
         initialConfig={{
           judge_mode: 'standard',
           allowed_languages: ['cpp', 'python3'],
           time_limit_ms: 1000,
           memory_limit_mb: 256,
           checker: { kind: 'custom_testlib', source_path: 'checker/spj.cpp' },
+          cases: [{ id: '1', input: 'cases/1.in', output: 'cases/1.out', points: 100 }],
         }}
       />,
     );
@@ -381,8 +467,7 @@ describe('CodingProblemWorkbench (LibreOJ Variant A)', () => {
     // Tab 2 should NOT have a duplicate problem-config-json-editor
     expect(screen.queryByTestId('problem-config-json-editor')).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByTestId('coding-auto-pair-btn'));
-    expect(notify).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: '子任务模式' }));
 
     // Switch to visibility tab and confirm checker & subtasks[].cases are stripped from student projection
     fireEvent.click(screen.getByTestId('coding-tab-visibility'));
@@ -393,11 +478,11 @@ describe('CodingProblemWorkbench (LibreOJ Variant A)', () => {
     const previewText = screen.getByTestId('student-visible-preview-json').textContent ?? '';
     expect(previewText).toContain('"judge_mode": "standard"');
     expect(previewText).toContain('"subtasks"');
-    expect(previewText).not.toContain('data/sub1_01.in');
+    expect(previewText).not.toContain('cases/1.in');
     expect(previewText).not.toContain('checker/spj.cpp');
   });
 
-  it('switches to interactive mode and renders dataset binding statuses on Testdata tab', () => {
+  it('switches to interactive mode and browses test files and helpers', () => {
     render(
       <WorkbenchHarness
         initialTab="judge"
@@ -413,8 +498,9 @@ describe('CodingProblemWorkbench (LibreOJ Variant A)', () => {
     fireEvent.click(screen.getByTestId('judge-mode-interactive'));
     fireEvent.click(screen.getByTestId('coding-tab-testdata'));
 
-    fireEvent.click(screen.getByRole('button', { name: 'data/' }));
-    expect(screen.getByRole('button', { name: 'sub1_01.in' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'cases/' }));
+    expect(screen.getByRole('button', { name: '1.in' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '1.out' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /根目录|Root/ }));
     fireEvent.click(screen.getByRole('button', { name: 'checker/' }));
     expect(screen.getByRole('button', { name: 'spj.cpp' })).toBeInTheDocument();
@@ -488,7 +574,7 @@ describe('CodingProblemWorkbench (LibreOJ Variant A)', () => {
               id: 'sub1',
               points: 100,
               visibility: 'hidden',
-              cases: [{ id: 'c1', input: 'data/sub1_01.in', output: 'data/sub1_01.ans' }],
+              cases: [{ id: '1', input: 'cases/1.in', output: 'cases/1.out' }],
             },
           ],
         }}
@@ -545,7 +631,7 @@ describe('CodingProblemWorkbench (LibreOJ Variant A)', () => {
           allowed_languages: ['cpp'],
           time_limit_ms: 1000,
           memory_limit_mb: 256,
-          cases: [{ id: 'c1', input: 'data/sub1_01.in', output: 'data/sub1_01.ans', points: 25 }],
+          cases: [{ id: '1', input: 'cases/1.in', output: 'cases/1.out', points: 25 }],
         }}
       />,
     );
@@ -583,7 +669,7 @@ describe('CodingProblemWorkbench (LibreOJ Variant A)', () => {
           time_limit_ms: 1000,
           memory_limit_mb: 256,
           extra_compile_files: ['deleted/header.h'],
-          cases: [{ id: 'c1', input: 'data/sub1_01.in', output: 'data/sub1_01.ans', points: 100 }],
+          cases: [{ id: '1', input: 'cases/1.in', output: 'cases/1.out', points: 100 }],
         }}
       />,
     );
@@ -608,8 +694,8 @@ describe('CodingProblemWorkbench (LibreOJ Variant A)', () => {
       file_count: 2,
       total_bytes: 128,
       files: [
-        { path: '1.in', size_bytes: 64, mode: '0644', sha256: 'h1' },
-        { path: '1.ans', size_bytes: 64, mode: '0644', sha256: 'h2' },
+        { path: 'cases/1.in', size_bytes: 64, mode: '0644', sha256: 'h1' },
+        { path: 'cases/1.out', size_bytes: 64, mode: '0644', sha256: 'h2' },
       ],
     };
 
@@ -625,7 +711,7 @@ describe('CodingProblemWorkbench (LibreOJ Variant A)', () => {
           allowed_languages: ['cpp'],
           time_limit_ms: 1000,
           memory_limit_mb: 256,
-          cases: [{ id: 'c1', input: '1.in', output: '1.ans', points: 100 }],
+          cases: [{ id: '1', input: 'cases/1.in', output: 'cases/1.out', points: 100 }],
         }}
       />,
     );
@@ -643,7 +729,7 @@ describe('CodingProblemWorkbench (LibreOJ Variant A)', () => {
           allowed_languages: ['cpp'],
           time_limit_ms: 1000,
           memory_limit_mb: 256,
-          cases: [{ id: 'c1', input: '1.in', output: '1.ans', points: 100 }],
+          cases: [{ id: '1', input: 'cases/1.in', output: 'cases/1.out', points: 100 }],
         }}
       />,
     );

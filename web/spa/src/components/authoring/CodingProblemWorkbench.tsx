@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useMemo, useRef } from 'react';
 import { useLocale } from '../../contexts/LocaleContext';
 import type {
   DatasetSummaryView,
@@ -7,21 +7,23 @@ import type {
   ValidationDiagnostic,
 } from '../../types/api';
 import {
-  autoPairDatasetFiles,
   buildDefaultCodingConfig,
   checkCodingSemantics,
   classifyDatasetFile,
   cleanCodingConfig,
   collectReferencedDatasetFiles,
   computeCodingTotalPoints,
-  parseStructuredStatement,
+  describeCodingDataset,
+  hasCanonicalCases,
+  orderedCases,
+  directCaseFiles,
+  projectCaseFiles,
   readCodingConfig,
   type OICodingConfig,
-  type SubtaskSpec,
-  type TestCaseSpec,
 } from '../../utils/codingAuthoring';
+import { parseStructuredStatement } from '../../utils/codingStatement';
 import type { SchemaValidationError } from '../../utils/jsonSchemaValidator';
-import { CodingJudgeTab } from './coding/CodingJudgeTab';
+import { CodingJudgeTab, type CodingJudgeTabProps } from './coding/CodingJudgeTab';
 import { CodingStatementTab, formatJudgeModeBadgeLabel } from './coding/CodingStatementTab';
 import { CodingTestdataTab } from './coding/CodingTestdataTab';
 import { CodingVisibilityTab } from './coding/CodingVisibilityTab';
@@ -57,16 +59,16 @@ export interface CodingWorkbenchConfigProps {
   };
   onObjChange: (next: Record<string, unknown>) => void;
   onJsonTextChange: (raw: string) => void;
-  directData: Record<string, { input: string; output: string }>;
-  onDirectDataChange: (next: Record<string, { input: string; output: string }>) => void;
+  caseEditor: CodingJudgeTabProps['caseEditor'];
 }
 
 export interface CodingWorkbenchDatasetProps {
   summary: DatasetSummaryView | null;
+  caseSources?: readonly number[] | null;
   uploading: boolean;
   onUploadArchive: (file: File | undefined) => Promise<void>;
-  onUploadQuickFile: (path: string, content: string) => Promise<boolean>;
-  onDatasetChanged: (version: number, summary: DatasetSummaryView) => void;
+  uploadBlocked?: boolean;
+  onRetry?: () => void;
 }
 
 export interface CodingProblemWorkbenchProps {
@@ -76,7 +78,20 @@ export interface CodingProblemWorkbenchProps {
   dataset: CodingWorkbenchDatasetProps;
   activeTab: CodingWorkbenchTab;
   onTabChange: (tab: CodingWorkbenchTab) => void;
-  onNotify?: (message: string) => void;
+}
+
+function savedDatasetExportUrl(detail: ProblemAuthoringDetail, summary: DatasetSummaryView | null) {
+  if (!summary?.dataset_digest || !detail.draft_version || summary.dataset_digest !== detail.draft_dataset_digest) return;
+  const config = readCodingConfig(detail.draft_config ?? {});
+  if (!hasCanonicalCases(config)) return;
+  const cases = orderedCases(config);
+  const paths = new Set(summary.files.map((file) => file.path));
+  if (!cases.length || config.subtasks?.some((group) => !group.cases.length) || paths.has('dataset.json') ||
+      !cases.every((row) => row.output && paths.delete(row.input) && paths.delete(row.output))) return;
+  for (const path of paths) {
+    if (/^cases(?:\/|$)|\.(in|out|ans)$/i.test(path)) return;
+  }
+  return `/api/v1/problems/${encodeURIComponent(detail.id)}/dataset?package_version=${detail.draft_version}`;
 }
 
 export function CodingProblemWorkbench({
@@ -86,19 +101,24 @@ export function CodingProblemWorkbench({
   dataset,
   activeTab,
   onTabChange,
-  onNotify,
 }: CodingProblemWorkbenchProps) {
   const { t } = useLocale();
   const archiveInputRef = useRef<HTMLInputElement | null>(null);
-  const [unpairedFiles, setUnpairedFiles] = useState<string[] | null>(null);
 
   const codingCfg = useMemo(() => readCodingConfig(config.obj), [config.obj]);
-  const datasetFiles = useMemo(() => dataset.summary?.files ?? [], [dataset.summary]);
+  const datasetFiles = useMemo(
+    () => projectCaseFiles(dataset.summary?.files ?? [], dataset.caseSources),
+    [dataset.summary, dataset.caseSources],
+  );
   const referencedFiles = useMemo(() => collectReferencedDatasetFiles(codingCfg), [codingCfg]);
   const totalPoints = useMemo(() => computeCodingTotalPoints(codingCfg), [codingCfg]);
   const semanticIssues = useMemo(
-    () => checkCodingSemantics(codingCfg, datasetFiles),
-    [codingCfg, datasetFiles],
+    () => checkCodingSemantics(
+      codingCfg,
+      datasetFiles,
+      directCaseFiles(referencedFiles, config.caseEditor.directData),
+    ),
+    [codingCfg, datasetFiles, referencedFiles, config.caseEditor.directData],
   );
   const structuredStatement = useMemo(
     () => parseStructuredStatement(statement.markdown),
@@ -106,14 +126,6 @@ export function CodingProblemWorkbench({
   );
 
   const isSubtaskMode = Boolean(codingCfg.subtasks && codingCfg.subtasks.length > 0);
-  const inputFiles = useMemo(
-    () => datasetFiles.filter((f) => classifyDatasetFile(f.path) === 'input'),
-    [datasetFiles],
-  );
-  const outputFiles = useMemo(
-    () => datasetFiles.filter((f) => classifyDatasetFile(f.path) === 'output'),
-    [datasetFiles],
-  );
   const sourceFiles = useMemo(
     () => datasetFiles.filter((f) => classifyDatasetFile(f.path) === 'source'),
     [datasetFiles],
@@ -128,74 +140,18 @@ export function CodingProblemWorkbench({
   const warnCount = semanticWarnCount + serverWarnCount;
 
   const patchCodingConfig = (updater: (prev: OICodingConfig) => OICodingConfig) => {
+    if (dataset.uploading || config.jsonError || codingCfg.cases?.length && codingCfg.subtasks?.length) return;
     const next = updater(codingCfg);
     config.onObjChange(cleanCodingConfig(next));
   };
 
   const handleInitDefaults = () => {
-    config.onObjChange(cleanCodingConfig(buildDefaultCodingConfig()));
-  };
-
-  const handleAutoPairFromDataset = () => {
-    const pairs = autoPairDatasetFiles(datasetFiles);
-    const pairedPaths = new Set(pairs.flatMap((pair) => [pair.input, pair.output ?? '']));
-    setUnpairedFiles(datasetFiles.filter((file) => !pairedPaths.has(file.path)).map((file) => file.path));
-    if (pairs.length === 0) {
-      onNotify?.(t('authoring.coding.autoPairEmpty'));
-      return;
-    }
-
-    patchCodingConfig((prev) => {
-      const grouped = new Map<string, TestCaseSpec[]>();
-      const hints = new Set(pairs.flatMap((pair) => pair.subtaskHint ? [pair.subtaskHint] : []));
-      let ungrouped = 'ungrouped';
-      while (hints.has(ungrouped)) ungrouped += '_';
-      for (const p of pairs) {
-        const key = p.subtaskHint ?? ungrouped;
-        const list = grouped.get(key) ?? [];
-        list.push({
-          id: p.id,
-          input: p.input,
-          ...(p.output ? { output: p.output } : {}),
-          visibility: 'hidden',
-        });
-        grouped.set(key, list);
-      }
-
-      if (pairs.some((pair) => pair.subtaskHint) || isSubtaskMode) {
-        const keys = Array.from(grouped.keys());
-        const base = keys.length <= 100 ? Math.floor(100 / keys.length) : 100 / keys.length;
-        const rem = 100 - base * keys.length;
-        const subtasks: SubtaskSpec[] = keys.map((key, idx) => ({
-          id: key,
-          label: `Subtask ${idx + 1}`,
-          points: base + (idx === keys.length - 1 ? rem : 0),
-          scoring_mode: 'min',
-          fail_fast: true,
-          visibility: idx === 0 ? 'public' : 'hidden',
-          cases: grouped.get(key) ?? [],
-        }));
-        const next: OICodingConfig = { ...prev, subtasks };
-        delete next.cases;
-        return next;
-      }
-
-      const per = pairs.length <= 100 ? Math.floor(100 / pairs.length) : 100 / pairs.length;
-      const rem = 100 - per * pairs.length;
-      const cases: TestCaseSpec[] = pairs.map((p, idx) => ({
-        id: p.id,
-        input: p.input,
-        ...(p.output ? { output: p.output } : {}),
-        points: per + (idx === pairs.length - 1 ? rem : 0),
-        visibility: idx === 0 ? 'public' : 'hidden',
-      }));
-      const next: OICodingConfig = { ...prev, cases };
-      delete next.subtasks;
-      return next;
-    });
-
-    onNotify?.(t('authoring.coding.autoPairApplied', { count: pairs.length }) +
-      (datasetFiles.some((file) => !pairedPaths.has(file.path)) ? ` ${t('authoring.coding.unpairedFilesHint')}` : ''));
+    const defaults = buildDefaultCodingConfig();
+    patchCodingConfig((prev) => ({
+      ...defaults,
+      ...prev,
+      allowed_languages: prev.allowed_languages.length ? prev.allowed_languages : defaults.allowed_languages,
+    }));
   };
 
   return (
@@ -207,7 +163,7 @@ export function CodingProblemWorkbench({
       <input
         ref={archiveInputRef}
         type="file"
-        accept=".tar,.tar.gz,.tgz"
+        accept=".tar,.tar.gz,.tgz,.zip"
         style={{ display: 'none' }}
         onChange={(e) => {
           const f = e.target.files?.[0];
@@ -218,16 +174,6 @@ export function CodingProblemWorkbench({
       />
 
       {/* Shared datalists for dataset file path autocompletion */}
-      <datalist id="coding-dataset-inputs">
-        {inputFiles.map((f) => (
-          <option key={f.path} value={f.path} />
-        ))}
-      </datalist>
-      <datalist id="coding-dataset-outputs">
-        {outputFiles.map((f) => (
-          <option key={f.path} value={f.path} />
-        ))}
-      </datalist>
       <datalist id="coding-dataset-sources">
         {sourceFiles.map((f) => (
           <option key={f.path} value={f.path} />
@@ -260,7 +206,6 @@ export function CodingProblemWorkbench({
           <span className={`badge mono ${totalPoints === 100 ? 'badge-ok' : 'badge-warn'}`}>
             {t('authoring.coding.totalPointsLabel', { points: totalPoints })}
           </span>
-          <span className="badge mono">draft v{meta.detail.draft_version ?? 1}</span>
           {errorCount > 0 ? (
             <span className="badge badge-err" data-testid="coding-readiness-badge">
               {t('authoring.coding.readinessBlocked', { count: errorCount })}
@@ -304,6 +249,7 @@ export function CodingProblemWorkbench({
             <input
               className="input mono"
               aria-label={t('authoring.fieldSlug')}
+              placeholder={t('authoring.fieldSlugPlaceholder')}
               value={meta.slug}
               onChange={(e) => meta.onSlugChange(e.target.value)}
             />
@@ -351,7 +297,7 @@ export function CodingProblemWorkbench({
               {
                 id: 'testdata' as const,
                 label: t('authoring.coding.tabTestdata'),
-                badge: `${dataset.summary?.file_count ?? 0}`,
+                badge: `${datasetFiles.length}`,
               },
               {
                 id: 'visibility' as const,
@@ -381,6 +327,14 @@ export function CodingProblemWorkbench({
       </div>
 
       {/* Inline JSON / Schema Error Banners */}
+      {dataset.onRetry && (
+        <div role="alert" className="alert alert-warn">
+          {t('authoring.coding.summaryFailed')}{' '}
+          <button type="button" className="btn btn-sm" disabled={dataset.uploading} onClick={dataset.onRetry}>
+            {t('authoring.coding.retrySummary')}
+          </button>
+        </div>
+      )}
       {config.jsonError && <div className="alert alert-err">{config.jsonError}</div>}
       {config.schemaErrors.length > 0 && (
         <div className="alert alert-warn" data-testid="authoring-schema-errors">
@@ -411,30 +365,29 @@ export function CodingProblemWorkbench({
         <CodingJudgeTab
           codingCfg={codingCfg}
           datasetFiles={datasetFiles}
-          inputFiles={inputFiles}
-          outputFiles={outputFiles}
+          busy={dataset.uploading || Boolean(dataset.onRetry) || Boolean(config.jsonError) ||
+            Boolean(codingCfg.cases?.length && codingCfg.subtasks?.length)}
           sourceFiles={sourceFiles}
           totalPoints={totalPoints}
           semanticIssues={semanticIssues}
           patchCodingConfig={patchCodingConfig}
           onInitDefaults={handleInitDefaults}
-          onAutoPairFromDataset={handleAutoPairFromDataset}
-          directData={config.directData}
-          onDirectDataChange={config.onDirectDataChange}
+          caseEditor={config.caseEditor}
         />
       </div>
 
       {activeTab === 'testdata' && (
         <CodingTestdataTab
+          key={`${meta.detail.id}:${dataset.summary?.dataset_digest ?? ''}:${dataset.caseSources?.join(',') ?? ''}`}
           problemId={meta.detail.id}
-          dataset={dataset.summary}
+          datasetDigest={dataset.summary?.dataset_digest}
+          files={datasetFiles}
+          caseSources={dataset.caseSources}
+          descriptor={describeCodingDataset(codingCfg)}
+          exportUrl={savedDatasetExportUrl(meta.detail, dataset.summary)}
           uploading={dataset.uploading}
-          referencedFiles={referencedFiles}
-          unpairedFiles={unpairedFiles}
+          uploadBlocked={dataset.uploadBlocked}
           onTriggerArchiveUpload={() => archiveInputRef.current?.click()}
-          onUploadQuickFile={dataset.onUploadQuickFile}
-          onDatasetChanged={dataset.onDatasetChanged}
-          onAutoPairFromDataset={handleAutoPairFromDataset}
         />
       )}
 

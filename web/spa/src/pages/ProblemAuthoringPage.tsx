@@ -12,6 +12,7 @@ import { StudentVisibilityPanel } from '../components/authoring/StudentVisibilit
 import { PluginSlotFrame } from '../components/plugin/PluginSlotFrame';
 import { FormWidget } from '../components/widgets/FormWidget';
 import { SafeMarkdown } from '../components/widgets/SafeMarkdown';
+import { useAuth } from '../contexts/AuthContext';
 import { useLocale } from '../contexts/LocaleContext';
 import type {
   DatasetSummaryView,
@@ -21,7 +22,25 @@ import type {
   ProblemRevisionAuthor,
   ValidationDiagnostic,
 } from '../types/api';
-import { collectReferencedDatasetFiles, isCodingPlugin, readCodingConfig } from '../utils/codingAuthoring';
+import {
+  collectReferencedDatasetFiles,
+  directCaseFiles,
+  draftWithDirectCase,
+  hasCanonicalCases,
+  isCodingPlugin,
+  orderedCases,
+  readCodingConfig,
+  reindexCodingCases,
+  type DirectCaseData,
+} from '../utils/codingAuthoring';
+import {
+  downloadAuthoringRecovery,
+  readAuthoringRecovery,
+  writeAuthoringRecovery,
+  type AuthoringRecovery,
+  type CaseReorderCheckpoint,
+} from '../utils/authoringRecovery';
+import { undoCaseReorder } from '../utils/undoCaseReorder';
 import { formatBytes, formatDateTime } from '../utils/format';
 import {
   validateAgainstJsonSchema,
@@ -49,6 +68,7 @@ export function ProblemAuthoringPage() {
   const { problemId: routeProblemId } = useParams();
   const navigate = useNavigate();
   const { locale, t } = useLocale();
+  const userId = useAuth().user?.id;
   const archiveInputRef = useRef<HTMLInputElement | null>(null);
 
   const [plugins, setPlugins] = useState<PluginListItem[]>([]);
@@ -68,10 +88,16 @@ export function ProblemAuthoringPage() {
   const [pluginKey, setPluginKey] = useState('');
   const [statementMd, setStatementMd] = useState('');
   const [configObj, setConfigObj] = useState<Record<string, unknown>>({});
-  const [directData, setDirectData] = useState<Record<string, { input: string; output: string }>>({});
-  const directBaseline = useRef<Record<string, { input: string; output: string }>>({});
+  const [directData, setDirectData] = useState<DirectCaseData>({});
+  const directBaseline = useRef<DirectCaseData>({});
   const directCurrent = useRef(directData);
   const directLoadSequence = useRef(0);
+  // Position in the persisted manifest, or zero for a newly typed pair.
+  const [caseSources, setCaseSources] = useState<number[] | null>(null);
+  const [reorderCheckpoint, setReorderCheckpoint] = useState<CaseReorderCheckpoint | null>(null);
+  const [recoveryConflict, setRecoveryConflict] = useState<AuthoringRecovery | null>(null);
+  const [recoveryUnavailable, setRecoveryUnavailable] = useState(false);
+  const detailRequest = useRef(0);
   const [configMode, setConfigMode] = useState<'slot' | 'form' | 'json'>('form');
   const [codingTab, setCodingTab] = useState<CodingWorkbenchTab>('statement');
   const [configJsonText, setConfigJsonText] = useState('{}');
@@ -133,45 +159,45 @@ export function ProblemAuthoringPage() {
     }
   }, [routeProblemId, selectedId]);
 
-  const loadDirectData = useCallback(async (id: string, cfg: Record<string, unknown>, summary: DatasetSummaryView) => {
-    const sequence = ++directLoadSequence.current;
-    const snapshot = directCurrent.current;
-    const coding = readCodingConfig(cfg);
-    const cases = [...(coding.cases ?? []), ...(coding.subtasks ?? []).flatMap((subtask) => subtask.cases)];
-    const paths = new Set(summary.files.map((file) => file.path));
-    const results = await Promise.allSettled(cases.filter((tc) =>
-      /^case\/[^/]+\.in$/.test(tc.input) &&
-      tc.output !== undefined && tc.output === `${tc.input.slice(0, -3)}.out` &&
-      paths.has(tc.input) && paths.has(tc.output)
-    ).map(async (tc) => {
-      const read = async (path: string) => {
-        const { content_base64 } = await authoringApi.readDatasetFile(id, path);
-        return new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(atob(content_base64), (c) => c.charCodeAt(0)));
-      };
-      return [tc.input, { input: await read(tc.input), output: await read(tc.output!) }] as const;
-    }));
-    if (sequence !== directLoadSequence.current) return;
-    const next = { ...directCurrent.current };
-    const baseline = { ...directBaseline.current };
-    for (const result of results) {
-      if (result.status === 'rejected') {
-        setError(result.reason instanceof Error ? result.reason.message : t('common.unknownError'));
-        continue;
-      }
-      const [path, value] = result.value;
-      const current = directCurrent.current[path];
-      const previous = directBaseline.current[path];
-      if (current !== snapshot[path] || (current && (!previous || current.input !== previous.input || current.output !== previous.output))) continue;
-      next[path] = value;
-      baseline[path] = value;
+  async function handleEditCase(input: string) {
+    if (!detail || !dataset || saving || publishing || uploadingDataset || jsonError) return;
+    const match = /^cases\/([1-9]\d*)\.in$/.exec(input);
+    if (!match) {
+      setError(t('authoring.coding.invalidCaseFormat'));
+      return;
     }
-    directBaseline.current = baseline;
-    directCurrent.current = next;
-    setDirectData(next);
-  }, [t]);
+    const position = Number(match[1]);
+    const source = caseSources?.[position - 1] ?? position;
+    const stem = `cases/${source}`;
+    setError(null);
+    if (!source || !dataset?.files.some((f) => f.path === `${stem}.in` || f.path === `${stem}.out`)) {
+      handleDirectDataChange({ ...directCurrent.current, [input]: { input: '', output: '' } });
+      return;
+    }
+    const sequence = ++directLoadSequence.current;
+    setUploadingDataset(true);
+    try {
+      const read = async (path: string) => {
+        const { content_base64 } = await authoringApi.readDatasetFile(detail.id, path, dataset.dataset_digest);
+        const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Uint8Array.from(atob(content_base64), (c) => c.charCodeAt(0)));
+        if (text.includes('\0')) throw new Error(t('authoring.workspaceBinary'));
+        return text;
+      };
+      const [text, output] = await Promise.all([read(`${stem}.in`), read(`${stem}.out`)]);
+      if (sequence !== directLoadSequence.current) return;
+      const data = { input: text, output };
+      directBaseline.current = { ...directBaseline.current, [input]: data };
+      handleDirectDataChange({ ...directCurrent.current, [input]: data });
+    } catch (err) {
+      if (sequence === directLoadSequence.current) setError(err instanceof Error ? err.message : t('common.unknownError'));
+    } finally {
+      setUploadingDataset(false);
+    }
+  }
 
   const loadProblemDetail = useCallback(
-    async (id: string) => {
+    async (id: string, restore = true) => {
+      const request = ++detailRequest.current;
       if (!id) {
         setDetail(null);
         setDataset(null);
@@ -183,40 +209,43 @@ export function ProblemAuthoringPage() {
       try {
         const [probRes, dsRes, revRes, maintRes] = await Promise.all([
           authoringApi.getProblem(id),
-          authoringApi.getDatasetSummary(id).catch(() => ({
-            dataset_digest: '',
-            file_count: 0,
-            total_bytes: 0,
-            files: [],
-          })),
+          authoringApi.getDatasetSummary(id).catch(() => null),
           authoringApi.listRevisions(id).catch(() => ({ revisions: [] })),
           authoringApi.listMaintainers(id).catch(() => ({ maintainers: [] })),
         ]);
+        if (request !== detailRequest.current) return;
         const p = probRes.problem;
+        const cached = userId && restore ? readAuthoringRecovery(userId, p.id) : null;
+        const recovered = cached && cached.version === p.draft_version &&
+          (cached.digest ?? '') === (p.draft_dataset_digest ?? '') ? cached : null;
+        setRecoveryConflict(cached && !recovered ? cached : null);
+        setRecoveryUnavailable(false);
         setDetail(p);
-        setDataset(dsRes);
+        setDataset(dsRes && (p.draft_dataset_digest ?? '') === dsRes.dataset_digest ? dsRes : null);
         setRevisions(revRes.revisions ?? []);
         setMaintainers(maintRes.maintainers ?? []);
 
-        setTitle(p.title || '');
-        setSlug(p.slug || '');
-        setVisibility(p.visibility || 'private');
+        setTitle(recovered?.title ?? p.title ?? '');
+        setSlug(recovered?.slug ?? p.slug ?? '');
+        setVisibility(recovered?.visibility ?? p.visibility ?? 'private');
         setPluginKey(`${p.plugin_id}@${p.plugin_version}`);
-        setStatementMd(p.statement_md || '');
-        const cfg =
-          p.draft_config && typeof p.draft_config === 'object' ? p.draft_config : {};
+        setStatementMd(recovered?.statement ?? p.statement_md ?? '');
+        const cfg = recovered?.config ?? p.draft_config ?? {};
         setConfigObj(cfg);
-        setConfigJsonText(JSON.stringify(cfg, null, 2));
-        setJsonError(null);
-        directBaseline.current = {};
-        directCurrent.current = {};
-        setDirectData({});
-        await loadDirectData(id, cfg, dsRes);
+        setConfigJsonText(recovered?.jsonText ?? JSON.stringify(cfg, null, 2));
+        setJsonError(recovered?.jsonError ?? null);
+        if (recovered) setNotice(t('authoring.recoveryRestored'));
+        directLoadSequence.current++;
+        setCaseSources(recovered?.sources ?? null);
+        setReorderCheckpoint(recovered?.reorder ?? null);
+        directBaseline.current = recovered?.baseline ?? {};
+        directCurrent.current = recovered?.directData ?? {};
+        setDirectData(directCurrent.current);
       } catch (err) {
-        setError(err instanceof Error ? err.message : t('common.unknownError'));
+        if (request === detailRequest.current) setError(err instanceof Error ? err.message : t('common.unknownError'));
       }
     },
-    [t, loadDirectData],
+    [t, userId],
   );
 
   useEffect(() => {
@@ -224,6 +253,21 @@ export function ProblemAuthoringPage() {
       void loadProblemDetail(selectedId);
     }
   }, [selectedId, loadProblemDetail]);
+
+  useEffect(() => {
+    if (!userId || !detail || detail.id !== selectedId || recoveryConflict) return;
+    try {
+      writeAuthoringRecovery(userId, detail, {
+        version: detail.draft_version, digest: detail.draft_dataset_digest,
+        title, slug, visibility, statement: statementMd, config: configObj, jsonText: configJsonText, jsonError,
+        directData, baseline: directBaseline.current, sources: caseSources, reorder: reorderCheckpoint,
+      });
+      setRecoveryUnavailable(false);
+    } catch {
+      setRecoveryUnavailable(true);
+    }
+  }, [userId, detail, selectedId, recoveryConflict, title, slug, visibility, statementMd, configObj, configJsonText,
+    jsonError, directData, caseSources, reorderCheckpoint]);
 
   const activePlugin = useMemo(() => {
     const [pid, ver] = pluginKey.split('@');
@@ -262,12 +306,68 @@ export function ProblemAuthoringPage() {
   );
 
   function handleFormConfigChange(next: Record<string, unknown>) {
+    if (isCodingWorkbench) {
+      const previous = readCodingConfig(configObj);
+      if (uploadingDataset || jsonError || previous.cases?.length && previous.subtasks?.length) return;
+      const before = orderedCases(previous);
+      const after = orderedCases(readCodingConfig(next));
+      if (after.length < before.length || after.some((tc) => tc.id === '')) {
+        if (!dataset || saving || publishing) return;
+        if (!hasCanonicalCases(previous)) {
+          setError(t('authoring.coding.invalidCaseFormat'));
+          return;
+        }
+        const indexed = reindexCodingCases(next, directData);
+        const paths = new Set(dataset.files.map((file) => file.path));
+        const oldSources = caseSources ?? before.map((tc) => paths.has(tc.input) ? Number(tc.id) : 0);
+        const sources = indexed.sources.map((id) => id ? oldSources[id - 1] : 0);
+        const moved = sources.some((id, i) => id !== 0 && id !== i + 1);
+        const removed = after.length < before.length && oldSources.some((id, i) => id !== 0 && id !== sources[i]);
+        if (!caseSources && paths.has(`cases/${before.length + 1}.in`)) {
+          setError(t('authoring.coding.existingCaseFiles'));
+          return;
+        }
+        if (caseSources || moved || removed) {
+          // Cancel a pending remap when edits return every stored pair to its original position.
+          const storedPairs = dataset.files.filter((file) => /^cases\/[1-9]\d*\.in$/.test(file.path)).length;
+          const unchanged = sources.filter(Boolean).length === storedPairs &&
+            sources.every((id, i) => id === (paths.has(`cases/${i + 1}.in`) ? i + 1 : 0));
+          setCaseSources(unchanged ? null : sources);
+          setReorderCheckpoint(unchanged ? null : {
+            ...(reorderCheckpoint ?? { config: configObj, directData, baseline: directBaseline.current }),
+            origins: indexed.sources.map((id) => id ? (reorderCheckpoint ? reorderCheckpoint.origins[id - 1] ?? 0 : id) : 0),
+          });
+          setNotice(null);
+        }
+        const baseline: DirectCaseData = {};
+        indexed.sources.forEach((id, i) => {
+          const original = directBaseline.current[`cases/${id}.in`];
+          if (id && original) baseline[`cases/${i + 1}.in`] = original;
+        });
+        directBaseline.current = baseline;
+        directLoadSequence.current++;
+        handleDirectDataChange(indexed.directData);
+        next = indexed.config;
+      }
+    }
     setConfigObj(next);
     setConfigJsonText(JSON.stringify(next, null, 2));
     setJsonError(null);
   }
 
+  function cancelCaseReorder() {
+    if (!reorderCheckpoint || saving || publishing || uploadingDataset || jsonError) return;
+    const restored = undoCaseReorder(reorderCheckpoint, configObj, directData, directBaseline.current);
+    directBaseline.current = restored.baseline;
+    handleDirectDataChange(restored.directData);
+    setConfigObj(restored.config);
+    setConfigJsonText(JSON.stringify(restored.config, null, 2));
+    setCaseSources(null);
+    setReorderCheckpoint(null);
+  }
+
   function handleJsonTextChange(raw: string) {
+    if (isCodingWorkbench && (uploadingDataset || saving || publishing)) return;
     setConfigJsonText(raw);
     try {
       const parsed = JSON.parse(raw) as unknown;
@@ -275,7 +375,23 @@ export function ProblemAuthoringPage() {
         setJsonError(t('authoring.jsonParseError'));
         return;
       }
-      setConfigObj(parsed as Record<string, unknown>);
+      const next = parsed as Record<string, unknown>;
+      if (isCodingWorkbench) {
+        const cfg = readCodingConfig(next);
+        if (!(cfg.cases?.length && cfg.subtasks?.length)) {
+          if (!hasCanonicalCases(cfg)) {
+            setJsonError(t('authoring.coding.invalidCaseFormat'));
+            return;
+          }
+          const count = orderedCases(cfg).length;
+          const persisted = orderedCases(readCodingConfig(detail?.draft_config ?? {})).length;
+          if (caseSources ? count !== caseSources.length : count < persisted) {
+            setJsonError(t('authoring.coding.removeInEditor'));
+            return;
+          }
+        }
+      }
+      setConfigObj(next);
       setJsonError(null);
     } catch {
       setJsonError(t('authoring.jsonParseError'));
@@ -288,49 +404,48 @@ export function ProblemAuthoringPage() {
 
   function datasetChanged(version: number, summary: DatasetSummaryView) {
     if (!detail) return;
-    const before = new Map((dataset?.files ?? []).map((file) => [file.path, file.sha256]));
-    const after = new Map(summary.files.map((file) => [file.path, file.sha256]));
-    const next = { ...directCurrent.current };
-    const baseline = { ...directBaseline.current };
-    let conflicting = false;
-    for (const [path, value] of Object.entries(next)) {
-      const outputPath = `${path.slice(0, -3)}.out`;
-      if (before.get(path) === after.get(path) && before.get(outputPath) === after.get(outputPath)) continue;
-      const original = baseline[path];
-      if (!original || original.input !== value.input || original.output !== value.output) {
-        conflicting = true;
-      } else {
-        delete next[path];
-        delete baseline[path];
-      }
-    }
-    directCurrent.current = next;
-    directBaseline.current = baseline;
-    setDirectData(next);
-    if (!conflicting) {
-      setDetail((prev) => prev && prev.id === detail.id && version === (prev.draft_version ?? 0) + 1
-        ? { ...prev, draft_version: version } : prev);
-    }
+    setDetail((prev) => prev && prev.id === detail.id && version === (prev.draft_version ?? 0) + 1
+      ? { ...prev, draft_version: version, draft_dataset_digest: summary.dataset_digest } : prev);
     setDataset(summary);
-    void loadDirectData(detail.id, configObj, summary);
   }
 
+  async function reloadDataset() {
+    if (!detail || uploadingDataset) return;
+    setUploadingDataset(true);
+    setError(null);
+    try {
+      const summary = await authoringApi.getDatasetSummary(detail.id);
+      if ((detail.draft_dataset_digest ?? '') !== summary.dataset_digest) {
+        setError(t('authoring.coding.summaryFailed'));
+        return;
+      }
+      setDataset(summary);
+    } catch {
+      setDataset(null);
+    } finally {
+      setUploadingDataset(false);
+    }
+  }
 
-  function directFiles() {
-    const referenced = collectReferencedDatasetFiles(readCodingConfig(configObj));
-    return Object.entries(directData).flatMap(([inputPath, data]) => {
-      const outputPath = `${inputPath.slice(0, -3)}.out`;
-      const baseline = directBaseline.current[inputPath];
-      return referenced.has(inputPath) && referenced.has(outputPath) &&
-        (!baseline || baseline.input !== data.input || baseline.output !== data.output)
-        ? [{ path: inputPath, content: data.input }, { path: outputPath, content: data.output }]
-        : [];
-    });
+  async function refreshSavedDataset(saved: ProblemAuthoringDetail) {
+    try {
+      const summary = await authoringApi.getDatasetSummary(saved.id);
+      if ((saved.draft_dataset_digest ?? '') !== summary.dataset_digest) {
+        throw new Error(t('authoring.coding.summaryFailed'));
+      }
+      setDataset(summary);
+    } catch (err) {
+      setDataset(null);
+      throw err;
+    }
   }
 
   async function saveDraft() {
     if (!detail) throw new Error('No problem selected');
-    const files = directFiles();
+    const cfg = readCodingConfig(configObj);
+    if (isCodingWorkbench && !hasCanonicalCases(cfg)) throw new Error(t('authoring.coding.invalidCaseFormat'));
+    const referenced = collectReferencedDatasetFiles(cfg);
+    const files = Array.from(directCaseFiles(referenced, directData, directBaseline.current));
     const [pid, ver] = pluginKey.split('@');
     const res = await authoringApi.updateDraft(detail.id, {
       title: title.trim(),
@@ -342,18 +457,59 @@ export function ProblemAuthoringPage() {
       draft_config: configObj,
       expected_draft_version: detail.draft_version,
       dataset_files: files,
+      ...(caseSources && { dataset_case_sources: caseSources }),
     });
     directBaseline.current = directData;
     setDetail(res.problem);
-    if (files.length) {
-      void authoringApi.getDatasetSummary(detail.id).then(setDataset).catch((err) =>
-        setError(err instanceof Error ? err.message : t('common.unknownError')));
+    if (files.length || caseSources) {
+      setCaseSources(null);
+      setReorderCheckpoint(null);
+      setDataset(null);
+      await refreshSavedDataset(res.problem);
     }
     return res.problem.draft_version;
   }
 
+  async function handleSaveDirectCase(linkInput: string) {
+    if (!detail || !dataset || saving || publishing || uploadingDataset || jsonError || caseSources) return;
+    const draft = draftWithDirectCase(detail.draft_config ?? {}, configObj, linkInput);
+    setNotice(null);
+    if (!draft) {
+      setError(t('authoring.coding.caseSaveConflict'));
+      return;
+    }
+
+    const data = directData[linkInput];
+    setSaving(true);
+    setError(null);
+    try {
+      const { problem } = await authoringApi.updateDraft(detail.id, {
+        expected_draft_version: detail.draft_version,
+        draft_config: draft,
+        dataset_files: Array.from(directCaseFiles(
+          collectReferencedDatasetFiles(readCodingConfig(draft)), { [linkInput]: data }, directBaseline.current,
+        )),
+      });
+      setDetail(problem);
+      directBaseline.current = { ...directBaseline.current, [linkInput]: data };
+      setNotice(t('authoring.coding.caseSaved'));
+      // Keep edits made while the save was in flight, including edits to other rows.
+      if (directCurrent.current[linkInput] === directData[linkInput]) {
+        const next = { ...directCurrent.current };
+        delete next[linkInput];
+        handleDirectDataChange(next);
+      }
+      setDataset(null);
+      await refreshSavedDataset(problem);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('common.unknownError'));
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function handleSaveDraft() {
-    if (!detail || saving || jsonError) return;
+    if (!detail || saving || publishing || uploadingDataset || jsonError || isCodingWorkbench && !dataset) return;
     if (clientSchemaErrors.length > 0) {
       setError(t('authoring.schemaErrorsTitle'));
       return;
@@ -377,7 +533,7 @@ export function ProblemAuthoringPage() {
   }
 
   async function handlePublish() {
-    if (!detail || publishing || jsonError) return;
+    if (!detail || publishing || uploadingDataset || jsonError || isCodingWorkbench && !dataset) return;
     if (clientSchemaErrors.length > 0) {
       setError(t('authoring.schemaErrorsTitle'));
       return;
@@ -388,7 +544,7 @@ export function ProblemAuthoringPage() {
   }
 
   async function handleConfirmPublish() {
-    if (!detail || publishing || saving || jsonError) return;
+    if (!detail || publishing || saving || uploadingDataset || jsonError || isCodingWorkbench && !dataset) return;
     // Don't close dialog yet - keep it open during operation
 
     // Step 1: Save the draft first
@@ -415,7 +571,7 @@ export function ProblemAuthoringPage() {
     setPublishing(true);
     try {
       const res = await authoringApi.publishRevision(detail.id, savedDraftVersion);
-      await loadProblemDetail(detail.id);
+      await loadProblemDetail(detail.id, false);
       setNotice(`${t('authoring.publishSuccess')} (v${res.revision.revision_no})`);
     } catch (err) {
       const diags = extractDiagnostics(err);
@@ -435,15 +591,38 @@ export function ProblemAuthoringPage() {
 
 
   async function handleUploadArchive(file: File | undefined) {
-    if (!detail || !file) return;
+    if (!detail || !file || saving || publishing || uploadingDataset) return;
+    if (isCodingWorkbench && (!dataset || jsonError || !window.confirm(t('authoring.coding.replaceConfirm')))) return;
 
     setUploadingDataset(true);
     setError(null);
     setNotice(null);
     try {
-      const { dataset, draftVersion } = await authoringApi.uploadDatasetArchive(detail.id, file);
-      // Keep the current form edits; only the persisted dataset and draft version changed.
-      datasetChanged(draftVersion, dataset);
+      const result = await authoringApi.uploadDatasetArchive(detail.id, file, isCodingWorkbench ? detail.draft_version : undefined);
+      if (isCodingWorkbench) {
+        if (!result.draftConfig) throw new Error(t('authoring.coding.summaryFailed'));
+        // Only the case tree is overwritten; retain all other unsaved settings.
+        const next = { ...configObj };
+        delete next.cases;
+        delete next.subtasks;
+        for (const key of ['cases', 'subtasks']) {
+          if (key in result.draftConfig) next[key] = result.draftConfig[key];
+        }
+        setConfigObj(next);
+        setConfigJsonText(JSON.stringify(next, null, 2));
+        directLoadSequence.current++;
+        directBaseline.current = {};
+        handleDirectDataChange({});
+        setCaseSources(null);
+        setReorderCheckpoint(null);
+        setDiagnostics([]);
+        setDetail({ ...detail, draft_config: result.draftConfig, draft_version: result.draftVersion,
+          draft_dataset_digest: result.dataset.dataset_digest });
+        setDataset(result.dataset);
+        setNotice(t('authoring.coding.imported'));
+      } else {
+        datasetChanged(result.draftVersion, result.dataset);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : t('common.unknownError'));
     } finally {
@@ -550,14 +729,16 @@ export function ProblemAuthoringPage() {
   }
 
   async function handleDiscardDraft() {
-    if (!detail || !window.confirm(t(detail.latest_revision_id ? 'authoring.confirmRevertDraft' : 'authoring.confirmDeleteDraft'))) return;
+    if (!detail || saving || publishing || uploadingDataset ||
+        !window.confirm(t(detail.latest_revision_id ? 'authoring.confirmRevertDraft' : 'authoring.confirmDeleteDraft'))) return;
     setError(null);
     try {
       const result = await authoringApi.discardDraft(detail.id, detail.latest_revision_id ?? null);
+      if (userId) writeAuthoringRecovery(userId, detail, null);
       if (result.deleted) {
         navigate('/authoring/problems');
       } else {
-        await loadProblemDetail(detail.id);
+        await loadProblemDetail(detail.id, false);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : t('common.unknownError'));
@@ -612,14 +793,14 @@ export function ProblemAuthoringPage() {
               >
                 {t('authoring.revisionsBtn')} ({revisions.length})
               </button>
-              <button type="button" className="btn btn-sm" onClick={() => void handleDiscardDraft()}>
+              <button type="button" className="btn btn-sm" disabled={saving || publishing || uploadingDataset} onClick={() => void handleDiscardDraft()}>
                 {t(detail.latest_revision_id ? 'authoring.revertDraft' : 'authoring.deleteDraft')}
               </button>
               <button
                 type="button"
                 className="btn btn-sm"
                 onClick={() => void handleSaveDraft()}
-                disabled={saving || Boolean(jsonError)}
+                disabled={saving || publishing || uploadingDataset || Boolean(jsonError) || isCodingWorkbench && !dataset}
               >
                 {saving ? t('authoring.savingDraft') : t('authoring.saveDraft')}
               </button>
@@ -628,7 +809,7 @@ export function ProblemAuthoringPage() {
                 className="btn btn-sm btn-primary"
                 data-testid="publish-revision-btn"
                 onClick={() => void handlePublish()}
-                disabled={publishing || Boolean(jsonError)}
+                disabled={saving || publishing || uploadingDataset || Boolean(jsonError) || isCodingWorkbench && !dataset}
               >
                 {publishing ? t('authoring.publishing') : t('authoring.publish')}
               </button>
@@ -642,7 +823,21 @@ export function ProblemAuthoringPage() {
           {error}
         </div>
       )}
-      {notice && <div className="alert alert-ok">{notice}</div>}
+      {caseSources ? <div className="alert alert-warn" role="status">
+        {t('authoring.coding.pendingReorder')}{' '}
+        <button type="button" className="btn btn-xs" disabled={saving || publishing || uploadingDataset || Boolean(jsonError)}
+          onClick={cancelCaseReorder}>{t('authoring.coding.cancelReorder')}</button>
+      </div> : notice && <div className="alert alert-ok">{notice}</div>}
+      {recoveryUnavailable && <div className="alert alert-warn" role="alert">{t('authoring.recoveryUnavailable')}</div>}
+      {recoveryConflict && <div className="alert alert-warn" role="alert">
+        {t('authoring.recoveryConflict')}{' '}
+        <button type="button" className="btn btn-xs" onClick={() => downloadAuthoringRecovery(recoveryConflict)}>
+          {t('authoring.recoveryDownload')}
+        </button>{' '}
+        <button type="button" className="btn btn-xs" onClick={() => setRecoveryConflict(null)}>
+          {t('authoring.recoveryDismiss')}
+        </button>
+      </div>}
 
       {/* Structured ValidateProblem Diagnostics */}
       {diagnostics.length > 0 && (
@@ -670,7 +865,7 @@ export function ProblemAuthoringPage() {
             </label>
             <label>
               <div style={{ fontSize: '12.5px', fontWeight: 600, marginBottom: '4px' }}>{t('authoring.fieldSlug')}</div>
-              <input className="input mono" value={createSlug} onChange={(e) => setCreateSlug(e.target.value)} />
+              <input className="input mono" placeholder={t('authoring.fieldSlugPlaceholder')} value={createSlug} onChange={(e) => setCreateSlug(e.target.value)} />
             </label>
             <label>
               <div style={{ fontSize: '12.5px', fontWeight: 600, marginBottom: '4px' }}>{t('authoring.fieldVisibility')}</div>
@@ -933,19 +1128,24 @@ export function ProblemAuthoringPage() {
             studentPreview,
             onObjChange: handleFormConfigChange,
             onJsonTextChange: handleJsonTextChange,
-            directData,
-            onDirectDataChange: handleDirectDataChange,
+            caseEditor: {
+              directData,
+              onDirectDataChange: handleDirectDataChange,
+              onEditCase: handleEditCase,
+              onSaveDirectCase: saving || publishing || uploadingDataset || jsonError || caseSources || !dataset ||
+                !hasCanonicalCases(readCodingConfig(configObj)) ? null : handleSaveDirectCase,
+            },
           }}
           dataset={{
             summary: dataset,
-            uploading: uploadingDataset,
+            uploading: uploadingDataset || saving || publishing,
+            uploadBlocked: Boolean(jsonError) || !dataset,
+            onRetry: !dataset ? () => void reloadDataset() : undefined,
+            caseSources,
             onUploadArchive: handleUploadArchive,
-            onUploadQuickFile: uploadQuickFile,
-            onDatasetChanged: datasetChanged,
           }}
           activeTab={codingTab}
           onTabChange={setCodingTab}
-          onNotify={setNotice}
         />
       )}
 
@@ -1017,7 +1217,7 @@ export function ProblemAuthoringPage() {
               <input
                 ref={archiveInputRef}
                 type="file"
-                accept=".tar,.tar.gz,.tgz"
+                accept=".tar,.tar.gz,.tgz,.zip"
                 style={{ display: 'none' }}
                 onChange={(e) => void handleUploadArchive(e.target.files?.[0])}
               />
@@ -1095,7 +1295,7 @@ export function ProblemAuthoringPage() {
                   <div style={{ fontSize: '12.5px', fontWeight: 600, marginBottom: '4px' }}>
                     {t('authoring.fieldSlug')}
                   </div>
-                  <input className="input mono" aria-label={t('authoring.fieldSlug')} value={slug} onChange={(e) => setSlug(e.target.value)} />
+                  <input className="input mono" aria-label={t('authoring.fieldSlug')} placeholder={t('authoring.fieldSlugPlaceholder')} value={slug} onChange={(e) => setSlug(e.target.value)} />
                 </label>
                 <label>
                   <div style={{ fontSize: '12.5px', fontWeight: 600, marginBottom: '4px' }}>
@@ -1189,7 +1389,7 @@ export function ProblemAuthoringPage() {
             </div>
             <div className="va-pane-footer">
               <span className="mono" style={{ fontSize: '12px', color: 'var(--text-soft)' }}>
-                {pluginKey} · draft v{detail.draft_version ?? 1}
+                {pluginKey}
               </span>
             </div>
           </section>

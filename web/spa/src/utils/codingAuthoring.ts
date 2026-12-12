@@ -69,30 +69,7 @@ export interface OICodingConfig {
   subtasks?: SubtaskSpec[];
 }
 
-export interface SamplePair {
-  id: string;
-  input: string;
-  output: string;
-  explanation?: string;
-}
-
-export interface StructuredStatement {
-  background: string;
-  description: string;
-  inputFormat: string;
-  outputFormat: string;
-  samples: SamplePair[];
-  constraintsAndHints: string;
-}
-
 export type DatasetFileRole = 'input' | 'output' | 'source' | 'header' | 'other';
-
-export interface AutoPairedCase {
-  id: string;
-  input: string;
-  output?: string;
-  subtaskHint?: string;
-}
 
 export interface CodingSemanticIssue {
   path: string;
@@ -171,6 +148,28 @@ export function buildDefaultCodingConfig(): OICodingConfig {
     io_mode: 'stdio',
     checker: { kind: 'token_ignore_ws' },
   };
+}
+
+function readTestCase(raw: Record<string, unknown>, flat: boolean): TestCaseSpec {
+  const row: TestCaseSpec = {
+    ...raw,
+    id: typeof raw.id === 'string' ? raw.id : '',
+    input: typeof raw.input === 'string' ? raw.input : '',
+  };
+  if (typeof raw.output !== 'string' || !raw.output) delete row.output;
+  if (flat && (typeof raw.points !== 'number' || !Number.isFinite(raw.points))) delete row.points;
+  if (raw.visibility !== 'public' && raw.visibility !== 'hidden' && raw.visibility !== 'after_close') {
+    delete row.visibility;
+  }
+  return row;
+}
+
+function cleanTestCase(row: TestCaseSpec, flat: boolean): Record<string, unknown> {
+  const result = { ...row };
+  if (!row.output) delete result.output;
+  if (flat && !(typeof row.points === 'number' && row.points > 0)) delete result.points;
+  if (!row.visibility) delete result.visibility;
+  return result;
 }
 
 /**
@@ -294,33 +293,12 @@ export function readCodingConfig(raw: Record<string, unknown>): OICodingConfig {
           ? { visibility: s.visibility }
           : {}),
         cases: Array.isArray(s.cases)
-          ? s.cases
-              .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
-              .map((c) => ({
-                id: typeof c.id === 'string' ? c.id : '',
-                input: typeof c.input === 'string' ? c.input : '',
-                ...(typeof c.output === 'string' && c.output ? { output: c.output } : {}),
-                ...(c.visibility === 'public' ||
-                c.visibility === 'hidden' ||
-                c.visibility === 'after_close'
-                  ? { visibility: c.visibility }
-                  : {}),
-              }))
+          ? s.cases.filter((c) => c && typeof c === 'object').map((c) => readTestCase(c, false))
           : [],
       }));
   }
   if (Array.isArray(raw.cases)) {
-    cfg.cases = raw.cases
-      .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
-      .map((c) => ({
-        id: typeof c.id === 'string' ? c.id : '',
-        input: typeof c.input === 'string' ? c.input : '',
-        ...(typeof c.output === 'string' && c.output ? { output: c.output } : {}),
-        ...(typeof c.points === 'number' && Number.isFinite(c.points) ? { points: c.points } : {}),
-        ...(c.visibility === 'public' || c.visibility === 'hidden' || c.visibility === 'after_close'
-          ? { visibility: c.visibility }
-          : {}),
-      }));
+    cfg.cases = raw.cases.filter((c) => c && typeof c === 'object').map((c) => readTestCase(c, true));
   }
 
   return cfg;
@@ -424,12 +402,7 @@ export function cleanCodingConfig(cfg: OICodingConfig): Record<string, unknown> 
       const sObj: Record<string, unknown> = {
         id: st.id,
         points: st.points,
-        cases: st.cases.map((tc) => ({
-          id: tc.id,
-          input: tc.input,
-          ...(tc.output ? { output: tc.output } : {}),
-          ...(tc.visibility ? { visibility: tc.visibility } : {}),
-        })),
+        cases: st.cases.map((tc) => cleanTestCase(tc, false)),
       };
       if (st.label) sObj.label = st.label;
       if (st.scoring_mode) sObj.scoring_mode = st.scoring_mode;
@@ -441,123 +414,10 @@ export function cleanCodingConfig(cfg: OICodingConfig): Record<string, unknown> 
   }
 
   if (cfg.cases && cfg.cases.length > 0) {
-    out.cases = cfg.cases.map((tc) => ({
-      id: tc.id,
-      input: tc.input,
-      ...(tc.output ? { output: tc.output } : {}),
-      ...(typeof tc.points === 'number' && tc.points > 0 ? { points: tc.points } : {}),
-      ...(tc.visibility ? { visibility: tc.visibility } : {}),
-    }));
+    out.cases = cfg.cases.map((tc) => cleanTestCase(tc, true));
   }
 
   return out;
-}
-
-// ---------- LibreOJ Structured Statement <-> Markdown ----------
-
-export function composeStructuredStatement(
-  s: StructuredStatement,
-  locale: 'zh-CN' | 'en-US' = 'zh-CN',
-): string {
-  const zh = locale === 'zh-CN';
-  const parts: string[] = [];
-
-  if (s.background.trim()) {
-    parts.push(`## ${zh ? '题目背景' : 'Background'}\n\n${s.background.trim()}`);
-  }
-  if (s.description.trim()) {
-    parts.push(`## ${zh ? '题目描述' : 'Problem Description'}\n\n${s.description.trim()}`);
-  }
-  if (s.inputFormat.trim()) {
-    parts.push(`## ${zh ? '输入格式' : 'Input Format'}\n\n${s.inputFormat.trim()}`);
-  }
-  if (s.outputFormat.trim()) {
-    parts.push(`## ${zh ? '输出格式' : 'Output Format'}\n\n${s.outputFormat.trim()}`);
-  }
-
-  s.samples.forEach((sample, idx) => {
-    const num = idx + 1;
-    const hSample = zh ? `样例 #${num}` : `Sample #${num}`;
-    const hIn = zh ? `样例输入 #${num}` : `Sample Input #${num}`;
-    const hOut = zh ? `样例输出 #${num}` : `Sample Output #${num}`;
-    const hExpl = zh ? `样例解释 #${num}` : `Explanation #${num}`;
-    let block = `## ${hSample}\n\n### ${hIn}\n\n\`\`\`text\n${sample.input}\n\`\`\`\n\n### ${hOut}\n\n\`\`\`text\n${sample.output}\n\`\`\``;
-    if (sample.explanation?.trim()) {
-      block += `\n\n### ${hExpl}\n\n${sample.explanation.trim()}`;
-    }
-    parts.push(block);
-  });
-
-  if (s.constraintsAndHints.trim()) {
-    parts.push(`## ${zh ? '数据范围与提示' : 'Constraints and Hints'}\n\n${s.constraintsAndHints.trim()}`);
-  }
-
-  return parts.join('\n\n');
-}
-
-export function parseStructuredStatement(md: string): StructuredStatement {
-  const result: StructuredStatement = {
-    background: '',
-    description: '',
-    inputFormat: '',
-    outputFormat: '',
-    samples: [],
-    constraintsAndHints: '',
-  };
-
-  const trimmed = md.trim();
-  if (!trimmed) return result;
-
-  const sections = trimmed.split(/^##\s+/m);
-  if (sections.length <= 1) {
-    result.description = trimmed;
-    return result;
-  }
-
-  const preamble = sections[0].trim();
-  if (preamble) {
-    result.description = preamble;
-  }
-
-  for (let i = 1; i < sections.length; i++) {
-    const chunk = sections[i];
-    const nl = chunk.indexOf('\n');
-    const heading = (nl >= 0 ? chunk.slice(0, nl) : chunk).trim();
-    const headingLower = heading.toLowerCase();
-    const body = (nl >= 0 ? chunk.slice(nl + 1) : '').trim();
-
-    if (heading.includes('背景') || headingLower.includes('background')) {
-      result.background = body;
-    } else if (heading.includes('描述') || headingLower.includes('description')) {
-      result.description = [result.description, body].filter(Boolean).join('\n\n');
-    } else if (heading.includes('输入格式') || headingLower.startsWith('input')) {
-      result.inputFormat = body;
-    } else if (heading.includes('输出格式') || headingLower.startsWith('output')) {
-      result.outputFormat = body;
-    } else if (heading.includes('样例') || headingLower.startsWith('sample')) {
-      const codeBlocks = Array.from(body.matchAll(/```[^\n]*\n([\s\S]*?)```/g)).map((m) =>
-        m[1].replace(/\n$/, ''),
-      );
-      const explMatch = body.match(/###\s*(?:样例解释|Explanation)[^\n]*\n+([\s\S]*)$/i);
-      result.samples.push({
-        id: `sample-${result.samples.length + 1}`,
-        input: codeBlocks[0] ?? '',
-        output: codeBlocks[1] ?? '',
-        explanation: explMatch ? explMatch[1].trim() : '',
-      });
-    } else if (
-      heading.includes('数据范围') ||
-      heading.includes('提示') ||
-      headingLower.includes('constraint') ||
-      headingLower.includes('hint')
-    ) {
-      result.constraintsAndHints = body;
-    } else {
-      result.description = [result.description, `## ${heading}\n\n${body}`].filter(Boolean).join('\n\n');
-    }
-  }
-
-  return result;
 }
 
 // ---------- Dataset classification, referencing & auto-pairing ----------
@@ -565,7 +425,7 @@ export function parseStructuredStatement(md: string): StructuredStatement {
 export function classifyDatasetFile(filePath: string): DatasetFileRole {
   const lower = filePath.toLowerCase();
   if (lower.endsWith('.in')) return 'input';
-  if (lower.endsWith('.out') || lower.endsWith('.ans')) return 'output';
+  if (lower.endsWith('.out')) return 'output';
   if (/\.(cpp|cc|cxx|c|py)$/.test(lower)) return 'source';
   if (/\.(h|hpp)$/.test(lower)) return 'header';
   return 'other';
@@ -593,6 +453,187 @@ export function collectReferencedDatasetFiles(cfg: OICodingConfig): Set<string> 
   return refs;
 }
 
+export type DirectCaseData = Record<string, { input: string; output: string }>;
+
+function casePaths(position: number) {
+  const id = String(position);
+  return { id, input: `cases/${id}.in`, output: `cases/${id}.out` };
+}
+
+/** Preview the descriptor without requiring the draft's files to be saved yet. */
+export function describeCodingDataset(cfg: OICodingConfig) {
+  const descriptor: Record<string, unknown> = {};
+  if (cfg.cases?.length) {
+    descriptor.cases = cfg.cases.map(({ points, visibility }) => ({
+      points: points || 1,
+      visibility: visibility || 'public',
+    }));
+  }
+  if (cfg.subtasks?.length) {
+    descriptor.subtasks = cfg.subtasks.map(({ cases, id, label, points, scoring_mode, depends_on, fail_fast, visibility = 'public' }) => {
+      const overrides = cases.map((row) => row.visibility && row.visibility !== visibility ? row.visibility : '');
+      return {
+        id, label, points, count: cases.length, visibility, scoring_mode, depends_on, fail_fast,
+        case_visibility: overrides.some(Boolean) ? overrides : undefined,
+      };
+    });
+  }
+  return JSON.stringify(descriptor, null, 2);
+}
+
+export function orderedCases(cfg: OICodingConfig): TestCaseSpec[] {
+  return cfg.subtasks?.length ? cfg.subtasks.flatMap((st) => st.cases) : cfg.cases ?? [];
+}
+
+function isCaseAtPosition(row: TestCaseSpec | Record<string, unknown>, position: number): boolean {
+  const expected = casePaths(position);
+  return row.id === expected.id && row.input === expected.input && row.output === expected.output;
+}
+
+export function hasCanonicalCases(cfg: OICodingConfig): boolean {
+  if (cfg.subtasks?.length && cfg.cases?.length) return false;
+  return orderedCases(cfg).every((tc, i) => isCaseAtPosition(tc, i + 1));
+}
+
+// Only the visual editor emits a blank ID for an explicit insertion. Existing
+// IDs identify the source position until this operation has renumbered all rows.
+export function reindexCodingCases(raw: Record<string, unknown>, directData: DirectCaseData) {
+  const sources: number[] = [];
+  const next: DirectCaseData = {};
+  const reindex = (rows: Record<string, unknown>[]) => {
+    let result = rows;
+    rows.forEach((row, index) => {
+      if (typeof row?.id !== 'string' || typeof row.input !== 'string') return;
+      sources.push(Number(row.id));
+      const paths = casePaths(sources.length);
+      const data = row.id === '' ? { input: '', output: '' } : directData[row.input];
+      if (data) next[paths.input] = data;
+      if (row.id !== paths.id || row.input !== paths.input || row.output !== paths.output) {
+        if (result === rows) result = rows.slice();
+        result[index] = { ...row, ...paths };
+      }
+    });
+    return result;
+  };
+
+  let config = raw;
+  if (Array.isArray(raw.subtasks) && raw.subtasks.length) {
+    const groups = raw.subtasks;
+    let subtasks = groups;
+    groups.forEach((group, index) => {
+      if (!Array.isArray(group?.cases)) return;
+      const cases = reindex(group.cases);
+      if (cases !== group.cases) {
+        if (subtasks === groups) subtasks = groups.slice();
+        subtasks[index] = { ...group, cases };
+      }
+    });
+    if (subtasks !== groups) config = { ...raw, subtasks };
+  } else if (Array.isArray(raw.cases)) {
+    const cases = reindex(raw.cases);
+    if (cases !== raw.cases) config = { ...raw, cases };
+  }
+  return { config, directData: next, sources };
+}
+
+function hasCanonicalSavedCases(groups: Record<string, unknown>[], flat: Record<string, unknown>[]) {
+  if (!groups.length) return flat.every((row, i) => row && isCaseAtPosition(row, i + 1));
+  if (flat.length) return false;
+  let position = 0;
+  return groups.every((group) => Array.isArray(group?.cases) &&
+    group.cases.every((row) => row && isCaseAtPosition(row, ++position)));
+}
+
+// PATCH replaces draft_config. Use persisted siblings and parent metadata;
+// only append a row when the persisted pair order does not need a remap.
+export function draftWithDirectCase(
+  saved: Record<string, unknown>,
+  current: Record<string, unknown>,
+  input: string,
+): Record<string, unknown> | null {
+  const flat: Record<string, unknown>[] = Array.isArray(saved.cases) ? saved.cases : [];
+  const groups: Record<string, unknown>[] = Array.isArray(saved.subtasks) ? saved.subtasks : [];
+  if (!hasCanonicalSavedCases(groups, flat)) return null;
+
+  const currentGroups: Record<string, unknown>[] = Array.isArray(current.subtasks) ? current.subtasks : [];
+  const currentFlat: Record<string, unknown>[] = Array.isArray(current.cases) ? current.cases : [];
+  if (currentGroups.length && currentFlat.length) return null;
+
+  let position = 0;
+  let canonicalPrefix = true;
+  let selected: Record<string, unknown> | undefined;
+  let group: Record<string, unknown> | undefined;
+  for (const parent of currentGroups.length ? currentGroups : [undefined]) {
+    const rows = parent ? parent.cases : currentFlat;
+    if (!Array.isArray(rows)) continue;
+    for (const row of rows) {
+      if (!selected) {
+        position++;
+        canonicalPrefix &&= Boolean(row && isCaseAtPosition(row, position));
+      }
+      if (row?.input === input) {
+        if (selected || !canonicalPrefix) return null;
+        selected = row;
+        group = parent;
+      }
+    }
+  }
+  if (!selected) return null;
+  if (group ? flat.length : groups.length) return null;
+
+  let parentIndex = -1;
+  let parent: Record<string, unknown> | undefined;
+  if (group) {
+    const id = group.id;
+    if (typeof id !== 'string' || !id.trim() || currentGroups.some((other) => other !== group && other?.id === id)) {
+      return null;
+    }
+    parentIndex = groups.findIndex((other) => other?.id === id);
+    parent = groups[parentIndex];
+    if (groups.some((other, index) => index !== parentIndex && other?.id === id)) return null;
+  }
+  const existing = parent ? parent.cases : group ? [] : flat;
+  if (!Array.isArray(existing)) return null;
+  const id = selected.id;
+  const index = existing.findIndex((row) => row?.id === id);
+  const cases = existing.slice();
+  if (index === -1) {
+    cases.push(selected);
+  } else {
+    const row = { ...existing[index], ...selected };
+    // Omission of a known optional setting in the current row clears it. Other
+    // original fields survive even if an editor did not include them in its view.
+    if (!('visibility' in selected)) delete row.visibility;
+    if (!group && !('points' in selected)) delete row.points;
+    cases[index] = row;
+  }
+
+  if (!group) return hasCanonicalSavedCases(groups, cases) ? { ...saved, cases } : null;
+
+  const subtasks = groups.slice();
+  subtasks[parentIndex >= 0 ? parentIndex : subtasks.length] = parent
+    ? { ...parent, cases }
+    : { id: group.id, points: group.points, cases };
+  return hasCanonicalSavedCases(subtasks, flat) ? { ...saved, subtasks } : null;
+}
+
+// Validation sees every referenced pair; saving only needs pairs changed since loading.
+export function* directCaseFiles(
+  referenced: ReadonlySet<string>,
+  directData: DirectCaseData,
+  baseline?: DirectCaseData,
+) {
+  for (const inputPath in directData) {
+    if (!referenced.has(inputPath)) continue;
+    const outputPath = `${inputPath.slice(0, -3)}.out`;
+    if (!referenced.has(outputPath)) continue;
+    const data = directData[inputPath];
+    const original = baseline?.[inputPath];
+    if (original?.input !== data.input) yield { path: inputPath, content: data.input };
+    if (original?.output !== data.output) yield { path: outputPath, content: data.output };
+  }
+}
+
 export function computeCodingTotalPoints(cfg: OICodingConfig): number {
   if (cfg.subtasks && cfg.subtasks.length > 0) {
     return cfg.subtasks.reduce((sum, st) => sum + (Number(st.points) || 0), 0);
@@ -603,68 +644,35 @@ export function computeCodingTotalPoints(cfg: OICodingConfig): number {
   return 0;
 }
 
-export function autoPairDatasetFiles(files: readonly DatasetSummaryFile[]): AutoPairedCase[] {
-  const pathSet = new Set(files.map((f) => f.path));
-  const inputEntries = files
-    .filter((f) => f.path.endsWith('.in'))
-    .sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true }))
-    .flatMap((f) => {
-      const stem = f.path.slice(0, -3);
-      const output = [`${stem}.out`, `${stem}.ans`].find((cand) => pathSet.has(cand));
-      if (!output) return [];
-      const rawSegments = stem.split('/');
-      if (rawSegments.length > 3 || (rawSegments.length === 3 && rawSegments[0] !== 'case')) return [];
-      const group = rawSegments.length === 3 ? rawSegments[1] :
-        rawSegments.length === 2 && rawSegments[0] !== 'case' ? rawSegments[0] : undefined;
-      const segments = rawSegments.map((seg) => seg.replace(/[^a-zA-Z0-9_-]/g, '_') || 'case');
-      return [{
-        input: f.path,
-        output,
-        subtaskHint: group,
-        segments,
-      }];
-    });
-
-  // Compute minimum parent-directory suffix depth needed to disambiguate colliding basenames.
-  const maxDepth = inputEntries.reduce((m, e) => Math.max(m, e.segments.length), 1);
-  const depthCounts: Map<string, number>[] = [];
-  for (let depth = 1; depth <= maxDepth; depth++) {
-    const counts = new Map<string, number>();
-    for (const entry of inputEntries) {
-      const key = entry.segments.slice(-depth).join('_');
-      counts.set(key, (counts.get(key) ?? 0) + 1);
+// Show pending file moves without modifying the persisted manifest.
+export function projectCaseFiles(files: readonly DatasetSummaryFile[], sources?: readonly number[] | null) {
+  if (!sources) return files;
+  const originals = new Map(files.map((file) => [file.path, file]));
+  const projected = files.filter((file) => !file.path.startsWith('cases/'));
+  sources.forEach((source, index) => {
+    if (source === 0) return;
+    for (const ext of ['in', 'out']) {
+      const file = originals.get(`cases/${source}.${ext}`);
+      if (file) projected.push({ ...file, path: `cases/${index + 1}.${ext}` });
     }
-    depthCounts.push(counts);
-  }
-
-  const seenIds = new Set<string>();
-  return inputEntries.map((entry) => {
-    let candidate = entry.segments[entry.segments.length - 1] || 'case';
-    for (let depth = 1; depth <= entry.segments.length; depth++) {
-      const attempt = entry.segments.slice(-depth).join('_') || 'case';
-      candidate = attempt;
-      if ((depthCounts[depth - 1].get(attempt) ?? 0) <= 1) {
-        break;
-      }
-    }
-
-    let id = candidate;
-    if (seenIds.has(id)) {
-      let suffix = 2;
-      while (seenIds.has(`${candidate}_${suffix}`)) {
-        suffix++;
-      }
-      id = `${candidate}_${suffix}`;
-    }
-    seenIds.add(id);
-
-    return {
-      id,
-      input: entry.input,
-      output: entry.output,
-      subtaskHint: entry.subtaskHint,
-    };
   });
+  return projected;
+}
+
+function casePairCount(files: Iterable<string>): number {
+  const paths = new Set<string>();
+  for (const path of files) {
+    if (!/^cases(?:\/|$)/i.test(path) && !/\.(in|out|ans)$/i.test(path)) continue;
+    if (!/^cases\/[1-9]\d*\.(in|out)$/.test(path) || paths.has(path)) return -1;
+    paths.add(path);
+  }
+  const count = paths.size / 2;
+  if (!Number.isInteger(count)) return -1;
+  for (let i = 1; i <= count; i++) {
+    const { input, output } = casePaths(i);
+    if (!paths.has(input) || !paths.has(output)) return -1;
+  }
+  return count;
 }
 
 type AddSemanticIssue = (
@@ -795,9 +803,11 @@ function validateHelperExecutable(
 export function checkCodingSemantics(
   cfg: OICodingConfig,
   files: readonly DatasetSummaryFile[],
+  directFiles: Iterable<{ path: string }> = [],
 ): CodingSemanticIssue[] {
   const issues: CodingSemanticIssue[] = [];
   const fileSet = new Set(files.map((f) => f.path));
+  for (const file of directFiles) fileSet.add(file.path);
 
   const add: AddSemanticIssue = (path, code, severity, messageZh, messageEn) => {
     issues.push({ path, code, severity, messageZh, messageEn });
@@ -994,11 +1004,9 @@ export function checkCodingSemantics(
   });
 
   // Checker (standard) or Interactor (interactive).
-  let requiresExpectedOutput = false;
   if (cfg.judge_mode === 'standard') {
     const kind = cfg.checker?.kind ?? 'token_ignore_ws';
     if (kind === 'token_ignore_ws' || kind === 'strict_bytes' || kind === 'float_tolerance') {
-      requiresExpectedOutput = true;
       if (
         cfg.checker &&
         ((typeof cfg.checker.abs_tol === 'number' && cfg.checker.abs_tol < 0) ||
@@ -1061,6 +1069,12 @@ export function checkCodingSemantics(
     );
   }
 
+  if (!hasCanonicalCases(cfg) || casePairCount(fileSet) < 0) {
+    add('cases', 'INVALID_CASE_FORMAT', 'error',
+      '不支持的测试数据格式：测试点须从 1 连续编号，使用 cases/1.in 和 cases/1.out 等成对文件。',
+      'Unsupported test data format: use consecutive IDs starting at 1 and paired cases/1.in and cases/1.out files.');
+  }
+
   const seenCaseIds = new Set<string>();
 
   const validateCaseEntry = (tc: TestCaseSpec, basePath: string, isFlat: boolean) => {
@@ -1112,13 +1126,13 @@ export function checkCodingSemantics(
         '测试输出文件',
         'Case output file',
       );
-    } else if (requiresExpectedOutput) {
+    } else {
       add(
         `${basePath}.output`,
         'MISSING_OUTPUT_PATH',
         'error',
-        '使用内置比较器时每个测试点都必须指定标准输出文件',
-        'Built-in checker requires an output file path on every case',
+        '每个测试点都必须指定标准输出文件',
+        'Each case requires an output file path',
       );
     }
   };
