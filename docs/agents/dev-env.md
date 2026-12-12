@@ -34,6 +34,7 @@
   pnpm -r test
   pnpm --filter @simulsys/e2e test:e2e   # 无头 Chromium，workers: 1，不抢前台焦点
   bash ./scripts/compose-smoke.sh        # 构建三镜像并验证非特权 go-judge + 真实 C++/Python3 评测
+  docker compose up -d --no-deps --build --wait panel   # 仅重建本地 Panel（保留数据库与卷）
   ```
 - **安装本地 pre-commit 钩子**（写入/覆盖 `git rev-parse --git-path hooks` 下的 `pre-commit`，并在 Windows 自动开启 `git config core.longpaths true`；执行 `go vet`、`internal/archguard`，以及 `PATH` 存在 `buf` 时执行 `buf lint`；暂存区触及 `sdk/python/`、`plugins/python_reference/` 或 `testdata/sdk_conformance/` 且找到 `.venv` 时运行 `pytest`；触及 `web/`、`package.json` 或 `pnpm-workspace.yaml` 且存在 `pnpm` 与 `node_modules` 时运行 `lint:unused`、`pnpm -r typecheck` 与 `pnpm -r test`）：
   ```powershell

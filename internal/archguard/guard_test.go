@@ -659,6 +659,60 @@ func TestDeploy_ComposeSecurityInvariants(t *testing.T) {
 	}
 }
 
+// TestDeploy_DockerfilesCopyImportedTopLevelDirs enforces that docker/panel/Dockerfile and
+// docker/judge-node/Dockerfile COPY every repo top-level directory imported by their Go binaries.
+func TestDeploy_DockerfilesCopyImportedTopLevelDirs(t *testing.T) {
+	root := repoRoot(t)
+	cases := []struct {
+		dockerfile string
+		targets    []string
+	}{
+		{"docker/panel/Dockerfile", []string{"./cmd/simulsys-panel"}},
+		{"docker/judge-node/Dockerfile", []string{"./cmd/simulsys-node", "./cmd/simulsys-plugin-oi-coding"}},
+	}
+
+	for _, tc := range cases {
+		args := append([]string{"list", "-buildvcs=false", "-f", `{{join .Deps "\n"}}`}, tc.targets...)
+		cmd := exec.Command("go", args...)
+		cmd.Dir = root
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		if err := cmd.Run(); err != nil {
+			t.Fatalf("go list %v failed: %v\n%s", tc.targets, err, stderr.String())
+		}
+
+		topDirs := make(map[string]struct{})
+		for _, dep := range strings.Fields(stdout.String()) {
+			rest, ok := strings.CutPrefix(dep, "simulsys/")
+			if !ok || rest == "" {
+				continue
+			}
+			top, _, _ := strings.Cut(rest, "/")
+			topDirs[top] = struct{}{}
+		}
+
+		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(tc.dockerfile)))
+		if err != nil {
+			t.Fatalf("read %s: %v", tc.dockerfile, err)
+		}
+		lines := strings.Split(string(raw), "\n")
+		for dir := range topDirs {
+			re := regexp.MustCompile(`^COPY\s+` + regexp.QuoteMeta(dir) + `(?:\s|/)`)
+			found := false
+			for _, line := range lines {
+				if re.MatchString(strings.TrimSpace(line)) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Errorf("%s does not COPY imported top-level directory %q (required by %v)", tc.dockerfile, dir, tc.targets)
+			}
+		}
+	}
+}
+
 // TestWebSPA_PluginIDHardcodingAllowlist mechanically enforces ADR-0008 / ADR-0002 on the Web SPA:
 // non-test source files under web/spa/src/ must not hardcode `plugin.<id>` literals unless
 // explicitly allowlisted here with a documented ADR rationale.
