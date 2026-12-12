@@ -110,7 +110,7 @@ func TestManifest_RuntimeSeparation_SchemaCompile_AndStudentVisibleProjection(t 
 				"fail_fast": true,
 				"visibility": "public",
 				"cases": [
-					{"id": "c1", "input": "data/1.in", "output": "data/1.ans", "visibility": "hidden"}
+					{"id": "1", "input": "cases/1.in", "output": "cases/1.out", "visibility": "hidden"}
 				]
 			}
 		]
@@ -131,7 +131,7 @@ func TestManifest_RuntimeSeparation_SchemaCompile_AndStudentVisibleProjection(t 
 	for _, secret := range []string{
 		"batch_size", "extra_compile_files", "grader.cpp",
 		"checker", "spj/checker.cpp", "interactor", "secret/interactor.cpp",
-		"data/1.in", "data/1.ans", `"cases"`,
+		"cases/1.in", "cases/1.out", `"cases"`,
 	} {
 		if strings.Contains(projStr, secret) {
 			t.Errorf("student projection leaked forbidden field %q in %s", secret, projStr)
@@ -151,10 +151,10 @@ func TestManifest_RuntimeSeparation_SchemaCompile_AndStudentVisibleProjection(t 
 
 func TestValidateProblem_TableDriven(t *testing.T) {
 	ds := writeDatasetFiles(t, map[string]string{
-		"1.in":           "1 2\n",
-		"1.ans":          "3\n",
-		"2.in":           "10 20\n",
-		"2.ans":          "30\n",
+		"cases/1.in":     "1 2\n",
+		"cases/1.out":    "3\n",
+		"cases/2.in":     "10 20\n",
+		"cases/2.out":    "30\n",
 		"checker.cpp":    "// spj",
 		"interactor.cpp": "// interactor",
 		"grader.h":       "// grader",
@@ -179,8 +179,8 @@ func TestValidateProblem_TableDriven(t *testing.T) {
 				"extra_compile_files": ["grader.h"],
 				"checker": {"kind": "custom_testlib", "source_path": "checker.cpp"},
 				"subtasks": [
-					{"id": "s1", "points": 30, "scoring_mode": "min", "cases": [{"id": "c1", "input": "1.in", "output": "1.ans"}]},
-					{"id": "s2", "points": 70, "scoring_mode": "sum", "depends_on": ["s1"], "cases": [{"id": "c2", "input": "2.in", "output": "2.ans"}]}
+					{"id": "s1", "points": 30, "scoring_mode": "min", "cases": [{"id": "1", "input": "cases/1.in", "output": "cases/1.out"}]},
+					{"id": "s2", "points": 70, "scoring_mode": "sum", "depends_on": ["s1"], "cases": [{"id": "2", "input": "cases/2.in", "output": "cases/2.out"}]}
 				]
 			}`,
 			dsDir:     ds,
@@ -194,7 +194,7 @@ func TestValidateProblem_TableDriven(t *testing.T) {
 				"time_limit_ms": 1000,
 				"memory_limit_mb": 256,
 				"interactor": {"source_path": "interactor.cpp", "clock_limit_ms": 5000},
-				"cases": [{"id": "c1", "input": "1.in"}]
+				"cases": [{"id": "1", "input": "cases/1.in", "output": "cases/1.out"}]
 			}`,
 			dsDir:     ds,
 			wantValid: true,
@@ -206,9 +206,9 @@ func TestValidateProblem_TableDriven(t *testing.T) {
 				"allowed_languages": ["cpp"],
 				"time_limit_ms": 1000,
 				"memory_limit_mb": 256,
-				"cases": [{"id": "c1", "input": "missing.in", "output": "1.ans"}]
+				"cases": [{"id": "1", "input": "cases/1.in", "output": "cases/1.out"}]
 			}`,
-			dsDir:     ds,
+			dsDir:     t.TempDir(),
 			wantValid: false,
 			wantCode:  "MISSING_DATASET_FILE",
 		},
@@ -220,7 +220,7 @@ func TestValidateProblem_TableDriven(t *testing.T) {
 				"time_limit_ms": 1000,
 				"memory_limit_mb": 256,
 				"checker": {"kind": "custom_testlib", "source_path": "nope.cpp"},
-				"cases": [{"id": "c1", "input": "1.in"}]
+				"cases": [{"id": "1", "input": "cases/1.in", "output": "cases/1.out"}]
 			}`,
 			dsDir:     ds,
 			wantValid: false,
@@ -234,8 +234,8 @@ func TestValidateProblem_TableDriven(t *testing.T) {
 				"time_limit_ms": 1000,
 				"memory_limit_mb": 256,
 				"subtasks": [
-					{"id": "a", "points": 50, "depends_on": ["b"], "cases": [{"id": "c1", "input": "1.in", "output": "1.ans"}]},
-					{"id": "b", "points": 50, "depends_on": ["a"], "cases": [{"id": "c2", "input": "2.in", "output": "2.ans"}]}
+					{"id": "a", "points": 50, "depends_on": ["b"], "cases": [{"id": "1", "input": "cases/1.in", "output": "cases/1.out"}]},
+					{"id": "b", "points": 50, "depends_on": ["a"], "cases": [{"id": "2", "input": "cases/2.in", "output": "cases/2.out"}]}
 				]
 			}`,
 			dsDir:     ds,
@@ -249,7 +249,7 @@ func TestValidateProblem_TableDriven(t *testing.T) {
 				"allowed_languages": ["rust_unknown"],
 				"time_limit_ms": 1000,
 				"memory_limit_mb": 256,
-				"cases": [{"id": "c1", "input": "1.in", "output": "1.ans"}]
+				"cases": [{"id": "1", "input": "cases/1.in", "output": "cases/1.out"}]
 			}`,
 			dsDir:     ds,
 			wantValid: false,
@@ -263,7 +263,7 @@ func TestValidateProblem_TableDriven(t *testing.T) {
 				"time_limit_ms": 1000,
 				"memory_limit_mb": 256,
 				"subtasks": [
-					{"id": "s1", "points": 0, "cases": [{"id": "c1", "input": "1.in", "output": "1.ans"}]}
+					{"id": "s1", "points": 0, "cases": [{"id": "1", "input": "cases/1.in", "output": "cases/1.out"}]}
 				]
 			}`,
 			dsDir:     ds,
@@ -298,6 +298,66 @@ func TestValidateProblem_TableDriven(t *testing.T) {
 				if !found {
 					t.Fatalf("expected diagnostic code %q, got %+v", tc.wantCode, resp.GetDiagnostics())
 				}
+			}
+		})
+	}
+}
+
+func TestMissingDatasetDirectoryIsRetryable(t *testing.T) {
+	p := oi_coding.New(pluginsdk.NewFakeHostService())
+	cfg := []byte(`{"judge_mode":"standard","allowed_languages":["cpp"],"time_limit_ms":1000,"memory_limit_mb":256,"cases":[{"id":"1","input":"cases/1.in","output":"cases/1.out","points":100}]}`)
+	dir := filepath.Join(t.TempDir(), "unavailable")
+	v, err := p.ValidateProblem(t.Context(), &simulsysv1.ValidateProblemRequest{ProblemConfigJson: cfg, DatasetDir: dir})
+	if err != nil || v.GetError().GetCode() != simulsysv1.PluginErrorCode_PLUGIN_ERROR_CODE_TRANSIENT_INFRA_ERROR {
+		t.Fatalf("validate should classify missing materialized directory as infrastructure failure: %v %v", v, err)
+	}
+	plan, err := p.Plan(t.Context(), &simulsysv1.PlanRequest{ProblemConfigJson: cfg, DatasetDir: dir})
+	if err != nil || plan.GetError().GetCode() != simulsysv1.PluginErrorCode_PLUGIN_ERROR_CODE_TRANSIENT_INFRA_ERROR {
+		t.Fatalf("plan should classify missing materialized directory as infrastructure failure: %v %v", plan, err)
+	}
+}
+
+func TestCaseFormatRejectedAtValidationAndPlanning(t *testing.T) {
+	ds := writeDatasetFiles(t, map[string]string{
+		"cases/1.in": "a", "cases/1.out": "A",
+		"cases/2.in": "b", "cases/2.out": "B",
+		"helper.cpp": "// helper",
+	})
+	withStrayFile := writeDatasetFiles(t, map[string]string{
+		"cases/1.in": "a", "cases/1.out": "A", "old/2.ans": "B",
+	})
+	const standard = `"judge_mode":"standard",`
+	const first = `{"id":"1","input":"cases/1.in","output":"cases/1.out"}`
+	const second = `{"id":"2","input":"cases/2.in","output":"cases/2.out"}`
+	p := oi_coding.New(pluginsdk.NewFakeHostService())
+	for _, tt := range []struct {
+		name, config, dir, path string
+	}{
+		{"custom ID", standard + `"cases":[{"id":"c1","input":"cases/1.in","output":"cases/1.out"}]`, ds, "cases[0].id"},
+		{"untrimmed ID", standard + `"cases":[{"id":" 1","input":"cases/1.in","output":"cases/1.out"}]`, ds, "cases[0].id"},
+		{"reordered pairs", standard + `"cases":[` + second + `,` + first + `]`, ds, "cases[0].id"},
+		{"misaligned input", standard + `"cases":[{"id":"1","input":"cases/2.in","output":"cases/1.out"}]`, ds, "cases[0].input"},
+		{"normalized path", standard + `"cases":[{"id":"1","input":"./cases/1.in","output":"cases/1.out"}]`, ds, "cases[0].input"},
+		{"misaligned output", standard + `"cases":[{"id":"1","input":"cases/1.in","output":"cases/2.out"}]`, ds, "cases[0].output"},
+		{"output omitted for SPJ", standard + `"checker":{"kind":"custom_testlib","source_path":"helper.cpp"},"cases":[{"id":"1","input":"cases/1.in"}]`, ds, "cases[0].output"},
+		{"output omitted for interactor", `"judge_mode":"interactive","interactor":{"source_path":"helper.cpp"},"cases":[{"id":"1","input":"cases/1.in"}]`, ds, "cases[0].output"},
+		{"subtask restarts numbering", standard + `"subtasks":[{"id":"a","points":1,"cases":[` + first + `]},{"id":"b","points":1,"cases":[` + first + `]}]`, ds, "subtasks[1].cases[0].id"},
+		{"case used as a helper", standard + `"extra_compile_files":["cases/1.out"],"cases":[` + first + `]`, ds, "extra_compile_files[0]"},
+		{"unreferenced legacy path", standard + `"cases":[` + first + `]`, withStrayFile, "cases"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := []byte(`{"allowed_languages":["cpp"],"time_limit_ms":1000,"memory_limit_mb":256,` + tt.config + `}`)
+			resp, err := p.ValidateProblem(t.Context(), &simulsysv1.ValidateProblemRequest{ProblemConfigJson: cfg, DatasetDir: tt.dir})
+			if err != nil || resp.GetValid() || len(resp.GetDiagnostics()) == 0 || resp.GetDiagnostics()[0].GetPath() != tt.path {
+				t.Fatalf("expected rejection at %s, got %+v, err=%v", tt.path, resp, err)
+			}
+			plan, err := p.Plan(t.Context(), &simulsysv1.PlanRequest{
+				ProblemConfigJson: cfg,
+				DatasetDir:        tt.dir,
+				AnswerPayloadJson: []byte(`{"language":"cpp","source_code":"int main(){}"}`),
+			})
+			if err != nil || plan.GetError().GetCode() != simulsysv1.PluginErrorCode_PLUGIN_ERROR_CODE_PROBLEM_CONFIG_INVALID {
+				t.Fatalf("expected invalid configuration, got %+v, err=%v", plan, err)
 			}
 		})
 	}
@@ -384,10 +444,10 @@ func TestPragmaGuardAndCompilerSanitization(t *testing.T) {
 
 func TestExecuteUnit_Build_PragmaReject_ExtraFiles_TestlibAutoInject_AndFileHandleReuse(t *testing.T) {
 	ds := writeDatasetFiles(t, map[string]string{
-		"1.in":        "1 2\n",
-		"1.ans":       "3\n",
-		"2.in":        "4 5\n",
-		"2.ans":       "9\n",
+		"cases/1.in":  "1 2\n",
+		"cases/1.out": "3\n",
+		"cases/2.in":  "4 5\n",
+		"cases/2.out": "9\n",
 		"grader.cpp":  "int helper(){return 1;}",
 		"grader.h":    "int helper();",
 		"checker.cpp": "#include \"testlib.h\"\nint main(){}",
@@ -412,8 +472,8 @@ func TestExecuteUnit_Build_PragmaReject_ExtraFiles_TestlibAutoInject_AndFileHand
 				"scoring_mode": "min",
 				"fail_fast": true,
 				"cases": [
-					{"id": "c1", "input": "1.in", "output": "1.ans"},
-					{"id": "c2", "input": "2.in", "output": "2.ans"}
+					{"id": "1", "input": "cases/1.in", "output": "cases/1.out"},
+					{"id": "2", "input": "cases/2.in", "output": "cases/2.out"}
 				]
 			}
 		]

@@ -4,14 +4,17 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
 	simulsysv1 "simulsys/gen/proto/simulsys/v1"
+	"simulsys/oicases"
 	"simulsys/sdk/go/pluginsdk"
 )
 
@@ -40,23 +43,23 @@ const (
 
 // ProblemConfig is the validated configuration schema for plugin.oi_coding.
 type ProblemConfig struct {
-	JudgeMode            string            `json:"judge_mode"`
-	AllowedLanguages     []string          `json:"allowed_languages"`
-	TimeLimitMs          int64             `json:"time_limit_ms"`
-	MemoryLimitMB        int64             `json:"memory_limit_mb"`
-	OutputLimitKB        int64             `json:"output_limit_kb,omitempty"`
-	IOMode               string            `json:"io_mode,omitempty"`
-	InputFilename        string            `json:"input_filename,omitempty"`
-	OutputFilename       string            `json:"output_filename,omitempty"`
-	ForbidPragmaOptimize bool              `json:"forbid_pragma_optimize,omitempty"`
-	CompileTimeLimitMs   int64             `json:"compile_time_limit_ms,omitempty"`
-	CompileMemoryLimitMB int64             `json:"compile_memory_limit_mb,omitempty"`
-	BatchSize            int               `json:"batch_size,omitempty"`
-	ExtraCompileFiles    []string          `json:"extra_compile_files,omitempty"`
-	Checker              *CheckerSpec      `json:"checker,omitempty"`
-	Interactor           *InteractorSpec   `json:"interactor,omitempty"`
-	Cases                []FlatCaseSpec    `json:"cases,omitempty"`
-	Subtasks             []SubtaskSpec     `json:"subtasks,omitempty"`
+	JudgeMode            string          `json:"judge_mode"`
+	AllowedLanguages     []string        `json:"allowed_languages"`
+	TimeLimitMs          int64           `json:"time_limit_ms"`
+	MemoryLimitMB        int64           `json:"memory_limit_mb"`
+	OutputLimitKB        int64           `json:"output_limit_kb,omitempty"`
+	IOMode               string          `json:"io_mode,omitempty"`
+	InputFilename        string          `json:"input_filename,omitempty"`
+	OutputFilename       string          `json:"output_filename,omitempty"`
+	ForbidPragmaOptimize bool            `json:"forbid_pragma_optimize,omitempty"`
+	CompileTimeLimitMs   int64           `json:"compile_time_limit_ms,omitempty"`
+	CompileMemoryLimitMB int64           `json:"compile_memory_limit_mb,omitempty"`
+	BatchSize            int             `json:"batch_size,omitempty"`
+	ExtraCompileFiles    []string        `json:"extra_compile_files,omitempty"`
+	Checker              *CheckerSpec    `json:"checker,omitempty"`
+	Interactor           *InteractorSpec `json:"interactor,omitempty"`
+	Cases                []FlatCaseSpec  `json:"cases,omitempty"`
+	Subtasks             []SubtaskSpec   `json:"subtasks,omitempty"`
 }
 
 // CheckerSpec configures standard-mode output checking (built-in or custom testlib.h SPJ).
@@ -89,7 +92,7 @@ type InteractorSpec struct {
 type FlatCaseSpec struct {
 	ID         string  `json:"id"`
 	Input      string  `json:"input"`
-	Output     string  `json:"output,omitempty"`
+	Output     string  `json:"output"`
 	Points     float64 `json:"points,omitempty"`
 	Visibility string  `json:"visibility,omitempty"`
 }
@@ -260,7 +263,7 @@ func (c ProblemConfig) NormalizedSubtasks() []NormalizedSubtask {
 	}
 }
 
-func parseAndValidateConfig(raw []byte, datasetDir string, langs *LanguageRegistry) (ProblemConfig, []*simulsysv1.ValidationDiagnostic) {
+func parseAndValidateConfig(raw []byte, datasetDir string, langs *LanguageRegistry) (ProblemConfig, []*simulsysv1.ValidationDiagnostic, error) {
 	var diags []*simulsysv1.ValidationDiagnostic
 	addErr := func(p, code, msg string) {
 		diags = append(diags, &simulsysv1.ValidationDiagnostic{
@@ -273,12 +276,12 @@ func parseAndValidateConfig(raw []byte, datasetDir string, langs *LanguageRegist
 
 	if len(bytes.TrimSpace(raw)) == 0 {
 		addErr("", "EMPTY_CONFIG", "problem_config_json must not be empty")
-		return ProblemConfig{}, diags
+		return ProblemConfig{}, diags, nil
 	}
 	var cfg ProblemConfig
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		addErr("", "MALFORMED_JSON", fmt.Sprintf("invalid problem_config_json: %v", err))
-		return ProblemConfig{}, diags
+		return ProblemConfig{}, diags, nil
 	}
 
 	cfg.JudgeMode = strings.TrimSpace(cfg.JudgeMode)
@@ -348,7 +351,7 @@ func parseAndValidateConfig(raw []byte, datasetDir string, langs *LanguageRegist
 		addErr("io_mode", "INVALID_IO_MODE", fmt.Sprintf("io_mode must be %q or %q, got %q", IOModeStdio, IOModeFile, ioMode))
 	}
 
-	// Validate dataset_dir and helper to verify file existence.
+	// Helper files must not expose case data as compilation or runtime inputs.
 	checkDatasetFile := func(diagPath, rel string) {
 		clean, err := validateSafeRelPath(rel)
 		if err != nil {
@@ -375,12 +378,10 @@ func parseAndValidateConfig(raw []byte, datasetDir string, langs *LanguageRegist
 	}
 
 	// Validate checker (standard) or interactor (interactive).
-	requiresExpectedOutput := false
 	if cfg.JudgeMode == JudgeModeStandard {
 		kind := cfg.EffectiveCheckerKind()
 		switch kind {
 		case pluginsdk.CheckerTokenIgnoreWS, pluginsdk.CheckerStrictBytes, pluginsdk.CheckerFloatTolerance:
-			requiresExpectedOutput = true
 			if cfg.Checker != nil && (cfg.Checker.AbsTol < 0 || cfg.Checker.RelTol < 0) {
 				addErr("checker", "INVALID_CHECKER_TOLERANCE", "checker tolerances must be non-negative")
 			}
@@ -430,38 +431,38 @@ func parseAndValidateConfig(raw []byte, datasetDir string, langs *LanguageRegist
 		addErr("cases", "NO_TEST_CASES", "problem must define at least one test case in cases[] or subtasks[]")
 	}
 
-	seenCaseID := make(map[string]struct{})
-	var totalPoints float64
+	// Case numbers follow declaration order across the whole problem, not the DAG.
+	caseCount := 0
+	checkCase := func(p string, tc FlatCaseSpec) {
+		caseCount++
+		id := strconv.Itoa(caseCount)
+		if tc.ID != id {
+			addErr(p+".id", "INVALID_CASE_ID", fmt.Sprintf("case id must be %q in declaration order", id))
+		}
+		input, output := oicases.Paths(caseCount)
+		if tc.Input != input {
+			addErr(p+".input", "INVALID_INPUT_PATH", fmt.Sprintf("case %s input must be %q", id, input))
+		}
+		if tc.Output != output {
+			addErr(p+".output", "INVALID_OUTPUT_PATH", fmt.Sprintf("case %s output must be %q", id, output))
+		}
+		if !pluginsdk.IsValidVisibility(tc.Visibility) {
+			addErr(p+".visibility", "INVALID_VISIBILITY", fmt.Sprintf("invalid visibility %q", tc.Visibility))
+		}
+	}
 
-	if len(cfg.Cases) > 0 {
-		for i, tc := range cfg.Cases {
-			p := fmt.Sprintf("cases[%d]", i)
-			id := strings.TrimSpace(tc.ID)
-			if id == "" {
-				addErr(p+".id", "EMPTY_CASE_ID", "case id is required")
-			} else if _, dup := seenCaseID[id]; dup {
-				addErr(p+".id", "DUPLICATE_CASE_ID", fmt.Sprintf("duplicate case id %q", id))
-			} else {
-				seenCaseID[id] = struct{}{}
-			}
-			pts := tc.Points
-			if pts == 0 {
-				pts = 1
-			}
-			if pts < 0 {
-				addErr(p+".points", "INVALID_POINTS", "case points must be > 0")
-			} else {
-				totalPoints += pts
-			}
-			if !pluginsdk.IsValidVisibility(tc.Visibility) {
-				addErr(p+".visibility", "INVALID_VISIBILITY", fmt.Sprintf("invalid visibility %q", tc.Visibility))
-			}
-			checkDatasetFile(p+".input", tc.Input)
-			if strings.TrimSpace(tc.Output) != "" {
-				checkDatasetFile(p+".output", tc.Output)
-			} else if requiresExpectedOutput {
-				addErr(p+".output", "MISSING_OUTPUT_PATH", "built-in checker requires output file path on every case")
-			}
+	var totalPoints float64
+	for i, tc := range cfg.Cases {
+		p := fmt.Sprintf("cases[%d]", i)
+		checkCase(p, tc)
+		pts := tc.Points
+		if pts == 0 {
+			pts = 1
+		}
+		if pts < 0 {
+			addErr(p+".points", "INVALID_POINTS", "case points must be > 0")
+		} else {
+			totalPoints += pts
 		}
 	}
 
@@ -493,24 +494,7 @@ func parseAndValidateConfig(raw []byte, datasetDir string, langs *LanguageRegist
 				addErr(p+".cases", "EMPTY_SUBTASK_CASES", "subtask must contain at least one test case")
 			}
 			for j, tc := range st.Cases {
-				cp := fmt.Sprintf("%s.cases[%d]", p, j)
-				cid := strings.TrimSpace(tc.ID)
-				if cid == "" {
-					addErr(cp+".id", "EMPTY_CASE_ID", "case id is required")
-				} else if _, dup := seenCaseID[cid]; dup {
-					addErr(cp+".id", "DUPLICATE_CASE_ID", fmt.Sprintf("duplicate case id %q", cid))
-				} else {
-					seenCaseID[cid] = struct{}{}
-				}
-				if !pluginsdk.IsValidVisibility(tc.Visibility) {
-					addErr(cp+".visibility", "INVALID_VISIBILITY", fmt.Sprintf("invalid visibility %q", tc.Visibility))
-				}
-				checkDatasetFile(cp+".input", tc.Input)
-				if strings.TrimSpace(tc.Output) != "" {
-					checkDatasetFile(cp+".output", tc.Output)
-				} else if requiresExpectedOutput {
-					addErr(cp+".output", "MISSING_OUTPUT_PATH", "built-in checker requires output file path on every case")
-				}
+				checkCase(fmt.Sprintf("%s.cases[%d]", p, j), tc)
 			}
 		}
 
@@ -573,7 +557,52 @@ func parseAndValidateConfig(raw []byte, datasetDir string, langs *LanguageRegist
 		addErr("subtasks", "NON_POSITIVE_TOTAL_POINTS", "total problem points must be > 0")
 	}
 
-	return cfg, diags
+	if len(diags) == 0 {
+		if strings.TrimSpace(datasetDir) == "" {
+			addErr("cases", "MISSING_DATASET", "dataset is required for OI cases")
+		} else if available, invalid, err := validateDataset(datasetDir); err != nil {
+			return cfg, nil, err
+		} else if invalid != nil {
+			addErr("cases", "INVALID_DATASET_LAYOUT", invalid.Error())
+		} else if available < caseCount {
+			input, output := oicases.Paths(available + 1)
+			addErr("cases", "MISSING_DATASET_FILE", fmt.Sprintf("dataset is missing %q and %q", input, output))
+		}
+	}
+
+	return cfg, diags, nil
+}
+
+// Inspect the full dataset, including files not referenced by the config.
+// With both sequences contiguous, a count suffices to verify all references.
+func validateDataset(dir string) (int, error, error) {
+	var paths []string
+	caseFiles := 0
+	var invalid error
+	err := fs.WalkDir(os.DirFS(dir), ".", func(name string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return fmt.Errorf("cannot read dataset path %q: %w", name, err)
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		if !entry.Type().IsRegular() {
+			invalid = fmt.Errorf("dataset path %q is not a regular file", name)
+			return fs.SkipAll
+		}
+		if strings.HasPrefix(name, "cases/") {
+			caseFiles++
+		}
+		paths = append(paths, name)
+		return nil
+	})
+	if err != nil {
+		return 0, nil, err
+	}
+	if invalid != nil {
+		return 0, invalid, nil
+	}
+	return caseFiles / 2, oicases.ValidatePaths(paths), nil
 }
 
 func isSafeSimpleFilename(name string) bool {
@@ -605,17 +634,20 @@ func validateSafeRelPath(raw string) (string, error) {
 	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
 		return "", fmt.Errorf("path %q escapes dataset_dir", raw)
 	}
+	if root, _, _ := strings.Cut(clean, "/"); strings.EqualFold(root, "cases") {
+		return "", fmt.Errorf("helper file %q must be outside cases/", raw)
+	}
 	return clean, nil
 }
 
 // --- Pragma optimize guard & compiler stderr sanitization ---
 
 var (
-	lineContinuationRe    = regexp.MustCompile(`\\\r?\n`)
-	pragmaGCCOptimizeRe   = regexp.MustCompile(`(?i)#\s*pragma\s+GCC\s+optimize\b`)
-	attributeOptimizeRe   = regexp.MustCompile(`(?i)__attribute__\s*\(\s*\([^)]*\b_{0,2}optimize_{0,2}\s*\(`)
-	unixAbsPathRe         = regexp.MustCompile(`(?m)(^|[\s:'"(])(/(?:tmp|var|home|root|opt|srv|data|mnt|Users|private|etc|proc|run)/[^\s:'")\]]*)`)
-	windowsAbsPathRe      = regexp.MustCompile(`(?m)(^|[\s:'"(])([A-Za-z]:[\\/][^\s:'")\]]*)`)
+	lineContinuationRe  = regexp.MustCompile(`\\\r?\n`)
+	pragmaGCCOptimizeRe = regexp.MustCompile(`(?i)#\s*pragma\s+GCC\s+optimize\b`)
+	attributeOptimizeRe = regexp.MustCompile(`(?i)__attribute__\s*\(\s*\([^)]*\b_{0,2}optimize_{0,2}\s*\(`)
+	unixAbsPathRe       = regexp.MustCompile(`(?m)(^|[\s:'"(])(/(?:tmp|var|home|root|opt|srv|data|mnt|Users|private|etc|proc|run)/[^\s:'")\]]*)`)
+	windowsAbsPathRe    = regexp.MustCompile(`(?m)(^|[\s:'"(])([A-Za-z]:[\\/][^\s:'")\]]*)`)
 )
 
 // DetectForbiddenPragma reports whether C/C++ source code contains forbidden

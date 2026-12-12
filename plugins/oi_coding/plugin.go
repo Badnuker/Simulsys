@@ -11,9 +11,11 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	simulsysv1 "simulsys/gen/proto/simulsys/v1"
+	"simulsys/oicases"
 	"simulsys/sdk/go/pluginsdk"
 )
 
@@ -88,18 +90,29 @@ type unitPayload struct {
 }
 
 type unitResultPayload struct {
-	StageKind      string                          `json:"stage_kind"`
-	SubtaskID      string                          `json:"subtask_id,omitempty"`
-	Verdict        string                          `json:"verdict,omitempty"`
-	CompileMessage string                          `json:"compile_message,omitempty"`
+	StageKind      string                        `json:"stage_kind"`
+	SubtaskID      string                        `json:"subtask_id,omitempty"`
+	Verdict        string                        `json:"verdict,omitempty"`
+	CompileMessage string                        `json:"compile_message,omitempty"`
 	CaseRuns       []pluginsdk.CaseRunReport     `json:"case_runs,omitempty"`
 	Artifacts      []pluginsdk.ArtifactRefReport `json:"artifacts,omitempty"`
+}
+
+func datasetReadFailure(err error) *simulsysv1.StructuredError {
+	return &simulsysv1.StructuredError{
+		Code:     simulsysv1.PluginErrorCode_PLUGIN_ERROR_CODE_TRANSIENT_INFRA_ERROR,
+		Category: "DATASET_READ_FAILED",
+		Message:  err.Error(),
+	}
 }
 
 // ValidateProblem validates language whitelist, resource limits, acyclic subtasks, total points > 0,
 // and verifies that all case files, extra_compile_files, and custom checker/interactor files exist in dataset_dir.
 func (p *Plugin) ValidateProblem(_ context.Context, req *simulsysv1.ValidateProblemRequest) (*simulsysv1.PluginValidateProblemResponse, error) {
-	cfg, diags := parseAndValidateConfig(req.GetProblemConfigJson(), req.GetDatasetDir(), p.langs)
+	cfg, diags, readErr := parseAndValidateConfig(req.GetProblemConfigJson(), req.GetDatasetDir(), p.langs)
+	if readErr != nil {
+		return &simulsysv1.PluginValidateProblemResponse{Error: datasetReadFailure(readErr)}, nil
+	}
 	if len(diags) > 0 {
 		msg := diags[0].GetMessage()
 		if len(diags) > 1 {
@@ -139,7 +152,10 @@ func (p *Plugin) ValidateProblem(_ context.Context, req *simulsysv1.ValidateProb
 
 // Plan builds the declarative staged_dag Execution Plan: build stage followed by batched subtask stages.
 func (p *Plugin) Plan(_ context.Context, req *simulsysv1.PlanRequest) (*simulsysv1.PlanResponse, error) {
-	cfg, diags := parseAndValidateConfig(req.GetProblemConfigJson(), req.GetDatasetDir(), p.langs)
+	cfg, diags, readErr := parseAndValidateConfig(req.GetProblemConfigJson(), req.GetDatasetDir(), p.langs)
+	if readErr != nil {
+		return &simulsysv1.PlanResponse{Error: datasetReadFailure(readErr)}, nil
+	}
 	if len(diags) > 0 {
 		return &simulsysv1.PlanResponse{
 			Error: &simulsysv1.StructuredError{
@@ -445,19 +461,19 @@ func (p *Plugin) executeBuild(ctx context.Context, req *simulsysv1.ExecuteUnitRe
 	compileMem := cfg.EffectiveCompileMemoryLimitMB()
 
 	compileRes, err := p.host.RunProcess(ctx, req.GetTaskToken(), &simulsysv1.ProcessSpec{
-		Name:           "compile",
-		SandboxProfile: "precision_sandbox",
-		Argv:           langProf.BuildCompileArgv(extraSandboxNames),
-		Env:            langProf.Env,
-		StdoutPath:     compileStdoutPath,
-		StderrPath:     compileStderrPath,
-		CpuLimitMs:     compileCPU,
-		ClockLimitMs:   compileClock,
-		MemoryLimitMb:  compileMem,
-		PidsLimit:      64,
-		MaxOutputBytes: MaxCompileStderrBytes,
-		CopyIn:         copyIn,
-		CopyOut:        copyOut,
+		Name:            "compile",
+		SandboxProfile:  "precision_sandbox",
+		Argv:            langProf.BuildCompileArgv(extraSandboxNames),
+		Env:             langProf.Env,
+		StdoutPath:      compileStdoutPath,
+		StderrPath:      compileStderrPath,
+		CpuLimitMs:      compileCPU,
+		ClockLimitMs:    compileClock,
+		MemoryLimitMb:   compileMem,
+		PidsLimit:       64,
+		MaxOutputBytes:  MaxCompileStderrBytes,
+		CopyIn:          copyIn,
+		CopyOut:         copyOut,
 		CopyOutMaxBytes: 128 * 1024 * 1024,
 	})
 	if err != nil {
@@ -778,20 +794,16 @@ func (p *Plugin) executeCaseBatch(ctx context.Context, req *simulsysv1.ExecuteUn
 			continue
 		}
 
-		cleanIn, err := validateSafeRelPath(tc.InputPath)
-		if err != nil {
-			return problemConfigInvalidExecResp(fmt.Sprintf("case %q invalid input path: %v", tc.CaseID, err)), nil
+		n, err := strconv.Atoi(tc.CaseID)
+		if err != nil || n < 1 || strconv.Itoa(n) != tc.CaseID {
+			return problemConfigInvalidExecResp(fmt.Sprintf("invalid case id %q", tc.CaseID)), nil
 		}
-		inAbsPath := filepath.Join(req.GetDatasetDir(), filepath.FromSlash(cleanIn))
-
-		var ansAbsPath string
-		if strings.TrimSpace(tc.OutputPath) != "" {
-			cleanOut, err := validateSafeRelPath(tc.OutputPath)
-			if err != nil {
-				return problemConfigInvalidExecResp(fmt.Sprintf("case %q invalid output path: %v", tc.CaseID, err)), nil
-			}
-			ansAbsPath = filepath.Join(req.GetDatasetDir(), filepath.FromSlash(cleanOut))
+		input, output := oicases.Paths(n)
+		if tc.InputPath != input || tc.OutputPath != output {
+			return problemConfigInvalidExecResp(fmt.Sprintf("case %s requires %q and %q", tc.CaseID, input, output)), nil
 		}
+		inAbsPath := filepath.Join(req.GetDatasetDir(), filepath.FromSlash(input))
+		ansAbsPath := filepath.Join(req.GetDatasetDir(), filepath.FromSlash(output))
 
 		caseDir := filepath.Join(req.GetTaskWorkDir(), fmt.Sprintf("case_%03d", idx))
 		if err := os.MkdirAll(caseDir, 0o700); err != nil {
@@ -1043,17 +1055,13 @@ func (p *Plugin) runInteractiveCase(
 	interCopyIn := map[string]*simulsysv1.CopyInSource{
 		"interactor": {Source: &simulsysv1.CopyInSource_FileHandle{FileHandle: interactorHandle}},
 		"input.in":   {Source: &simulsysv1.CopyInSource_HostPath{HostPath: inAbsPath}},
-	}
-	interArgv := []string{"./interactor", "input.in", "tout.txt"}
-	if ansAbsPath != "" {
-		interCopyIn["answer.ans"] = &simulsysv1.CopyInSource{Source: &simulsysv1.CopyInSource_HostPath{HostPath: ansAbsPath}}
-		interArgv = append(interArgv, "answer.ans")
+		"answer.out": {Source: &simulsysv1.CopyInSource_HostPath{HostPath: ansAbsPath}},
 	}
 
 	interSpec := &simulsysv1.ProcessSpec{
 		Name:           "interactor",
 		SandboxProfile: "precision_sandbox",
-		Argv:           interArgv,
+		Argv:           []string{"./interactor", "input.in", "tout.txt", "answer.out"},
 		Env: map[string]string{
 			"ONLINE_JUDGE": "1",
 			"PATH":         defaultSandboxPATH,

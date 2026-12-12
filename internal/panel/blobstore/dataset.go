@@ -73,153 +73,194 @@ type DatasetResult struct {
 }
 
 type stagedDatasetFile struct {
-	path  string
-	mode  string
-	temp  *StagedTemp
-	size  int64
-	sha   string
+	path string
+	mode string
+	temp *StagedTemp
+	size int64
+	sha  string
+}
+
+// StagedDataset holds temporary uploads and retained CAS entries until the caller
+// validates their final paths and binds the result in a business transaction.
+type StagedDataset struct {
+	files       []stagedDatasetFile
+	totalBytes  int64
+	controlFile []byte
+}
+
+func (d *StagedDataset) Cleanup() {
+	for _, f := range d.files {
+		if f.temp != nil {
+			f.temp.Cleanup()
+		}
+	}
+}
+
+func (d *StagedDataset) Paths() []string {
+	paths := make([]string, len(d.files))
+	for i, f := range d.files {
+		paths[i] = f.path
+	}
+	return paths
+}
+
+// ControlFile returns the archive's control file, or nil when absent.
+func (d *StagedDataset) ControlFile() []byte {
+	return d.controlFile
+}
+
+// DatasetArchiveControl exempts one root control file from dataset quotas,
+// giving it an independent byte limit and excluding it from the manifest.
+// The zero value keeps all archive files subject to ordinary dataset quotas.
+type DatasetArchiveControl struct {
+	Path         string
+	MaxBytes     int64
+	ReservedPath func(string) bool
+}
+
+func (c DatasetArchiveControl) classify(name string, isDir bool) (bool, error) {
+	if c.Path == "" {
+		return false, nil
+	}
+	if name == c.Path && !isDir {
+		return true, nil
+	}
+	if c.ReservedPath(name) {
+		return false, fmt.Errorf("%w: path %q uses reserved name %s", ErrInvalidArchive, name, c.Path)
+	}
+	return false, nil
+}
+
+func (c DatasetArchiveControl) read(r io.Reader, size uint64) ([]byte, error) {
+	if size > uint64(c.MaxBytes) {
+		return nil, fmt.Errorf("%w: %s exceeds %d bytes", ErrInvalidArchive, c.Path, c.MaxBytes)
+	}
+	data, err := io.ReadAll(io.LimitReader(r, c.MaxBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("%w: read %q: %v", ErrInvalidArchive, c.Path, err)
+	}
+	if int64(len(data)) > c.MaxBytes {
+		return nil, fmt.Errorf("%w: %s exceeds %d bytes", ErrInvalidArchive, c.Path, c.MaxBytes)
+	}
+	return data, nil
 }
 
 // CreateDatasetFromFiles builds an immutable canonical Dataset Manifest from a slice of files,
 // persists blobs + manifest + blob_references atomically in PostgreSQL, and pre-assembles the
 // single-node read-only hardlink view storage/datasets/<dataset_digest>/.
 func (s *Service) CreateDatasetFromFiles(ctx context.Context, files []DatasetFileInput, opts DatasetOptions) (DatasetResult, error) {
-	stagedFiles, totalBytes, err := s.stageDatasetFiles(ctx, files)
+	d, err := s.StageDatasetMerge(ctx, nil, files)
 	if err != nil {
 		return DatasetResult{}, err
 	}
-	res, err := s.commitStagedDataset(ctx, stagedFiles, totalBytes, opts)
-	if err != nil {
-		for _, sf := range stagedFiles {
-			sf.temp.Cleanup()
-		}
-		return DatasetResult{}, err
-	}
-	return res, nil
-}
-
-func (s *Service) stageDatasetFiles(ctx context.Context, files []DatasetFileInput) ([]stagedDatasetFile, int64, error) {
-	if len(files) > s.quotas.MaxDatasetFiles {
-		return nil, 0, fmt.Errorf("%w: dataset file count %d exceeds limit %d", ErrQuotaExceeded, len(files), s.quotas.MaxDatasetFiles)
-	}
-
-	var stagedFiles []stagedDatasetFile
-	cleanupAll := func() {
-		for _, sf := range stagedFiles {
-			sf.temp.Cleanup()
-		}
-	}
-
-	seenPaths := make(map[string]struct{}, len(files))
-	var totalBytes int64
-
-	for _, f := range files {
-		cleanPath, err := ValidateRelativePath(f.Path)
-		if err != nil {
-			cleanupAll()
-			return nil, 0, err
-		}
-		if _, dup := seenPaths[cleanPath]; dup {
-			cleanupAll()
-			return nil, 0, fmt.Errorf("%w: duplicate path %q", ErrInvalidArchive, cleanPath)
-		}
-		seenPaths[cleanPath] = struct{}{}
-
-		remaining := s.quotas.MaxDatasetTotalBytes - totalBytes
-		if remaining < 0 {
-			cleanupAll()
-			return nil, 0, fmt.Errorf("%w: dataset total size exceeds limit %d", ErrQuotaExceeded, s.quotas.MaxDatasetTotalBytes)
-		}
-		r := f.Reader
-		if r == nil {
-			r = bytes.NewReader(nil)
-		}
-		temp, err := s.backend.StageStream(ctx, r, PutOptions{MaxSize: remaining})
-		if err != nil {
-			cleanupAll()
-			return nil, 0, err
-		}
-		totalBytes += temp.SizeBytes
-		stagedFiles = append(stagedFiles, stagedDatasetFile{
-			path: cleanPath,
-			mode: canonicalFileMode(f.Mode),
-			temp: temp,
-			size: temp.SizeBytes,
-			sha:  temp.SHA256,
-		})
-	}
-
-	return stagedFiles, totalBytes, nil
+	defer d.Cleanup()
+	return s.CommitDataset(ctx, d, opts)
 }
 
 // CreateDatasetFromTar streams a tar archive, enforces strict archive security checks (no path traversal,
 // absolute paths, backslashes, symlinks, hardlinks, devices/FIFOs, duplicate/colliding paths, or quota violations),
 // and persists the canonical CAS Dataset Manifest + hardlink view.
 func (s *Service) CreateDatasetFromTar(ctx context.Context, r io.Reader, opts DatasetOptions) (DatasetResult, error) {
-	tr := tar.NewReader(r)
+	return s.createDatasetArchive(ctx, r, false, opts)
+}
 
-	var stagedFiles []stagedDatasetFile
-	cleanupAll := func() {
-		for _, sf := range stagedFiles {
-			sf.temp.Cleanup()
+// CreateDatasetFromTarGz decompresses a gzip-wrapped tar stream and ingests it with full security & quota checks.
+func (s *Service) CreateDatasetFromTarGz(ctx context.Context, r io.Reader, opts DatasetOptions) (DatasetResult, error) {
+	return s.createDatasetArchive(ctx, r, true, opts)
+}
+
+func (s *Service) createDatasetArchive(ctx context.Context, r io.Reader, gzipped bool, opts DatasetOptions) (DatasetResult, error) {
+	d, err := s.stageDatasetTar(ctx, r, gzipped, DatasetArchiveControl{})
+	if err != nil {
+		return DatasetResult{}, err
+	}
+	defer d.Cleanup()
+	return s.CommitDataset(ctx, d, opts)
+}
+
+// StageDatasetArchive stages a tar, tgz or zip upload before the caller takes
+// any database locks. The caller must defer Cleanup on success.
+func (s *Service) StageDatasetArchive(ctx context.Context, r io.Reader, format string, control DatasetArchiveControl) (*StagedDataset, error) {
+	if format == "zip" {
+		return s.stageDatasetZip(ctx, r, control)
+	}
+	return s.stageDatasetTar(ctx, r, format == "tgz", control)
+}
+
+func (s *Service) stageDatasetTar(ctx context.Context, r io.Reader, gzipped bool, control DatasetArchiveControl) (*StagedDataset, error) {
+	if gzipped {
+		gr, err := gzip.NewReader(r)
+		if err != nil {
+			return nil, fmt.Errorf("%w: invalid gzip stream: %v", ErrInvalidArchive, err)
 		}
+		defer gr.Close()
+		r = gr
 	}
 
-	seenPaths := make(map[string]struct{})
-	var totalBytes int64
+	d := &StagedDataset{}
+	if err := s.stageTarEntries(ctx, tar.NewReader(r), d, control); err != nil {
+		d.Cleanup()
+		return nil, err
+	}
+	return d, nil
+}
 
+func (s *Service) stageTarEntries(ctx context.Context, tr *tar.Reader, d *StagedDataset, control DatasetArchiveControl) error {
+	seenPaths := make(map[string]struct{})
 	for {
 		if err := ctx.Err(); err != nil {
-			cleanupAll()
-			return DatasetResult{}, err
+			return err
 		}
 		hdr, err := tr.Next()
 		if err == io.EOF {
-			break
+			return nil
 		}
 		if err != nil {
-			cleanupAll()
-			return DatasetResult{}, fmt.Errorf("%w: read tar header: %v", ErrInvalidArchive, err)
+			return fmt.Errorf("%w: read tar header: %v", ErrInvalidArchive, err)
 		}
 
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			// Validate directory path safety (allow root "." or "./").
-			if _, isRoot, pErr := normalizeTarPath(hdr.Name, true); pErr != nil {
-				cleanupAll()
-				return DatasetResult{}, pErr
-			} else if isRoot {
-				continue
+			name, _, err := normalizeTarPath(hdr.Name, true)
+			if err != nil {
+				return err
 			}
-			continue
+			if _, err := control.classify(name, true); err != nil {
+				return err
+			}
 		case tar.TypeReg, tar.TypeRegA:
-			cleanPath, isRoot, pErr := normalizeTarPath(hdr.Name, false)
-			if pErr != nil {
-				cleanupAll()
-				return DatasetResult{}, pErr
+			cleanPath, isRoot, err := normalizeTarPath(hdr.Name, false)
+			if err != nil {
+				return err
 			}
 			if isRoot {
-				cleanupAll()
-				return DatasetResult{}, fmt.Errorf("%w: regular file cannot have root path %q", ErrInvalidPath, hdr.Name)
+				return fmt.Errorf("%w: regular file cannot have root path %q", ErrInvalidPath, hdr.Name)
 			}
 			if _, dup := seenPaths[cleanPath]; dup {
-				cleanupAll()
-				return DatasetResult{}, fmt.Errorf("%w: duplicate archive entry %q", ErrInvalidArchive, cleanPath)
+				return fmt.Errorf("%w: duplicate archive entry %q", ErrInvalidArchive, cleanPath)
 			}
 			seenPaths[cleanPath] = struct{}{}
 
-			if len(stagedFiles)+1 > s.quotas.MaxDatasetFiles {
-				cleanupAll()
-				return DatasetResult{}, fmt.Errorf("%w: dataset exceeds max file count %d", ErrQuotaExceeded, s.quotas.MaxDatasetFiles)
-			}
 			if hdr.Size < 0 {
-				cleanupAll()
-				return DatasetResult{}, fmt.Errorf("%w: negative file size for %q", ErrInvalidArchive, cleanPath)
+				return fmt.Errorf("%w: negative file size for %q", ErrInvalidArchive, cleanPath)
 			}
-			remaining := s.quotas.MaxDatasetTotalBytes - totalBytes
+			isControl, err := control.classify(cleanPath, false)
+			if err != nil {
+				return err
+			}
+			if isControl {
+				d.controlFile, err = control.read(tr, uint64(hdr.Size))
+				if err != nil {
+					return err
+				}
+				continue
+			}
+			if len(d.files) >= s.quotas.MaxDatasetFiles {
+				return fmt.Errorf("%w: dataset exceeds max file count %d", ErrQuotaExceeded, s.quotas.MaxDatasetFiles)
+			}
+			remaining := s.quotas.MaxDatasetTotalBytes - d.totalBytes
 			if hdr.Size > remaining {
-				cleanupAll()
-				return DatasetResult{}, fmt.Errorf("%w: dataset exceeds max total size %d bytes", ErrQuotaExceeded, s.quotas.MaxDatasetTotalBytes)
+				return fmt.Errorf("%w: dataset exceeds max total size %d bytes", ErrQuotaExceeded, s.quotas.MaxDatasetTotalBytes)
 			}
 
 			temp, err := s.backend.StageStream(ctx, tr, PutOptions{
@@ -227,11 +268,10 @@ func (s *Service) CreateDatasetFromTar(ctx context.Context, r io.Reader, opts Da
 				MaxSize:      remaining,
 			})
 			if err != nil {
-				cleanupAll()
-				return DatasetResult{}, err
+				return err
 			}
-			totalBytes += temp.SizeBytes
-			stagedFiles = append(stagedFiles, stagedDatasetFile{
+			d.totalBytes += temp.SizeBytes
+			d.files = append(d.files, stagedDatasetFile{
 				path: cleanPath,
 				mode: canonicalFileMode(os.FileMode(hdr.Mode)),
 				temp: temp,
@@ -239,42 +279,23 @@ func (s *Service) CreateDatasetFromTar(ctx context.Context, r io.Reader, opts Da
 				sha:  temp.SHA256,
 			})
 		case tar.TypeSymlink:
-			cleanupAll()
-			return DatasetResult{}, fmt.Errorf("%w: symlink entry %q is forbidden", ErrUnsupportedMode, hdr.Name)
+			return fmt.Errorf("%w: symlink entry %q is forbidden", ErrUnsupportedMode, hdr.Name)
 		case tar.TypeLink:
-			cleanupAll()
-			return DatasetResult{}, fmt.Errorf("%w: hardlink entry %q is forbidden", ErrUnsupportedMode, hdr.Name)
+			return fmt.Errorf("%w: hardlink entry %q is forbidden", ErrUnsupportedMode, hdr.Name)
 		case tar.TypeChar, tar.TypeBlock, tar.TypeFifo:
-			cleanupAll()
-			return DatasetResult{}, fmt.Errorf("%w: device/special file entry %q is forbidden", ErrUnsupportedMode, hdr.Name)
+			return fmt.Errorf("%w: device/special file entry %q is forbidden", ErrUnsupportedMode, hdr.Name)
 		case tar.TypeXHeader, tar.TypeXGlobalHeader, tar.TypeGNULongName, tar.TypeGNULongLink:
 			// Metadata headers handled by archive/tar; skip if surfaced.
 			continue
 		default:
-			cleanupAll()
-			return DatasetResult{}, fmt.Errorf("%w: unsupported tar entry type %q for %q", ErrUnsupportedMode, hdr.Typeflag, hdr.Name)
+			return fmt.Errorf("%w: unsupported tar entry type %q for %q", ErrInvalidArchive, hdr.Typeflag, hdr.Name)
 		}
 	}
-
-	res, err := s.commitStagedDataset(ctx, stagedFiles, totalBytes, opts)
-	if err != nil {
-		cleanupAll()
-		return DatasetResult{}, err
-	}
-	return res, nil
 }
 
-// CreateDatasetFromTarGz decompresses a gzip-wrapped tar stream and ingests it with full security & quota checks.
-func (s *Service) CreateDatasetFromTarGz(ctx context.Context, r io.Reader, opts DatasetOptions) (DatasetResult, error) {
-	gr, err := gzip.NewReader(r)
-	if err != nil {
-		return DatasetResult{}, fmt.Errorf("%w: invalid gzip stream: %v", ErrInvalidArchive, err)
-	}
-	defer gr.Close()
-	return s.CreateDatasetFromTar(ctx, gr, opts)
-}
-
-func (s *Service) commitStagedDataset(ctx context.Context, stagedFiles []stagedDatasetFile, totalBytes int64, opts DatasetOptions) (DatasetResult, error) {
+// CommitDataset freezes a staged Dataset Manifest with its blob references.
+func (s *Service) CommitDataset(ctx context.Context, d *StagedDataset, opts DatasetOptions) (DatasetResult, error) {
+	stagedFiles, totalBytes := d.files, d.totalBytes
 	// Sort entries lexicographically by Path and check for file-vs-directory prefix collisions.
 	sort.Slice(stagedFiles, func(i, j int) bool {
 		return stagedFiles[i].path < stagedFiles[j].path
@@ -401,14 +422,6 @@ func (s *Service) commitStagedDataset(ctx context.Context, stagedFiles []stagedD
 		return DatasetResult{}, err
 	}
 
-	// Clean up any redundant temp files (e.g., deduplicated entries).
-	for _, sf := range stagedFiles {
-		if sf.temp != nil {
-			sf.temp.Cleanup()
-		}
-	}
-	manifestTemp.Cleanup()
-
 	// Pre-assemble single-node zero-copy hardlink view storage/datasets/<dataset_digest>/.
 	var datasetDir string
 	if s.localFS != nil {
@@ -431,11 +444,16 @@ func (s *Service) commitStagedDataset(ctx context.Context, stagedFiles []stagedD
 
 // GetDatasetManifest loads a parsed DatasetManifest and its raw canonical JSON from PostgreSQL.
 func (s *Service) GetDatasetManifest(ctx context.Context, datasetDigest string) (DatasetManifest, []byte, error) {
+	return s.GetDatasetManifestTx(ctx, nil, datasetDigest)
+}
+
+// GetDatasetManifestTx reads using the caller's connection while a draft is locked.
+func (s *Service) GetDatasetManifestTx(ctx context.Context, tx pgx.Tx, datasetDigest string) (DatasetManifest, []byte, error) {
 	norm, err := NormalizeSHA256(datasetDigest)
 	if err != nil {
 		return DatasetManifest{}, nil, err
 	}
-	rec, err := s.dbStore.GetDatasetManifest(ctx, norm)
+	rec, err := s.dbStore.GetDatasetManifest(ctx, tx, norm)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return DatasetManifest{}, nil, ErrNotFound
@@ -458,7 +476,7 @@ func (s *Service) PinDatasetForRevisionTx(ctx context.Context, tx pgx.Tx, datase
 	if err != nil {
 		return err
 	}
-	manifest, _, err := s.GetDatasetManifest(ctx, norm)
+	manifest, _, err := s.GetDatasetManifestTx(ctx, tx, norm)
 	if err != nil {
 		return err
 	}

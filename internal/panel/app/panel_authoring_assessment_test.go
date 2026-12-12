@@ -122,9 +122,9 @@ func TestProblemDatasetSummary_FP6AndZeroDownloadAudit(t *testing.T) {
 
 	// FP-6 strict isolation: non-maintainer Assessment Grader (stuTA), non-maintainer Assessment Manager (inst1), and Student (stuA) must get 403.
 	for name, denied := range map[string]*testkit.CookieClient{
-		"assessment_grader_stuta":   e.stuTA,
-		"assessment_manager_inst1":  e.inst1,
-		"student_stua":              e.stuA,
+		"assessment_grader_stuta":  e.stuTA,
+		"assessment_manager_inst1": e.inst1,
+		"student_stua":             e.stuA,
 	} {
 		for _, urlPath := range []string{
 			"/api/v1/problems/" + probID + "/dataset/summary",
@@ -145,6 +145,9 @@ func TestProblemDatasetSummary_FP6AndZeroDownloadAudit(t *testing.T) {
 		t.Fatalf("invalid revision_id expected 400, got %d", badRev.StatusCode)
 	}
 
+	staleFile := e.inst2.DoJSON(t, http.MethodGet, "/api/v1/problems/"+probID+"/dataset/file?path=cases%2F01.in&dataset_digest=stale", nil)
+	responseJSON(t, staleFile, http.StatusConflict, nil)
+
 	// Zero problem.dataset_downloaded audit events must have been emitted by dataset/summary reads.
 	var auditOut struct {
 		AuditLogs []struct {
@@ -154,6 +157,14 @@ func TestProblemDatasetSummary_FP6AndZeroDownloadAudit(t *testing.T) {
 	responseJSON(t, e.admin.DoJSON(t, http.MethodGet, "/api/v1/admin/audit-logs?action=problem.dataset_downloaded", nil), http.StatusOK, &auditOut)
 	if len(auditOut.AuditLogs) != 0 {
 		t.Fatalf("dataset/summary must NOT emit problem.dataset_downloaded audit log, got %d entries", len(auditOut.AuditLogs))
+	}
+	var file struct {
+		Content string `json:"content_base64"`
+	}
+	responseJSON(t, e.inst2.DoJSON(t, http.MethodGet, "/api/v1/problems/"+probID+
+		"/dataset/file?path=cases%2F01.in&dataset_digest="+uploadRes.DatasetDigest, nil), http.StatusOK, &file)
+	if file.Content != "MSAyCg==" {
+		t.Fatalf("read did not return bytes from the requested dataset")
 	}
 }
 

@@ -33,7 +33,7 @@ func planBatch(t *testing.T, p *oi_coding.Plugin, cfgJSON []byte, ds string) (st
 
 func TestExecuteUnit_FailFast_PartialCaseShortCircuitsRemainingCasesAndFailsUnit(t *testing.T) {
 	ds := writeDatasetFiles(t, map[string]string{
-		"1.in": "1\n", "1.ans": "1\n", "2.in": "2\n", "2.ans": "2\n",
+		"cases/1.in": "1\n", "cases/1.out": "1\n", "cases/2.in": "2\n", "cases/2.out": "2\n",
 		"checker.cpp": "#include \"testlib.h\"\nint main(){}",
 	})
 	cfgJSON := []byte(`{
@@ -41,7 +41,7 @@ func TestExecuteUnit_FailFast_PartialCaseShortCircuitsRemainingCasesAndFailsUnit
 		"time_limit_ms": 1000, "memory_limit_mb": 256, "batch_size": 4,
 		"checker": {"kind": "custom_testlib", "source_path": "checker.cpp"},
 		"subtasks": [{"id": "st1", "points": 100, "scoring_mode": "sum", "fail_fast": true,
-			"cases": [{"id": "c1", "input": "1.in", "output": "1.ans"}, {"id": "c2", "input": "2.in", "output": "2.ans"}]}]
+			"cases": [{"id": "1", "input": "cases/1.in", "output": "cases/1.out"}, {"id": "2", "input": "cases/2.in", "output": "cases/2.out"}]}]
 	}`)
 
 	fake := pluginsdk.NewFakeHostService()
@@ -84,13 +84,13 @@ func TestExecuteUnit_FailFast_PartialCaseShortCircuitsRemainingCasesAndFailsUnit
 }
 
 func TestExecuteUnit_Interactive_InteractorCrashIsStructuredSystemError(t *testing.T) {
-	ds := writeDatasetFiles(t, map[string]string{"1.in": "1\n", "1.ans": "1\n", "inter.bin": "ELF-INTER"})
+	ds := writeDatasetFiles(t, map[string]string{"cases/1.in": "1\n", "cases/1.out": "1\n", "inter.bin": "ELF-INTER"})
 	cfgJSON := []byte(`{
 		"judge_mode": "interactive", "allowed_languages": ["cpp"],
 		"time_limit_ms": 1000, "memory_limit_mb": 256, "batch_size": 4,
 		"interactor": {"binary_path": "inter.bin"},
 		"subtasks": [{"id": "st1", "points": 100, "scoring_mode": "sum",
-			"cases": [{"id": "c1", "input": "1.in", "output": "1.ans"}]}]
+			"cases": [{"id": "1", "input": "cases/1.in", "output": "cases/1.out"}]}]
 	}`)
 
 	fake := pluginsdk.NewFakeHostService()

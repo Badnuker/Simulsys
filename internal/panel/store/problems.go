@@ -155,19 +155,6 @@ func (s *ProblemStore) DeleteProblemTx(ctx context.Context, tx pgx.Tx, id uuid.U
 	return err
 }
 
-func (s *ProblemStore) SetDraftDatasetTx(ctx context.Context, tx pgx.Tx, problemID uuid.UUID, datasetDigest string, now time.Time) (Problem, error) {
-	return scanProblem(tx.QueryRow(ctx, `
-		UPDATE problems
-		SET draft_dataset_digest = $2,
-		    draft_version = draft_version + 1,
-		    updated_at = $3
-		WHERE id = $1
-		RETURNING id, slug, title, statement_md, visibility, plugin_id, plugin_version,
-		          draft_config_json, draft_dataset_digest, draft_version, latest_revision_id,
-		          created_by, created_at, updated_at`,
-		problemID, datasetDigest, now))
-}
-
 func (s *ProblemStore) SetLatestRevisionTx(ctx context.Context, tx pgx.Tx, problemID uuid.UUID, revisionID *uuid.UUID, now time.Time) error {
 	_, err := tx.Exec(ctx, `
 		UPDATE problems

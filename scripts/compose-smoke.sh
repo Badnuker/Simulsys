@@ -262,22 +262,24 @@ OI_PROB_ID="$(api_post_json "/api/v1/problems" '{
         "scoring_mode": "min",
         "fail_fast": true,
         "cases": [
-          {"id": "c1", "input": "1.in", "output": "1.ans", "visibility": "public"},
-          {"id": "c2", "input": "2.in", "output": "2.ans", "visibility": "public"}
+          {"id": "1", "input": "cases/1.in", "output": "cases/1.out", "visibility": "public"},
+          {"id": "2", "input": "cases/2.in", "output": "cases/2.out", "visibility": "public"}
         ]
       }
     ]
   }
 }' | jq -r '.problem.id')"
 
-mkdir -p "${TMP_DIR}/ds"
-printf '10 20\n' > "${TMP_DIR}/ds/1.in"
-printf '30\n' > "${TMP_DIR}/ds/1.ans"
-printf -- '-7 15\n' > "${TMP_DIR}/ds/2.in"
-printf '8\n' > "${TMP_DIR}/ds/2.ans"
-tar -cf "${TMP_DIR}/dataset.tar" -C "${TMP_DIR}/ds" 1.in 1.ans 2.in 2.ans
+mkdir -p "${TMP_DIR}/ds/cases"
+printf '10 20\n' > "${TMP_DIR}/ds/cases/1.in"
+printf '30\n' > "${TMP_DIR}/ds/cases/1.out"
+printf -- '-7 15\n' > "${TMP_DIR}/ds/cases/2.in"
+printf '8\n' > "${TMP_DIR}/ds/cases/2.out"
+printf '%s\n' '{"subtasks":[{"id":"st1","label":"Basic","points":100,"count":2,"fail_fast":true,"visibility":"public"}]}' > "${TMP_DIR}/ds/dataset.json"
+tar -cf "${TMP_DIR}/dataset.tar" -C "${TMP_DIR}/ds" dataset.json cases/1.in cases/1.out cases/2.in cases/2.out
 
-curl -fsS -b "$COOKIE_JAR" -X POST "${PANEL_URL}/api/v1/problems/${OI_PROB_ID}/dataset" \
+OI_VERSION="$(api_get "/api/v1/problems/${OI_PROB_ID}" | jq -er '.problem.draft_version')"
+curl -fsS -b "$COOKIE_JAR" -X POST "${PANEL_URL}/api/v1/problems/${OI_PROB_ID}/dataset?expected_draft_version=${OI_VERSION}" \
   -H "Content-Type: application/x-tar" \
   -H "X-CSRF-Token: ${CSRF_TOKEN}" \
   --data-binary "@${TMP_DIR}/dataset.tar" >/dev/null

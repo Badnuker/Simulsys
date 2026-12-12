@@ -2,12 +2,14 @@ package service
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -25,6 +27,7 @@ import (
 	"simulsys/internal/shared/clock"
 	"simulsys/internal/shared/jsonschema"
 	"simulsys/internal/shared/uuidv7"
+	"simulsys/oicases"
 )
 
 var (
@@ -77,22 +80,22 @@ func (f RevisionReferenceCheckerFunc) IsRevisionReferenced(ctx context.Context, 
 
 // ProblemAuthoringView is returned to Admin and Problem Maintainers in authoring context.
 type ProblemAuthoringView struct {
-	ID                 uuid.UUID            `json:"id"`
-	Slug               *string              `json:"slug,omitempty"`
-	Title              string               `json:"title"`
-	StatementMD        string               `json:"statement_md"`
-	Visibility         string               `json:"visibility"`
-	PluginID           string               `json:"plugin_id"`
-	PluginVersion      string               `json:"plugin_version"`
-	DraftConfig        json.RawMessage      `json:"draft_config"`
-	DraftDatasetDigest *string              `json:"draft_dataset_digest,omitempty"`
-	DraftVersion       int64                `json:"draft_version"`
-	LatestRevisionID   *uuid.UUID           `json:"latest_revision_id,omitempty"`
-	LatestRevision     *RevisionAuthorView  `json:"latest_revision,omitempty"`
-	CreatedBy          uuid.UUID            `json:"created_by"`
-	CreatedAt          time.Time            `json:"created_at"`
-	UpdatedAt          time.Time            `json:"updated_at"`
-	IsMaintainer       bool                 `json:"is_maintainer"`
+	ID                 uuid.UUID           `json:"id"`
+	Slug               *string             `json:"slug,omitempty"`
+	Title              string              `json:"title"`
+	StatementMD        string              `json:"statement_md"`
+	Visibility         string              `json:"visibility"`
+	PluginID           string              `json:"plugin_id"`
+	PluginVersion      string              `json:"plugin_version"`
+	DraftConfig        json.RawMessage     `json:"draft_config"`
+	DraftDatasetDigest *string             `json:"draft_dataset_digest,omitempty"`
+	DraftVersion       int64               `json:"draft_version"`
+	LatestRevisionID   *uuid.UUID          `json:"latest_revision_id,omitempty"`
+	LatestRevision     *RevisionAuthorView `json:"latest_revision,omitempty"`
+	CreatedBy          uuid.UUID           `json:"created_by"`
+	CreatedAt          time.Time           `json:"created_at"`
+	UpdatedAt          time.Time           `json:"updated_at"`
+	IsMaintainer       bool                `json:"is_maintainer"`
 }
 
 // ProblemPublicView is returned to students and non-maintainer instructors on public Problems.
@@ -173,6 +176,7 @@ type UpdateProblemDraftInput struct {
 	DraftConfig          json.RawMessage
 	ExpectedDraftVersion *int64
 	DatasetFiles         []blobstore.DatasetFileInput
+	DatasetCaseSources   []int // nil preserves case bindings; [] explicitly clears them
 }
 
 // PublishRevisionInput configures a ValidateProblem + PublishRevision operation.
@@ -313,6 +317,11 @@ func (s *ProblemService) CreateProblem(ctx context.Context, actor *auth.Principa
 	if err := validateDraftConfig(draftCfg); err != nil {
 		return ProblemAuthoringView{}, err
 	}
+	if pluginRec.PluginID == oiCodingPluginID {
+		if err := validateOICaseBindings(draftCfg, nil); err != nil {
+			return ProblemAuthoringView{}, err
+		}
+	}
 
 	var slugPtr *string
 	if in.Slug != nil {
@@ -339,13 +348,6 @@ func (s *ProblemService) CreateProblem(ctx context.Context, actor *auth.Principa
 	}
 
 	err = store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if prob.Slug == nil {
-			autoCode, err := s.problems.NextProblemCodeTx(ctx, tx)
-			if err != nil {
-				return err
-			}
-			prob.Slug = &autoCode
-		}
 		if err := s.problems.CreateProblemTx(ctx, tx, prob); err != nil {
 			return err
 		}
@@ -521,38 +523,40 @@ func (s *ProblemService) UpdateProblemDraft(ctx context.Context, actor *auth.Pri
 			return ErrPluginImmutable
 		}
 
+		if in.DatasetCaseSources != nil {
+			if cur.PluginID != oiCodingPluginID {
+				return fmt.Errorf("%w: dataset_case_sources is only supported for OI problems", ErrInvalidInput)
+			}
+			raw := bytes.TrimSpace(in.DraftConfig)
+			if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+				return fmt.Errorf("%w: dataset_case_sources requires draft_config", ErrInvalidInput)
+			}
+		}
 		if len(in.DraftConfig) > 0 {
 			cur.DraftConfigJSON = normalizeJSONObject(in.DraftConfig)
 		}
 		if err := validateDraftConfig(cur.DraftConfigJSON); err != nil {
 			return err
 		}
-		if len(in.DatasetFiles) > 0 {
+		if cur.PluginID == oiCodingPluginID && len(in.DraftConfig) > 0 {
+			if err := validateOICaseBindings(cur.DraftConfigJSON, in.DatasetCaseSources); err != nil {
+				return err
+			}
+		}
+		if len(in.DatasetFiles) > 0 || in.DatasetCaseSources != nil {
 			if in.ExpectedDraftVersion == nil {
-				return fmt.Errorf("%w: dataset files require expected draft version", ErrInvalidInput)
+				return fmt.Errorf("%w: dataset changes require expected_draft_version", ErrInvalidInput)
 			}
-			base := ""
-			if cur.DraftDatasetDigest != nil {
-				base = *cur.DraftDatasetDigest
-			}
-			dirs, err := s.problems.ListDraftDatasetDirectoriesTx(ctx, tx, problemID)
+			result, err := s.mergeDraftDatasetTx(ctx, tx, cur, datasetChanges{
+				files: in.DatasetFiles, sources: in.DatasetCaseSources,
+			})
 			if err != nil {
 				return err
-			}
-			result, err := s.blobSvc.MergeDataset(ctx, base, in.DatasetFiles, nil, nil, blobstore.DatasetOptions{OwnerType: store.BlobOwnerDraftDataset, OwnerID: problemID.String(), Tx: tx})
-			if err != nil {
-				return err
-			}
-			for _, d := range dirs {
-				for _, f := range result.Manifest.Entries {
-					if d == f.Path || strings.HasPrefix(d, f.Path+"/") {
-						return fmt.Errorf("%w: file and directory collide", blobstore.ErrInvalidPath)
-					}
-				}
 			}
 			cur.DraftDatasetDigest = &result.DatasetDigest
+		} else if err := s.validateBoundDatasetTx(ctx, tx, cur); err != nil {
+			return err
 		}
-
 
 		cur.UpdatedAt = now
 		updated, err = s.problems.UpdateProblemDraftTx(ctx, tx, cur)
@@ -610,6 +614,9 @@ func (s *ProblemService) DiscardDraft(ctx context.Context, actor *auth.Principal
 			cur.Visibility = rev.Visibility
 			cur.DraftConfigJSON = rev.ProblemConfigJSON
 			cur.DraftDatasetDigest = rev.DatasetDigest
+			if err := s.validateBoundDatasetTx(ctx, tx, cur); err != nil {
+				return err
+			}
 			cur.UpdatedAt = s.clk.Now().UTC()
 			if _, err := s.problems.UpdateProblemDraftTx(ctx, tx, cur); err != nil {
 				return err
@@ -759,53 +766,70 @@ func (s *ProblemService) ListMaintainers(ctx context.Context, actor *auth.Princi
 	return out, nil
 }
 
-// BindDraftDatasetFromTar ingests a tar archive into CAS BlobStore (pre-assembling storage/datasets/<digest>/)
+// BindDraftDatasetArchive ingests an archive into CAS BlobStore
 // and binds draft_dataset_digest on problemID while incrementing draft_version.
-func (s *ProblemService) BindDraftDatasetFromTar(ctx context.Context, actor *auth.Principal, problemID uuid.UUID, r io.Reader, gzipped bool) (blobstore.DatasetResult, int64, error) {
-	if err := s.authorizeProblemWrite(ctx, actor, problemID); err != nil {
-		return blobstore.DatasetResult{}, 0, err
+func (s *ProblemService) BindDraftDatasetArchive(ctx context.Context, actor *auth.Principal, problemID uuid.UUID, r io.Reader, format string, expectedVersion *int64) (blobstore.DatasetResult, int64, json.RawMessage, error) {
+	if actor == nil || !actor.AllowsScope(rbac.ScopeProblemsWrite) {
+		return blobstore.DatasetResult{}, 0, nil, ErrForbidden
 	}
-	opts := blobstore.DatasetOptions{
-		OwnerType: store.BlobOwnerDraftDataset,
-		OwnerID:   problemID.String(),
-	}
-	var (
-		dsRes blobstore.DatasetResult
-		err   error
-	)
-	if gzipped {
-		dsRes, err = s.blobSvc.CreateDatasetFromTarGz(ctx, r, opts)
-	} else {
-		dsRes, err = s.blobSvc.CreateDatasetFromTar(ctx, r, opts)
+	problem, err := s.problems.GetProblem(ctx, problemID)
+	if errors.Is(err, store.ErrNotFound) {
+		return blobstore.DatasetResult{}, 0, nil, ErrNotFound
 	}
 	if err != nil {
-		return blobstore.DatasetResult{}, 0, err
+		return blobstore.DatasetResult{}, 0, nil, err
 	}
-	draftVer, err := s.bindDraftDatasetDigest(ctx, problemID, dsRes.DatasetDigest)
+	ok, err := s.isAdminOrMaintainer(ctx, actor, problemID)
 	if err != nil {
-		return blobstore.DatasetResult{}, 0, err
+		return blobstore.DatasetResult{}, 0, nil, err
 	}
-	return dsRes, draftVer, nil
-}
-
-func (s *ProblemService) bindDraftDatasetDigest(ctx context.Context, problemID uuid.UUID, datasetDigest string) (int64, error) {
-	now := s.clk.Now().UTC()
-	var draftVer int64
-	err := store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		updated, err := s.problems.SetDraftDatasetTx(ctx, tx, problemID, datasetDigest, now)
-		if err != nil {
-			return err
+	if !ok {
+		return blobstore.DatasetResult{}, 0, nil, ErrForbidden
+	}
+	var control blobstore.DatasetArchiveControl
+	// The Problem Plugin is immutable, so the archive policy can be selected
+	// before staging and kept through the version-checked draft write.
+	if problem.PluginID == oiCodingPluginID {
+		if expectedVersion == nil {
+			return blobstore.DatasetResult{}, 0, nil, fmt.Errorf("%w: OI archive import requires expected_draft_version", ErrInvalidInput)
+		}
+		control = blobstore.DatasetArchiveControl{
+			Path:         oicases.DescriptorPath,
+			MaxBytes:     oicases.DescriptorLimit,
+			ReservedPath: oicases.IsReservedDescriptorPath,
+		}
+	}
+	staged, err := s.blobSvc.StageDatasetArchive(ctx, r, format, control)
+	if err != nil {
+		return blobstore.DatasetResult{}, 0, nil, err
+	}
+	defer staged.Cleanup()
+	result, updated, err := s.writeDraftDataset(ctx, problemID, func(ctx context.Context, tx pgx.Tx, p *store.Problem) (blobstore.DatasetResult, error) {
+		if expectedVersion != nil && p.DraftVersion != *expectedVersion {
+			return blobstore.DatasetResult{}, ErrDraftVersionConflict
+		}
+		if p.PluginID == oiCodingPluginID {
+			config, err := importOICaseBindings(staged, p.DraftConfigJSON)
+			if err != nil {
+				return blobstore.DatasetResult{}, err
+			}
+			if err := validateDraftConfig(config); err != nil {
+				return blobstore.DatasetResult{}, err
+			}
+			p.DraftConfigJSON = config
 		}
 		if err := s.problems.ReplaceDraftDatasetDirectoriesTx(ctx, tx, problemID, nil); err != nil {
-			return err
+			return blobstore.DatasetResult{}, err
 		}
-		draftVer = updated.DraftVersion
-		return nil
+		return s.blobSvc.CommitDataset(ctx, staged, blobstore.DatasetOptions{
+			OwnerType: store.BlobOwnerDraftDataset, OwnerID: problemID.String(), Tx: tx,
+		})
 	})
-	if errors.Is(err, store.ErrNotFound) {
-		return 0, ErrNotFound
+	var config json.RawMessage
+	if updated.PluginID == oiCodingPluginID {
+		config = updated.DraftConfigJSON
 	}
-	return draftVer, err
+	return result, updated.DraftVersion, config, err
 }
 
 // GetDatasetSummary returns the canonical Dataset Manifest file listing and totals for a Problem's
@@ -887,9 +911,8 @@ func (s *ProblemService) GetDatasetSummary(ctx context.Context, actor *auth.Prin
 	}, nil
 }
 
-// WriteProblemDatasetTar authorizes Admin/Problem Maintainer in authoring context, appends a mandatory
-// problem.dataset_downloaded Audit Log entry, and streams the bound dataset as a tar archive.
-func (s *ProblemService) WriteProblemDatasetTar(ctx context.Context, actor *auth.Principal, problemID uuid.UUID, revisionID *uuid.UUID, w io.Writer, ip string) (string, error) {
+// WriteProblemDatasetArchive authorizes and audits a dataset export before writing its contents.
+func (s *ProblemService) WriteProblemDatasetArchive(ctx context.Context, actor *auth.Principal, problemID uuid.UUID, revisionID *uuid.UUID, packageVersion *int64, format string, w io.Writer, ip string) (string, error) {
 	if actor == nil || !actor.AllowsScope(rbac.ScopeProblemsRead) {
 		return "", ErrForbidden
 	}
@@ -926,6 +949,14 @@ func (s *ProblemService) WriteProblemDatasetTar(ctx context.Context, actor *auth
 	} else if prob.DraftDatasetDigest != nil {
 		digest = *prob.DraftDatasetDigest
 	}
+	if packageVersion != nil {
+		if revisionID != nil || prob.PluginID != oiCodingPluginID {
+			return "", fmt.Errorf("%w: package export requires an OI draft", ErrInvalidInput)
+		}
+		if prob.DraftVersion != *packageVersion {
+			return "", ErrDraftVersionConflict
+		}
+	}
 	if digest == "" {
 		return "", ErrNotFound
 	}
@@ -936,6 +967,14 @@ func (s *ProblemService) WriteProblemDatasetTar(ctx context.Context, actor *auth
 			return "", ErrNotFound
 		}
 		return "", err
+	}
+
+	var descriptor []byte
+	if packageVersion != nil {
+		descriptor, err = exportOIDescriptor(prob.DraftConfigJSON, manifest)
+		if err != nil {
+			return "", err
+		}
 	}
 
 	if s.auditSvc == nil {
@@ -962,35 +1001,53 @@ func (s *ProblemService) WriteProblemDatasetTar(ctx context.Context, actor *auth
 		return "", fmt.Errorf("dataset export audit failed: %w", err)
 	}
 
-	tw := tar.NewWriter(w)
+	var closeArchive func() error
+	var writeEntry func(name string, mode int64, size int64, reader io.Reader) error
+	if format == "zip" {
+		zw := zip.NewWriter(w)
+		closeArchive = zw.Close
+		writeEntry = func(name string, mode int64, _ int64, reader io.Reader) error {
+			h := &zip.FileHeader{Name: name, Method: zip.Deflate}
+			h.SetMode(os.FileMode(mode))
+			entry, err := zw.CreateHeader(h)
+			if err != nil {
+				return err
+			}
+			_, err = io.Copy(entry, reader)
+			return err
+		}
+	} else {
+		tw := tar.NewWriter(w)
+		closeArchive = tw.Close
+		writeEntry = func(name string, mode, size int64, reader io.Reader) error {
+			if err := tw.WriteHeader(&tar.Header{Name: name, Mode: mode, Size: size}); err != nil {
+				return err
+			}
+			_, err := io.Copy(tw, reader)
+			return err
+		}
+	}
+	if descriptor != nil {
+		if err := writeEntry(oicases.DescriptorPath, 0o644, int64(len(descriptor)), bytes.NewReader(descriptor)); err != nil {
+			return "", err
+		}
+	}
 	for _, entry := range manifest.Entries {
 		rc, _, _, err := s.blobSvc.OpenBlob(ctx, entry.SHA256)
 		if err != nil {
-			_ = tw.Close()
 			return "", err
 		}
 		mode := int64(0o644)
 		if entry.Mode == "0755" {
 			mode = 0o755
 		}
-		hdr := &tar.Header{
-			Name: entry.Path,
-			Mode: mode,
-			Size: entry.Size,
-		}
-		if err := tw.WriteHeader(hdr); err != nil {
-			rc.Close()
-			_ = tw.Close()
-			return "", err
-		}
-		if _, err := io.Copy(tw, rc); err != nil {
-			rc.Close()
-			_ = tw.Close()
-			return "", err
-		}
+		err = writeEntry(entry.Path, mode, entry.Size, rc)
 		rc.Close()
+		if err != nil {
+			return "", err
+		}
 	}
-	if err := tw.Close(); err != nil {
+	if err := closeArchive(); err != nil {
 		return "", err
 	}
 	return digest, nil
@@ -1160,6 +1217,20 @@ func (s *ProblemService) PublishRevision(ctx context.Context, actor *auth.Princi
 			IPAddress:   ip,
 		}); err != nil {
 			return err
+		}
+		if locked.LatestRevisionID == nil && locked.Slug == nil {
+			code, err := s.problems.NextProblemCodeTx(ctx, tx)
+			if err != nil {
+				return err
+			}
+			locked.Slug = &code
+			locked.UpdatedAt = now
+			if _, err := s.problems.UpdateProblemDraftTx(ctx, tx, locked); err != nil {
+				if store.IsUniqueViolation(err) {
+					return store.ErrConflict
+				}
+				return err
+			}
 		}
 		createdRev = rev
 		return nil
@@ -1444,7 +1515,7 @@ func validateDraftConfig(configJSON []byte) error {
 	if len(trimmed) == 0 {
 		return nil // normalizeJSONObject will convert to {}
 	}
-	
+
 	var raw any
 	if err := json.Unmarshal(trimmed, &raw); err != nil {
 		return fmt.Errorf("%w: draft_config must be valid JSON: %v", ErrInvalidInput, err)
@@ -1452,7 +1523,7 @@ func validateDraftConfig(configJSON []byte) error {
 	if _, ok := raw.(map[string]any); !ok {
 		return fmt.Errorf("%w: draft_config must be a JSON object, not %T", ErrInvalidInput, raw)
 	}
-	
+
 	return nil
 }
 

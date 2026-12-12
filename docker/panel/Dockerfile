@@ -34,6 +34,7 @@ RUN go mod download
 COPY cmd ./cmd
 COPY gen ./gen
 COPY internal ./internal
+COPY oicases ./oicases
 COPY sdk/go ./sdk/go
 COPY plugins ./plugins
 COPY --from=web-builder /src/internal/panel/webui/dist ./internal/panel/webui/dist

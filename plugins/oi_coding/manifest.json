@@ -114,11 +114,11 @@
         "description": "Default deny; flat test case list protecting dataset paths",
         "items": {
           "type": "object",
-          "required": ["id", "input"],
+          "required": ["id", "input", "output"],
           "properties": {
-            "id": { "type": "string", "minLength": 1 },
-            "input": { "type": "string", "minLength": 1 },
-            "output": { "type": "string" },
+            "id": { "type": "string", "pattern": "^[1-9][0-9]*$", "readOnly": true },
+            "input": { "type": "string", "pattern": "^cases/[1-9][0-9]*\\.in$" },
+            "output": { "type": "string", "pattern": "^cases/[1-9][0-9]*\\.out$" },
             "points": { "type": "number", "exclusiveMinimum": 0 },
             "visibility": {
               "type": "string",
@@ -168,15 +168,14 @@
             },
             "cases": {
               "type": "array",
-              "minItems": 1,
               "description": "Default deny; never exposed to students to protect test case paths",
               "items": {
                 "type": "object",
-                "required": ["id", "input"],
+                "required": ["id", "input", "output"],
                 "properties": {
-                  "id": { "type": "string", "minLength": 1 },
-                  "input": { "type": "string", "minLength": 1 },
-                  "output": { "type": "string" },
+                  "id": { "type": "string", "pattern": "^[1-9][0-9]*$", "readOnly": true },
+                  "input": { "type": "string", "pattern": "^cases/[1-9][0-9]*\\.in$" },
+                  "output": { "type": "string", "pattern": "^cases/[1-9][0-9]*\\.out$" },
                   "visibility": {
                     "type": "string",
                     "enum": ["public", "hidden", "after_close"]

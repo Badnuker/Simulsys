@@ -285,9 +285,13 @@ func (s *BlobStore) UpsertDatasetManifestTx(ctx context.Context, tx pgx.Tx, rec 
 }
 
 // GetDatasetManifest retrieves a dataset_manifests record by dataset_digest.
-func (s *BlobStore) GetDatasetManifest(ctx context.Context, datasetDigest string) (DatasetManifestRecord, error) {
+func (s *BlobStore) GetDatasetManifest(ctx context.Context, tx pgx.Tx, datasetDigest string) (DatasetManifestRecord, error) {
+	queryRow := s.pool.QueryRow
+	if tx != nil {
+		queryRow = tx.QueryRow
+	}
 	var rec DatasetManifestRecord
-	err := s.pool.QueryRow(ctx, `
+	err := queryRow(ctx, `
 		SELECT dataset_digest, manifest_blob_sha256, manifest_json, file_count, total_bytes, created_at
 		FROM dataset_manifests
 		WHERE dataset_digest = $1

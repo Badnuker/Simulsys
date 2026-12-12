@@ -194,8 +194,8 @@ func TestPanel_RealGoJudge_E2E_Languages_Verdicts_And_FileIO(t *testing.T) {
 					"scoring_mode": "min",
 					"fail_fast":    true,
 					"cases": []map[string]any{
-						{"id": "c1", "input": "1.in", "output": "1.ans", "visibility": "public"},
-						{"id": "c2", "input": "2.in", "output": "2.ans", "visibility": "public"},
+						{"id": "1", "input": "cases/1.in", "output": "cases/1.out", "visibility": "public"},
+						{"id": "2", "input": "cases/2.in", "output": "cases/2.out", "visibility": "public"},
 					},
 				},
 			},
@@ -204,10 +204,11 @@ func TestPanel_RealGoJudge_E2E_Languages_Verdicts_And_FileIO(t *testing.T) {
 	stdProbID := stdProb.Problem.ID
 
 	uploadOIDataset(t, h, admin, stdProbID, map[string]string{
-		"1.in":  "10 20\n",
-		"1.ans": "30\n",
-		"2.in":  "-7 15\n",
-		"2.ans": "8\n",
+		"dataset.json": `{"subtasks":[{"id":"st1","label":"Basic","points":100,"count":2,"fail_fast":true,"visibility":"public"}]}`,
+		"cases/1.in":   "10 20\n",
+		"cases/1.out":  "30\n",
+		"cases/2.in":   "-7 15\n",
+		"cases/2.out":  "8\n",
 	})
 	responseJSON(t, admin.DoJSON(t, http.MethodPost, "/api/v1/problems/"+stdProbID+"/publish", nil), http.StatusCreated, nil)
 
@@ -413,18 +414,18 @@ int main() {
 				t.Fatalf("unexpected score: %+v, want %v", detail.Evaluation.Report, tc.wantScore)
 			}
 			if tc.wantVerdict == gradereport.VerdictAccepted {
-				cr, ok := findCaseRun(detail.Evaluation.Report, "c1")
+				cr, ok := findCaseRun(detail.Evaluation.Report, "1")
 				if !ok {
-					t.Fatalf("missing case run c1 in report: %+v", detail.Evaluation.Report)
+					t.Fatalf("missing case run 1 in report: %+v", detail.Evaluation.Report)
 				}
 				if memKB, ok := metricInt64(cr.Metrics, "memory_peak_kb"); !ok || memKB <= 0 {
-					t.Fatalf("expected real positive cgroup memory_peak_kb for c1, got metrics=%+v", cr.Metrics)
+					t.Fatalf("expected real positive cgroup memory_peak_kb for case 1, got metrics=%+v", cr.Metrics)
 				}
 			}
 			if tc.wantSignal != 0 {
-				cr, ok := findCaseRun(detail.Evaluation.Report, "c1")
+				cr, ok := findCaseRun(detail.Evaluation.Report, "1")
 				if !ok {
-					t.Fatalf("missing case run c1 in report: %+v", detail.Evaluation.Report)
+					t.Fatalf("missing case run 1 in report: %+v", detail.Evaluation.Report)
 				}
 				if sig, _ := metricInt64(cr.Metrics, "signal"); sig != tc.wantSignal {
 					t.Fatalf("expected signal=%d for %s, got metrics=%+v", tc.wantSignal, tc.name, cr.Metrics)
@@ -454,16 +455,17 @@ int main() {
 			"output_filename":   "sum.out",
 			"checker":           map[string]any{"kind": "token_ignore_ws"},
 			"cases": []map[string]any{
-				{"id": "f1", "input": "f1.in", "output": "f1.ans", "points": 50},
-				{"id": "f2", "input": "f2.in", "output": "f2.ans", "points": 50},
+				{"id": "1", "input": "cases/1.in", "output": "cases/1.out", "points": 50},
+				{"id": "2", "input": "cases/2.in", "output": "cases/2.out", "points": 50},
 			},
 		},
 	}), http.StatusCreated, &fileProb)
 	uploadOIDataset(t, h, admin, fileProb.Problem.ID, map[string]string{
-		"f1.in":  "100 234\n",
-		"f1.ans": "334\n",
-		"f2.in":  "-50 50\n",
-		"f2.ans": "0\n",
+		"dataset.json": `{"cases":[{"points":50},{"points":50}]}`,
+		"cases/1.in":   "100 234\n",
+		"cases/1.out":  "334\n",
+		"cases/2.in":   "-50 50\n",
+		"cases/2.out":  "0\n",
 	})
 	responseJSON(t, admin.DoJSON(t, http.MethodPost, "/api/v1/problems/"+fileProb.Problem.ID+"/publish", nil), http.StatusCreated, nil)
 
@@ -521,7 +523,7 @@ func TestPanel_RealGoJudge_E2E_TestlibSPJ(t *testing.T) {
 			"memory_limit_mb":   64,
 			"checker":           map[string]any{"kind": "custom_testlib", "source_path": "checker.cpp"},
 			"cases": []map[string]any{
-				{"id": "spj1", "input": "1.in", "output": "1.ans", "points": 100},
+				{"id": "1", "input": "cases/1.in", "output": "cases/1.out", "points": 100},
 			},
 		},
 	}), http.StatusCreated, &spjProb)
@@ -546,9 +548,10 @@ int main(int argc, char* argv[]) {
 }
 `
 	uploadOIDataset(t, h, admin, spjProb.Problem.ID, map[string]string{
-		"1.in":        "21\n",
-		"1.ans":       "42\n",
-		"checker.cpp": checkerCPP,
+		"dataset.json": `{"cases":[{"points":100}]}`,
+		"cases/1.in":   "21\n",
+		"cases/1.out":  "42\n",
+		"checker.cpp":  checkerCPP,
 	})
 	responseJSON(t, admin.DoJSON(t, http.MethodPost, "/api/v1/problems/"+spjProb.Problem.ID+"/publish", nil), http.StatusCreated, nil)
 
@@ -689,6 +692,11 @@ int main(int argc, char* argv[]) {
 			},
 		}), http.StatusCreated, &created)
 		files["interactor.cpp"] = interactorCPP
+		weights := make([]map[string]any, len(cases))
+		for i, tc := range cases {
+			weights[i] = map[string]any{"points": tc["points"]}
+		}
+		files["dataset.json"] = stringMustJSON(map[string]any{"cases": weights})
 		uploadOIDataset(t, h, admin, created.Problem.ID, files)
 		responseJSON(t, admin.DoJSON(t, http.MethodPost, "/api/v1/problems/"+created.Problem.ID+"/publish", nil), http.StatusCreated, nil)
 		return created.Problem.ID
@@ -697,8 +705,8 @@ int main(int argc, char* argv[]) {
 	normalProbID := createInteractiveProb(
 		"Real Sandbox Interactive Normal",
 		2500,
-		[]map[string]any{{"id": "g1", "input": "1.in", "points": 100}},
-		map[string]string{"1.in": "normal 73\n"},
+		[]map[string]any{{"id": "1", "input": "cases/1.in", "output": "cases/1.out", "points": 100}},
+		map[string]string{"cases/1.in": "normal 73\n", "cases/1.out": "73\n"},
 	)
 
 	binarySearchCode := `#include <cstdio>
@@ -742,8 +750,8 @@ int main() {
 	sigpipeProbID := createInteractiveProb(
 		"Real Sandbox Interactive SIGPIPE",
 		3000,
-		[]map[string]any{{"id": "sp1", "input": "1.in", "points": 100}},
-		map[string]string{"1.in": "sigpipe 42\n"},
+		[]map[string]any{{"id": "1", "input": "cases/1.in", "output": "cases/1.out", "points": 100}},
+		map[string]string{"cases/1.in": "sigpipe 42\n", "cases/1.out": "42\n"},
 	)
 
 	t.Run("Interactive_UserCrash_InteractorSIGPIPE_RuntimeError", func(t *testing.T) {
@@ -764,9 +772,9 @@ int main() {
 			t.Fatalf("expected Interactive user crash + interactor SIGPIPE -> Completed/RuntimeError (NEVER SystemError), got status=%s verdict=%v report=%+v",
 				detail.Evaluation.Status, detail.Evaluation.Verdict, detail.Evaluation.Report)
 		}
-		cr, ok := findCaseRun(detail.Evaluation.Report, "sp1")
+		cr, ok := findCaseRun(detail.Evaluation.Report, "1")
 		if !ok {
-			t.Fatalf("missing case run sp1: %+v", detail.Evaluation.Report)
+			t.Fatalf("missing case run 1: %+v", detail.Evaluation.Report)
 		}
 		userSig, _ := metricInt64(cr.Metrics, "signal")
 		interSig, _ := metricInt64(cr.Metrics, "interactor_signal")
@@ -813,12 +821,12 @@ int main() {
 		"Real Sandbox Interactive Cancel",
 		20000,
 		[]map[string]any{
-			{"id": "c_fast", "input": "1.in", "points": 50},
-			{"id": "c_hold", "input": "2.in", "points": 50},
+			{"id": "1", "input": "cases/1.in", "output": "cases/1.out", "points": 50},
+			{"id": "2", "input": "cases/2.in", "output": "cases/2.out", "points": 50},
 		},
 		map[string]string{
-			"1.in": "normal 42\n",
-			"2.in": "hold 0\n",
+			"cases/1.in": "normal 42\n", "cases/1.out": "42\n",
+			"cases/2.in": "hold 0\n", "cases/2.out": "0\n",
 		},
 	)
 
@@ -855,7 +863,7 @@ int main() {
 `
 		evalID, _ := submitOICode(t, admin, cancelProbID, "cpp", holdCode)
 
-		// Deterministically wait until c_fast completes and c_hold is actively running in go-judge.
+		// Deterministically wait until case 1 completes and case 2 is actively running in go-judge.
 		// ProgressCoalescer flushes every 200ms on h.Clock, so advance FakeClock while polling live_progress.
 		waitEventually(t, 20*time.Second, func() bool {
 			h.Clock.Advance(250 * time.Millisecond)
@@ -879,7 +887,7 @@ int main() {
 			return body.Evaluation.LiveProgress.CompletedCases >= 1
 		})
 
-		// Let c_hold spawn both sandbox processes inside go-judge.
+		// Let case 2 spawn both sandbox processes inside go-judge.
 		time.Sleep(350 * time.Millisecond)
 
 		cancelStart := time.Now()
