@@ -80,22 +80,26 @@ func (f RevisionReferenceCheckerFunc) IsRevisionReferenced(ctx context.Context, 
 
 // ProblemAuthoringView is returned to Admin and Problem Maintainers in authoring context.
 type ProblemAuthoringView struct {
-	ID                 uuid.UUID           `json:"id"`
-	Slug               *string             `json:"slug,omitempty"`
-	Title              string              `json:"title"`
-	StatementMD        string              `json:"statement_md"`
-	Visibility         string              `json:"visibility"`
-	PluginID           string              `json:"plugin_id"`
-	PluginVersion      string              `json:"plugin_version"`
-	DraftConfig        json.RawMessage     `json:"draft_config"`
-	DraftDatasetDigest *string             `json:"draft_dataset_digest,omitempty"`
-	DraftVersion       int64               `json:"draft_version"`
-	LatestRevisionID   *uuid.UUID          `json:"latest_revision_id,omitempty"`
-	LatestRevision     *RevisionAuthorView `json:"latest_revision,omitempty"`
-	CreatedBy          uuid.UUID           `json:"created_by"`
-	CreatedAt          time.Time           `json:"created_at"`
-	UpdatedAt          time.Time           `json:"updated_at"`
-	IsMaintainer       bool                `json:"is_maintainer"`
+	ID                 uuid.UUID              `json:"id"`
+	Slug               *string                `json:"slug,omitempty"`
+	Title              string                 `json:"title"`
+	StatementMD        string                 `json:"statement_md"`
+	Visibility         string                 `json:"visibility"`
+	ProblemKind        string                 `json:"problem_kind"`
+	VisibilityScope    string                 `json:"visibility_scope"`
+	PluginID           string                 `json:"plugin_id"`
+	PluginVersion      string                 `json:"plugin_version"`
+	DraftConfig        json.RawMessage        `json:"draft_config"`
+	DraftDatasetDigest *string                `json:"draft_dataset_digest,omitempty"`
+	DraftVersion       int64                  `json:"draft_version"`
+	LatestRevisionID   *uuid.UUID             `json:"latest_revision_id,omitempty"`
+	LatestRevision     *RevisionAuthorView    `json:"latest_revision,omitempty"`
+	GroupMembers       []GroupDraftMemberView `json:"group_members,omitempty"`
+	GroupSummary       *GroupSummaryView      `json:"group_summary,omitempty"`
+	CreatedBy          uuid.UUID              `json:"created_by"`
+	CreatedAt          time.Time              `json:"created_at"`
+	UpdatedAt          time.Time              `json:"updated_at"`
+	IsMaintainer       bool                   `json:"is_maintainer"`
 }
 
 // ProblemPublicView is returned to students and non-maintainer instructors on public Problems.
@@ -106,43 +110,50 @@ type ProblemPublicView struct {
 	Title            string              `json:"title"`
 	StatementMD      string              `json:"statement_md"`
 	Visibility       string              `json:"visibility"`
+	ProblemKind      string              `json:"problem_kind"`
+	VisibilityScope  string              `json:"visibility_scope"`
 	PluginID         string              `json:"plugin_id"`
 	PluginVersion    string              `json:"plugin_version"`
 	LatestRevisionID *uuid.UUID          `json:"latest_revision_id,omitempty"`
 	LatestRevision   *RevisionPublicView `json:"latest_revision,omitempty"`
+	GroupSummary     *GroupSummaryView   `json:"group_summary,omitempty"`
 	CreatedAt        time.Time           `json:"created_at"`
 	UpdatedAt        time.Time           `json:"updated_at"`
 }
 
 // RevisionAuthorView exposes the full immutable snapshot to Admin and Problem Maintainers.
 type RevisionAuthorView struct {
-	ID             uuid.UUID       `json:"id"`
-	ProblemID      uuid.UUID       `json:"problem_id"`
-	RevisionNo     int             `json:"revision_no"`
-	Title          string          `json:"title"`
-	StatementMD    string          `json:"statement_md"`
-	PluginID       string          `json:"plugin_id"`
-	PluginVersion  string          `json:"plugin_version"`
-	ProblemConfig  json.RawMessage `json:"problem_config"`
-	DatasetDigest  *string         `json:"dataset_digest,omitempty"`
-	DefaultScoring json.RawMessage `json:"default_scoring"`
-	ArchivedAt     *time.Time      `json:"archived_at,omitempty"`
-	PublishedBy    uuid.UUID       `json:"published_by"`
-	CreatedAt      time.Time       `json:"created_at"`
+	ID             uuid.UUID                       `json:"id"`
+	ProblemID      uuid.UUID                       `json:"problem_id"`
+	RevisionNo     int                             `json:"revision_no"`
+	Title          string                          `json:"title"`
+	StatementMD    string                          `json:"statement_md"`
+	ProblemKind    string                          `json:"problem_kind"`
+	PluginID       string                          `json:"plugin_id"`
+	PluginVersion  string                          `json:"plugin_version"`
+	ProblemConfig  json.RawMessage                 `json:"problem_config"`
+	DatasetDigest  *string                         `json:"dataset_digest,omitempty"`
+	DefaultScoring json.RawMessage                 `json:"default_scoring"`
+	GroupMembers   []GroupRevisionMemberAuthorView `json:"group_members,omitempty"`
+	ArchivedAt     *time.Time                      `json:"archived_at,omitempty"`
+	PublishedBy    uuid.UUID                       `json:"published_by"`
+	CreatedAt      time.Time                       `json:"created_at"`
 }
 
 // RevisionPublicView exposes ONLY recursively x-student-visible projected public_problem_config to students/non-maintainers.
 type RevisionPublicView struct {
-	ID                  uuid.UUID       `json:"id"`
-	ProblemID           uuid.UUID       `json:"problem_id"`
-	RevisionNo          int             `json:"revision_no"`
-	Title               string          `json:"title"`
-	StatementMD         string          `json:"statement_md"`
-	PluginID            string          `json:"plugin_id"`
-	PluginVersion       string          `json:"plugin_version"`
-	PublicProblemConfig json.RawMessage `json:"public_problem_config"`
-	DefaultScoring      json.RawMessage `json:"default_scoring"`
-	CreatedAt           time.Time       `json:"created_at"`
+	ID                  uuid.UUID                       `json:"id"`
+	ProblemID           uuid.UUID                       `json:"problem_id"`
+	RevisionNo          int                             `json:"revision_no"`
+	Title               string                          `json:"title"`
+	StatementMD         string                          `json:"statement_md"`
+	ProblemKind         string                          `json:"problem_kind"`
+	PluginID            string                          `json:"plugin_id"`
+	PluginVersion       string                          `json:"plugin_version"`
+	PublicProblemConfig json.RawMessage                 `json:"public_problem_config"`
+	DefaultScoring      json.RawMessage                 `json:"default_scoring"`
+	GroupMembers        []GroupRevisionMemberPublicView `json:"group_members,omitempty"`
+	CreatedAt           time.Time                       `json:"created_at"`
 }
 
 // MaintainerView represents a Problem Maintainer entry.
@@ -159,9 +170,11 @@ type CreateProblemInput struct {
 	Title         string
 	StatementMD   string
 	Visibility    string
+	ProblemKind   string
 	PluginID      string
 	PluginVersion string
 	DraftConfig   json.RawMessage
+	IPAddress     string
 }
 
 // UpdateProblemDraftInput holds partial draft update parameters.
@@ -171,6 +184,7 @@ type UpdateProblemDraftInput struct {
 	Title                *string
 	StatementMD          *string
 	Visibility           *string
+	ProblemKind          *string
 	PluginID             *string
 	PluginVersion        *string
 	DraftConfig          json.RawMessage
@@ -237,9 +251,10 @@ func NewProblemService(
 	if clk == nil {
 		clk = clock.NewReal()
 	}
-	return &ProblemService{
+	problemStore := store.NewProblemStore(pool)
+	svc := &ProblemService{
 		pool:        pool,
-		problems:    store.NewProblemStore(pool),
+		problems:    problemStore,
 		users:       store.NewUserStore(pool),
 		pluginSvc:   pluginSvc,
 		blobSvc:     blobSvc,
@@ -247,6 +262,8 @@ func NewProblemService(
 		auditSvc:    auditSvc,
 		clk:         clk,
 	}
+	svc.AddRevisionReferenceChecker(problemStore)
+	return svc
 }
 
 // AddRevisionReferenceChecker registers a downstream reference checker
@@ -290,9 +307,21 @@ func (s *ProblemService) CreateProblem(ctx context.Context, actor *auth.Principa
 		return ProblemAuthoringView{}, ErrForbidden
 	}
 
+	kind := strings.TrimSpace(in.ProblemKind)
+	if kind == "" {
+		kind = store.ProblemKindAtomic
+	}
+	if kind != store.ProblemKindAtomic && kind != store.ProblemKindGroup {
+		return ProblemAuthoringView{}, fmt.Errorf("%w: problem_kind must be 'atomic' or 'group'", ErrInvalidInput)
+	}
+
 	title := strings.TrimSpace(in.Title)
 	if title == "" {
-		title = "Untitled Problem"
+		if kind == store.ProblemKindGroup {
+			title = "Untitled Problem Group"
+		} else {
+			title = "Untitled Problem"
+		}
 	}
 	vis := strings.TrimSpace(in.Visibility)
 	if vis == "" {
@@ -302,24 +331,40 @@ func (s *ProblemService) CreateProblem(ctx context.Context, actor *auth.Principa
 		return ProblemAuthoringView{}, fmt.Errorf("%w: visibility must be 'private' or 'public'", ErrInvalidInput)
 	}
 
-	pluginRec, manifest, err := s.requireEnabledPlugin(ctx, in.PluginID, in.PluginVersion)
-	if err != nil {
-		return ProblemAuthoringView{}, err
-	}
-
-	// Use default template if no draft config provided, otherwise use provided config
-	var draftCfg []byte
-	if len(bytes.TrimSpace(in.DraftConfig)) == 0 && len(manifest.DefaultTemplate) > 0 {
-		draftCfg = normalizeJSONObject(manifest.DefaultTemplate)
+	var (
+		pluginID      string
+		pluginVersion string
+		draftCfg      []byte
+	)
+	if kind == store.ProblemKindGroup {
+		if s.auditSvc == nil {
+			return ProblemAuthoringView{}, auth.ErrAuditServiceUnavailable
+		}
+		if strings.TrimSpace(in.PluginID) != "" || strings.TrimSpace(in.PluginVersion) != "" {
+			return ProblemAuthoringView{}, fmt.Errorf("%w: problem group cannot bind to a single plugin", ErrInvalidInput)
+		}
+		draftCfg = []byte("{}")
 	} else {
-		draftCfg = normalizeJSONObject(in.DraftConfig)
-	}
-	if err := validateDraftConfig(draftCfg); err != nil {
-		return ProblemAuthoringView{}, err
-	}
-	if pluginRec.PluginID == oiCodingPluginID {
-		if err := validateOICaseBindings(draftCfg, nil); err != nil {
+		pluginRec, manifest, err := s.requireEnabledPlugin(ctx, in.PluginID, in.PluginVersion)
+		if err != nil {
 			return ProblemAuthoringView{}, err
+		}
+		pluginID = pluginRec.PluginID
+		pluginVersion = pluginRec.Version
+
+		// Use default template if no draft config provided, otherwise use provided config
+		if len(bytes.TrimSpace(in.DraftConfig)) == 0 && len(manifest.DefaultTemplate) > 0 {
+			draftCfg = normalizeJSONObject(manifest.DefaultTemplate)
+		} else {
+			draftCfg = normalizeJSONObject(in.DraftConfig)
+		}
+		if err := validateDraftConfig(draftCfg); err != nil {
+			return ProblemAuthoringView{}, err
+		}
+		if pluginRec.PluginID == oiCodingPluginID {
+			if err := validateOICaseBindings(draftCfg, nil); err != nil {
+				return ProblemAuthoringView{}, err
+			}
 		}
 	}
 
@@ -332,14 +377,17 @@ func (s *ProblemService) CreateProblem(ctx context.Context, actor *auth.Principa
 	}
 
 	now := s.clk.Now().UTC()
+	actorID, actorType := auth.ActorFromPrincipal(actor)
 	prob := store.Problem{
 		ID:              uuidv7.NewAt(now),
 		Slug:            slugPtr,
 		Title:           title,
 		StatementMD:     in.StatementMD,
 		Visibility:      vis,
-		PluginID:        pluginRec.PluginID,
-		PluginVersion:   pluginRec.Version,
+		ProblemKind:     kind,
+		VisibilityScope: store.ProblemVisibilityScopeLibrary,
+		PluginID:        pluginID,
+		PluginVersion:   pluginVersion,
 		DraftConfigJSON: draftCfg,
 		DraftVersion:    1,
 		CreatedBy:       actor.User.ID,
@@ -347,17 +395,35 @@ func (s *ProblemService) CreateProblem(ctx context.Context, actor *auth.Principa
 		UpdatedAt:       now,
 	}
 
-	err = store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+	err := store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := s.problems.CreateProblemTx(ctx, tx, prob); err != nil {
 			return err
 		}
 		grantedBy := actor.User.ID
-		return s.problems.AddMaintainerTx(ctx, tx, store.ProblemMaintainer{
+		if err := s.problems.AddMaintainerTx(ctx, tx, store.ProblemMaintainer{
 			ProblemID: prob.ID,
 			UserID:    actor.User.ID,
 			GrantedBy: &grantedBy,
 			CreatedAt: now,
-		})
+		}); err != nil {
+			return err
+		}
+		if kind == store.ProblemKindGroup {
+			return s.auditSvc.RecordTx(ctx, tx, auth.AuditEntry{
+				ActorUserID: actorID,
+				ActorType:   actorType,
+				Action:      auth.AuditActionProblemGroupCreated,
+				TargetType:  "problem",
+				TargetID:    prob.ID.String(),
+				Metadata: map[string]any{
+					"problem_id":   prob.ID.String(),
+					"problem_kind": kind,
+					"visibility":   vis,
+				},
+				IPAddress: in.IPAddress,
+			})
+		}
+		return nil
 	})
 	if err != nil {
 		if errors.Is(err, store.ErrConflict) {
@@ -366,7 +432,12 @@ func (s *ProblemService) CreateProblem(ctx context.Context, actor *auth.Principa
 		return ProblemAuthoringView{}, err
 	}
 
-	return toProblemAuthoringView(prob, nil, true), nil
+	view := toProblemAuthoringView(prob, nil, true)
+	if kind == store.ProblemKindGroup {
+		view.GroupMembers = []GroupDraftMemberView{}
+		view.GroupSummary = &GroupSummaryView{PluginBreakdown: []GroupPluginCount{}}
+	}
+	return view, nil
 }
 
 // ListProblems returns public problems + private problems maintained by actor (Admin sees all).
@@ -386,20 +457,6 @@ func (s *ProblemService) ListProblems(ctx context.Context, actor *auth.Principal
 
 	out := make([]any, 0, len(items))
 	for _, prob := range items {
-		var latestAuthorRev *RevisionAuthorView
-		var latestPubRev *RevisionPublicView
-		if prob.LatestRevisionID != nil {
-			if rev, err := s.problems.GetRevision(ctx, *prob.LatestRevisionID); err == nil {
-				aRev := toRevisionAuthorView(rev)
-				latestAuthorRev = &aRev
-				if rev.ArchivedAt == nil {
-					if pRev, err := s.projectRevisionForStudent(ctx, rev); err == nil {
-						latestPubRev = &pRev
-					}
-				}
-			}
-		}
-
 		isMaint := isAdmin
 		if !isMaint {
 			isMaint, err = s.problems.IsMaintainer(ctx, prob.ID, actor.User.ID)
@@ -407,10 +464,38 @@ func (s *ProblemService) ListProblems(ctx context.Context, actor *auth.Principal
 				return nil, err
 			}
 		}
+
+		var latestAuthorRev *RevisionAuthorView
+		var latestPubRev *RevisionPublicView
+		if prob.LatestRevisionID != nil {
+			if rev, err := s.problems.GetRevision(ctx, *prob.LatestRevisionID); err == nil {
+				if isMaint {
+					if aRev, err := s.hydrateRevisionAuthorView(ctx, rev); err == nil {
+						latestAuthorRev = &aRev
+					}
+				} else if rev.ArchivedAt == nil {
+					if pRev, err := s.projectRevisionForStudent(ctx, rev); err == nil {
+						latestPubRev = &pRev
+					}
+				}
+			}
+		}
+
 		if isMaint {
-			out = append(out, toProblemAuthoringView(prob, latestAuthorRev, true))
+			v := toProblemAuthoringView(prob, latestAuthorRev, true)
+			if prob.ProblemKind == store.ProblemKindGroup {
+				if _, summary, err := s.loadGroupDraftMembersView(ctx, prob.ID); err == nil {
+					v.GroupSummary = &summary
+				}
+			}
+			out = append(out, v)
 		} else {
-			out = append(out, toProblemPublicView(prob, latestPubRev))
+			v := toProblemPublicView(prob, latestPubRev)
+			if prob.ProblemKind == store.ProblemKindGroup && latestPubRev != nil {
+				summary := s.buildGroupRevisionSummary(latestPubRev.GroupMembers)
+				v.GroupSummary = &summary
+			}
+			out = append(out, v)
 		}
 	}
 	return out, nil
@@ -434,8 +519,12 @@ func (s *ProblemService) GetProblem(ctx context.Context, actor *auth.Principal, 
 	if err != nil {
 		return nil, err
 	}
-	if !isAuthor && prob.Visibility != store.ProblemVisibilityPublic {
+	if !isAuthor && (prob.Visibility != store.ProblemVisibilityPublic || prob.VisibilityScope != store.ProblemVisibilityScopeLibrary) {
 		return nil, ErrForbidden
+	}
+
+	if isAuthor {
+		return s.hydrateProblemAuthoringView(ctx, prob, true)
 	}
 
 	var latestRev *store.ProblemRevision
@@ -444,15 +533,6 @@ func (s *ProblemService) GetProblem(ctx context.Context, actor *auth.Principal, 
 		if rErr == nil {
 			latestRev = &rev
 		}
-	}
-
-	if isAuthor {
-		var revView *RevisionAuthorView
-		if latestRev != nil {
-			v := toRevisionAuthorView(*latestRev)
-			revView = &v
-		}
-		return toProblemAuthoringView(prob, revView, true), nil
 	}
 
 	// Non-maintainer / student view on public problem: strictly project x-student-visible fields!
@@ -464,7 +544,12 @@ func (s *ProblemService) GetProblem(ctx context.Context, actor *auth.Principal, 
 		}
 		pubRev = &projected
 	}
-	return toProblemPublicView(prob, pubRev), nil
+	pubView := toProblemPublicView(prob, pubRev)
+	if prob.ProblemKind == store.ProblemKindGroup && pubRev != nil {
+		summary := s.buildGroupRevisionSummary(pubRev.GroupMembers)
+		pubView.GroupSummary = &summary
+	}
+	return pubView, nil
 }
 
 // UpdateProblemDraft mutates a Problem draft (Admin or Problem Maintainer only), validates
@@ -518,9 +603,19 @@ func (s *ProblemService) UpdateProblemDraft(ctx context.Context, actor *auth.Pri
 			cur.Visibility = v
 		}
 
+		if in.ProblemKind != nil && strings.TrimSpace(*in.ProblemKind) != cur.ProblemKind {
+			return ErrProblemKindImmutable
+		}
+
 		if (in.PluginID != nil && strings.TrimSpace(*in.PluginID) != cur.PluginID) ||
 			(in.PluginVersion != nil && strings.TrimSpace(*in.PluginVersion) != cur.PluginVersion) {
 			return ErrPluginImmutable
+		}
+
+		if cur.ProblemKind == store.ProblemKindGroup {
+			if len(in.DatasetFiles) > 0 || in.DatasetCaseSources != nil {
+				return fmt.Errorf("%w: problem group does not support dataset files", ErrInvalidInput)
+			}
 		}
 
 		if in.DatasetCaseSources != nil {
@@ -571,7 +666,7 @@ func (s *ProblemService) UpdateProblemDraft(ctx context.Context, actor *auth.Pri
 		}
 		return ProblemAuthoringView{}, err
 	}
-	return toProblemAuthoringView(updated, nil, true), nil
+	return s.hydrateProblemAuthoringView(ctx, updated, true)
 }
 
 // DiscardDraft deletes an unpublished Problem or restores its latest published revision.
@@ -623,6 +718,29 @@ func (s *ProblemService) DiscardDraft(ctx context.Context, actor *auth.Principal
 			}
 			if err := s.problems.RestoreDatasetDirectoriesTx(ctx, tx, problemID, rev.ID); err != nil {
 				return err
+			}
+			if cur.ProblemKind == store.ProblemKindGroup {
+				frozen, err := s.problems.ListGroupRevisionMembersTx(ctx, tx, rev.ID)
+				if err != nil {
+					return err
+				}
+				restored := make([]store.ProblemGroupDraftMember, 0, len(frozen))
+				for _, m := range frozen {
+					childRevID := m.ChildProblemRevisionID
+					restored = append(restored, store.ProblemGroupDraftMember{
+						GroupProblemID:         problemID,
+						MemberID:               m.MemberID,
+						Ordinal:                m.Ordinal,
+						Points:                 m.Points,
+						SourceProblemID:        m.ChildProblemID,
+						PinnedSourceRevisionID: &childRevID,
+						CreatedAt:              cur.UpdatedAt,
+						UpdatedAt:              cur.UpdatedAt,
+					})
+				}
+				if err := s.problems.ReplaceGroupDraftMembersTx(ctx, tx, problemID, restored); err != nil {
+					return err
+				}
 			}
 		}
 		return s.auditSvc.RecordTx(ctx, tx, auth.AuditEntry{
@@ -1076,6 +1194,9 @@ func (s *ProblemService) PublishRevision(ctx context.Context, actor *auth.Princi
 	if in.ExpectedDraftVersion != nil && snapshot.DraftVersion != *in.ExpectedDraftVersion {
 		return PublishRevisionResult{}, ErrDraftVersionConflict
 	}
+	if snapshot.ProblemKind == store.ProblemKindGroup {
+		return s.publishProblemGroup(ctx, actor, snapshot, in, ip)
+	}
 	_, manifest, err := s.requireEnabledPlugin(ctx, snapshot.PluginID, snapshot.PluginVersion)
 	if err != nil {
 		return PublishRevisionResult{}, err
@@ -1270,7 +1391,7 @@ func (s *ProblemService) ListRevisions(ctx context.Context, actor *auth.Principa
 	if err != nil {
 		return nil, err
 	}
-	if !isAuthor && prob.Visibility != store.ProblemVisibilityPublic {
+	if !isAuthor && (prob.Visibility != store.ProblemVisibilityPublic || prob.VisibilityScope != store.ProblemVisibilityScopeLibrary) {
 		return nil, ErrForbidden
 	}
 
@@ -1281,7 +1402,11 @@ func (s *ProblemService) ListRevisions(ctx context.Context, actor *auth.Principa
 	out := make([]any, 0, len(revs))
 	for _, r := range revs {
 		if isAuthor {
-			out = append(out, toRevisionAuthorView(r))
+			view, err := s.hydrateRevisionAuthorView(ctx, r)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, view)
 		} else {
 			pub, err := s.projectRevisionForStudent(ctx, r)
 			if err != nil {
@@ -1309,7 +1434,7 @@ func (s *ProblemService) GetRevision(ctx context.Context, actor *auth.Principal,
 	if err != nil {
 		return nil, err
 	}
-	if !isAuthor && prob.Visibility != store.ProblemVisibilityPublic {
+	if !isAuthor && (prob.Visibility != store.ProblemVisibilityPublic || prob.VisibilityScope != store.ProblemVisibilityScopeLibrary) {
 		return nil, ErrForbidden
 	}
 
@@ -1324,7 +1449,7 @@ func (s *ProblemService) GetRevision(ctx context.Context, actor *auth.Principal,
 		return nil, ErrNotFound
 	}
 	if isAuthor {
-		return toRevisionAuthorView(rev), nil
+		return s.hydrateRevisionAuthorView(ctx, rev)
 	}
 	if rev.ArchivedAt != nil {
 		return nil, ErrNotFound
@@ -1425,6 +1550,52 @@ func (s *ProblemService) DeleteRevision(ctx context.Context, actor *auth.Princip
 }
 
 func (s *ProblemService) projectRevisionForStudent(ctx context.Context, rev store.ProblemRevision) (RevisionPublicView, error) {
+	if rev.ProblemKind == store.ProblemKindGroup {
+		frozen, err := s.problems.ListGroupRevisionMembers(ctx, rev.ID)
+		if err != nil {
+			return RevisionPublicView{}, fmt.Errorf("load frozen group revision members: %w", err)
+		}
+		members := make([]GroupRevisionMemberPublicView, 0, len(frozen))
+		for _, m := range frozen {
+			childRev, err := s.problems.GetRevision(ctx, m.ChildProblemRevisionID)
+			if err != nil {
+				return RevisionPublicView{}, fmt.Errorf("load child revision %s: %w", m.ChildProblemRevisionID, err)
+			}
+			childPub, err := s.projectRevisionForStudent(ctx, childRev)
+			if err != nil {
+				return RevisionPublicView{}, err
+			}
+			members = append(members, GroupRevisionMemberPublicView{
+				MemberID:               m.MemberID,
+				Ordinal:                m.Ordinal,
+				Points:                 m.Points,
+				ChildProblemID:         m.ChildProblemID,
+				ChildProblemRevisionID: m.ChildProblemRevisionID,
+				ChildRevisionNo:        childRev.RevisionNo,
+				Title:                  childPub.Title,
+				StatementMD:            childPub.StatementMD,
+				PluginID:               childPub.PluginID,
+				PluginVersion:          childPub.PluginVersion,
+				PublicProblemConfig:    childPub.PublicProblemConfig,
+				DefaultScoring:         childPub.DefaultScoring,
+			})
+		}
+		return RevisionPublicView{
+			ID:                  rev.ID,
+			ProblemID:           rev.ProblemID,
+			RevisionNo:          rev.RevisionNo,
+			Title:               rev.Title,
+			StatementMD:         rev.StatementMD,
+			ProblemKind:         store.ProblemKindGroup,
+			PluginID:            "",
+			PluginVersion:       "",
+			PublicProblemConfig: json.RawMessage(`{}`),
+			DefaultScoring:      json.RawMessage(rev.DefaultScoringJSON),
+			GroupMembers:        members,
+			CreatedAt:           rev.CreatedAt,
+		}, nil
+	}
+
 	_, manifest, err := s.pluginSvc.GetByIDVersion(ctx, rev.PluginID, rev.PluginVersion)
 	if err != nil {
 		return RevisionPublicView{}, fmt.Errorf("load plugin manifest for x-student-visible projection: %w", err)
@@ -1433,12 +1604,17 @@ func (s *ProblemService) projectRevisionForStudent(ctx context.Context, rev stor
 	if err != nil {
 		return RevisionPublicView{}, fmt.Errorf("project x-student-visible config: %w", err)
 	}
+	kind := rev.ProblemKind
+	if kind == "" {
+		kind = store.ProblemKindAtomic
+	}
 	return RevisionPublicView{
 		ID:                  rev.ID,
 		ProblemID:           rev.ProblemID,
 		RevisionNo:          rev.RevisionNo,
 		Title:               rev.Title,
 		StatementMD:         rev.StatementMD,
+		ProblemKind:         kind,
 		PluginID:            rev.PluginID,
 		PluginVersion:       rev.PluginVersion,
 		PublicProblemConfig: json.RawMessage(projected),
@@ -1536,12 +1712,22 @@ func normalizeJSONObject(raw json.RawMessage) []byte {
 }
 
 func toProblemAuthoringView(p store.Problem, latest *RevisionAuthorView, isMaintainer bool) ProblemAuthoringView {
+	kind := p.ProblemKind
+	if kind == "" {
+		kind = store.ProblemKindAtomic
+	}
+	scope := p.VisibilityScope
+	if scope == "" {
+		scope = store.ProblemVisibilityScopeLibrary
+	}
 	return ProblemAuthoringView{
 		ID:                 p.ID,
 		Slug:               p.Slug,
 		Title:              p.Title,
 		StatementMD:        p.StatementMD,
 		Visibility:         p.Visibility,
+		ProblemKind:        kind,
+		VisibilityScope:    scope,
 		PluginID:           p.PluginID,
 		PluginVersion:      p.PluginVersion,
 		DraftConfig:        json.RawMessage(p.DraftConfigJSON),
@@ -1557,12 +1743,22 @@ func toProblemAuthoringView(p store.Problem, latest *RevisionAuthorView, isMaint
 }
 
 func toProblemPublicView(p store.Problem, latest *RevisionPublicView) ProblemPublicView {
+	kind := p.ProblemKind
+	if kind == "" {
+		kind = store.ProblemKindAtomic
+	}
+	scope := p.VisibilityScope
+	if scope == "" {
+		scope = store.ProblemVisibilityScopeLibrary
+	}
 	return ProblemPublicView{
 		ID:               p.ID,
 		Slug:             p.Slug,
 		Title:            p.Title,
 		StatementMD:      p.StatementMD,
 		Visibility:       p.Visibility,
+		ProblemKind:      kind,
+		VisibilityScope:  scope,
 		PluginID:         p.PluginID,
 		PluginVersion:    p.PluginVersion,
 		LatestRevisionID: p.LatestRevisionID,
@@ -1573,12 +1769,17 @@ func toProblemPublicView(p store.Problem, latest *RevisionPublicView) ProblemPub
 }
 
 func toRevisionAuthorView(r store.ProblemRevision) RevisionAuthorView {
+	kind := r.ProblemKind
+	if kind == "" {
+		kind = store.ProblemKindAtomic
+	}
 	return RevisionAuthorView{
 		ID:             r.ID,
 		ProblemID:      r.ProblemID,
 		RevisionNo:     r.RevisionNo,
 		Title:          r.Title,
 		StatementMD:    r.StatementMD,
+		ProblemKind:    kind,
 		PluginID:       r.PluginID,
 		PluginVersion:  r.PluginVersion,
 		ProblemConfig:  json.RawMessage(r.ProblemConfigJSON),
@@ -1634,6 +1835,9 @@ func (s *ProblemService) resolvePinableRevisionTx(ctx context.Context, tx pgx.Tx
 	problem, err := s.problems.GetProblemForUpdateTx(ctx, tx, problemID)
 	if err != nil {
 		return store.Problem{}, store.ProblemRevision{}, err
+	}
+	if problem.VisibilityScope != store.ProblemVisibilityScopeLibrary {
+		return store.Problem{}, store.ProblemRevision{}, ErrForbidden
 	}
 	if problem.Visibility != store.ProblemVisibilityPublic && actor.User.GlobalRole != rbac.RoleAdmin {
 		maintainer, err := s.problems.IsMaintainerTx(ctx, tx, problem.ID, actor.User.ID)

@@ -108,17 +108,78 @@ export type Verdict =
   | 'Skipped'
   | 'Graded';
 
+export type ProblemKind = 'atomic' | 'group';
+export type ProblemVisibilityScope = 'library' | 'group_private';
+
+export interface GroupPluginCount {
+  plugin_id: string;
+  count: number;
+}
+
+export interface GroupSummaryView {
+  member_count: number;
+  total_points: number;
+  plugin_breakdown: GroupPluginCount[];
+}
+
+export interface GroupDraftMemberView {
+  member_id: string;
+  ordinal: number;
+  points: number;
+  source_problem_id: string;
+  source_slug?: string | null;
+  source_title: string;
+  source_visibility: 'public' | 'private';
+  source_visibility_scope: ProblemVisibilityScope;
+  source_plugin_id: string;
+  source_plugin_version: string;
+  pinned_source_revision_id?: string | null;
+  pinned_revision_no: number;
+  latest_source_revision_id?: string | null;
+  latest_revision_no?: number | null;
+  has_upstream_update: boolean;
+}
+
+export interface GroupRevisionMemberAuthorView {
+  member_id: string;
+  ordinal: number;
+  points: number;
+  child_problem_id: string;
+  child_problem_revision_id: string;
+  child_revision_no: number;
+  title: string;
+  plugin_id: string;
+  plugin_version: string;
+}
+
+export interface GroupRevisionMemberPublicView {
+  member_id: string;
+  ordinal: number;
+  points: number;
+  child_problem_id: string;
+  child_problem_revision_id: string;
+  child_revision_no: number;
+  title: string;
+  statement_md: string;
+  plugin_id: string;
+  plugin_version: string;
+  public_problem_config?: Record<string, unknown>;
+  default_scoring?: Record<string, unknown>;
+}
+
 export interface ProblemRevisionPublic {
   id: string;
   problem_id: string;
   revision_no: number;
   title: string;
   statement_md: string;
+  problem_kind?: ProblemKind;
   plugin_id: string;
   plugin_version: string;
   public_problem_config?: Record<string, unknown>;
   problem_config?: Record<string, unknown>;
   default_scoring?: Record<string, unknown>;
+  group_members?: GroupRevisionMemberPublicView[];
   created_at: string;
 }
 
@@ -128,10 +189,13 @@ export interface ProblemSummary {
   title: string;
   statement_md: string;
   visibility: 'public' | 'private';
+  problem_kind?: ProblemKind;
+  visibility_scope?: ProblemVisibilityScope;
   plugin_id: string;
   plugin_version: string;
   latest_revision_id?: string | null;
   latest_revision?: ProblemRevisionPublic | null;
+  group_summary?: GroupSummaryView | null;
   is_maintainer?: boolean;
   created_at: string;
   updated_at: string;
@@ -457,11 +521,13 @@ export interface ProblemRevisionAuthor {
   revision_no: number;
   title: string;
   statement_md: string;
+  problem_kind?: ProblemKind;
   plugin_id: string;
   plugin_version: string;
   problem_config: Record<string, unknown>;
   dataset_digest?: string | null;
   default_scoring?: Record<string, unknown>;
+  group_members?: GroupRevisionMemberAuthorView[];
   archived_at?: string | null;
   published_by: string;
   created_at: string;
@@ -471,6 +537,7 @@ export interface ProblemAuthoringDetail extends ProblemSummary {
   draft_config?: Record<string, unknown>;
   draft_dataset_digest?: string | null;
   draft_version?: number;
+  group_members?: GroupDraftMemberView[];
   created_by?: string;
 }
 

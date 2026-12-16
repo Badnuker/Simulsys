@@ -33,6 +33,7 @@ const (
 	CodeConflict                 = "CONFLICT"
 	CodeDraftVersionConflict     = "DRAFT_VERSION_CONFLICT"
 	CodePluginImmutable          = "PLUGIN_IMMUTABLE"
+	CodeProblemKindImmutable     = "PROBLEM_KIND_IMMUTABLE"
 	CodeRevisionInUse            = "REVISION_IN_USE"
 	CodeInvalidStateTransition   = "INVALID_STATE_TRANSITION"
 	CodeBlobDeletingRetry        = "BLOB_DELETING_RETRY"
@@ -166,6 +167,8 @@ func writeServiceError(w http.ResponseWriter, r *http.Request, resource string, 
 		WriteError(w, r, http.StatusConflict, CodeDraftVersionConflict, err.Error(), nil)
 	case errors.Is(err, service.ErrPluginImmutable):
 		WriteError(w, r, http.StatusConflict, CodePluginImmutable, err.Error(), nil)
+	case errors.Is(err, service.ErrProblemKindImmutable):
+		WriteError(w, r, http.StatusConflict, CodeProblemKindImmutable, err.Error(), nil)
 	case errors.Is(err, service.ErrRevisionInUse):
 		WriteError(w, r, http.StatusConflict, CodeRevisionInUse, err.Error(), nil)
 	case errors.Is(err, service.ErrConflict):

@@ -43,7 +43,9 @@ export function ProblemsPage() {
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return problems.filter((p) => {
-      if (pluginFilter && p.plugin_id !== pluginFilter) {
+      if (pluginFilter === '__group__') {
+        if (p.problem_kind !== 'group') return false;
+      } else if (pluginFilter && p.plugin_id !== pluginFilter) {
         return false;
       }
       if (!q) return true;
@@ -87,7 +89,7 @@ export function ProblemsPage() {
         />
       </div>
 
-      {filterTabs.length > 0 && (
+      {(filterTabs.length > 0 || problems.some((p) => p.problem_kind === 'group')) && (
         <div
           data-testid="problems-type-filter-tabs"
           role="tablist"
@@ -106,6 +108,20 @@ export function ProblemsPage() {
               {problems.length}
             </span>
           </button>
+          {problems.some((p) => p.problem_kind === 'group') && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={pluginFilter === '__group__'}
+              className={`btn btn-sm${pluginFilter === '__group__' ? ' btn-primary' : ''}`}
+              onClick={() => setPluginFilter('__group__')}
+            >
+              <span>{t('problemGroup.typeBadge')}</span>
+              <span className="mono" style={{ opacity: 0.8, fontSize: '11.5px' }}>
+                {problems.filter((p) => p.problem_kind === 'group').length}
+              </span>
+            </button>
+          )}
           {filterTabs.map((tab) => {
             const active = pluginFilter === tab.pluginId;
             return (
@@ -173,7 +189,11 @@ export function ProblemsPage() {
                               {p.slug}
                             </span>
                           )}
-                          <PluginTypeBadge presentation={presentation} compact />
+                          {p.problem_kind === 'group' ? (
+                            <span className="badge badge-accent">{t('problemGroup.typeBadge')}</span>
+                          ) : (
+                            <PluginTypeBadge presentation={presentation} compact />
+                          )}
                           <Link
                             to={`/problems/${p.id}`}
                             style={{
@@ -187,9 +207,20 @@ export function ProblemsPage() {
                         </div>
                       </td>
                       <td>
-                        <span className="badge mono">
-                          {p.plugin_id}@{p.plugin_version}
-                        </span>
+                        {p.problem_kind === 'group' ? (
+                          <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap', alignItems: 'center' }}>
+                            <span className="badge badge-accent">{t('problemGroup.typeBadge')}</span>
+                            {p.group_summary && (
+                              <span className="badge">
+                                {t('problemGroup.memberCountSummary', { count: String(p.group_summary.member_count) })}
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="badge mono">
+                            {p.plugin_id}@{p.plugin_version}
+                          </span>
+                        )}
                       </td>
                       <td>
                         <span className={`badge ${p.visibility === 'public' ? 'badge-ok' : ''}`}>

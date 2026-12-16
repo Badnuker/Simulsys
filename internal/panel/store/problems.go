@@ -15,6 +15,12 @@ import (
 const (
 	ProblemVisibilityPrivate = "private"
 	ProblemVisibilityPublic  = "public"
+
+	ProblemKindAtomic = "atomic"
+	ProblemKindGroup  = "group"
+
+	ProblemVisibilityScopeLibrary      = "library"
+	ProblemVisibilityScopeGroupPrivate = "group_private"
 )
 
 // IsForeignKeyViolation reports whether err wraps a PostgreSQL foreign_key_violation (23503).
@@ -30,6 +36,9 @@ type Problem struct {
 	Title              string
 	StatementMD        string
 	Visibility         string
+	ProblemKind        string
+	VisibilityScope    string
+	OwnerGroupID       *uuid.UUID
 	PluginID           string
 	PluginVersion      string
 	DraftConfigJSON    []byte
@@ -49,6 +58,7 @@ type ProblemRevision struct {
 	Title              string
 	StatementMD        string
 	Visibility         string
+	ProblemKind        string
 	PluginID           string
 	PluginVersion      string
 	ProblemConfigJSON  []byte
@@ -77,14 +87,20 @@ func NewProblemStore(pool *pgxpool.Pool) *ProblemStore {
 }
 
 func (s *ProblemStore) CreateProblemTx(ctx context.Context, tx pgx.Tx, p Problem) error {
+	if p.ProblemKind == "" {
+		p.ProblemKind = ProblemKindAtomic
+	}
+	if p.VisibilityScope == "" {
+		p.VisibilityScope = ProblemVisibilityScopeLibrary
+	}
 	_, err := tx.Exec(ctx, `
 		INSERT INTO problems (
-			id, slug, title, statement_md, visibility, plugin_id, plugin_version,
-			draft_config_json, draft_dataset_digest, draft_version, latest_revision_id,
+			id, slug, title, statement_md, visibility, problem_kind, visibility_scope, owner_group_id,
+			plugin_id, plugin_version, draft_config_json, draft_dataset_digest, draft_version, latest_revision_id,
 			created_by, created_at, updated_at
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
-		p.ID, p.Slug, p.Title, p.StatementMD, p.Visibility, p.PluginID, p.PluginVersion,
-		p.DraftConfigJSON, p.DraftDatasetDigest, p.DraftVersion, p.LatestRevisionID,
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
+		p.ID, p.Slug, p.Title, p.StatementMD, p.Visibility, p.ProblemKind, p.VisibilityScope, p.OwnerGroupID,
+		p.PluginID, p.PluginVersion, p.DraftConfigJSON, p.DraftDatasetDigest, p.DraftVersion, p.LatestRevisionID,
 		p.CreatedBy, p.CreatedAt, p.UpdatedAt,
 	)
 	if IsUniqueViolation(err) {
@@ -94,12 +110,20 @@ func (s *ProblemStore) CreateProblemTx(ctx context.Context, tx pgx.Tx, p Problem
 }
 
 func (s *ProblemStore) NextProblemCodeTx(ctx context.Context, tx pgx.Tx) (string, error) {
+	return s.nextCodeTx(ctx, tx, "problem_code_seq", "P")
+}
+
+func (s *ProblemStore) NextProblemGroupCodeTx(ctx context.Context, tx pgx.Tx) (string, error) {
+	return s.nextCodeTx(ctx, tx, "problem_group_code_seq", "G")
+}
+
+func (s *ProblemStore) nextCodeTx(ctx context.Context, tx pgx.Tx, seqName, prefix string) (string, error) {
 	for {
 		var seq int64
-		if err := tx.QueryRow(ctx, `SELECT nextval('problem_code_seq')`).Scan(&seq); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT nextval($1)`, seqName).Scan(&seq); err != nil {
 			return "", err
 		}
-		code := fmt.Sprintf("P%d", seq)
+		code := fmt.Sprintf("%s%d", prefix, seq)
 		var exists bool
 		err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM problems WHERE slug = $1)`, code).Scan(&exists)
 		if err != nil {
@@ -113,8 +137,8 @@ func (s *ProblemStore) NextProblemCodeTx(ctx context.Context, tx pgx.Tx) (string
 
 func (s *ProblemStore) GetProblem(ctx context.Context, id uuid.UUID) (Problem, error) {
 	return scanProblem(s.pool.QueryRow(ctx, `
-		SELECT id, slug, title, statement_md, visibility, plugin_id, plugin_version,
-		       draft_config_json, draft_dataset_digest, draft_version, latest_revision_id,
+		SELECT id, slug, title, statement_md, visibility, problem_kind, visibility_scope, owner_group_id,
+		       plugin_id, plugin_version, draft_config_json, draft_dataset_digest, draft_version, latest_revision_id,
 		       created_by, created_at, updated_at
 		FROM problems
 		WHERE id = $1`, id))
@@ -122,8 +146,8 @@ func (s *ProblemStore) GetProblem(ctx context.Context, id uuid.UUID) (Problem, e
 
 func (s *ProblemStore) GetProblemForUpdateTx(ctx context.Context, tx pgx.Tx, id uuid.UUID) (Problem, error) {
 	return scanProblem(tx.QueryRow(ctx, `
-		SELECT id, slug, title, statement_md, visibility, plugin_id, plugin_version,
-		       draft_config_json, draft_dataset_digest, draft_version, latest_revision_id,
+		SELECT id, slug, title, statement_md, visibility, problem_kind, visibility_scope, owner_group_id,
+		       plugin_id, plugin_version, draft_config_json, draft_dataset_digest, draft_version, latest_revision_id,
 		       created_by, created_at, updated_at
 		FROM problems
 		WHERE id = $1
@@ -142,11 +166,24 @@ func (s *ProblemStore) UpdateProblemDraftTx(ctx context.Context, tx pgx.Tx, p Pr
 		    draft_version = draft_version + 1,
 		    updated_at = $8
 		WHERE id = $1
-		RETURNING id, slug, title, statement_md, visibility, plugin_id, plugin_version,
-		          draft_config_json, draft_dataset_digest, draft_version, latest_revision_id,
+		RETURNING id, slug, title, statement_md, visibility, problem_kind, visibility_scope, owner_group_id,
+		          plugin_id, plugin_version, draft_config_json, draft_dataset_digest, draft_version, latest_revision_id,
 		          created_by, created_at, updated_at`,
 		p.ID, p.Slug, p.Title, p.StatementMD, p.Visibility,
 		p.DraftConfigJSON, p.DraftDatasetDigest, p.UpdatedAt,
+	))
+}
+
+func (s *ProblemStore) BumpDraftVersionTx(ctx context.Context, tx pgx.Tx, id uuid.UUID, now time.Time) (Problem, error) {
+	return scanProblem(tx.QueryRow(ctx, `
+		UPDATE problems
+		SET draft_version = draft_version + 1,
+		    updated_at = $2
+		WHERE id = $1
+		RETURNING id, slug, title, statement_md, visibility, problem_kind, visibility_scope, owner_group_id,
+		          plugin_id, plugin_version, draft_config_json, draft_dataset_digest, draft_version, latest_revision_id,
+		          created_by, created_at, updated_at`,
+		id, now,
 	))
 }
 
@@ -163,7 +200,7 @@ func (s *ProblemStore) SetLatestRevisionTx(ctx context.Context, tx pgx.Tx, probl
 	return err
 }
 
-// ListVisibleProblems returns all problems for Admin, or public + maintained private problems for other users.
+// ListVisibleProblems returns all library-scoped problems for Admin, or public + maintained private library problems for other users.
 func (s *ProblemStore) ListVisibleProblems(ctx context.Context, userID uuid.UUID, isAdmin bool) ([]Problem, error) {
 	var (
 		rows pgx.Rows
@@ -171,22 +208,24 @@ func (s *ProblemStore) ListVisibleProblems(ctx context.Context, userID uuid.UUID
 	)
 	if isAdmin {
 		rows, err = s.pool.Query(ctx, `
-			SELECT id, slug, title, statement_md, visibility, plugin_id, plugin_version,
-			       draft_config_json, draft_dataset_digest, draft_version, latest_revision_id,
+			SELECT id, slug, title, statement_md, visibility, problem_kind, visibility_scope, owner_group_id,
+			       plugin_id, plugin_version, draft_config_json, draft_dataset_digest, draft_version, latest_revision_id,
 			       created_by, created_at, updated_at
 			FROM problems
+			WHERE visibility_scope = 'library'
 			ORDER BY created_at DESC, id DESC`)
 	} else {
 		rows, err = s.pool.Query(ctx, `
-			SELECT p.id, p.slug, p.title, p.statement_md, p.visibility, p.plugin_id, p.plugin_version,
-			       p.draft_config_json, p.draft_dataset_digest, p.draft_version, p.latest_revision_id,
+			SELECT p.id, p.slug, p.title, p.statement_md, p.visibility, p.problem_kind, p.visibility_scope, p.owner_group_id,
+			       p.plugin_id, p.plugin_version, p.draft_config_json, p.draft_dataset_digest, p.draft_version, p.latest_revision_id,
 			       p.created_by, p.created_at, p.updated_at
 			FROM problems p
-			WHERE p.visibility = 'public'
+			WHERE p.visibility_scope = 'library'
+			  AND (p.visibility = 'public'
 			   OR EXISTS (
 			       SELECT 1 FROM problem_maintainers pm
 			       WHERE pm.problem_id = p.id AND pm.user_id = $1
-			   )
+			   ))
 			ORDER BY p.created_at DESC, p.id DESC`, userID)
 	}
 	if err != nil {
@@ -296,13 +335,16 @@ func (s *ProblemStore) NextRevisionNoTx(ctx context.Context, tx pgx.Tx, problemI
 }
 
 func (s *ProblemStore) CreateRevisionTx(ctx context.Context, tx pgx.Tx, rev ProblemRevision) error {
+	if rev.ProblemKind == "" {
+		rev.ProblemKind = ProblemKindAtomic
+	}
 	_, err := tx.Exec(ctx, `
 		INSERT INTO problem_revisions (
-			id, problem_id, revision_no, title, statement_md, plugin_id, plugin_version,
+			id, problem_id, revision_no, title, statement_md, problem_kind, plugin_id, plugin_version,
 			problem_config_json, dataset_digest, default_scoring_json, archived_at,
 			published_by, created_at, visibility
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
-		rev.ID, rev.ProblemID, rev.RevisionNo, rev.Title, rev.StatementMD,
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+		rev.ID, rev.ProblemID, rev.RevisionNo, rev.Title, rev.StatementMD, rev.ProblemKind,
 		rev.PluginID, rev.PluginVersion, rev.ProblemConfigJSON, rev.DatasetDigest,
 		rev.DefaultScoringJSON, rev.ArchivedAt, rev.PublishedBy, rev.CreatedAt, rev.Visibility,
 	)
@@ -324,7 +366,7 @@ func getProblemRevision(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, revisionID uuid.UUID) (ProblemRevision, error) {
 	return scanRevision(q.QueryRow(ctx, `
-		SELECT id, problem_id, revision_no, title, statement_md, plugin_id, plugin_version,
+		SELECT id, problem_id, revision_no, title, statement_md, problem_kind, plugin_id, plugin_version,
 		       problem_config_json, dataset_digest, default_scoring_json, archived_at,
 		       published_by, created_at, visibility
 		FROM problem_revisions
@@ -333,7 +375,7 @@ func getProblemRevision(ctx context.Context, q interface {
 
 func (s *ProblemStore) GetRevisionForUpdateTx(ctx context.Context, tx pgx.Tx, problemID, revisionID uuid.UUID) (ProblemRevision, error) {
 	return scanRevision(tx.QueryRow(ctx, `
-		SELECT id, problem_id, revision_no, title, statement_md, plugin_id, plugin_version,
+		SELECT id, problem_id, revision_no, title, statement_md, problem_kind, plugin_id, plugin_version,
 		       problem_config_json, dataset_digest, default_scoring_json, archived_at,
 		       published_by, created_at, visibility
 		FROM problem_revisions
@@ -343,7 +385,7 @@ func (s *ProblemStore) GetRevisionForUpdateTx(ctx context.Context, tx pgx.Tx, pr
 
 func (s *ProblemStore) ListRevisions(ctx context.Context, problemID uuid.UUID, includeArchived bool) ([]ProblemRevision, error) {
 	query := `
-		SELECT id, problem_id, revision_no, title, statement_md, plugin_id, plugin_version,
+		SELECT id, problem_id, revision_no, title, statement_md, problem_kind, plugin_id, plugin_version,
 		       problem_config_json, dataset_digest, default_scoring_json, archived_at,
 		       published_by, created_at, visibility
 		FROM problem_revisions
@@ -374,7 +416,7 @@ func (s *ProblemStore) ArchiveRevisionTx(ctx context.Context, tx pgx.Tx, problem
 		UPDATE problem_revisions
 		SET archived_at = COALESCE(archived_at, $3)
 		WHERE problem_id = $1 AND id = $2
-		RETURNING id, problem_id, revision_no, title, statement_md, plugin_id, plugin_version,
+		RETURNING id, problem_id, revision_no, title, statement_md, problem_kind, plugin_id, plugin_version,
 		          problem_config_json, dataset_digest, default_scoring_json, archived_at,
 		          published_by, created_at, visibility`,
 		problemID, revisionID, now))
@@ -413,8 +455,8 @@ func (s *ProblemStore) LatestRemainingRevisionIDTx(ctx context.Context, tx pgx.T
 func scanProblem(row rowScanner) (Problem, error) {
 	var p Problem
 	err := row.Scan(
-		&p.ID, &p.Slug, &p.Title, &p.StatementMD, &p.Visibility, &p.PluginID, &p.PluginVersion,
-		&p.DraftConfigJSON, &p.DraftDatasetDigest, &p.DraftVersion, &p.LatestRevisionID,
+		&p.ID, &p.Slug, &p.Title, &p.StatementMD, &p.Visibility, &p.ProblemKind, &p.VisibilityScope, &p.OwnerGroupID,
+		&p.PluginID, &p.PluginVersion, &p.DraftConfigJSON, &p.DraftDatasetDigest, &p.DraftVersion, &p.LatestRevisionID,
 		&p.CreatedBy, &p.CreatedAt, &p.UpdatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -429,7 +471,7 @@ func scanProblem(row rowScanner) (Problem, error) {
 func scanRevision(row rowScanner) (ProblemRevision, error) {
 	var r ProblemRevision
 	err := row.Scan(
-		&r.ID, &r.ProblemID, &r.RevisionNo, &r.Title, &r.StatementMD, &r.PluginID, &r.PluginVersion,
+		&r.ID, &r.ProblemID, &r.RevisionNo, &r.Title, &r.StatementMD, &r.ProblemKind, &r.PluginID, &r.PluginVersion,
 		&r.ProblemConfigJSON, &r.DatasetDigest, &r.DefaultScoringJSON, &r.ArchivedAt,
 		&r.PublishedBy, &r.CreatedAt, &r.Visibility,
 	)

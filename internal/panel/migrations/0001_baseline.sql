@@ -193,6 +193,9 @@ CREATE TABLE problems (
     title                TEXT NOT NULL,
     statement_md         TEXT NOT NULL DEFAULT '',
     visibility           TEXT NOT NULL DEFAULT 'private' CHECK (visibility IN ('private', 'public')),
+    problem_kind         TEXT NOT NULL DEFAULT 'atomic' CHECK (problem_kind IN ('atomic', 'group')),
+    visibility_scope     TEXT NOT NULL DEFAULT 'library' CHECK (visibility_scope IN ('library', 'group_private')),
+    owner_group_id       UUID REFERENCES problems(id) ON DELETE CASCADE,
     plugin_id            TEXT NOT NULL,
     plugin_version       TEXT NOT NULL,
     draft_config_json    JSONB NOT NULL DEFAULT '{}'::jsonb,
@@ -205,6 +208,8 @@ CREATE TABLE problems (
 );
 
 CREATE INDEX idx_problems_visibility ON problems (visibility, created_at DESC);
+CREATE INDEX idx_problems_kind_scope ON problems (problem_kind, visibility_scope, created_at DESC);
+CREATE INDEX idx_problems_owner_group ON problems (owner_group_id) WHERE owner_group_id IS NOT NULL;
 CREATE INDEX idx_problems_plugin ON problems (plugin_id, plugin_version);
 CREATE INDEX idx_problems_draft_dataset ON problems (draft_dataset_digest) WHERE draft_dataset_digest IS NOT NULL;
 
@@ -214,6 +219,7 @@ CREATE TABLE problem_revisions (
     revision_no          INT NOT NULL CHECK (revision_no >= 1),
     title                TEXT NOT NULL,
     statement_md         TEXT NOT NULL,
+    problem_kind         TEXT NOT NULL DEFAULT 'atomic' CHECK (problem_kind IN ('atomic', 'group')),
     plugin_id            TEXT NOT NULL,
     plugin_version       TEXT NOT NULL,
     problem_config_json  JSONB NOT NULL,
@@ -538,6 +544,37 @@ CREATE INDEX idx_plugin_assets_blob ON plugin_assets (blob_sha256);
 -- Auto-assign sequential Problem Code (P1000, P1001, ...) starting at 1000.
 
 CREATE SEQUENCE problem_code_seq START WITH 1000 INCREMENT BY 1;
+CREATE SEQUENCE problem_group_code_seq START WITH 1000 INCREMENT BY 1;
+
+CREATE TABLE problem_group_draft_members (
+    group_problem_id          UUID NOT NULL REFERENCES problems(id) ON DELETE CASCADE,
+    member_id                 TEXT NOT NULL,
+    ordinal                   INT NOT NULL CHECK (ordinal >= 1),
+    points                    DOUBLE PRECISION NOT NULL CHECK (points > 0),
+    source_problem_id         UUID NOT NULL REFERENCES problems(id) ON DELETE RESTRICT,
+    pinned_source_revision_id UUID REFERENCES problem_revisions(id) ON DELETE RESTRICT,
+    created_at                TIMESTAMPTZ NOT NULL,
+    updated_at                TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (group_problem_id, member_id),
+    UNIQUE (group_problem_id, ordinal)
+);
+
+CREATE INDEX idx_pg_draft_members_source ON problem_group_draft_members (source_problem_id);
+CREATE INDEX idx_pg_draft_members_pinned_rev ON problem_group_draft_members (pinned_source_revision_id) WHERE pinned_source_revision_id IS NOT NULL;
+
+CREATE TABLE problem_group_revision_members (
+    group_revision_id         UUID NOT NULL REFERENCES problem_revisions(id) ON DELETE CASCADE,
+    member_id                 TEXT NOT NULL,
+    ordinal                   INT NOT NULL CHECK (ordinal >= 1),
+    points                    DOUBLE PRECISION NOT NULL CHECK (points > 0),
+    child_problem_id          UUID NOT NULL REFERENCES problems(id) ON DELETE RESTRICT,
+    child_problem_revision_id UUID NOT NULL REFERENCES problem_revisions(id) ON DELETE RESTRICT,
+    PRIMARY KEY (group_revision_id, member_id),
+    UNIQUE (group_revision_id, ordinal)
+);
+
+CREATE INDEX idx_pg_rev_members_child_rev ON problem_group_revision_members (child_problem_revision_id);
+CREATE INDEX idx_pg_rev_members_child_prob ON problem_group_revision_members (child_problem_id);
 
 CREATE TABLE draft_dataset_directories (
     problem_id UUID NOT NULL REFERENCES problems(id) ON DELETE CASCADE,

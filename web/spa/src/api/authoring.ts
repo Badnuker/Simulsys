@@ -3,6 +3,7 @@ import type {
   DatasetSummaryView,
   PluginListItem,
   ProblemAuthoringDetail,
+  ProblemKind,
   ProblemMaintainer,
   ProblemRevisionAuthor,
   PublishRevisionResponse,
@@ -14,9 +15,22 @@ export interface CreateProblemRequest {
   title?: string;
   statement_md?: string;
   visibility: 'public' | 'private';
-  plugin_id: string;
-  plugin_version: string;
+  problem_kind?: ProblemKind;
+  plugin_id?: string;
+  plugin_version?: string;
   draft_config?: Record<string, unknown> | null;
+}
+
+export interface GroupMemberMutationItem {
+  member_id?: string;
+  source_problem_id: string;
+  pinned_source_revision_id?: string | null;
+  points: number;
+}
+
+export interface ReplaceGroupMembersRequest {
+  expected_draft_version?: number;
+  members: GroupMemberMutationItem[];
 }
 
 export interface UpdateProblemDraftRequest {
@@ -79,6 +93,18 @@ export const authoringApi = {
     apiClient.post<{ deleted: boolean }>(
       `/api/v1/problems/${encodeURIComponent(problemId)}/draft/discard`,
       { latest_revision_id: latestRevisionId },
+    ),
+
+  replaceGroupMembers: (problemId: string, body: ReplaceGroupMembersRequest) =>
+    apiClient.put<{ problem: ProblemAuthoringDetail }>(
+      `/api/v1/problems/${encodeURIComponent(problemId)}/group/members`,
+      body,
+    ),
+
+  appendGroupMembers: (problemId: string, body: ReplaceGroupMembersRequest) =>
+    apiClient.post<{ problem: ProblemAuthoringDetail }>(
+      `/api/v1/problems/${encodeURIComponent(problemId)}/group/members`,
+      body,
     ),
 
   listMaintainers: (problemId: string) =>

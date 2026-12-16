@@ -42,6 +42,8 @@ func (h *ProblemHandler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/problems/{problem_id}", h.middleware.RequireAuth(http.HandlerFunc(h.handleGetProblem)))
 	mux.Handle("PATCH /api/v1/problems/{problem_id}", h.middleware.RequireAuth(http.HandlerFunc(h.handleUpdateDraft)))
 	mux.Handle("POST /api/v1/problems/{problem_id}/draft/discard", h.middleware.RequireAuth(http.HandlerFunc(h.handleDiscardDraft)))
+	mux.Handle("PUT /api/v1/problems/{problem_id}/group/members", h.middleware.RequireAuth(http.HandlerFunc(h.handleReplaceGroupMembers)))
+	mux.Handle("POST /api/v1/problems/{problem_id}/group/members", h.middleware.RequireAuth(http.HandlerFunc(h.handleAppendGroupMembers)))
 
 	mux.Handle("GET /api/v1/problems/{problem_id}/maintainers", h.middleware.RequireAuth(http.HandlerFunc(h.handleListMaintainers)))
 	mux.Handle("POST /api/v1/problems/{problem_id}/maintainers", h.middleware.RequireAuth(http.HandlerFunc(h.handleGrantMaintainer)))
@@ -72,6 +74,7 @@ func (h *ProblemHandler) handleCreateProblem(w http.ResponseWriter, r *http.Requ
 		Title         string          `json:"title"`
 		StatementMD   string          `json:"statement_md"`
 		Visibility    string          `json:"visibility"`
+		ProblemKind   string          `json:"problem_kind"`
 		PluginID      string          `json:"plugin_id"`
 		PluginVersion string          `json:"plugin_version"`
 		DraftConfig   json.RawMessage `json:"draft_config"`
@@ -86,9 +89,11 @@ func (h *ProblemHandler) handleCreateProblem(w http.ResponseWriter, r *http.Requ
 		Title:         req.Title,
 		StatementMD:   req.StatementMD,
 		Visibility:    req.Visibility,
+		ProblemKind:   req.ProblemKind,
 		PluginID:      req.PluginID,
 		PluginVersion: req.PluginVersion,
 		DraftConfig:   req.DraftConfig,
+		IPAddress:     ExtractClientIP(r, h.trustedProxies),
 	})
 	if err != nil {
 		writeServiceError(w, r, "problem", err)
@@ -161,6 +166,7 @@ func (h *ProblemHandler) handleUpdateDraft(w http.ResponseWriter, r *http.Reques
 		Title                *string            `json:"title"`
 		StatementMD          *string            `json:"statement_md"`
 		Visibility           *string            `json:"visibility"`
+		ProblemKind          *string            `json:"problem_kind"`
 		PluginID             *string            `json:"plugin_id"`
 		PluginVersion        *string            `json:"plugin_version"`
 		DraftConfig          json.RawMessage    `json:"draft_config"`
@@ -185,6 +191,7 @@ func (h *ProblemHandler) handleUpdateDraft(w http.ResponseWriter, r *http.Reques
 		Title:                req.Title,
 		StatementMD:          req.StatementMD,
 		Visibility:           req.Visibility,
+		ProblemKind:          req.ProblemKind,
 		PluginID:             req.PluginID,
 		PluginVersion:        req.PluginVersion,
 		DraftConfig:          req.DraftConfig,
@@ -644,4 +651,54 @@ func (h *ProblemHandler) handleDeleteRevision(w http.ResponseWriter, r *http.Req
 		return
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{"status": "deleted"})
+}
+
+func (h *ProblemHandler) handleReplaceGroupMembers(w http.ResponseWriter, r *http.Request) {
+	p, ok := auth.PrincipalFromContext(r.Context())
+	if !ok {
+		WriteError(w, r, http.StatusUnauthorized, CodeUnauthorized, "authentication required", nil)
+		return
+	}
+	probID, err := uuid.Parse(strings.TrimSpace(r.PathValue("problem_id")))
+	if err != nil {
+		WriteError(w, r, http.StatusBadRequest, CodeBadRequest, "invalid problem_id", nil)
+		return
+	}
+	var req service.ReplaceGroupMembersInput
+	if err := decodeJSONBody(w, r, defaultJSONBodyMaxBytes, &req); err != nil {
+		WriteError(w, r, http.StatusBadRequest, CodeBadRequest, "invalid JSON body", nil)
+		return
+	}
+	ip := ExtractClientIP(r, h.trustedProxies)
+	view, err := h.problems.ReplaceGroupDraftMembers(r.Context(), p, probID, req, ip)
+	if err != nil {
+		writeServiceError(w, r, "problem", err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{"problem": view})
+}
+
+func (h *ProblemHandler) handleAppendGroupMembers(w http.ResponseWriter, r *http.Request) {
+	p, ok := auth.PrincipalFromContext(r.Context())
+	if !ok {
+		WriteError(w, r, http.StatusUnauthorized, CodeUnauthorized, "authentication required", nil)
+		return
+	}
+	probID, err := uuid.Parse(strings.TrimSpace(r.PathValue("problem_id")))
+	if err != nil {
+		WriteError(w, r, http.StatusBadRequest, CodeBadRequest, "invalid problem_id", nil)
+		return
+	}
+	var req service.ReplaceGroupMembersInput
+	if err := decodeJSONBody(w, r, defaultJSONBodyMaxBytes, &req); err != nil {
+		WriteError(w, r, http.StatusBadRequest, CodeBadRequest, "invalid JSON body", nil)
+		return
+	}
+	ip := ExtractClientIP(r, h.trustedProxies)
+	view, err := h.problems.AppendGroupDraftMembers(r.Context(), p, probID, req, ip)
+	if err != nil {
+		writeServiceError(w, r, "problem", err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{"problem": view})
 }

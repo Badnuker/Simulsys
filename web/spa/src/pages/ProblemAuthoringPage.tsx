@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { authoringApi } from '../api/authoring';
 import { ApiError } from '../api/client';
 import { problemsApi } from '../api/problems';
@@ -7,6 +7,7 @@ import {
   CodingProblemWorkbench,
   type CodingWorkbenchTab,
 } from '../components/authoring/CodingProblemWorkbench';
+import { ProblemGroupWorkbench } from '../components/authoring/ProblemGroupWorkbench';
 import { ObjectiveProblemWorkbench } from '../components/authoring/ObjectiveProblemWorkbench';
 import { QuickAddDatasetFileForm } from '../components/authoring/QuickAddDatasetFileForm';
 import { StudentVisibilityPanel } from '../components/authoring/StudentVisibilityPanel';
@@ -68,6 +69,9 @@ function extractDiagnostics(err: unknown): ValidationDiagnostic[] {
 
 export function ProblemAuthoringPage() {
   const { problemId: routeProblemId } = useParams();
+  const [searchParams] = useSearchParams();
+  const attachToGroupId = searchParams.get('attachToGroup');
+  const [attachingToGroup, setAttachingToGroup] = useState(false);
   const navigate = useNavigate();
   const { locale, t } = useLocale();
   const userId = useAuth().user?.id;
@@ -762,8 +766,69 @@ export function ProblemAuthoringPage() {
     }
   }
 
+  async function handleAttachAndReturn() {
+    if (!attachToGroupId || !detail || attachingToGroup) return;
+    if (!detail.latest_revision_id) {
+      setError(t('problemGroup.attachPublishFirst'));
+      return;
+    }
+    setAttachingToGroup(true);
+    setError(null);
+    try {
+      await authoringApi.appendGroupMembers(attachToGroupId, {
+        members: [
+          {
+            source_problem_id: detail.id,
+            pinned_source_revision_id: detail.latest_revision_id,
+            points: 10,
+          },
+        ],
+      });
+      navigate(`/authoring/problems/${encodeURIComponent(attachToGroupId)}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('common.unknownError'));
+    } finally {
+      setAttachingToGroup(false);
+    }
+  }
+
+  if (detail?.problem_kind === 'group') {
+    return (
+      <ProblemGroupWorkbench
+        detail={detail}
+        plugins={plugins}
+        onReload={() => loadProblemDetail(detail.id, false)}
+      />
+    );
+  }
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+      {attachToGroupId && detail && (
+        <div
+          className="alert alert-ok"
+          data-testid="attach-to-group-banner"
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '12px',
+            flexWrap: 'wrap',
+          }}
+        >
+          <span>{t('problemGroup.attachBanner')}</span>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            disabled={attachingToGroup}
+            onClick={() => void handleAttachAndReturn()}
+            data-testid="attach-and-return-btn"
+          >
+            {attachingToGroup ? t('common.loading') : t('problemGroup.attachAndReturn')}
+          </button>
+        </div>
+      )}
+
       {/* Top Workbench Controls */}
       <div
         className="card card-pad"

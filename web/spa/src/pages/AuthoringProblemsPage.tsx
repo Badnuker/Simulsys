@@ -96,8 +96,13 @@ export function AuthoringProblemsPage() {
   const filteredProblems = useMemo(() => {
     const q = search.trim().toLowerCase();
     return problems.filter((p) => {
-      if (typeFilter && p.plugin_id !== typeFilter) {
-        return false;
+      if (typeFilter) {
+        if (typeFilter === 'problem_group') {
+          if (p.problem_kind !== 'group') return false;
+        } else {
+          if (p.problem_kind === 'group') return false;
+          if (p.plugin_id !== typeFilter) return false;
+        }
       }
 
       if (statusFilter === 'published' && !p.latest_revision) {
@@ -132,6 +137,23 @@ export function AuthoringProblemsPage() {
     }
   }
 
+  async function handleQuickCreateGroup() {
+    if (creating) return;
+    setCreating(true);
+    setError(null);
+    try {
+      const res = await authoringApi.createProblem({
+        problem_kind: 'group',
+        visibility: 'private',
+      });
+      setShowCreateModal(false);
+      navigate(`/authoring/problems/${res.problem.id}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('common.unknownError'));
+      setCreating(false);
+    }
+  }
+
   async function handleDiscardDraft(problem: ProblemSummary) {
     if (
       !window.confirm(
@@ -148,6 +170,11 @@ export function AuthoringProblemsPage() {
       setError(err instanceof Error ? err.message : t('common.unknownError'));
     }
   }
+
+  const groupCount = useMemo(
+    () => problems.filter((p) => p.problem_kind === 'group').length,
+    [problems],
+  );
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
@@ -206,6 +233,19 @@ export function AuthoringProblemsPage() {
             <span>{t('authoring.allTypes')}</span>
             <span className="mono" style={{ opacity: 0.8, fontSize: '11.5px' }}>
               {problems.length}
+            </span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={typeFilter === 'problem_group'}
+            data-testid="authoring-type-tab-problem_group"
+            className={`btn btn-sm${typeFilter === 'problem_group' ? ' btn-primary' : ''}`}
+            onClick={() => setTypeFilter('problem_group')}
+          >
+            <span>{t('problemGroup.typeBadge')}</span>
+            <span className="mono" style={{ opacity: 0.8, fontSize: '11.5px' }}>
+              {groupCount}
             </span>
           </button>
           {filterTabs.map((tab) => {
@@ -305,11 +345,34 @@ export function AuthoringProblemsPage() {
                   return (
                     <tr key={p.id}>
                       <td data-testid={`problem-code-cell-${p.id}`}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                           <span className="mono" style={{ fontWeight: 600 }}>
                             {p.slug || '-'}
                           </span>
-                          <PluginTypeBadge presentation={presentation} compact />
+                          {p.problem_kind === 'group' ? (
+                            <>
+                              <span className="badge badge-accent">{t('problemGroup.typeBadge')}</span>
+                              <span className="badge" data-testid={`group-summary-${p.id}`}>
+                                {t('problemGroup.memberCountSummary', {
+                                  count: String(p.group_summary?.member_count ?? 0),
+                                })}
+                              </span>
+                              {(p.group_summary?.plugin_breakdown ?? []).map((b) => (
+                                <span key={b.plugin_id} className="badge" style={{ fontSize: '11px' }}>
+                                  {b.count}{' '}
+                                  {
+                                    resolvePluginPresentation(
+                                      b.plugin_id,
+                                      manifestByPluginId.get(b.plugin_id),
+                                      t,
+                                    ).label
+                                  }
+                                </span>
+                              ))}
+                            </>
+                          ) : (
+                            <PluginTypeBadge presentation={presentation} compact />
+                          )}
                         </div>
                       </td>
                       <td>
@@ -407,6 +470,33 @@ export function AuthoringProblemsPage() {
                 gap: '12px',
               }}
             >
+              <button
+                type="button"
+                data-testid="quick-create-problem-group"
+                className="card"
+                disabled={creating}
+                style={{
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  gap: '12px',
+                  padding: '14px 16px',
+                  textAlign: 'left',
+                  cursor: creating ? 'not-allowed' : 'pointer',
+                  border: '1px solid var(--accent)',
+                  background: 'var(--surface)',
+                  transition: 'border-color 0.15s, background-color 0.15s',
+                }}
+                onClick={() => void handleQuickCreateGroup()}
+              >
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', minWidth: 0 }}>
+                  <span style={{ fontSize: '14.5px', fontWeight: 700, color: 'var(--text)' }}>
+                    {t('problemGroup.typeBadge')}
+                  </span>
+                  <div style={{ fontSize: '12.5px', color: 'var(--text-muted)', lineHeight: 1.45 }}>
+                    {t('problemGroup.createDesc')}
+                  </div>
+                </div>
+              </button>
               {quickCreateCards.map((card) => (
                 <button
                   key={card.pluginId}
