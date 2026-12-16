@@ -1,0 +1,334 @@
+import { fireEvent, render, screen } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import { LocaleProvider } from '../../contexts/LocaleContext';
+import { ThemeProvider } from '../../contexts/ThemeContext';
+import type {
+  EvaluationView,
+  GroupRevisionMemberPublicView,
+  PluginUIDescriptor,
+} from '../../types/api';
+import {
+  buildGroupSubmissionContent,
+  descriptorKey,
+  mergePreservedGroupAnswers,
+} from '../../utils/groupSolving';
+import { GradeReportWidget } from './GradeReportWidget';
+import { ProblemGroupSolver } from './ProblemGroupSolver';
+
+function renderWithLocale(ui: React.ReactNode) {
+  window.localStorage.setItem('simulsys.locale', 'en-US');
+  return render(
+    <ThemeProvider>
+      <LocaleProvider>{ui}</LocaleProvider>
+    </ThemeProvider>,
+  );
+}
+
+const objectiveDescriptor: PluginUIDescriptor = {
+  plugin_id: 'builtin.objective',
+  requested_version: '1.0.0',
+  resolved_version: '1.0.0',
+  display_name: 'Objective',
+  execution_mode: 'single_shot',
+  answer_payload_schema: { type: 'object' },
+  ui_schema: {
+    answer_input: { widget: 'form', workspace_layout: 'inline_sheet', layout: 'objective_single' },
+  },
+};
+
+const customSlotDescriptor: PluginUIDescriptor = {
+  plugin_id: 'thirdparty.sim_slots',
+  requested_version: '1.0.0',
+  resolved_version: '1.0.0',
+  display_name: 'Custom Sim',
+  execution_mode: 'staged_dag',
+  answer_payload_schema: { type: 'object' },
+  assets_base_url: '/plugin-assets/thirdparty.sim_slots/1.0.0',
+  ui_slots: {
+    answer_input: { entry: 'answer.html', mode: 'replace' },
+    report_viewer: { entry: 'report.html', mode: 'augment' },
+  },
+};
+
+const pureObjectiveMembers: GroupRevisionMemberPublicView[] = [
+  {
+    member_id: 'm1',
+    ordinal: 1,
+    points: 20,
+    child_problem_id: 'p1',
+    child_problem_revision_id: 'r1',
+    child_revision_no: 1,
+    title: 'Single Choice Q1',
+    statement_md: 'Pick Alpha.',
+    plugin_id: 'builtin.objective',
+    plugin_version: '1.0.0',
+    public_problem_config: {
+      kind: 'single_choice',
+      points: 20,
+      options: [
+        { option_id: 'opt_a', content_md: 'Alpha' },
+        { option_id: 'opt_b', content_md: 'Beta' },
+      ],
+    },
+  },
+  {
+    member_id: 'm2',
+    ordinal: 2,
+    points: 30,
+    child_problem_id: 'p2',
+    child_problem_revision_id: 'r2',
+    child_revision_no: 1,
+    title: 'True/False Q2',
+    statement_md: 'Earth orbits the Sun.',
+    plugin_id: 'builtin.objective',
+    plugin_version: '1.0.0',
+    public_problem_config: {
+      kind: 'true_false',
+      points: 30,
+    },
+  },
+];
+
+describe('ProblemGroupSolver', () => {
+  it('renders pure-objective stream with sticky Answer Sheet, accurate count, flag uncertain, and unanswered confirmation', () => {
+    const onSubmit = vi.fn();
+    const onFlag = vi.fn();
+    const onMemberChange = vi.fn();
+
+    renderWithLocale(
+      <ProblemGroupSolver
+        title="Pure Objective Quiz"
+        statementMd="Answer both questions."
+        members={pureObjectiveMembers}
+        descriptors={{
+          [descriptorKey('builtin.objective', '1.0.0')]: objectiveDescriptor,
+        }}
+        answersByMember={{
+          m1: { selected_option_id: 'opt_a' },
+          m2: {},
+        }}
+        attachments={[]}
+        flaggedMembers={['m2']}
+        onMemberAnswerChange={onMemberChange}
+        onAttachmentsChange={() => undefined}
+        onToggleFlag={onFlag}
+        onSubmitGroup={onSubmit}
+        submitting={false}
+        draftSavedLocally
+      />,
+    );
+
+    expect(screen.getByTestId('group-solver-pure-objective')).toBeInTheDocument();
+    expect(screen.getByTestId('group-answer-sheet')).toBeInTheDocument();
+    expect(screen.getByTestId('group-answer-sheet-progress')).toHaveTextContent('1 / 2');
+    expect(screen.getByTestId('group-flagged-count')).toHaveTextContent('1 flagged');
+    expect(screen.getByTestId('local-draft-saved-badge')).toBeInTheDocument();
+
+    // Toggle flag on m1
+    fireEvent.click(screen.getByTestId('flag-member-m1'));
+    expect(onFlag).toHaveBeenCalledWith('m1');
+
+    // Clicking Submit Group with m2 unanswered opens confirmation modal listing m2
+    fireEvent.click(screen.getByTestId('group-submit-btn'));
+    expect(onSubmit).not.toHaveBeenCalled();
+    const modal = screen.getByTestId('group-unanswered-confirm-modal');
+    expect(modal).toHaveTextContent('True/False Q2');
+
+    // Confirming submits anyway
+    fireEvent.click(screen.getByTestId('group-confirm-submit-btn'));
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders heterogeneous group with pinned material, nav sidebar, and lazy-mounted sandboxed Plugin UI Slot', () => {
+    const heteroMembers: GroupRevisionMemberPublicView[] = [
+      pureObjectiveMembers[0],
+      {
+        member_id: 'm_slot',
+        ordinal: 2,
+        points: 80,
+        child_problem_id: 'p_slot',
+        child_problem_revision_id: 'r_slot',
+        child_revision_no: 1,
+        title: 'Hardware Sim Task',
+        statement_md: 'Design the circuit.',
+        plugin_id: 'thirdparty.sim_slots',
+        plugin_version: '1.0.0',
+        public_problem_config: {},
+      },
+    ];
+
+    const { container } = renderWithLocale(
+      <ProblemGroupSolver
+        title="Heterogeneous Lab"
+        statementMd="Pinned shared lab specification."
+        members={heteroMembers}
+        descriptors={{
+          [descriptorKey('builtin.objective', '1.0.0')]: objectiveDescriptor,
+          [descriptorKey('thirdparty.sim_slots', '1.0.0')]: customSlotDescriptor,
+        }}
+        answersByMember={{ m1: { selected_option_id: 'opt_a' }, m_slot: {} }}
+        attachments={[]}
+        flaggedMembers={[]}
+        onMemberAnswerChange={() => undefined}
+        onAttachmentsChange={() => undefined}
+        onToggleFlag={() => undefined}
+        onSubmitGroup={() => undefined}
+        submitting={false}
+      />,
+    );
+
+    expect(screen.getByTestId('group-solver-heterogeneous')).toBeInTheDocument();
+    expect(screen.getByTestId('group-shared-material')).toHaveTextContent(
+      'Pinned shared lab specification.',
+    );
+    expect(screen.getByTestId('group-member-nav')).toBeInTheDocument();
+
+    // Heavy custom slot is collapsed & lazy-mounted (zero iframe initially!)
+    expect(screen.getByTestId('member-collapsed-hint-m_slot')).toBeInTheDocument();
+    expect(container.querySelector('iframe')).toBeNull();
+
+    // Expanding mounts sandboxed iframe with strict sandbox="allow-scripts"
+    fireEvent.click(screen.getByTestId('toggle-member-m_slot'));
+    const iframe = container.querySelector('iframe');
+    expect(iframe).not.toBeNull();
+    expect(iframe?.getAttribute('sandbox')).toBe('allow-scripts');
+  });
+
+  it('preserves untouched member answers across multi-attempt submissions and omits unanswered members', () => {
+    const descMap = {
+      [descriptorKey('builtin.objective', '1.0.0')]: objectiveDescriptor,
+    };
+    const merged = mergePreservedGroupAnswers(
+      pureObjectiveMembers,
+      { answers: { m2: { boolean_answer: true } }, flagged: ['m1'] },
+      { m1: { selected_option_id: 'opt_a' } },
+      descMap,
+    );
+    expect(merged.answers.m1).toEqual({ selected_option_id: 'opt_a' });
+    expect(merged.answers.m2).toEqual({ boolean_answer: true });
+    expect(merged.flagged).toEqual(['m1']);
+
+    const payload = buildGroupSubmissionContent(
+      pureObjectiveMembers,
+      { m1: { selected_option_id: 'opt_a' }, m2: {} },
+      descMap,
+    );
+    expect(Object.keys(payload)).toEqual(['m1']);
+  });
+});
+
+describe('ProblemGroupGradeReport via GradeReportWidget', () => {
+  it('renders heterogeneous aggregate banner, per-member status pills, ObjectiveGradeCard, and lazy custom report_viewer slot', () => {
+    const evalView: EvaluationView = {
+      id: 'eval-parent',
+      submission_id: 'sub-1',
+      eval_seq: 1,
+      trigger_kind: 'initial',
+      status: 'Running',
+      verdict: null,
+      auto_normalized_score: 0.2,
+      effective_normalized_score: 0.2,
+      summary: '1/3 members evaluated',
+      created_at: '2026-06-01T10:00:00Z',
+      updated_at: '2026-06-01T10:00:01Z',
+      member_evaluations: [
+        {
+          member_id: 'm1',
+          ordinal: 1,
+          points: 20,
+          child_problem_id: 'p1',
+          child_problem_revision_id: 'r1',
+          title: 'Single Choice Q1',
+          plugin_id: 'builtin.objective',
+          plugin_version: '1.0.0',
+          evaluation_id: 'eval-m1',
+          status: 'Completed',
+          verdict: 'Accepted',
+          auto_normalized_score: 1,
+          effective_normalized_score: 1,
+          earned_points: 20,
+          updated_at: '2026-06-01T10:00:01Z',
+          report: {
+            verdict: 'Accepted',
+            normalized_score: 1,
+            raw_score: 20,
+            raw_max_score: 20,
+            metrics: {
+              objective: {
+                kind: 'single_choice',
+                options: [
+                  { option_id: 'opt_a', content_md: 'Alpha' },
+                  { option_id: 'opt_b', content_md: 'Beta' },
+                ],
+                student_answer: { selected_option_id: 'opt_a' },
+                reference_answer: 'opt_a',
+                explanation_md: 'Alpha is correct.',
+                feedback_revealed: true,
+              },
+            },
+          },
+        },
+        {
+          member_id: 'm_slot',
+          ordinal: 2,
+          points: 50,
+          child_problem_id: 'p_slot',
+          child_problem_revision_id: 'r_slot',
+          title: 'Hardware Sim Task',
+          plugin_id: 'thirdparty.sim_slots',
+          plugin_version: '1.0.0',
+          evaluation_id: 'eval-m2',
+          status: 'Completed',
+          verdict: 'Accepted',
+          auto_normalized_score: 1,
+          effective_normalized_score: 1,
+          earned_points: 50,
+          updated_at: '2026-06-01T10:00:01Z',
+          report: {
+            verdict: 'Accepted',
+            normalized_score: 1,
+            summary: 'Waveform verified.',
+          },
+        },
+        {
+          member_id: 'm_sa',
+          ordinal: 3,
+          points: 30,
+          child_problem_id: 'p_sa',
+          child_problem_revision_id: 'r_sa',
+          title: 'Essay Q3',
+          plugin_id: 'builtin.short_answer',
+          plugin_version: '1.0.0',
+          evaluation_id: 'eval-m3',
+          status: 'AwaitingReview',
+          verdict: null,
+          updated_at: '2026-06-01T10:00:01Z',
+        },
+      ],
+    };
+
+    const { container } = renderWithLocale(
+      <GradeReportWidget
+        evaluation={evalView}
+        submissionId="sub-1"
+        memberDescriptors={{
+          [descriptorKey('builtin.objective', '1.0.0')]: objectiveDescriptor,
+          [descriptorKey('thirdparty.sim_slots', '1.0.0')]: customSlotDescriptor,
+        }}
+      />,
+    );
+
+    expect(screen.getByTestId('group-report-heterogeneous')).toBeInTheDocument();
+    expect(screen.getByTestId('group-member-pill-m1')).toHaveTextContent('20/20');
+    expect(screen.getByTestId('group-member-pill-m_sa')).toBeInTheDocument();
+    expect(screen.getByTestId('objective-grade-card')).toBeInTheDocument();
+    expect(screen.getByTestId('group-member-awaiting-review-m_sa')).toBeInTheDocument();
+
+    // Custom report_viewer slot is lazy-mounted on demand with strict sandbox="allow-scripts"
+    expect(container.querySelector('iframe')).toBeNull();
+    fireEvent.click(screen.getByTestId('load-member-report-slot-m_slot'));
+    const iframe = container.querySelector('iframe');
+    expect(iframe).not.toBeNull();
+    expect(iframe?.getAttribute('sandbox')).toBe('allow-scripts');
+  });
+});

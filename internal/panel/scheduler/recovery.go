@@ -116,6 +116,9 @@ func (s *Scheduler) failQueuedWorkUnit(ctx context.Context, wu *queuedWork, now 
 			}
 			s.publishEvaluationEvent(wu.EvaluationID, "terminal")
 		}
+		if effects.parentEvalID != nil {
+			s.publishEvaluationEvent(*effects.parentEvalID, "state")
+		}
 		if len(effects.canceledUnits) > 0 {
 			s.applyCanceledUnitsPostCommit(effects.canceledUnits, "evaluation_failed")
 		}
@@ -157,6 +160,9 @@ func (s *Scheduler) fenceProgress(nodeID uuid.UUID, p *simulsysv1.WorkUnitProgre
 		s.clk.Now().UTC(),
 	)
 	s.publishEvaluationEvent(lease.evaluationID, "progress")
+	if lease.parentEvalID != nil {
+		s.publishEvaluationEvent(*lease.parentEvalID, "progress")
+	}
 }
 
 func (s *Scheduler) rejectStale(nodeID uuid.UUID, leaseID string, seqNo int64) {
@@ -217,6 +223,9 @@ func (s *Scheduler) recoverExpired(ctx context.Context, now time.Time) {
 				obs.RecordEvaluation(s.resolvePluginIDForSubmission(ctx, effects.revisionID), effects.verdict, effects.evalDuration)
 			}
 			s.publishEvaluationEvent(lease.evaluationID, "terminal")
+		}
+		if effects.parentEvalID != nil {
+			s.publishEvaluationEvent(*effects.parentEvalID, "state")
 		}
 		if len(effects.canceledUnits) > 0 {
 			s.applyCanceledUnitsPostCommit(effects.canceledUnits, "evaluation_failed")

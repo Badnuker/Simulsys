@@ -6,6 +6,7 @@ import { problemsApi } from '../api/problems';
 import { submissionsApi } from '../api/submissions';
 import { extractAllowedLanguages } from '../components/widgets/AnswerInputRenderer';
 import { GradeReportWidget } from '../components/widgets/GradeReportWidget';
+import { ProblemGroupSolver } from '../components/widgets/ProblemGroupSolver';
 import { SafeMarkdown } from '../components/widgets/SafeMarkdown';
 import { useLocale } from '../contexts/LocaleContext';
 import { useEvaluationLiveStream } from '../hooks/useEvaluationLiveStream';
@@ -39,6 +40,15 @@ import {
   loadLocalAnswerDraft,
   saveLocalAnswerDraft,
 } from '../utils/objectiveDraftStorage';
+import {
+  buildFreePracticeGroupDraftKey,
+  buildGroupSubmissionContent,
+  clearGroupDraftState,
+  descriptorKey,
+  loadGroupDraftState,
+  mergePreservedGroupAnswers,
+  saveGroupDraftState,
+} from '../utils/groupSolving';
 
 type StudentSubPage = 'solve' | 'report' | 'submissions';
 
@@ -79,10 +89,14 @@ export function ProblemDetailPage() {
   );
   const [problem, setProblem] = useState<ProblemSummary | null>(null);
   const [descriptor, setDescriptor] = useState<PluginUIDescriptor | null>(null);
+  const [memberDescriptors, setMemberDescriptors] = useState<Record<string, PluginUIDescriptor | null>>({});
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [answerContent, setAnswerContent] = useState<Record<string, unknown>>({});
+  const [groupAnswers, setGroupAnswers] = useState<Record<string, Record<string, unknown>>>({});
+  const [flaggedMembers, setFlaggedMembers] = useState<string[]>([]);
+  const [groupDraftSaved, setGroupDraftSaved] = useState(false);
   const [attachments, setAttachments] = useState<AnswerAttachment[]>([]);
   const [validationErrors, setValidationErrors] = useState<SchemaValidationError[]>([]);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -147,22 +161,83 @@ export function ProblemDetailPage() {
         setProblem(prob);
 
         const revision = prob.latest_revision;
+        const isGroup = revision?.problem_kind === 'group' || prob.problem_kind === 'group';
         const pluginId = revision?.plugin_id || prob.plugin_id;
         const pluginVersion = revision?.plugin_version || prob.plugin_version;
         const pubConfig = (revision?.public_problem_config ?? revision?.problem_config) as
           | Record<string, unknown>
           | undefined;
 
+        const subsPromise = submissionsApi.list({ problem_id: problemId, limit: 20 }).catch(() => ({
+          submissions: [],
+          next_cursor: null,
+        }));
+
+        if (isGroup && revision?.group_members) {
+          const uniquePairs = new Map<string, { pluginId: string; pluginVersion: string }>();
+          for (const m of revision.group_members) {
+            uniquePairs.set(descriptorKey(m.plugin_id, m.plugin_version), {
+              pluginId: m.plugin_id,
+              pluginVersion: m.plugin_version,
+            });
+          }
+          const [descEntries, subsRes] = await Promise.all([
+            Promise.all(
+              Array.from(uniquePairs.entries()).map(async ([k, pair]) => {
+                const d = await problemsApi
+                  .getPluginUIDescriptor(pair.pluginId, pair.pluginVersion)
+                  .catch(() => null);
+                return [k, d] as const;
+              }),
+            ),
+            subsPromise,
+          ]);
+          if (!active) return;
+
+          const descMap: Record<string, PluginUIDescriptor | null> = {};
+          for (const [k, d] of descEntries) {
+            descMap[k] = d;
+          }
+          setDescriptor(null);
+          setMemberDescriptors(descMap);
+          const groupDraftKey = buildFreePracticeGroupDraftKey(prob.id, revision.id);
+          const localDraft = loadGroupDraftState(groupDraftKey);
+          const latestSubContent = subsRes.submissions?.[0]?.answer_payload?.content as
+            | Record<string, unknown>
+            | undefined;
+          const merged = mergePreservedGroupAnswers(
+            revision.group_members,
+            localDraft,
+            latestSubContent,
+            descMap,
+          );
+          setGroupAnswers(merged.answers);
+          setFlaggedMembers(merged.flagged);
+          setGroupDraftSaved(Boolean(localDraft));
+          setAnswerContent({});
+          setAttachments([]);
+          setSubmissions(subsRes.submissions ?? []);
+          setNextCursor(subsRes.next_cursor ?? null);
+
+          const firstSub = subsRes.submissions?.[0];
+          if (!searchParams.get('evaluationId') && firstSub?.active_evaluation_id) {
+            setSelectedSubmissionId(firstSub.id);
+            setSelectedEvaluationId(firstSub.active_evaluation_id);
+          }
+          return;
+        }
+
         const [descRes, subsRes] = await Promise.all([
           problemsApi.getPluginUIDescriptor(pluginId, pluginVersion).catch(() => null),
-          submissionsApi.list({ problem_id: problemId, limit: 20 }).catch(() => ({
-            submissions: [],
-            next_cursor: null,
-          })),
+          subsPromise,
         ]);
         if (!active) return;
 
         setDescriptor(descRes);
+        setMemberDescriptors({});
+        setGroupAnswers({});
+        setFlaggedMembers([]);
+        setGroupDraftSaved(false);
         const draftKey = revision?.id ? buildFreePracticeDraftKey(prob.id, revision.id) : null;
         const restored =
           draftKey && isObjectivePublicConfig(pubConfig) ? loadLocalAnswerDraft(draftKey) : null;
@@ -227,6 +302,8 @@ export function ProblemDetailPage() {
   });
 
   const revision = problem?.latest_revision ?? null;
+  const isProblemGroup = revision?.problem_kind === 'group' || problem?.problem_kind === 'group';
+  const groupMembers = revision?.group_members ?? [];
   const publicProblemConfig = useMemo(
     () =>
       (revision?.public_problem_config ?? revision?.problem_config ?? {}) as Record<
@@ -249,6 +326,34 @@ export function ProblemDetailPage() {
       return;
     }
     setSubmitError(null);
+
+    if (isProblemGroup) {
+      setSubmitting(true);
+      try {
+        const content = buildGroupSubmissionContent(groupMembers, groupAnswers, memberDescriptors);
+        const res = await submissionsApi.createFreePractice(
+          problem.id,
+          {
+            schema_version: '1',
+            content,
+            attachments,
+          },
+          revision.id,
+        );
+        setSubmissions((prev) => [res.submission, ...prev]);
+        clearGroupDraftState(buildFreePracticeGroupDraftKey(problem.id, revision.id));
+        setGroupDraftSaved(false);
+        setSelectedSubmissionId(res.submission.id);
+        setSelectedEvaluationId(res.evaluation.id);
+        setInitialEvaluation(res.evaluation);
+        syncSubPage('report', res.submission.id, res.evaluation.id);
+      } catch (err) {
+        setSubmitError(err instanceof Error ? err.message : t('common.unknownError'));
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
 
     // Independent client-side JSON Schema validation before submitting.
     const schemaErrors = validateAgainstJsonSchema(
@@ -454,9 +559,45 @@ export function ProblemDetailPage() {
         <div className="alert alert-warn">{t('problems.noPublishedRevision')}</div>
       )}
 
-      {/* Subpage 1: Solve (Variant A Viewport-Locked Equal-Height split or inline_sheet) */}
+      {/* Subpage 1: Solve (Problem Group solver OR Variant A Viewport-Locked Equal-Height split/inline_sheet) */}
       {subPage === 'solve' && (
-        workspaceLayout === 'inline_sheet' ? (
+        isProblemGroup && revision ? (
+          <ProblemGroupSolver
+            title={problem.title}
+            statementMd={statementMd}
+            members={groupMembers}
+            descriptors={memberDescriptors}
+            answersByMember={groupAnswers}
+            attachments={attachments}
+            flaggedMembers={flaggedMembers}
+            onMemberAnswerChange={(memberId, next) => {
+              const updated = { ...groupAnswers, [memberId]: next };
+              setGroupAnswers(updated);
+              saveGroupDraftState(buildFreePracticeGroupDraftKey(problem.id, revision.id), {
+                answers: updated,
+                flagged: flaggedMembers,
+              });
+              setGroupDraftSaved(true);
+            }}
+            onAttachmentsChange={setAttachments}
+            onToggleFlag={(memberId) => {
+              const nextFlagged = flaggedMembers.includes(memberId)
+                ? flaggedMembers.filter((id) => id !== memberId)
+                : [...flaggedMembers, memberId];
+              setFlaggedMembers(nextFlagged);
+              saveGroupDraftState(buildFreePracticeGroupDraftKey(problem.id, revision.id), {
+                answers: groupAnswers,
+                flagged: nextFlagged,
+              });
+              setGroupDraftSaved(true);
+            }}
+            onSubmitGroup={() => void handleSubmit()}
+            submitting={submitting}
+            readOnly={!canSubmit}
+            draftSavedLocally={groupDraftSaved}
+            submitError={submitError}
+          />
+        ) : workspaceLayout === 'inline_sheet' ? (
           <InlineSheetSolveView
             problem={problem}
             statementMd={statementMd}
@@ -548,6 +689,7 @@ export function ProblemDetailPage() {
             submissionId={selectedSubmissionId}
             connectionMode={connectionMode}
             descriptor={descriptor}
+            memberDescriptors={memberDescriptors}
             slotMode="readonly"
             onRefresh={() => void refreshEvaluation()}
           />

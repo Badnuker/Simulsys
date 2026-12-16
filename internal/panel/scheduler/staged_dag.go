@@ -26,9 +26,17 @@ type commitEffects struct {
 	canceledUnits []store.WorkUnit
 	cancelReason  string
 	evalTerminal  bool
+	parentEvalID  *uuid.UUID
 	revisionID    uuid.UUID
 	verdict       string
 	evalDuration  time.Duration
+}
+
+func effectiveRevisionID(sub store.Submission, eval store.Evaluation) uuid.UUID {
+	if eval.ProblemRevisionID != nil {
+		return *eval.ProblemRevisionID
+	}
+	return sub.ProblemRevisionID
 }
 
 func workUnitKindToProto(kind string) simulsysv1.WorkUnitKind {

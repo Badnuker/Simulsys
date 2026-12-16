@@ -1070,6 +1070,26 @@ export const zhCN = {
     backToLibrary: '返回题库',
     visibilityLabel: '可见性',
   },
+  groupSolving: {
+    sharedMaterialTitle: '公共材料',
+    memberNavTitle: '题目导航',
+    flagUncertain: '标记不确定',
+    flaggedLabel: '已标记不确定',
+    flaggedCount: '已插旗 {count} 题',
+    submitGroup: '提交整组',
+    unansweredTitle: '存在未作答题目',
+    unansweredDescription: '当前还有 {count} 道题尚未作答，确认仍要提交整组吗？',
+    continueEditing: '返回继续作答',
+    confirmSubmitAnyway: '确认提交整组',
+    expandWorkspace: '展开作答区',
+    collapseWorkspace: '收起作答区',
+    lazyWorkspaceHint: '此题型工作区按需懒加载，点击右上角「展开作答区」开始作答。',
+  },
+  groupReport: {
+    memberOverviewTitle: '各成员评测状态',
+    lazyReportHint: '此成员包含自定义评测报告视图，可按需加载查看详情。',
+    loadCustomReport: '加载自定义报告',
+  },
 } as const;
 
 type DeepStringify<T> = {

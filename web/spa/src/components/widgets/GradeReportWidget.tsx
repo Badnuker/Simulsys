@@ -14,6 +14,7 @@ import {
 import { PluginSlotFrame } from '../plugin/PluginSlotFrame';
 import { DiffLogViewerWidget } from './DiffLogViewerWidget';
 import { extractObjectiveReportMeta, ObjectiveGradeCard } from './ObjectiveGradeCard';
+import { ProblemGroupGradeReport } from './ProblemGroupGradeReport';
 
 export interface GradeReportWidgetProps {
   evaluation: EvaluationView | null;
@@ -22,6 +23,8 @@ export interface GradeReportWidgetProps {
   onRefresh?: () => void;
   /** Optional resolved Plugin UI Descriptor for mounting sandboxed `report_viewer` slot. */
   descriptor?: PluginUIDescriptor | null;
+  /** Optional map of member descriptors (keyed by `${plugin_id}@${plugin_version}`) for Problem Group reports. */
+  memberDescriptors?: Record<string, PluginUIDescriptor | null>;
   /** Slot mode passed to `report_viewer` ('readonly' for students, 'review' for graders). */
   slotMode?: 'readonly' | 'review';
   /** Optional explicit custom slot override (used in unit tests or custom wrappers). */
@@ -52,6 +55,7 @@ export function GradeReportWidget({
   connectionMode = 'idle',
   onRefresh,
   descriptor,
+  memberDescriptors,
   slotMode = 'readonly',
   customReportSlot,
   customReportSlotMode = 'augment',
@@ -374,6 +378,17 @@ export function GradeReportWidget({
                 maxHeight={220}
               />
             </section>
+          )}
+
+          {/* Problem Group Member Evaluations Report */}
+          {evaluation.member_evaluations && evaluation.member_evaluations.length > 0 && (
+            <ProblemGroupGradeReport
+              evaluation={evaluation}
+              submissionId={effectiveSubmissionId}
+              memberEvaluations={evaluation.member_evaluations}
+              memberDescriptors={memberDescriptors}
+              slotMode={slotMode}
+            />
           )}
 
           {/* Visual Objective Grading Card (replaces raw Score Items / Stages tables by default) */}

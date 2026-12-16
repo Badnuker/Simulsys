@@ -287,6 +287,11 @@ CREATE INDEX idx_submissions_revision ON submissions (problem_revision_id);
 CREATE TABLE evaluations (
     id                         UUID PRIMARY KEY,
     submission_id              UUID NOT NULL REFERENCES submissions(id) ON DELETE RESTRICT,
+    parent_evaluation_id       UUID REFERENCES evaluations(id) ON DELETE CASCADE,
+    group_member_id            TEXT,
+    problem_revision_id        UUID REFERENCES problem_revisions(id) ON DELETE RESTRICT,
+    member_points              DOUBLE PRECISION CHECK (member_points IS NULL OR member_points > 0),
+    member_answer_payload_json JSONB,
     eval_seq                   INT NOT NULL CHECK (eval_seq >= 1),
     trigger_kind               TEXT NOT NULL CHECK (trigger_kind IN ('initial', 'single_rejudge', 'batch_rejudge')),
     force_override_reviewed    BOOLEAN NOT NULL DEFAULT FALSE,
@@ -303,6 +308,10 @@ CREATE TABLE evaluations (
         OR (status = 'Completed' AND verdict IS NOT NULL)
         OR (status = 'Canceled')
     ),
+    CHECK (
+        (parent_evaluation_id IS NULL AND group_member_id IS NULL)
+        OR (parent_evaluation_id IS NOT NULL AND group_member_id IS NOT NULL AND problem_revision_id IS NOT NULL AND member_points IS NOT NULL)
+    ),
     auto_normalized_score      DOUBLE PRECISION CHECK (auto_normalized_score IS NULL OR (auto_normalized_score >= 0 AND auto_normalized_score <= 1)),
     effective_normalized_score DOUBLE PRECISION CHECK (effective_normalized_score IS NULL OR (effective_normalized_score >= 0 AND effective_normalized_score <= 1)),
     latest_review_id           UUID,
@@ -311,10 +320,18 @@ CREATE TABLE evaluations (
     started_at                 TIMESTAMPTZ,
     finished_at                TIMESTAMPTZ,
     created_at                 TIMESTAMPTZ NOT NULL,
-    updated_at                 TIMESTAMPTZ NOT NULL,
-    UNIQUE (submission_id, eval_seq)
+    updated_at                 TIMESTAMPTZ NOT NULL
 );
 
+CREATE UNIQUE INDEX idx_evaluations_submission_top_seq
+    ON evaluations (submission_id, eval_seq)
+    WHERE parent_evaluation_id IS NULL;
+CREATE UNIQUE INDEX idx_evaluations_parent_member_seq
+    ON evaluations (parent_evaluation_id, group_member_id, eval_seq)
+    WHERE parent_evaluation_id IS NOT NULL;
+CREATE INDEX idx_evaluations_parent
+    ON evaluations (parent_evaluation_id)
+    WHERE parent_evaluation_id IS NOT NULL;
 CREATE INDEX idx_evaluations_active_status ON evaluations (status) WHERE status IN ('Pending', 'Running');
 CREATE INDEX idx_evaluations_submission ON evaluations (submission_id, eval_seq DESC);
 

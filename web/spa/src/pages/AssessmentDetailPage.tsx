@@ -5,6 +5,7 @@ import { problemsApi } from '../api/problems';
 import { AnswerInputSlot } from '../components/plugin/AnswerInputSlot';
 import { extractAllowedLanguages } from '../components/widgets/AnswerInputRenderer';
 import { GradeReportWidget } from '../components/widgets/GradeReportWidget';
+import { ProblemGroupSolver } from '../components/widgets/ProblemGroupSolver';
 import { SafeMarkdown } from '../components/widgets/SafeMarkdown';
 import { useAuth } from '../contexts/AuthContext';
 import { useCountdown } from '../contexts/CountdownContext';
@@ -43,6 +44,15 @@ import {
   loadLocalAnswerDraft,
   saveLocalAnswerDraft,
 } from '../utils/objectiveDraftStorage';
+import {
+  buildAssessmentGroupDraftKey,
+  buildGroupSubmissionContent,
+  clearGroupDraftState,
+  descriptorKey,
+  loadGroupDraftState,
+  mergePreservedGroupAnswers,
+  saveGroupDraftState,
+} from '../utils/groupSolving';
 
 type DetailTab = 'solve' | 'manage' | 'members' | 'gradebook';
 type SolveSubPage = 'solve' | 'report' | 'submissions';
@@ -88,6 +98,10 @@ export function AssessmentDetailPage() {
   const [solveSubPage, setSolveSubPage] = useState<SolveSubPage>('solve');
   const [itemRevision, setItemRevision] = useState<ProblemRevisionPublic | null>(null);
   const [descriptor, setDescriptor] = useState<PluginUIDescriptor | null>(null);
+  const [memberDescriptors, setMemberDescriptors] = useState<Record<string, PluginUIDescriptor | null>>({});
+  const [groupAnswers, setGroupAnswers] = useState<Record<string, Record<string, unknown>>>({});
+  const [flaggedMembers, setFlaggedMembers] = useState<string[]>([]);
+  const [groupDraftSaved, setGroupDraftSaved] = useState(false);
   const [answerContent, setAnswerContent] = useState<Record<string, unknown>>({});
   const [attachments, setAttachments] = useState<AnswerAttachment[]>([]);
   const [validationErrors, setValidationErrors] = useState<SchemaValidationError[]>([]);
@@ -168,11 +182,69 @@ export function AssessmentDetailPage() {
         if (!active) return;
         const rev = revRes.revision;
         setItemRevision(rev);
+        const isGroup = rev.problem_kind === 'group' && Array.isArray(rev.group_members);
+        const subsRes = await assessmentsApi
+          .listSubmissions(assessmentId)
+          .catch(() => ({ submissions: [] }));
+        if (!active) return;
+        const filteredSubs = (subsRes.submissions ?? []).filter(
+          (s) => s.assessment_item_id === selectedItemId,
+        );
+        setItemSubmissions(filteredSubs);
+
+        if (isGroup && rev.group_members) {
+          const uniquePairs = new Map<string, { pluginId: string; pluginVersion: string }>();
+          for (const m of rev.group_members) {
+            uniquePairs.set(descriptorKey(m.plugin_id, m.plugin_version), {
+              pluginId: m.plugin_id,
+              pluginVersion: m.plugin_version,
+            });
+          }
+          const descEntries = await Promise.all(
+            Array.from(uniquePairs.entries()).map(async ([k, pair]) => {
+              const d = await problemsApi
+                .getPluginUIDescriptor(pair.pluginId, pair.pluginVersion)
+                .catch(() => null);
+              return [k, d] as const;
+            }),
+          );
+          if (!active) return;
+          const descMap: Record<string, PluginUIDescriptor | null> = {};
+          for (const [k, d] of descEntries) {
+            descMap[k] = d;
+          }
+          setDescriptor(null);
+          setMemberDescriptors(descMap);
+          const groupDraftKey = buildAssessmentGroupDraftKey(assessmentId, selectedItemId, rev.id);
+          const localDraft = loadGroupDraftState(groupDraftKey);
+          const latestSubContent = filteredSubs[0]?.answer_payload?.content as
+            | Record<string, unknown>
+            | undefined;
+          const merged = mergePreservedGroupAnswers(
+            rev.group_members,
+            localDraft,
+            latestSubContent,
+            descMap,
+          );
+          setGroupAnswers(merged.answers);
+          setFlaggedMembers(merged.flagged);
+          setGroupDraftSaved(Boolean(localDraft));
+          setAnswerContent({});
+          setAttachments([]);
+          setValidationErrors([]);
+          setSolveSubPage('solve');
+          return;
+        }
+
         const desc = await problemsApi
           .getPluginUIDescriptor(rev.plugin_id, rev.plugin_version)
           .catch(() => null);
         if (!active) return;
         setDescriptor(desc);
+        setMemberDescriptors({});
+        setGroupAnswers({});
+        setFlaggedMembers([]);
+        setGroupDraftSaved(false);
         const pubCfg = (rev.public_problem_config ?? rev.problem_config) as
           | Record<string, unknown>
           | undefined;
@@ -182,15 +254,6 @@ export function AssessmentDetailPage() {
         setAttachments([]);
         setValidationErrors([]);
         setSolveSubPage('solve');
-        assessmentsApi
-          .listSubmissions(assessmentId)
-          .then((r) => {
-            if (!active) return;
-            setItemSubmissions(
-              (r.submissions ?? []).filter((s) => s.assessment_item_id === selectedItemId),
-            );
-          })
-          .catch(() => undefined);
       } catch (err) {
         if (!active) return;
         setError(err instanceof Error ? err.message : t('common.unknownError'));
@@ -261,6 +324,46 @@ export function AssessmentDetailPage() {
   async function handleSubmit() {
     if (!assessmentId || !selectedItemId || isReadOnly || submitting) return;
     setError(null);
+    const isGroupItem = itemRevision?.problem_kind === 'group';
+    if (isGroupItem && itemRevision) {
+      setSubmitting(true);
+      try {
+        const content = buildGroupSubmissionContent(
+          itemRevision.group_members ?? [],
+          groupAnswers,
+          memberDescriptors,
+        );
+        const res = await assessmentsApi.createSubmission(
+          assessmentId,
+          selectedItemId,
+          {
+            schema_version: '1',
+            content,
+            attachments,
+          },
+          myAttempt?.id,
+        );
+        clearGroupDraftState(buildAssessmentGroupDraftKey(assessmentId, selectedItemId, itemRevision.id));
+        setGroupDraftSaved(false);
+        setActiveSubId(res.submission.id);
+        setActiveEvalId(res.evaluation.id);
+        setInitialEval(res.evaluation);
+        setSolveSubPage('report');
+        assessmentsApi
+          .listSubmissions(assessmentId)
+          .then((r) =>
+            setItemSubmissions(
+              (r.submissions ?? []).filter((s) => s.assessment_item_id === selectedItemId),
+            ),
+          )
+          .catch(() => undefined);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : t('common.unknownError'));
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
     const schemaErrors = validateAgainstJsonSchema(
       descriptor?.answer_payload_schema,
       answerContent,
@@ -592,7 +695,49 @@ export function AssessmentDetailPage() {
                     </div>
 
                     {solveSubPage === 'solve' && (
-                      workspaceLayout === 'inline_sheet' ? (
+                      itemRevision.problem_kind === 'group' ? (
+                        <ProblemGroupSolver
+                          title={itemRevision.title}
+                          statementMd={itemRevision.statement_md}
+                          members={itemRevision.group_members ?? []}
+                          descriptors={memberDescriptors}
+                          answersByMember={groupAnswers}
+                          attachments={attachments}
+                          flaggedMembers={flaggedMembers}
+                          onMemberAnswerChange={(memberId, next) => {
+                            const updated = { ...groupAnswers, [memberId]: next };
+                            setGroupAnswers(updated);
+                            saveGroupDraftState(
+                              buildAssessmentGroupDraftKey(assessmentId, selectedItemId, itemRevision.id),
+                              { answers: updated, flagged: flaggedMembers },
+                            );
+                            setGroupDraftSaved(true);
+                          }}
+                          onAttachmentsChange={setAttachments}
+                          onToggleFlag={(memberId) => {
+                            const nextFlagged = flaggedMembers.includes(memberId)
+                              ? flaggedMembers.filter((id) => id !== memberId)
+                              : [...flaggedMembers, memberId];
+                            setFlaggedMembers(nextFlagged);
+                            saveGroupDraftState(
+                              buildAssessmentGroupDraftKey(assessmentId, selectedItemId, itemRevision.id),
+                              { answers: groupAnswers, flagged: nextFlagged },
+                            );
+                            setGroupDraftSaved(true);
+                          }}
+                          onSubmitGroup={() => void handleSubmit()}
+                          submitting={submitting}
+                          readOnly={isReadOnly}
+                          draftSavedLocally={groupDraftSaved}
+                          submitError={error}
+                          uploadContext={{ assessmentId, itemId: selectedItemId }}
+                          footerMeta={
+                            myAttempt
+                              ? `${t('assessments.attemptStarted')}: ${formatDateTime(myAttempt.effective_deadline, locale)}`
+                              : undefined
+                          }
+                        />
+                      ) : workspaceLayout === 'inline_sheet' ? (
                         <div className="va-grid-sheet" data-testid="solve-layout-inline-sheet">
                           <section className="card va-pane-locked">
                             <div className="card-head">
@@ -732,6 +877,7 @@ export function AssessmentDetailPage() {
                               evaluation={liveEval}
                               submissionId={activeSubId}
                               descriptor={descriptor}
+                              memberDescriptors={memberDescriptors}
                               slotMode="readonly"
                             />
                           </div>

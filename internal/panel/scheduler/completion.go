@@ -93,6 +93,9 @@ func (s *Scheduler) HandleWorkUnitCompleted(streamCtx context.Context, nodeID uu
 		} else if evalID != uuid.Nil {
 			s.publishEvaluationEvent(evalID, "state")
 		}
+		if effects.parentEvalID != nil {
+			s.publishEvaluationEvent(*effects.parentEvalID, "state")
+		}
 		if len(effects.canceledUnits) > 0 {
 			reason := effects.cancelReason
 			if reason == "" {
@@ -232,7 +235,8 @@ func (s *Scheduler) commitGradeReportTx(ctx context.Context, tx pgx.Tx, sub stor
 	}
 	return commitEffects{
 		evalTerminal: true,
-		revisionID:   sub.ProblemRevisionID,
+		parentEvalID: eval.ParentEvaluationID,
+		revisionID:   effectiveRevisionID(sub, eval),
 		verdict:      verdictLabel,
 		evalDuration: now.Sub(eval.CreatedAt),
 	}, s.lifecycle.FinalizeAutoTx(ctx, tx, sub, eval, status, report.Verdict, report.NormalizedScore, inlineSummary, now)
@@ -385,7 +389,8 @@ func (s *Scheduler) failAttemptTx(ctx context.Context, tx pgx.Tx, sub store.Subm
 		canceledUnits: canceledUnits,
 		cancelReason:  "evaluation_failed",
 		evalTerminal:  true,
-		revisionID:    sub.ProblemRevisionID,
+		parentEvalID:  eval.ParentEvaluationID,
+		revisionID:    effectiveRevisionID(sub, eval),
 		verdict:       verdict,
 		evalDuration:  now.Sub(eval.CreatedAt),
 	}, s.lifecycle.FinalizeAutoTx(ctx, tx, sub, eval, gradereport.StatusFailed, &verdict, nil, safeFailureMessage, now)

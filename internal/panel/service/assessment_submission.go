@@ -20,7 +20,7 @@ func (s *SubmissionService) CreateAssessmentSubmission(ctx context.Context, acto
 		return result, ErrForbidden
 	}
 	a := s.assessments
-	var workID uuid.UUID
+	var workIDs []uuid.UUID
 	err = assessmentError(store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		assessment, item, attempt, policy, err := a.submissionContext(ctx, tx, actor, id, itemID)
 		if err != nil {
@@ -43,14 +43,16 @@ func (s *SubmissionService) CreateAssessmentSubmission(ctx context.Context, acto
 		if assessment.DurationSeconds != nil {
 			priority = store.WorkUnitPriorityInteractiveRealtime
 		}
-		result, workID, err = s.createSubmissionTx(ctx, tx, sub, rev, payload, priority)
+		result, workIDs, err = s.createSubmissionTx(ctx, tx, sub, rev, payload, priority)
 		if err != nil {
 			return err
 		}
 		return a.assessments.ProjectScoresTx(ctx, tx, id, &sub.UserID, &itemID)
 	}))
 	if err == nil && s.enqueuer != nil {
-		s.enqueuer.Enqueue(workID)
+		for _, workID := range workIDs {
+			s.enqueuer.Enqueue(workID)
+		}
 	}
 	return
 }

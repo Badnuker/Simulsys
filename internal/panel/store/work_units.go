@@ -240,7 +240,8 @@ type DispatchCandidate struct {
 }
 
 const selectDispatchCandidatesSQL = `
-	SELECT w.id, w.evaluation_id, s.user_id, s.id AS submission_id, s.problem_revision_id,
+	SELECT w.id, w.evaluation_id, s.user_id, s.id AS submission_id,
+		COALESCE(e.problem_revision_id, s.problem_revision_id) AS problem_revision_id,
 		w.stage_id, w.unit_id,
 		w.kind, w.execution_class, w.priority, w.attempt_no,
 		w.unit_payload_json, w.unmatchable_since, w.updated_at

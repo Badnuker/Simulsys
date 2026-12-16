@@ -105,6 +105,7 @@ type EvaluationView struct {
 	EffectiveNormalizedScore *float64                        `json:"effective_normalized_score"`
 	Summary                  string                          `json:"summary,omitempty"`
 	Report                   *gradereport.GradeReport        `json:"report,omitempty"`
+	MemberEvaluations        []MemberEvaluationView          `json:"member_evaluations,omitempty"`
 	LiveProgress             *stageddag.LiveProgressSnapshot `json:"live_progress,omitempty"`
 	DiagnosticSummary        any                             `json:"diagnostic_summary,omitempty"`
 	StartedAt                *time.Time                      `json:"started_at,omitempty"`
@@ -232,55 +233,60 @@ func (s *SubmissionService) CreateFreePracticeSubmission(
 
 	sub := store.Submission{UserID: actor.User.ID, ProblemID: problemID, ProblemRevisionID: rev.ID, CreatedAt: s.clk.Now().UTC()}
 	var result CreateSubmissionResult
-	var workID uuid.UUID
+	var workIDs []uuid.UUID
 	err = store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		result, workID, err = s.createSubmissionTx(ctx, tx, sub, rev, in.AnswerPayload, store.WorkUnitPriorityNormalSubmission)
+		result, workIDs, err = s.createSubmissionTx(ctx, tx, sub, rev, in.AnswerPayload, store.WorkUnitPriorityNormalSubmission)
 		return err
 	})
 	if err == nil && s.enqueuer != nil {
-		s.enqueuer.Enqueue(workID)
+		for _, workID := range workIDs {
+			s.enqueuer.Enqueue(workID)
+		}
 	}
 	return result, err
 }
 
-func (s *SubmissionService) createSubmissionTx(ctx context.Context, tx pgx.Tx, sub store.Submission, rev store.ProblemRevision, payload AnswerPayload, priority string) (CreateSubmissionResult, uuid.UUID, error) {
+func (s *SubmissionService) createSubmissionTx(ctx context.Context, tx pgx.Tx, sub store.Submission, rev store.ProblemRevision, payload AnswerPayload, priority string) (CreateSubmissionResult, []uuid.UUID, error) {
+	if rev.ProblemKind == store.ProblemKindGroup {
+		return s.createGroupSubmissionTx(ctx, tx, sub, rev, payload, priority)
+	}
 	var result CreateSubmissionResult
 	pluginRec, manifest, err := decodeStoredPlugin(s.pluginSvc.plugins.GetForSubmissionTx(ctx, tx, rev.PluginID, rev.PluginVersion))
 	if err != nil {
-		return result, uuid.Nil, err
+		return result, nil, err
 	}
 	if !pluginRec.Enabled {
-		return result, uuid.Nil, fmt.Errorf("%w: plugin %s@%s is disabled", ErrPluginDisabled, rev.PluginID, rev.PluginVersion)
+		return result, nil, fmt.Errorf("%w: plugin %s@%s is disabled", ErrPluginDisabled, rev.PluginID, rev.PluginVersion)
 	}
 	if err := requireActivatedExecutionMode(pluginRec.ExecutionMode); err != nil {
-		return result, uuid.Nil, err
+		return result, nil, err
 	}
 	canonical, attachments, err := ValidateAndCanonicalizeAnswerPayload(manifest, payload)
 	if err != nil {
-		return result, uuid.Nil, err
+		return result, nil, err
 	}
 	now := sub.CreatedAt
 	sub.ID = uuidv7.NewAt(now)
 	sub.AnswerPayloadJSON = canonical
 	sub.EffectiveStatus = gradereport.StatusPending
 	if err := s.submissions.CreateTx(ctx, tx, sub); err != nil {
-		return result, uuid.Nil, err
+		return result, nil, err
 	}
 	ev, workID, err := s.createEvaluationTx(ctx, tx, store.Evaluation{
 		SubmissionID: sub.ID, TriggerKind: store.EvalTriggerInitial, CreatedAt: now,
 	}, pluginRec.ExecutionMode, priority)
 	if err != nil {
-		return result, uuid.Nil, err
+		return result, nil, err
 	}
 	if err := s.submissions.SetActiveEvaluationTx(ctx, tx, sub.ID, ev.ID); err != nil {
-		return result, uuid.Nil, err
+		return result, nil, err
 	}
 	if err := s.referenceAttachmentsTx(ctx, tx, sub, attachments); err != nil {
-		return result, uuid.Nil, err
+		return result, nil, err
 	}
 	sub.ActiveEvaluationID = &ev.ID
 	sub.NextEvalSeq = ev.EvalSeq
-	return CreateSubmissionResult{Submission: toSubmissionView(sub), Evaluation: toEvaluationView(ev, nil, nil)}, workID, nil
+	return CreateSubmissionResult{Submission: toSubmissionView(sub), Evaluation: toEvaluationView(ev, nil, nil)}, []uuid.UUID{workID}, nil
 }
 
 func requireActivatedExecutionMode(mode string) error {
@@ -567,6 +573,17 @@ func (s *SubmissionService) applyObjectiveFeedbackVisibility(
 	visibility rbac.VisibilityPolicy,
 	report *gradereport.GradeReport,
 ) error {
+	return s.applyObjectiveFeedbackVisibilityForRevision(ctx, role, sub, sub.ProblemRevisionID, visibility, report)
+}
+
+func (s *SubmissionService) applyObjectiveFeedbackVisibilityForRevision(
+	ctx context.Context,
+	role rbac.SubmissionRole,
+	sub store.Submission,
+	revisionID uuid.UUID,
+	visibility rbac.VisibilityPolicy,
+	report *gradereport.GradeReport,
+) error {
 	if report == nil || report.Metrics == nil {
 		return nil
 	}
@@ -587,7 +604,7 @@ func (s *SubmissionService) applyObjectiveFeedbackVisibility(
 		}
 	}
 
-	rev, err := s.problems.GetRevision(ctx, sub.ProblemRevisionID)
+	rev, err := s.problems.GetRevision(ctx, revisionID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			objMap["feedback_revealed"] = false
@@ -743,6 +760,13 @@ func (s *SubmissionService) GetEvaluation(ctx context.Context, actor *auth.Princ
 	}
 
 	view := redactEvaluationView(toEvaluationView(ev, report, diagView), visibility, ev.LatestReviewID != nil)
+	memberEvals, err := s.loadGroupMemberEvaluations(ctx, role, sub, ev, visibility)
+	if err != nil {
+		return EvaluationView{}, err
+	}
+	if len(memberEvals) > 0 {
+		view.MemberEvaluations = memberEvals
+	}
 	if (ev.Status == gradereport.StatusPending || ev.Status == gradereport.StatusRunning) && s.execution.canceler != nil {
 		view.LiveProgress = visibility.RedactLiveProgress(role, s.execution.canceler.LiveProgress(ev.ID))
 	}
@@ -806,22 +830,9 @@ func ValidateAndCanonicalizeAnswerPayload(manifest PluginManifest, payload Answe
 		return nil, nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
 	}
 
-	attachments := make([]AnswerAttachment, 0, len(payload.Attachments))
-	for i, att := range payload.Attachments {
-		name := strings.TrimSpace(att.Name)
-		if name == "" {
-			return nil, nil, fmt.Errorf("%w: answer_payload.attachments[%d].name is required", ErrInvalidInput, i)
-		}
-		normSHA, err := blobstore.NormalizeSHA256(att.SHA256)
-		if err != nil {
-			return nil, nil, fmt.Errorf("%w: answer_payload.attachments[%d].sha256: %v", ErrInvalidInput, i, err)
-		}
-		if att.SizeBytes < 0 {
-			return nil, nil, fmt.Errorf("%w: answer_payload.attachments[%d].size_bytes must be non-negative", ErrInvalidInput, i)
-		}
-		att.Name = name
-		att.SHA256 = normSHA
-		attachments = append(attachments, att)
+	attachments, err := validateAnswerAttachments(payload.Attachments)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	canonical := AnswerPayload{
@@ -834,6 +845,27 @@ func ValidateAndCanonicalizeAnswerPayload(manifest PluginManifest, payload Answe
 		return nil, nil, fmt.Errorf("marshal canonical answer_payload: %w", err)
 	}
 	return raw, attachments, nil
+}
+
+func validateAnswerAttachments(in []AnswerAttachment) ([]AnswerAttachment, error) {
+	attachments := make([]AnswerAttachment, 0, len(in))
+	for i, att := range in {
+		name := strings.TrimSpace(att.Name)
+		if name == "" {
+			return nil, fmt.Errorf("%w: answer_payload.attachments[%d].name is required", ErrInvalidInput, i)
+		}
+		normSHA, err := blobstore.NormalizeSHA256(att.SHA256)
+		if err != nil {
+			return nil, fmt.Errorf("%w: answer_payload.attachments[%d].sha256: %v", ErrInvalidInput, i, err)
+		}
+		if att.SizeBytes < 0 {
+			return nil, fmt.Errorf("%w: answer_payload.attachments[%d].size_bytes must be non-negative", ErrInvalidInput, i)
+		}
+		att.Name = name
+		att.SHA256 = normSHA
+		attachments = append(attachments, att)
+	}
+	return attachments, nil
 }
 
 func (s *SubmissionService) authorizeSubmissionRead(ctx context.Context, actor *auth.Principal, sub store.Submission) (rbac.SubmissionRole, error) {

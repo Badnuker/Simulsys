@@ -66,6 +66,7 @@ type DiagnosticAttempt struct {
 type workLease struct {
 	workUnitID   uuid.UUID
 	evaluationID uuid.UUID
+	parentEvalID *uuid.UUID
 	nodeID       uuid.UUID
 	pluginID     string
 	stageID      string
@@ -515,12 +516,13 @@ func (s *Scheduler) tryDispatchWorkUnit(ctx context.Context, wu *queuedWork, rou
 
 	// Write-Ahead Lease persistence BEFORE sending DispatchWorkUnit!
 	var sub store.Submission
+	var lockedEval store.Evaluation
 	err = store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		lockedSub, lockedEval, err := s.lifecycle.LockTx(ctx, tx, wu.SubmissionID, wu.EvaluationID)
+		lockedSub, ev, err := s.lifecycle.LockTx(ctx, tx, wu.SubmissionID, wu.EvaluationID)
 		if err != nil {
 			return err
 		}
-		if !evaluation.ExecutionOpen(lockedEval.Status) {
+		if !evaluation.ExecutionOpen(ev.Status) {
 			return store.ErrConflict
 		}
 		enabled, err := s.plugins.LockDispatchableTx(ctx, tx, rev.PluginID, rev.PluginVersion)
@@ -528,10 +530,11 @@ func (s *Scheduler) tryDispatchWorkUnit(ctx context.Context, wu *queuedWork, rou
 			return err
 		}
 		sub = lockedSub
+		lockedEval = ev
 		if err := s.workUnits.MarkDispatchedTx(ctx, tx, wu.ID, targetNodeID, attemptNo, leaseID, now); err != nil {
 			return err
 		}
-		return s.lifecycle.MarkRunningTx(ctx, tx, lockedSub, lockedEval, now)
+		return s.lifecycle.MarkRunningTx(ctx, tx, lockedSub, ev, now)
 	})
 	if err != nil {
 		if errors.Is(err, store.ErrConflict) {
@@ -549,11 +552,14 @@ func (s *Scheduler) tryDispatchWorkUnit(ctx context.Context, wu *queuedWork, rou
 		obs.ObserveQueueWait(wu.ExecutionClass, now.Sub(wu.UpdatedAt))
 	}
 	s.publishEvaluationEvent(wu.EvaluationID, "running")
+	if lockedEval.ParentEvaluationID != nil {
+		s.publishEvaluationEvent(*lockedEval.ParentEvaluationID, "state")
+	}
 
 	lease := workLease{
-		workUnitID: wu.ID, evaluationID: wu.EvaluationID, nodeID: targetNodeID,
+		workUnitID: wu.ID, evaluationID: wu.EvaluationID, parentEvalID: lockedEval.ParentEvaluationID, nodeID: targetNodeID,
 		pluginID: rev.PluginID,
-		stageID: wu.StageID, unitID: wu.UnitID, kind: wu.Kind,
+		stageID:  wu.StageID, unitID: wu.UnitID, kind: wu.Kind,
 		deadline: s.clk.Now().Add(controlplane.DefaultLeaseTTL), class: execClass, reserved: budget,
 	}
 	s.leases.Register(leaseID.String(), lease)
@@ -563,7 +569,15 @@ func (s *Scheduler) tryDispatchWorkUnit(ctx context.Context, wu *queuedWork, rou
 	if rev.DatasetDigest != nil {
 		datasetDigest = *rev.DatasetDigest
 	}
-	allowedSHAs := mergeCapabilities(extractAnswerAttachmentSHA256s(sub.AnswerPayloadJSON), inputAllowedSHAs)
+	effectiveAnswerPayload := sub.AnswerPayloadJSON
+	if len(lockedEval.MemberAnswerPayloadJSON) > 0 {
+		effectiveAnswerPayload = lockedEval.MemberAnswerPayloadJSON
+	}
+	allowedSHAs := mergeCapabilities(
+		extractAnswerAttachmentSHA256s(sub.AnswerPayloadJSON),
+		extractAnswerAttachmentSHA256s(effectiveAnswerPayload),
+		inputAllowedSHAs,
+	)
 	var dataToken, dataBaseURL string
 	if s.dataBaseURLFn != nil {
 		dataBaseURL = s.dataBaseURLFn()
@@ -611,7 +625,7 @@ func (s *Scheduler) tryDispatchWorkUnit(ctx context.Context, wu *queuedWork, rou
 				PluginVersion:     rev.PluginVersion,
 				ProblemConfigJson: rev.ProblemConfigJSON,
 				DatasetDigest:     datasetDigest,
-				AnswerPayloadJson: sub.AnswerPayloadJSON,
+				AnswerPayloadJson: effectiveAnswerPayload,
 				UnitPayloadJson:   wu.UnitPayloadJSON,
 				Budget:            budget,
 				DataAccessToken:   dataToken,

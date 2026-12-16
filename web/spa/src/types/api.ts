@@ -372,6 +372,30 @@ export interface SubmissionView {
   created_at: string;
 }
 
+export interface MemberEvaluationView {
+  member_id: string;
+  ordinal: number;
+  points: number;
+  child_problem_id: string;
+  child_problem_revision_id: string;
+  title: string;
+  plugin_id: string;
+  plugin_version: string;
+  evaluation_id: string;
+  status: EvaluationStatus;
+  verdict?: Verdict | string | null;
+  auto_normalized_score?: number | null;
+  effective_normalized_score?: number | null;
+  earned_points?: number | null;
+  summary?: string;
+  report?: GradeReport | null;
+  live_progress?: LiveProgressSnapshot | null;
+  diagnostic_summary?: Record<string, unknown> | null;
+  started_at?: string | null;
+  finished_at?: string | null;
+  updated_at: string;
+}
+
 export interface EvaluationView {
   id: string;
   submission_id: string;
@@ -384,6 +408,7 @@ export interface EvaluationView {
   effective_normalized_score?: number | null;
   summary?: string;
   report?: GradeReport | null;
+  member_evaluations?: MemberEvaluationView[] | null;
   live_progress?: LiveProgressSnapshot | null;
   diagnostic_summary?: Record<string, unknown> | null;
   started_at?: string | null;

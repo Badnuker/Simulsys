@@ -2,6 +2,8 @@ package evaluation
 
 import (
 	"context"
+	"fmt"
+	"math"
 	"sync"
 	"time"
 
@@ -76,12 +78,29 @@ func (l *Lifecycle) LockTx(ctx context.Context, tx pgx.Tx, submissionID, evaluat
 	return sub, eval, err
 }
 
-// MarkRunningTx transitions a Pending Evaluation (and its active Submission projection) to Running.
+// MarkRunningTx transitions a Pending Evaluation (and its parent / active Submission projection) to Running.
 func (l *Lifecycle) MarkRunningTx(ctx context.Context, tx pgx.Tx, sub store.Submission, eval store.Evaluation, now time.Time) error {
 	if eval.Status == gradereport.StatusPending {
 		if err := l.evaluations.MarkRunningTx(ctx, tx, eval.ID, now); err != nil {
 			return err
 		}
+	}
+	if eval.ParentEvaluationID != nil {
+		parent, err := l.evaluations.GetForUpdateTx(ctx, tx, *eval.ParentEvaluationID)
+		if err != nil {
+			return err
+		}
+		if parent.Status == gradereport.StatusPending {
+			if err := l.evaluations.MarkRunningTx(ctx, tx, parent.ID, now); err != nil {
+				return err
+			}
+		}
+		if sub.ActiveEvaluationID != nil && *sub.ActiveEvaluationID == parent.ID && sub.EffectiveStatus == gradereport.StatusPending {
+			if err := l.submissions.UpdateEffectiveProjectionTx(ctx, tx, sub.ID, gradereport.StatusRunning, nil, nil, nil); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	if sub.ActiveEvaluationID != nil && *sub.ActiveEvaluationID == eval.ID && sub.EffectiveStatus == gradereport.StatusPending {
 		if err := l.submissions.UpdateEffectiveProjectionTx(ctx, tx, sub.ID, gradereport.StatusRunning, nil, nil, nil); err != nil {
@@ -93,6 +112,8 @@ func (l *Lifecycle) MarkRunningTx(ctx context.Context, tx pgx.Tx, sub store.Subm
 
 // FinalizeAutoTx commits an automatic terminal Evaluation outcome (Completed, AwaitingReview, or Failed),
 // stamps 24h intermediate artifact expiry, activates eligible Rejudge evaluations, and projects scores.
+// For Problem Group child Evaluations, it transactionally recomputes the parent Evaluation's aggregate
+// status and weighted normalized score instead of overwriting the Submission directly with a single child.
 func (l *Lifecycle) FinalizeAutoTx(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -114,6 +135,11 @@ func (l *Lifecycle) FinalizeAutoTx(
 	eval.AutoNormalizedScore, eval.EffectiveNormalizedScore = score, score
 	eval.UpdatedAt, eval.FinishedAt = now, &now
 
+	if eval.ParentEvaluationID != nil {
+		_, err := l.RecomputeGroupParentTx(ctx, tx, sub, *eval.ParentEvaluationID, now)
+		return err
+	}
+
 	if sub.ActiveEvaluationID != nil && *sub.ActiveEvaluationID != eval.ID &&
 		(status == gradereport.StatusCompleted || status == gradereport.StatusAwaitingReview) &&
 		(!sub.HasReviewRecord || eval.ForceOverrideReviewed) {
@@ -129,8 +155,238 @@ func (l *Lifecycle) FinalizeAutoTx(
 	return l.projectEffectiveTx(ctx, tx, sub, eval)
 }
 
+// RecomputeGroupParentTx transactionally recomputes a parent Problem Group Evaluation's status,
+// verdict, and points-weighted normalized score from its latest child Evaluations, updating the
+// parent row, Submission effective projection, and GradebookProjectors when active.
+func (l *Lifecycle) RecomputeGroupParentTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	sub store.Submission,
+	parentEvalID uuid.UUID,
+	now time.Time,
+) (store.Evaluation, error) {
+	parent, err := l.evaluations.GetForUpdateTx(ctx, tx, parentEvalID)
+	if err != nil {
+		return store.Evaluation{}, err
+	}
+	children, err := l.evaluations.ListChildrenByParentTx(ctx, tx, parentEvalID)
+	if err != nil {
+		return store.Evaluation{}, err
+	}
+	if len(children) == 0 {
+		return parent, nil
+	}
+
+	agg := AggregateGroupChildren(children, now)
+	if err := l.evaluations.UpdateGroupAggregateTx(
+		ctx, tx, parent.ID,
+		agg.Status, agg.Verdict, agg.AutoScore, agg.EffectiveScore, agg.Summary, agg.FinishedAt, now,
+	); err != nil {
+		return store.Evaluation{}, err
+	}
+
+	parent.Status = agg.Status
+	parent.Verdict = agg.Verdict
+	parent.AutoNormalizedScore = agg.AutoScore
+	parent.EffectiveNormalizedScore = agg.EffectiveScore
+	parent.Summary = agg.Summary
+	parent.FinishedAt = agg.FinishedAt
+	parent.UpdatedAt = now
+
+	parentTerminalOrReview := parent.Status == gradereport.StatusCompleted ||
+		parent.Status == gradereport.StatusAwaitingReview
+
+	if sub.ActiveEvaluationID != nil && *sub.ActiveEvaluationID != parent.ID &&
+		parentTerminalOrReview && (!sub.HasReviewRecord || parent.ForceOverrideReviewed) {
+		switched, err := l.submissions.ActivateReadyRejudgeTx(ctx, tx, sub, parent)
+		if err != nil {
+			return store.Evaluation{}, err
+		}
+		if switched {
+			sub.ActiveEvaluationID = &parent.ID
+			sub.LateWaived = false
+		}
+	}
+
+	if sub.ActiveEvaluationID != nil && *sub.ActiveEvaluationID == parent.ID {
+		if err := l.submissions.UpdateEffectiveProjectionTx(
+			ctx, tx, sub.ID, parent.Status, parent.Verdict, parent.EffectiveNormalizedScore, nil,
+		); err != nil {
+			return store.Evaluation{}, err
+		}
+		sub.EffectiveStatus = parent.Status
+		sub.EffectiveVerdict = parent.Verdict
+		sub.EffectiveNormalizedScore = parent.EffectiveNormalizedScore
+		sub.EffectivePoints = nil
+		if parentTerminalOrReview || parent.Status == gradereport.StatusFailed || parent.Status == gradereport.StatusCanceled {
+			if err := l.runGradebookProjectorsTx(ctx, tx, sub, parent); err != nil {
+				return store.Evaluation{}, err
+			}
+		}
+	}
+	return parent, nil
+}
+
+// GroupAggregateResult holds the pure deterministic aggregation of Problem Group child Evaluations.
+type GroupAggregateResult struct {
+	Status         string
+	Verdict        *string
+	AutoScore      *float64
+	EffectiveScore *float64
+	Summary        string
+	FinishedAt     *time.Time
+}
+
+// AggregateGroupChildren computes the parent Problem Group Evaluation's status, verdict, and
+// points-weighted normalized score from its latest child Evaluations.
+func AggregateGroupChildren(children []store.Evaluation, now time.Time) GroupAggregateResult {
+	var (
+		totalPoints       float64
+		weightedAuto      float64
+		weightedEffective float64
+		anyAutoScored     bool
+		anyEffScored      bool
+		openCount         int
+		awaitingCount     int
+		failedCount       int
+		canceledCount     int
+		completedCount    int
+	)
+
+	for _, c := range children {
+		pts := 1.0
+		if c.MemberPoints != nil && *c.MemberPoints > 0 {
+			pts = *c.MemberPoints
+		}
+		totalPoints += pts
+		if c.AutoNormalizedScore != nil {
+			weightedAuto += (*c.AutoNormalizedScore) * pts
+			anyAutoScored = true
+		}
+		if c.EffectiveNormalizedScore != nil {
+			weightedEffective += (*c.EffectiveNormalizedScore) * pts
+			anyEffScored = true
+		}
+		switch c.Status {
+		case gradereport.StatusPending, gradereport.StatusRunning:
+			openCount++
+		case gradereport.StatusAwaitingReview:
+			awaitingCount++
+		case gradereport.StatusFailed:
+			failedCount++
+		case gradereport.StatusCanceled:
+			canceledCount++
+		case gradereport.StatusCompleted:
+			completedCount++
+		}
+	}
+
+	clampScore := func(v float64) float64 {
+		if totalPoints <= 0 {
+			return 0
+		}
+		norm := v / totalPoints
+		if math.IsNaN(norm) || math.IsInf(norm, 0) || norm < 0 {
+			return 0
+		}
+		if norm > 1 {
+			return 1
+		}
+		return norm
+	}
+
+	var autoScorePtr, effScorePtr *float64
+	if anyAutoScored {
+		v := clampScore(weightedAuto)
+		autoScorePtr = &v
+	}
+	if anyEffScored {
+		v := clampScore(weightedEffective)
+		effScorePtr = &v
+	}
+
+	total := len(children)
+	done := completedCount + awaitingCount
+	if openCount > 0 {
+		return GroupAggregateResult{
+			Status:         gradereport.StatusRunning,
+			Verdict:        nil,
+			AutoScore:      autoScorePtr,
+			EffectiveScore: effScorePtr,
+			Summary:        fmt.Sprintf("%d/%d members evaluated", done, total),
+			FinishedAt:     nil,
+		}
+	}
+	if failedCount > 0 {
+		verdict := gradereport.VerdictSystemError
+		return GroupAggregateResult{
+			Status:         gradereport.StatusFailed,
+			Verdict:        &verdict,
+			AutoScore:      nil,
+			EffectiveScore: nil,
+			Summary:        "One or more group members failed evaluation.",
+			FinishedAt:     &now,
+		}
+	}
+	if canceledCount > 0 {
+		return GroupAggregateResult{
+			Status:         gradereport.StatusCanceled,
+			Verdict:        nil,
+			AutoScore:      nil,
+			EffectiveScore: nil,
+			Summary:        "",
+			FinishedAt:     &now,
+		}
+	}
+	if awaitingCount > 0 {
+		zero := 0.0
+		if effScorePtr == nil {
+			effScorePtr = &zero
+		}
+		if autoScorePtr == nil {
+			autoScorePtr = &zero
+		}
+		return GroupAggregateResult{
+			Status:         gradereport.StatusAwaitingReview,
+			Verdict:        nil,
+			AutoScore:      autoScorePtr,
+			EffectiveScore: effScorePtr,
+			Summary:        fmt.Sprintf("%d/%d members awaiting review", awaitingCount, total),
+			FinishedAt:     &now,
+		}
+	}
+
+	finalScore := 0.0
+	if effScorePtr != nil {
+		finalScore = *effScorePtr
+	} else {
+		effScorePtr = &finalScore
+	}
+	if autoScorePtr == nil {
+		autoScorePtr = &finalScore
+	}
+	var verdict string
+	switch {
+	case finalScore >= 1.0-1e-9:
+		verdict = gradereport.VerdictAccepted
+	case finalScore > 1e-9:
+		verdict = gradereport.VerdictPartial
+	default:
+		verdict = gradereport.VerdictWrongAnswer
+	}
+	return GroupAggregateResult{
+		Status:         gradereport.StatusCompleted,
+		Verdict:        &verdict,
+		AutoScore:      autoScorePtr,
+		EffectiveScore: effScorePtr,
+		Summary:        fmt.Sprintf("%d/%d members completed", completedCount, total),
+		FinishedAt:     &now,
+	}
+}
+
 // CancelTx cancels an open or AwaitingReview Evaluation, stamps 24h intermediate artifact expiry,
-// cancels all open Work Units for the Evaluation, and projects the canceled status if active.
+// cancels all open Work Units for the Evaluation (and any child Evaluations if it is a Problem Group),
+// and projects the canceled status if active.
 func (l *Lifecycle) CancelTx(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -151,9 +407,34 @@ func (l *Lifecycle) CancelTx(
 	if err != nil {
 		return store.Evaluation{}, nil, err
 	}
+
+	// If canceling a parent Problem Group Evaluation, cascade cancellation to all open children.
+	if eval.ParentEvaluationID == nil {
+		canceledChildren, err := l.evaluations.CancelChildrenByParentTx(ctx, tx, eval.ID, now)
+		if err != nil {
+			return store.Evaluation{}, nil, err
+		}
+		for _, child := range canceledChildren {
+			if err := l.expireIntermediatesTx(ctx, tx, child.ID, now); err != nil {
+				return store.Evaluation{}, nil, err
+			}
+			childUnits, err := l.workUnits.CancelOpenForEvaluationTx(ctx, tx, child.ID, now)
+			if err != nil {
+				return store.Evaluation{}, nil, err
+			}
+			canceledUnits = append(canceledUnits, childUnits...)
+		}
+	}
+
 	eval.Status, eval.Verdict, eval.Summary = gradereport.StatusCanceled, nil, ""
 	eval.AutoNormalizedScore, eval.EffectiveNormalizedScore = nil, nil
 	eval.UpdatedAt, eval.FinishedAt = now, &now
+	if eval.ParentEvaluationID != nil {
+		if _, err := l.RecomputeGroupParentTx(ctx, tx, sub, *eval.ParentEvaluationID, now); err != nil {
+			return store.Evaluation{}, nil, err
+		}
+		return eval, canceledUnits, nil
+	}
 	if err := l.projectEffectiveTx(ctx, tx, sub, eval); err != nil {
 		return store.Evaluation{}, nil, err
 	}

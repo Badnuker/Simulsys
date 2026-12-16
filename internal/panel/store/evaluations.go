@@ -21,6 +21,11 @@ const (
 type Evaluation struct {
 	ID                       uuid.UUID
 	SubmissionID             uuid.UUID
+	ParentEvaluationID       *uuid.UUID
+	GroupMemberID            *string
+	ProblemRevisionID        *uuid.UUID
+	MemberPoints             *float64
+	MemberAnswerPayloadJSON  []byte
 	EvalSeq                  int
 	TriggerKind              string
 	ForceOverrideReviewed    bool
@@ -63,22 +68,32 @@ func NewEvaluationStore(pool *pgxpool.Pool) *EvaluationStore {
 	return &EvaluationStore{pool: pool}
 }
 
+const evaluationSelectCols = `id, submission_id, parent_evaluation_id, group_member_id, problem_revision_id,
+		member_points, member_answer_payload_json, eval_seq, trigger_kind,
+		force_override_reviewed, rejudge_batch_id, rejudge_reason,
+		status, verdict, auto_normalized_score, effective_normalized_score,
+		latest_review_id, next_review_seq, summary,
+		started_at, finished_at, created_at, updated_at`
+
 func (s *EvaluationStore) CreateTx(ctx context.Context, tx pgx.Tx, e Evaluation) error {
 	_, err := tx.Exec(ctx, `
 		INSERT INTO evaluations (
-			id, submission_id, eval_seq, trigger_kind,
+			id, submission_id, parent_evaluation_id, group_member_id, problem_revision_id,
+			member_points, member_answer_payload_json, eval_seq, trigger_kind,
 			force_override_reviewed, rejudge_batch_id, rejudge_reason,
 			status, verdict, auto_normalized_score, effective_normalized_score,
 			latest_review_id, next_review_seq, summary,
 			started_at, finished_at, created_at, updated_at
 		) VALUES (
-			$1, $2, $3, $4,
-			$5, $6, $7,
-			$8, $9, $10, $11,
-			$12, $13, $14,
-			$15, $16, $17, $18
+			$1, $2, $3, $4, $5,
+			$6, $7, $8, $9,
+			$10, $11, $12,
+			$13, $14, $15, $16,
+			$17, $18, $19,
+			$20, $21, $22, $23
 		)`,
-		e.ID, e.SubmissionID, e.EvalSeq, e.TriggerKind,
+		e.ID, e.SubmissionID, e.ParentEvaluationID, e.GroupMemberID, e.ProblemRevisionID,
+		e.MemberPoints, e.MemberAnswerPayloadJSON, e.EvalSeq, e.TriggerKind,
 		e.ForceOverrideReviewed, e.RejudgeBatchID, e.RejudgeReason,
 		e.Status, e.Verdict, e.AutoNormalizedScore, e.EffectiveNormalizedScore,
 		e.LatestReviewID, e.NextReviewSeq, e.Summary,
@@ -92,22 +107,14 @@ func (s *EvaluationStore) CreateTx(ctx context.Context, tx pgx.Tx, e Evaluation)
 
 func (s *EvaluationStore) GetByID(ctx context.Context, id uuid.UUID) (Evaluation, error) {
 	return scanEvaluation(s.pool.QueryRow(ctx, `
-		SELECT id, submission_id, eval_seq, trigger_kind,
-		       force_override_reviewed, rejudge_batch_id, rejudge_reason,
-		       status, verdict, auto_normalized_score, effective_normalized_score,
-		       latest_review_id, next_review_seq, summary,
-		       started_at, finished_at, created_at, updated_at
+		SELECT `+evaluationSelectCols+`
 		FROM evaluations
 		WHERE id = $1`, id))
 }
 
 func (s *EvaluationStore) GetForUpdateTx(ctx context.Context, tx pgx.Tx, id uuid.UUID) (Evaluation, error) {
 	return scanEvaluation(tx.QueryRow(ctx, `
-		SELECT id, submission_id, eval_seq, trigger_kind,
-		       force_override_reviewed, rejudge_batch_id, rejudge_reason,
-		       status, verdict, auto_normalized_score, effective_normalized_score,
-		       latest_review_id, next_review_seq, summary,
-		       started_at, finished_at, created_at, updated_at
+		SELECT `+evaluationSelectCols+`
 		FROM evaluations
 		WHERE id = $1
 		FOR UPDATE`, id))
@@ -115,19 +122,112 @@ func (s *EvaluationStore) GetForUpdateTx(ctx context.Context, tx pgx.Tx, id uuid
 
 func (s *EvaluationStore) ListBySubmission(ctx context.Context, submissionID uuid.UUID) ([]Evaluation, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, submission_id, eval_seq, trigger_kind,
-		       force_override_reviewed, rejudge_batch_id, rejudge_reason,
-		       status, verdict, auto_normalized_score, effective_normalized_score,
-		       latest_review_id, next_review_seq, summary,
-		       started_at, finished_at, created_at, updated_at
+		SELECT `+evaluationSelectCols+`
 		FROM evaluations
-		WHERE submission_id = $1
+		WHERE submission_id = $1 AND parent_evaluation_id IS NULL
 		ORDER BY eval_seq DESC`, submissionID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
+	var out []Evaluation
+	for rows.Next() {
+		ev, err := scanEvaluation(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, ev)
+	}
+	return out, rows.Err()
+}
+
+// ListChildrenByParent returns the latest child Evaluation per group_member_id for parentEvaluationID.
+func (s *EvaluationStore) ListChildrenByParent(ctx context.Context, parentEvaluationID uuid.UUID) ([]Evaluation, error) {
+	return listChildrenByParent(ctx, s.pool, parentEvaluationID)
+}
+
+// ListChildrenByParentTx returns the latest child Evaluation per group_member_id inside tx.
+func (s *EvaluationStore) ListChildrenByParentTx(ctx context.Context, tx pgx.Tx, parentEvaluationID uuid.UUID) ([]Evaluation, error) {
+	return listChildrenByParent(ctx, tx, parentEvaluationID)
+}
+
+func listChildrenByParent(ctx context.Context, q interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}, parentEvaluationID uuid.UUID) ([]Evaluation, error) {
+	rows, err := q.Query(ctx, `
+		SELECT DISTINCT ON (group_member_id) `+evaluationSelectCols+`
+		FROM evaluations
+		WHERE parent_evaluation_id = $1
+		ORDER BY group_member_id ASC, eval_seq DESC`, parentEvaluationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []Evaluation
+	for rows.Next() {
+		ev, err := scanEvaluation(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, ev)
+	}
+	return out, rows.Err()
+}
+
+// UpdateGroupAggregateTx updates a parent Problem Group Evaluation's aggregated status, verdict, scores, and summary.
+func (s *EvaluationStore) UpdateGroupAggregateTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	id uuid.UUID,
+	status string,
+	verdict *string,
+	autoNormalizedScore *float64,
+	effectiveNormalizedScore *float64,
+	summary string,
+	finishedAt *time.Time,
+	now time.Time,
+) error {
+	tag, err := tx.Exec(ctx, `
+		UPDATE evaluations
+		SET status = $2,
+		    verdict = $3,
+		    auto_normalized_score = $4,
+		    effective_normalized_score = $5,
+		    summary = $6,
+		    started_at = COALESCE(started_at, $8),
+		    finished_at = $7,
+		    updated_at = $8
+		WHERE id = $1`,
+		id, status, verdict, autoNormalizedScore, effectiveNormalizedScore, summary, finishedAt, now,
+	)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// CancelChildrenByParentTx cancels all open or AwaitingReview child Evaluations belonging to parentEvaluationID.
+func (s *EvaluationStore) CancelChildrenByParentTx(ctx context.Context, tx pgx.Tx, parentEvaluationID uuid.UUID, now time.Time) ([]Evaluation, error) {
+	rows, err := tx.Query(ctx, `
+		UPDATE evaluations
+		SET status = 'Canceled',
+		    verdict = NULL,
+		    auto_normalized_score = NULL,
+		    effective_normalized_score = NULL,
+		    summary = '',
+		    finished_at = $2,
+		    updated_at = $2
+		WHERE parent_evaluation_id = $1 AND status IN ('Pending', 'Running', 'AwaitingReview')
+		RETURNING `+evaluationSelectCols, parentEvaluationID, now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
 	var out []Evaluation
 	for rows.Next() {
 		ev, err := scanEvaluation(rows)
@@ -297,11 +397,7 @@ func (s *EvaluationStore) GetReport(ctx context.Context, evaluationID uuid.UUID)
 // ListNonTerminal returns all Pending or Running evaluations for Panel restart recovery.
 func (s *EvaluationStore) ListNonTerminal(ctx context.Context) ([]Evaluation, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, submission_id, eval_seq, trigger_kind,
-		       force_override_reviewed, rejudge_batch_id, rejudge_reason,
-		       status, verdict, auto_normalized_score, effective_normalized_score,
-		       latest_review_id, next_review_seq, summary,
-		       started_at, finished_at, created_at, updated_at
+		SELECT `+evaluationSelectCols+`
 		FROM evaluations
 		WHERE status IN ('Pending', 'Running')
 		ORDER BY created_at ASC`)
@@ -323,7 +419,8 @@ func (s *EvaluationStore) ListNonTerminal(ctx context.Context) ([]Evaluation, er
 func scanEvaluation(row rowScanner) (Evaluation, error) {
 	var e Evaluation
 	err := row.Scan(
-		&e.ID, &e.SubmissionID, &e.EvalSeq, &e.TriggerKind,
+		&e.ID, &e.SubmissionID, &e.ParentEvaluationID, &e.GroupMemberID, &e.ProblemRevisionID,
+		&e.MemberPoints, &e.MemberAnswerPayloadJSON, &e.EvalSeq, &e.TriggerKind,
 		&e.ForceOverrideReviewed, &e.RejudgeBatchID, &e.RejudgeReason,
 		&e.Status, &e.Verdict, &e.AutoNormalizedScore, &e.EffectiveNormalizedScore,
 		&e.LatestReviewID, &e.NextReviewSeq, &e.Summary,
