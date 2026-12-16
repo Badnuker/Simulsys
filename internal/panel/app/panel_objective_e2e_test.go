@@ -67,22 +67,19 @@ func TestPanel_ObjectiveEndToEnd_FreePractice_RealJudgeNode(t *testing.T) {
 
 	// 2. Create public objective problem with invalid semantic config (answer_key not in options) -> ValidateProblem rejects!
 	createBad := inst.DoJSON(t, http.MethodPost, "/api/v1/problems", map[string]any{
-		"title":          "Objective Quiz E2E",
-		"statement_md":   "# Quiz",
+		"title":          "Objective Single-Item E2E",
+		"statement_md":   "Select all prime numbers among the options.",
 		"visibility":     "public",
 		"plugin_id":      "builtin.objective",
 		"plugin_version": "1.0.0",
 		"draft_config": map[string]any{
-			"items": []map[string]any{
-				{
-					"item_id":    "q1",
-					"kind":       "single_choice",
-					"prompt":     "Broken choice",
-					"options":    []string{"A", "B"},
-					"points":     10,
-					"answer_key": "Z", // not in options!
-				},
+			"kind":   "single_choice",
+			"points": 10,
+			"options": []map[string]any{
+				{"option_id": "opt_a", "content_md": "A"},
+				{"option_id": "opt_b", "content_md": "B"},
 			},
+			"answer_key": "opt_z", // not in options!
 		},
 	})
 	var badProbBody struct {
@@ -104,47 +101,20 @@ func TestPanel_ObjectiveEndToEnd_FreePractice_RealJudgeNode(t *testing.T) {
 		t.Fatalf("expected 400 PROBLEM_CONFIG_INVALID from real Judge Node ValidateProblem, got %d %s", pubBad.StatusCode, badCode)
 	}
 
-	// 3. Fix draft with single_choice, multi_choice (partial_credit=true), fill_blank (case_insensitive=true),
-	// plus one hidden and one after_close item to verify free-practice visibility filtering!
+	// 3. Fix draft with multi_choice (proportional partial credit) and show_explanation_in_practice=false!
 	validConfig := map[string]any{
-		"items": []map[string]any{
-			{
-				"item_id":    "q1",
-				"kind":       "single_choice",
-				"prompt":     "2 + 2 = ?",
-				"options":    []string{"3", "4", "5"},
-				"points":     10,
-				"visibility": "public",
-				"answer_key": "4",
-			},
-			{
-				"item_id":       "q2",
-				"kind":          "multi_choice",
-				"prompt":        "Select primes",
-				"options":       []string{"2", "3", "4", "5"},
-				"points":        15,
-				"partial_credit": true,
-				"visibility":    "public",
-				"answer_key":    []string{"2", "3", "5"},
-			},
-			{
-				"item_id":          "q3",
-				"kind":             "fill_blank",
-				"prompt":           "Capital of France",
-				"points":           5,
-				"case_insensitive": true,
-				"visibility":       "hidden",
-				"answer_key":       "Paris",
-			},
-			{
-				"item_id":    "q4",
-				"kind":       "fill_blank",
-				"prompt":     "After-close item",
-				"points":     10,
-				"visibility": "after_close",
-				"answer_key": "Go",
-			},
+		"kind":   "multi_choice",
+		"points": 15,
+		"options": []map[string]any{
+			{"option_id": "opt_2", "content_md": "2"},
+			{"option_id": "opt_3", "content_md": "3"},
+			{"option_id": "opt_4", "content_md": "4"},
+			{"option_id": "opt_5", "content_md": "5"},
 		},
+		"partial_credit_mode":          "proportional",
+		"answer_key":                   []string{"opt_2", "opt_3", "opt_5"},
+		"explanation_md":               "Primes here are **2, 3, 5**.",
+		"show_explanation_in_practice": false,
 	}
 	patchResp := inst.DoJSON(t, http.MethodPatch, "/api/v1/problems/"+probID, map[string]any{
 		"draft_config": validConfig,
@@ -169,7 +139,7 @@ func TestPanel_ObjectiveEndToEnd_FreePractice_RealJudgeNode(t *testing.T) {
 	}
 	rev1ID := pub1Body.Revision.ID
 
-	// 4. Student reads public problem detail -> x-student-visible MUST strip items[].answer_key!
+	// 4. Student reads public problem detail -> x-student-visible MUST strip answer_key and explanation_md!
 	stuProb := stuOwner.DoJSON(t, http.MethodGet, "/api/v1/problems/"+probID, nil)
 	var stuProbBody map[string]any
 	_ = json.NewDecoder(stuProb.Body).Decode(&stuProbBody)
@@ -178,11 +148,13 @@ func TestPanel_ObjectiveEndToEnd_FreePractice_RealJudgeNode(t *testing.T) {
 		t.Fatalf("student get public problem failed: %d", stuProb.StatusCode)
 	}
 	pubCfg := stuProbBody["problem"].(map[string]any)["latest_revision"].(map[string]any)["public_problem_config"].(map[string]any)
-	for i, rawItem := range pubCfg["items"].([]any) {
-		m := rawItem.(map[string]any)
-		if _, leaked := m["answer_key"]; leaked {
-			t.Fatalf("SECURITY VIOLATION: items[%d].answer_key leaked to student: %+v", i, m)
+	for _, secret := range []string{"answer_key", "explanation_md", "show_explanation_in_practice"} {
+		if _, leaked := pubCfg[secret]; leaked {
+			t.Fatalf("SECURITY VIOLATION: %s leaked to student: %+v", secret, pubCfg)
 		}
+	}
+	if pubCfg["kind"] != "multi_choice" {
+		t.Fatalf("expected kind=multi_choice in public_problem_config, got %+v", pubCfg)
 	}
 
 	// 5. Invalid Answer Payload rejected 400 VALIDATION_ERROR by Panel answer_payload_schema!
@@ -190,7 +162,7 @@ func TestPanel_ObjectiveEndToEnd_FreePractice_RealJudgeNode(t *testing.T) {
 		"answer_payload": map[string]any{
 			"schema_version": "v1",
 			"content": map[string]any{
-				"q1": 9999, // invalid: must be string or string[]
+				"selected_option_ids": 9999, // invalid: must be string[]
 			},
 			"attachments": []any{},
 		},
@@ -202,14 +174,12 @@ func TestPanel_ObjectiveEndToEnd_FreePractice_RealJudgeNode(t *testing.T) {
 	}
 
 	// 6. Valid free-practice Submission -> 201 Created, eval_seq=1, active_evaluation_id set immediately!
-	// q1="4" (10/10), q2=["2","3"] (10/15 partial), q3="  paris " (5/5), q4 omitted (0/10) => 25 / 40 = 0.625 Partial!
+	// Selecting ["opt_2", "opt_3"] out of ["opt_2", "opt_3", "opt_5"] => 10 / 15 = 2/3 Partial!
 	subResp := stuOwner.DoJSON(t, http.MethodPost, "/api/v1/problems/"+probID+"/submissions", map[string]any{
 		"answer_payload": map[string]any{
 			"schema_version": "v1",
 			"content": map[string]any{
-				"q1": "4",
-				"q2": []string{"2", "3"},
-				"q3": "  paris  ",
+				"selected_option_ids": []string{"opt_2", "opt_3"},
 			},
 			"attachments": []any{},
 		},
@@ -273,8 +243,8 @@ func TestPanel_ObjectiveEndToEnd_FreePractice_RealJudgeNode(t *testing.T) {
 	if finalEval.Evaluation.Verdict == nil || *finalEval.Evaluation.Verdict != gradereport.VerdictPartial {
 		t.Fatalf("expected Partial verdict, got %+v", finalEval.Evaluation.Verdict)
 	}
-	if finalEval.Evaluation.EffectiveNormalizedScore == nil || math.Abs(*finalEval.Evaluation.EffectiveNormalizedScore-0.625) > 1e-6 {
-		t.Fatalf("expected normalized_score=0.625, got %v", finalEval.Evaluation.EffectiveNormalizedScore)
+	if finalEval.Evaluation.EffectiveNormalizedScore == nil || math.Abs(*finalEval.Evaluation.EffectiveNormalizedScore-(2.0/3.0)) > 1e-6 {
+		t.Fatalf("expected normalized_score=2/3, got %v", finalEval.Evaluation.EffectiveNormalizedScore)
 	}
 
 	// Verify Judge Node released retransmit cache & Credit slots after WorkUnitAck(ACCEPTED)!
@@ -282,18 +252,22 @@ func TestPanel_ObjectiveEndToEnd_FreePractice_RealJudgeNode(t *testing.T) {
 		return node.Node.Runner().UnackedCount() == 0 && node.Node.Pool().InflightCount() == 0
 	})
 
-	// Verify Student free-practice report ONLY includes public Case Runs & Score Items (q1, q2), NEVER hidden (q3) or after_close (q4)!
-	if finalEval.Evaluation.Report == nil || len(finalEval.Evaluation.Report.Stages) != 1 {
-		t.Fatalf("expected single_shot stage in student report, got %+v", finalEval.Evaluation.Report)
+	// Because show_explanation_in_practice=false, student report MUST NOT reveal reference_answer or explanation_md!
+	if finalEval.Evaluation.Report == nil || finalEval.Evaluation.Report.Metrics == nil {
+		t.Fatalf("expected structured report metrics for student, got %+v", finalEval.Evaluation.Report)
 	}
-	if gotCases := finalEval.Evaluation.Report.Stages[0].CaseRuns; len(gotCases) != 2 {
-		t.Fatalf("free practice student MUST only see 2 public case runs (no hidden/after_close), got %+v", gotCases)
+	stuObj := finalEval.Evaluation.Report.Metrics["objective"].(map[string]any)
+	if stuObj["feedback_revealed"] != false {
+		t.Fatalf("expected feedback_revealed=false when show_explanation_in_practice=false, got %+v", stuObj)
 	}
-	if gotItems := finalEval.Evaluation.Report.ScoreItems; len(gotItems) != 2 {
-		t.Fatalf("free practice student MUST only see 2 public score items, got %+v", gotItems)
+	if _, leaked := stuObj["reference_answer"]; leaked {
+		t.Fatalf("SECURITY VIOLATION: reference_answer leaked to student when show_explanation_in_practice=false: %+v", stuObj)
+	}
+	if _, leaked := stuObj["explanation_md"]; leaked {
+		t.Fatalf("SECURITY VIOLATION: explanation_md leaked to student when show_explanation_in_practice=false: %+v", stuObj)
 	}
 
-	// Problem Maintainer sees ALL 4 items (public + hidden + after_close)!
+	// Problem Maintainer ALWAYS sees reference_answer and explanation_md!
 	maintEvalResp := inst.DoJSON(t, http.MethodGet, "/api/v1/evaluations/"+evalID, nil)
 	var maintEval struct {
 		Evaluation struct {
@@ -302,8 +276,12 @@ func TestPanel_ObjectiveEndToEnd_FreePractice_RealJudgeNode(t *testing.T) {
 	}
 	_ = json.NewDecoder(maintEvalResp.Body).Decode(&maintEval)
 	maintEvalResp.Body.Close()
-	if maintEvalResp.StatusCode != http.StatusOK || len(maintEval.Evaluation.Report.Stages[0].CaseRuns) != 4 {
-		t.Fatalf("expected maintainer to see all 4 case runs, status=%d got=%+v", maintEvalResp.StatusCode, maintEval.Evaluation.Report)
+	if maintEvalResp.StatusCode != http.StatusOK || maintEval.Evaluation.Report == nil || maintEval.Evaluation.Report.Metrics == nil {
+		t.Fatalf("expected maintainer to see full objective report, status=%d got=%+v", maintEvalResp.StatusCode, maintEval.Evaluation.Report)
+	}
+	maintObj := maintEval.Evaluation.Report.Metrics["objective"].(map[string]any)
+	if maintObj["feedback_revealed"] != true || maintObj["explanation_md"] != "Primes here are **2, 3, 5**." {
+		t.Fatalf("expected maintainer to see explanation_md and feedback_revealed=true, got %+v", maintObj)
 	}
 
 	// Verify Submission same-tx effective score projection matches!
@@ -320,7 +298,7 @@ func TestPanel_ObjectiveEndToEnd_FreePractice_RealJudgeNode(t *testing.T) {
 	if subGet.StatusCode != http.StatusOK ||
 		subGetBody.Submission.EffectiveStatus != gradereport.StatusCompleted ||
 		subGetBody.Submission.EffectiveVerdict == nil || *subGetBody.Submission.EffectiveVerdict != gradereport.VerdictPartial ||
-		subGetBody.Submission.EffectiveNormalizedScore == nil || math.Abs(*subGetBody.Submission.EffectiveNormalizedScore-0.625) > 1e-6 {
+		subGetBody.Submission.EffectiveNormalizedScore == nil || math.Abs(*subGetBody.Submission.EffectiveNormalizedScore-(2.0/3.0)) > 1e-6 {
 		t.Fatalf("unexpected submission effective projection: status=%d body=%+v", subGet.StatusCode, subGetBody)
 	}
 
@@ -391,7 +369,7 @@ func TestPanel_ObjectiveEndToEnd_FreePractice_RealJudgeNode(t *testing.T) {
 		t.Fatalf("publish private problem failed: %d", privPub.StatusCode)
 	}
 	privSub := stuOwner.DoJSON(t, http.MethodPost, "/api/v1/problems/"+privOut.Problem.ID+"/submissions", map[string]any{
-		"answer_payload": map[string]any{"schema_version": "v1", "content": map[string]any{"q1": "4"}, "attachments": []any{}},
+		"answer_payload": map[string]any{"schema_version": "v1", "content": map[string]any{"selected_option_id": "4"}, "attachments": []any{}},
 	})
 	privSub.Body.Close()
 	if privSub.StatusCode != http.StatusForbidden {
@@ -454,15 +432,15 @@ func TestPanel_Scheduler_CommitBeforeAck_ScopedWorkUnitToken_DualOutputInvariant
 	digestB := uploadDS(probB, map[string]string{"secret.txt": "dataset-B"})
 
 	var (
-		mu              sync.Mutex
-		mode            = "artifacts_and_commit_check"
-		ackCh           = make(chan *simulsysv1.WorkUnitAck, 8)
-		lastCompleted   *simulsysv1.WorkUnitCompleted
-		pubArtSHA       string
-		hidArtSHA       string
-		afterArtSHA     string
-		commitVerified  bool
-		commitCheckErr  string
+		mu             sync.Mutex
+		mode           = "artifacts_and_commit_check"
+		ackCh          = make(chan *simulsysv1.WorkUnitAck, 8)
+		lastCompleted  *simulsysv1.WorkUnitCompleted
+		pubArtSHA      string
+		hidArtSHA      string
+		afterArtSHA    string
+		commitVerified bool
+		commitCheckErr string
 	)
 
 	var faultNode *testkit.FaultInjectingNode
@@ -626,7 +604,7 @@ func TestPanel_Scheduler_CommitBeforeAck_ScopedWorkUnitToken_DualOutputInvariant
 
 	// Submit #1: check Write-Ahead, Scoped Token, Commit-Before-ACK, Idempotent Replay, and Artifact Visibility!
 	sub1Resp := stu1.DoJSON(t, http.MethodPost, "/api/v1/problems/"+probA+"/submissions", map[string]any{
-		"answer_payload": map[string]any{"schema_version": "v1", "content": map[string]any{"q1": "4"}, "attachments": []any{}},
+		"answer_payload": map[string]any{"schema_version": "v1", "content": map[string]any{"selected_option_id": "4"}, "attachments": []any{}},
 	})
 	var sub1Body struct {
 		Submission struct {
@@ -692,7 +670,7 @@ func TestPanel_Scheduler_CommitBeforeAck_ScopedWorkUnitToken_DualOutputInvariant
 	mu.Unlock()
 
 	sub2Resp := stu1.DoJSON(t, http.MethodPost, "/api/v1/problems/"+probA+"/submissions", map[string]any{
-		"answer_payload": map[string]any{"schema_version": "v1", "content": map[string]any{"q1": "4"}, "attachments": []any{}},
+		"answer_payload": map[string]any{"schema_version": "v1", "content": map[string]any{"selected_option_id": "4"}, "attachments": []any{}},
 	})
 	var sub2Body struct {
 		Evaluation struct {
@@ -774,7 +752,7 @@ func TestPanel_NodeExplicitPluginGating_DisabledNodeNeverExecutesObjective(t *te
 	}
 
 	subResp := admin.DoJSON(t, http.MethodPost, "/api/v1/problems/"+pOut.Problem.ID+"/submissions", map[string]any{
-		"answer_payload": map[string]any{"schema_version": "v1", "content": map[string]any{"q1": "4"}, "attachments": []any{}},
+		"answer_payload": map[string]any{"schema_version": "v1", "content": map[string]any{"selected_option_id": "4"}, "attachments": []any{}},
 	})
 	var sOut struct {
 		Evaluation struct {
@@ -801,3 +779,146 @@ func TestPanel_NodeExplicitPluginGating_DisabledNodeNeverExecutesObjective(t *te
 }
 
 var _ = bytes.NewReader
+
+func TestPanel_Objective_FourKinds_AndVisibilityPolicy_RealJudgeNode(t *testing.T) {
+	e := newAssessEnv(t, true)
+
+	// 1. Free-practice multi-blank fill_blank with show_explanation_in_practice=true -> reveals accepted_answers & explanation_md.
+	fbProbID, _ := e.publishObjective(t, e.inst1, "public", map[string]any{
+		"kind":   "fill_blank",
+		"points": 10,
+		"blanks": []map[string]any{
+			{"blank_id": "b1", "label": "Capital", "weight": 1, "case_insensitive": true, "trim_whitespace": true, "accepted_answers": []string{"Paris", "City of Light"}},
+			{"blank_id": "b2", "label": "Lang", "weight": 3, "case_insensitive": false, "trim_whitespace": true, "accepted_answers": []string{"Go"}},
+		},
+		"explanation_md":               "Paris is in France; Go is case-sensitive.",
+		"show_explanation_in_practice": true,
+	})
+
+	// Student solving view MUST NOT leak accepted_answers or explanation_md!
+	stuGetFB := e.stuA.DoJSON(t, http.MethodGet, "/api/v1/problems/"+fbProbID, nil)
+	var stuFBBody map[string]any
+	decodeBody(t, stuGetFB, &stuFBBody)
+	fbPubCfg := stuFBBody["problem"].(map[string]any)["latest_revision"].(map[string]any)["public_problem_config"].(map[string]any)
+	if _, leaked := fbPubCfg["explanation_md"]; leaked {
+		t.Fatalf("explanation_md leaked in public_problem_config: %+v", fbPubCfg)
+	}
+	for _, rb := range fbPubCfg["blanks"].([]any) {
+		bm := rb.(map[string]any)
+		if _, leaked := bm["accepted_answers"]; leaked {
+			t.Fatalf("accepted_answers leaked in public_problem_config: %+v", bm)
+		}
+	}
+
+	// Submit partial fill_blank (b1 correct, b2 wrong -> 2.5/10 = 0.25 Partial)
+	fbSubResp := e.stuA.DoJSON(t, http.MethodPost, "/api/v1/problems/"+fbProbID+"/submissions", map[string]any{
+		"answer_payload": map[string]any{
+			"schema_version": "v1",
+			"content": map[string]any{
+				"blank_answers": map[string]any{"b1": "  paris ", "b2": "go"},
+			},
+			"attachments": []any{},
+		},
+	})
+	var fbSub struct {
+		Evaluation struct {
+			ID string `json:"id"`
+		} `json:"evaluation"`
+	}
+	decodeBody(t, fbSubResp, &fbSub)
+	fbEval := awaitAssessmentEvaluation(t, e.stuA, fbSub.Evaluation.ID)
+	if fbEval.Verdict == nil || *fbEval.Verdict != gradereport.VerdictPartial || fbEval.EffectiveNormalizedScore == nil || math.Abs(*fbEval.EffectiveNormalizedScore-0.25) > 1e-6 {
+		t.Fatalf("unexpected fill_blank result: %+v", fbEval)
+	}
+	fbObj := fbEval.Report.Metrics["objective"].(map[string]any)
+	if fbObj["feedback_revealed"] != true || fbObj["explanation_md"] != "Paris is in France; Go is case-sensitive." {
+		t.Fatalf("expected show_explanation_in_practice=true to reveal explanation, got %+v", fbObj)
+	}
+	fbBlanks := fbObj["blanks"].([]any)
+	if len(fbBlanks) != 2 || len(fbBlanks[0].(map[string]any)["accepted_answers"].([]any)) != 2 {
+		t.Fatalf("expected accepted_answers revealed per blank, got %+v", fbBlanks)
+	}
+
+	// 2. True/False + Multi-Choice half_credit inside Assessment with during_assessment=case_summary, after_assessment=full_feedback!
+	tfProbID, _ := e.publishObjective(t, e.inst1, "public", map[string]any{
+		"kind":                         "true_false",
+		"points":                       4,
+		"answer_key":                   false,
+		"explanation_md":               "Counterexample makes it false.",
+		"show_explanation_in_practice": true, // MUST be ignored inside Assessment!
+	})
+	mcProbID, _ := e.publishObjective(t, e.inst1, "public", map[string]any{
+		"kind":   "multi_choice",
+		"points": 10,
+		"options": []map[string]any{
+			{"option_id": "a", "content_md": "A"},
+			{"option_id": "b", "content_md": "B"},
+			{"option_id": "c", "content_md": "C"},
+		},
+		"partial_credit_mode":          "half_credit",
+		"answer_key":                   []string{"a", "b"},
+		"explanation_md":               "Both A and B hold.",
+		"show_explanation_in_practice": true, // MUST be ignored inside Assessment!
+	})
+
+	aid := e.createAssessment(t, e.inst1, map[string]any{
+		"during_assessment": "case_summary",
+		"after_assessment":  "full_feedback",
+	})
+	tfItem := e.mountItem(t, e.inst1, aid, tfProbID, 4, nil)
+	mcItem := e.mountItem(t, e.inst1, aid, mcProbID, 10, nil)
+	assessPath := "/api/v1/assessments/" + aid
+	startAssessment(t, e.stuA, assessPath)
+
+	// Submit true_false = false (Accepted 1.0) and multi_choice = ["a"] (half_credit -> Partial 0.5).
+	tfSubResp := e.stuA.DoJSON(t, http.MethodPost, assessPath+"/items/"+tfItem+"/submissions", map[string]any{
+		"answer_payload": map[string]any{"schema_version": "v1", "content": map[string]any{"boolean_answer": false}},
+	})
+	var tfSub struct {
+		Evaluation struct {
+			ID string `json:"id"`
+		} `json:"evaluation"`
+	}
+	decodeBody(t, tfSubResp, &tfSub)
+
+	mcSubResp := e.stuA.DoJSON(t, http.MethodPost, assessPath+"/items/"+mcItem+"/submissions", map[string]any{
+		"answer_payload": map[string]any{"schema_version": "v1", "content": map[string]any{"selected_option_ids": []string{"a"}}},
+	})
+	var mcSub struct {
+		Evaluation struct {
+			ID string `json:"id"`
+		} `json:"evaluation"`
+	}
+	decodeBody(t, mcSubResp, &mcSub)
+
+	tfDuring := awaitAssessmentEvaluation(t, e.stuA, tfSub.Evaluation.ID)
+	mcDuring := awaitAssessmentEvaluation(t, e.stuA, mcSub.Evaluation.ID)
+	if tfDuring.Verdict == nil || *tfDuring.Verdict != gradereport.VerdictAccepted {
+		t.Fatalf("expected true_false Accepted, got %+v", tfDuring)
+	}
+	if mcDuring.Verdict == nil || *mcDuring.Verdict != gradereport.VerdictPartial || mcDuring.EffectiveNormalizedScore == nil || math.Abs(*mcDuring.EffectiveNormalizedScore-0.5) > 1e-6 {
+		t.Fatalf("expected multi_choice half_credit Partial 0.5, got %+v", mcDuring)
+	}
+	// During assessment (case_summary), Metrics (and thus reference_answer & explanation_md) MUST be stripped!
+	if tfDuring.Report != nil && tfDuring.Report.Metrics != nil {
+		t.Fatalf("SECURITY VIOLATION: during_assessment=case_summary leaked metrics: %+v", tfDuring.Report.Metrics)
+	}
+	if mcDuring.Report != nil && mcDuring.Report.Metrics != nil {
+		t.Fatalf("SECURITY VIOLATION: during_assessment=case_summary leaked metrics: %+v", mcDuring.Report.Metrics)
+	}
+
+	// Close assessment -> after_assessment=full_feedback MUST reveal reference_answer & explanation_md!
+	if code := assessmentStatus(t, e.inst1, http.MethodPost, assessPath+"/close", nil); code != http.StatusNoContent {
+		t.Fatalf("close assessment failed: %d", code)
+	}
+	tfAfter := getAssessmentEvaluation(t, e.stuA.DoJSON(t, http.MethodGet, "/api/v1/evaluations/"+tfSub.Evaluation.ID, nil))
+	mcAfter := getAssessmentEvaluation(t, e.stuA.DoJSON(t, http.MethodGet, "/api/v1/evaluations/"+mcSub.Evaluation.ID, nil))
+	tfObj := tfAfter.Report.Metrics["objective"].(map[string]any)
+	if tfObj["feedback_revealed"] != true || tfObj["reference_answer"] != false || tfObj["explanation_md"] != "Counterexample makes it false." {
+		t.Fatalf("expected true_false feedback revealed after close, got %+v", tfObj)
+	}
+	mcObj := mcAfter.Report.Metrics["objective"].(map[string]any)
+	if mcObj["feedback_revealed"] != true || mcObj["explanation_md"] != "Both A and B hold." {
+		t.Fatalf("expected multi_choice feedback revealed after close, got %+v", mcObj)
+	}
+}

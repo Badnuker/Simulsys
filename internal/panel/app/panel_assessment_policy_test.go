@@ -14,7 +14,7 @@ import (
 )
 
 func assessmentAnswer(answer string) map[string]any {
-	return map[string]any{"answer_payload": map[string]any{"schema_version": "v1", "content": map[string]any{"q1": answer}}}
+	return map[string]any{"answer_payload": map[string]any{"schema_version": "v1", "content": map[string]any{"selected_option_id": answer}}}
 }
 
 func startAssessment(t *testing.T, c *testkit.CookieClient, path string) time.Time {

@@ -7,6 +7,7 @@ import {
   CodingProblemWorkbench,
   type CodingWorkbenchTab,
 } from '../components/authoring/CodingProblemWorkbench';
+import { ObjectiveProblemWorkbench } from '../components/authoring/ObjectiveProblemWorkbench';
 import { QuickAddDatasetFileForm } from '../components/authoring/QuickAddDatasetFileForm';
 import { StudentVisibilityPanel } from '../components/authoring/StudentVisibilityPanel';
 import { PluginSlotFrame } from '../components/plugin/PluginSlotFrame';
@@ -47,6 +48,7 @@ import {
   type SchemaValidationError,
 } from '../utils/jsonSchemaValidator';
 import { projectStudentVisible } from '../utils/studentVisibility';
+import { isObjectivePlugin } from '../utils/pluginPresentation';
 
 function extractDiagnostics(err: unknown): ValidationDiagnostic[] {
   if (!(err instanceof ApiError)) return [];
@@ -274,6 +276,7 @@ export function ProblemAuthoringPage() {
     return plugins.find((p) => p.plugin_id === pid && p.version === ver) ?? null;
   }, [plugins, pluginKey]);
   const isCodingWorkbench = isCodingPlugin(pluginKey.split('@')[0]);
+  const isObjectiveWorkbench = isObjectivePlugin(pluginKey.split('@')[0]);
 
   const problemConfigSchema = activePlugin?.manifest?.problem_config_schema;
   const problemEditorSlotSpec = activePlugin?.manifest?.ui_slots?.problem_editor;
@@ -531,6 +534,20 @@ export function ProblemAuthoringPage() {
       setSaving(false);
     }
   }
+
+  const saveShortcutRef = useRef(handleSaveDraft);
+  saveShortcutRef.current = handleSaveDraft;
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        void saveShortcutRef.current();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   async function handlePublish() {
     if (!detail || publishing || uploadingDataset || jsonError || isCodingWorkbench && !dataset) return;
@@ -1149,7 +1166,25 @@ export function ProblemAuthoringPage() {
         />
       )}
 
-      {!loading && detail && !isCodingWorkbench && (
+      {!loading && detail && isObjectiveWorkbench && (
+        <ObjectiveProblemWorkbench
+          title={title}
+          slug={slug}
+          visibility={visibility}
+          statementMd={statementMd}
+          configObj={configObj}
+          configJsonText={configJsonText}
+          studentPreview={studentPreview}
+          schemaErrors={clientSchemaErrors}
+          onTitleChange={setTitle}
+          onSlugChange={setSlug}
+          onVisibilityChange={setVisibility}
+          onStatementChange={setStatementMd}
+          onConfigChange={handleFormConfigChange}
+        />
+      )}
+
+      {!loading && detail && !isCodingWorkbench && !isObjectiveWorkbench && (
         <div className="va-grid-3" data-testid="authoring-workbench-3col">
           {/* Column 1: Read-Only Dataset Manifest Summary */}
           <section className="card va-pane-locked">

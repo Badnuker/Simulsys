@@ -214,14 +214,12 @@ func TestPanel_ValidateProblem_PublishRevision_ScopedDataToken_StudentVisiblePro
 	r1Author := inst.DoJSON(t, http.MethodGet, "/api/v1/problems/"+probA+"/revisions/"+rev1ID.String(), nil)
 	var r1AuthorBody struct {
 		Revision struct {
-			ProblemConfig struct {
-				Items []map[string]any `json:"items"`
-			} `json:"problem_config"`
+			ProblemConfig map[string]any `json:"problem_config"`
 		} `json:"revision"`
 	}
 	_ = json.NewDecoder(r1Author.Body).Decode(&r1AuthorBody)
 	r1Author.Body.Close()
-	if r1Author.StatusCode != http.StatusOK || r1AuthorBody.Revision.ProblemConfig.Items[0]["answer_key"] != "4" {
+	if r1Author.StatusCode != http.StatusOK || r1AuthorBody.Revision.ProblemConfig["answer_key"] != "4" {
 		t.Fatalf("expected rev1 immutable answer_key='4' in authoring view, got %d %+v", r1Author.StatusCode, r1AuthorBody)
 	}
 
@@ -245,16 +243,14 @@ func TestPanel_ValidateProblem_PublishRevision_ScopedDataToken_StudentVisiblePro
 		t.Fatalf("student revision view MUST NOT contain full problem_config: %+v", latestRev)
 	}
 	pubCfg := latestRev["public_problem_config"].(map[string]any)
-	items := pubCfg["items"].([]any)
-	item0 := items[0].(map[string]any)
-	if item0["item_id"] != "q1" || item0["prompt"] != "2 + 2 = ?" {
-		t.Fatalf("expected visible fields in public_problem_config, got %+v", item0)
+	if pubCfg["kind"] != "single_choice" {
+		t.Fatalf("expected visible fields in public_problem_config, got %+v", pubCfg)
 	}
-	if _, leaked := item0["answer_key"]; leaked {
-		t.Fatalf("SECURITY VIOLATION: items[0].answer_key leaked to student in public_problem_config: %+v", item0)
+	if _, leaked := pubCfg["answer_key"]; leaked {
+		t.Fatalf("SECURITY VIOLATION: answer_key leaked to student in public_problem_config: %+v", pubCfg)
 	}
 
-	// Also verify student GET /api/v1/problems/{id}/revisions/{rev2ID} strips items[].answer_key.
+	// Also verify student GET /api/v1/problems/{id}/revisions/{rev2ID} strips answer_key.
 	stuRev := student.DoJSON(t, http.MethodGet, "/api/v1/problems/"+probA+"/revisions/"+rev2ID.String(), nil)
 	var stuRevBody map[string]any
 	_ = json.NewDecoder(stuRev.Body).Decode(&stuRevBody)
@@ -262,9 +258,9 @@ func TestPanel_ValidateProblem_PublishRevision_ScopedDataToken_StudentVisiblePro
 	if stuRev.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 for student reading public revision, got %d", stuRev.StatusCode)
 	}
-	revItem0 := stuRevBody["revision"].(map[string]any)["public_problem_config"].(map[string]any)["items"].([]any)[0].(map[string]any)
-	if _, leaked := revItem0["answer_key"]; leaked {
-		t.Fatalf("SECURITY VIOLATION: items[0].answer_key leaked on GET revision: %+v", revItem0)
+	revPubCfg := stuRevBody["revision"].(map[string]any)["public_problem_config"].(map[string]any)
+	if _, leaked := revPubCfg["answer_key"]; leaked {
+		t.Fatalf("SECURITY VIOLATION: answer_key leaked on GET revision: %+v", revPubCfg)
 	}
 
 	// 4. Archive Revision #1 -> Audit Log recorded & student cannot read archived revision.
@@ -522,15 +518,13 @@ func TestPanel_ValidateProblem_TimeoutLateResponse_Disconnect_AndConcurrentDraft
 	okPub := admin.DoJSON(t, http.MethodPost, "/api/v1/problems/"+probID+"/publish", nil)
 	var okBody struct {
 		Revision struct {
-			RevisionNo    int `json:"revision_no"`
-			ProblemConfig struct {
-				Items []map[string]any `json:"items"`
-			} `json:"problem_config"`
+			RevisionNo    int            `json:"revision_no"`
+			ProblemConfig map[string]any `json:"problem_config"`
 		} `json:"revision"`
 	}
 	_ = json.NewDecoder(okPub.Body).Decode(&okBody)
 	okPub.Body.Close()
-	if okPub.StatusCode != http.StatusCreated || okBody.Revision.RevisionNo != 1 || okBody.Revision.ProblemConfig.Items[0]["answer_key"] != "5" {
+	if okPub.StatusCode != http.StatusCreated || okBody.Revision.RevisionNo != 1 || okBody.Revision.ProblemConfig["answer_key"] != "5" {
 		t.Fatalf("expected clean publish of Draft B (answer_key='5'), got %d %+v", okPub.StatusCode, okBody)
 	}
 
@@ -566,16 +560,20 @@ type controllablePlugin struct {
 	handler func(ctx context.Context, req *simulsysv1.ValidateProblemRequest) (*simulsysv1.PluginValidateProblemResponse, error)
 }
 
-func (p *controllablePlugin) PluginID() string           { return "builtin.objective" }
-func (p *controllablePlugin) Version() string            { return "1.0.0" }
-func (p *controllablePlugin) PluginAPIVersion() string   { return "v1" }
-func (p *controllablePlugin) ExecutionMode() string      { return "single_shot" }
-func (p *controllablePlugin) BaseCapabilities() []string { return []string{"plugin:builtin.objective@^1.0"} }
+func (p *controllablePlugin) PluginID() string         { return "builtin.objective" }
+func (p *controllablePlugin) Version() string          { return "1.0.0" }
+func (p *controllablePlugin) PluginAPIVersion() string { return "v1" }
+func (p *controllablePlugin) ExecutionMode() string    { return "single_shot" }
+func (p *controllablePlugin) BaseCapabilities() []string {
+	return []string{"plugin:builtin.objective@^1.0"}
+}
+
 func (p *controllablePlugin) SetHandler(fn func(ctx context.Context, req *simulsysv1.ValidateProblemRequest) (*simulsysv1.PluginValidateProblemResponse, error)) {
 	p.mu.Lock()
 	p.handler = fn
 	p.mu.Unlock()
 }
+
 func (p *controllablePlugin) ValidateProblem(ctx context.Context, req *simulsysv1.ValidateProblemRequest) (*simulsysv1.PluginValidateProblemResponse, error) {
 	p.mu.Lock()
 	fn := p.handler

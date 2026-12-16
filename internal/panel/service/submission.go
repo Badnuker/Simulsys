@@ -94,23 +94,23 @@ type SubmissionView struct {
 // EvaluationView is the JSON view returned for an Evaluation, including role-redacted Grade Report
 // and 3-tier redacted DiagnosticSummary.
 type EvaluationView struct {
-	ID                       uuid.UUID                `json:"id"`
-	SubmissionID             uuid.UUID                `json:"submission_id"`
-	EvalSeq                  int                      `json:"eval_seq"`
-	TriggerKind              string                   `json:"trigger_kind"`
-	RejudgeBatchID           *uuid.UUID               `json:"rejudge_batch_id,omitempty"`
-	Status                   string                   `json:"status"`
-	Verdict                  *string                  `json:"verdict"`
-	AutoNormalizedScore      *float64                 `json:"auto_normalized_score"`
-	EffectiveNormalizedScore *float64                 `json:"effective_normalized_score"`
-	Summary                  string                   `json:"summary,omitempty"`
+	ID                       uuid.UUID                       `json:"id"`
+	SubmissionID             uuid.UUID                       `json:"submission_id"`
+	EvalSeq                  int                             `json:"eval_seq"`
+	TriggerKind              string                          `json:"trigger_kind"`
+	RejudgeBatchID           *uuid.UUID                      `json:"rejudge_batch_id,omitempty"`
+	Status                   string                          `json:"status"`
+	Verdict                  *string                         `json:"verdict"`
+	AutoNormalizedScore      *float64                        `json:"auto_normalized_score"`
+	EffectiveNormalizedScore *float64                        `json:"effective_normalized_score"`
+	Summary                  string                          `json:"summary,omitempty"`
 	Report                   *gradereport.GradeReport        `json:"report,omitempty"`
 	LiveProgress             *stageddag.LiveProgressSnapshot `json:"live_progress,omitempty"`
 	DiagnosticSummary        any                             `json:"diagnostic_summary,omitempty"`
-	StartedAt                *time.Time               `json:"started_at,omitempty"`
-	FinishedAt               *time.Time               `json:"finished_at,omitempty"`
-	CreatedAt                time.Time                `json:"created_at"`
-	UpdatedAt                time.Time                `json:"updated_at"`
+	StartedAt                *time.Time                      `json:"started_at,omitempty"`
+	FinishedAt               *time.Time                      `json:"finished_at,omitempty"`
+	CreatedAt                time.Time                       `json:"created_at"`
+	UpdatedAt                time.Time                       `json:"updated_at"`
 }
 
 // CreateSubmissionResult is returned by POST /api/v1/problems/{problem_id}/submissions.
@@ -560,6 +560,113 @@ func (s *SubmissionService) visibilityFor(ctx context.Context, role rbac.Submiss
 	return s.assessments.submissionVisibility(ctx, role, sub)
 }
 
+func (s *SubmissionService) applyObjectiveFeedbackVisibility(
+	ctx context.Context,
+	role rbac.SubmissionRole,
+	sub store.Submission,
+	visibility rbac.VisibilityPolicy,
+	report *gradereport.GradeReport,
+) error {
+	if report == nil || report.Metrics == nil {
+		return nil
+	}
+	objMap, ok := report.Metrics["objective"].(map[string]any)
+	if !ok || objMap == nil {
+		return nil
+	}
+
+	// Default-deny: always strip sensitive keys first before deciding whether policy permits revealing them.
+	delete(objMap, "reference_answer")
+	delete(objMap, "answer_key")
+	delete(objMap, "explanation_md")
+	if rawBlanks, ok := objMap["blanks"].([]any); ok {
+		for _, rb := range rawBlanks {
+			if bm, ok := rb.(map[string]any); ok {
+				delete(bm, "accepted_answers")
+			}
+		}
+	}
+
+	rev, err := s.problems.GetRevision(ctx, sub.ProblemRevisionID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			objMap["feedback_revealed"] = false
+			return nil
+		}
+		return err
+	}
+
+	var cfg struct {
+		Kind                      string          `json:"kind"`
+		AnswerKey                 json.RawMessage `json:"answer_key,omitempty"`
+		ExplanationMD             string          `json:"explanation_md,omitempty"`
+		ShowExplanationInPractice bool            `json:"show_explanation_in_practice,omitempty"`
+		Blanks                    []struct {
+			BlankID         string   `json:"blank_id"`
+			AcceptedAnswers []string `json:"accepted_answers"`
+		} `json:"blanks,omitempty"`
+	}
+	if err := json.Unmarshal(rev.ProblemConfigJSON, &cfg); err != nil {
+		objMap["feedback_revealed"] = false
+		return nil
+	}
+
+	allowFeedback := false
+	switch {
+	case role.IsStaffViewer():
+		allowFeedback = true
+	case sub.AssessmentID != nil:
+		allowFeedback = visibility.Level == rbac.VisibilityFullFeedback
+	default:
+		allowFeedback = cfg.ShowExplanationInPractice
+	}
+
+	if !allowFeedback {
+		objMap["feedback_revealed"] = false
+		return nil
+	}
+
+	objMap["feedback_revealed"] = true
+	switch cfg.Kind {
+	case "single_choice":
+		var key string
+		if err := json.Unmarshal(cfg.AnswerKey, &key); err == nil {
+			objMap["reference_answer"] = key
+		}
+	case "multi_choice":
+		var keys []string
+		if err := json.Unmarshal(cfg.AnswerKey, &keys); err == nil {
+			objMap["reference_answer"] = keys
+		}
+	case "true_false":
+		var key bool
+		if err := json.Unmarshal(cfg.AnswerKey, &key); err == nil {
+			objMap["reference_answer"] = key
+		}
+	case "fill_blank":
+		refMap := make(map[string][]string, len(cfg.Blanks))
+		for _, b := range cfg.Blanks {
+			refMap[b.BlankID] = b.AcceptedAnswers
+		}
+		objMap["reference_answer"] = refMap
+		if rawBlanks, ok := objMap["blanks"].([]any); ok {
+			for _, rb := range rawBlanks {
+				if bm, ok := rb.(map[string]any); ok {
+					if bid, ok := bm["blank_id"].(string); ok {
+						if accepted, exists := refMap[bid]; exists {
+							bm["accepted_answers"] = accepted
+						}
+					}
+				}
+			}
+		}
+	}
+	if strings.TrimSpace(cfg.ExplanationMD) != "" {
+		objMap["explanation_md"] = cfg.ExplanationMD
+	}
+	return nil
+}
+
 func redactEvaluationView(ev EvaluationView, v rbac.VisibilityPolicy, reviewed bool) EvaluationView {
 	redacted := v.RedactEvaluationFields(rbac.EvaluationSummaryFields{
 		Summary:                  ev.Summary,
@@ -622,6 +729,11 @@ func (s *SubmissionService) GetEvaluation(ctx context.Context, actor *auth.Princ
 			}
 		}
 		report = visibility.RedactGradeReport(role, report)
+		if report != nil {
+			if err := s.applyObjectiveFeedbackVisibility(ctx, role, sub, visibility, report); err != nil {
+				return EvaluationView{}, err
+			}
+		}
 	}
 
 	// Load and 3-tier redact DiagnosticSummary when Evaluation failed.

@@ -350,18 +350,54 @@ export interface GetEvaluationResponse {
   evaluation: EvaluationView;
 }
 
-export interface ObjectiveItemConfig {
-  item_id: string;
-  kind: 'single_choice' | 'multi_choice' | 'fill_blank';
-  prompt: string;
-  options?: string[];
-  points: number;
-  partial_credit?: boolean;
+export type ObjectiveKind = 'single_choice' | 'multi_choice' | 'true_false' | 'fill_blank';
+export type ObjectivePartialCreditMode = 'none' | 'proportional' | 'half_credit';
+
+export interface ObjectiveOption {
+  option_id: string;
+  content_md: string;
+}
+
+export interface ObjectiveBlank {
+  blank_id: string;
+  label?: string;
+  weight?: number;
   case_insensitive?: boolean;
+  trim_whitespace?: boolean;
 }
 
 export interface ObjectivePublicConfig {
-  items?: ObjectiveItemConfig[];
+  kind?: ObjectiveKind;
+  points?: number;
+  options?: ObjectiveOption[];
+  partial_credit_mode?: ObjectivePartialCreditMode;
+  blanks?: ObjectiveBlank[];
+}
+
+export interface ObjectiveBlankGradeDetail {
+  blank_id: string;
+  label?: string;
+  student_answer?: string;
+  verdict: Verdict | string;
+  score: number;
+  max_score: number;
+  accepted_answers?: string[];
+}
+
+export interface ObjectiveReportMeta {
+  kind: ObjectiveKind;
+  partial_credit_mode?: ObjectivePartialCreditMode;
+  options?: ObjectiveOption[];
+  blanks?: ObjectiveBlankGradeDetail[];
+  student_answer?: {
+    selected_option_id?: string;
+    selected_option_ids?: string[];
+    boolean_answer?: boolean;
+    blank_answers?: Record<string, string>;
+  };
+  reference_answer?: string | string[] | boolean | Record<string, string[]>;
+  explanation_md?: string;
+  feedback_revealed?: boolean;
 }
 
 export interface ShortAnswerRubricItem {

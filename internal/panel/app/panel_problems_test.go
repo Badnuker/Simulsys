@@ -41,16 +41,14 @@ func buildTestTar(t *testing.T, files map[string]string) []byte {
 
 func validObjectiveDraftConfig(answerKey string) map[string]any {
 	return map[string]any{
-		"items": []map[string]any{
-			{
-				"item_id":    "q1",
-				"kind":       "single_choice",
-				"prompt":     "2 + 2 = ?",
-				"options":    []string{"3", "4", "5"},
-				"points":     10,
-				"answer_key": answerKey,
-			},
+		"kind":   "single_choice",
+		"points": 10,
+		"options": []map[string]any{
+			{"option_id": "3", "content_md": "3"},
+			{"option_id": "4", "content_md": "4"},
+			{"option_id": "5", "content_md": "5"},
 		},
+		"answer_key": answerKey,
 	}
 }
 
@@ -372,7 +370,11 @@ func TestPanel_ProblemDraftImmutableAndDiscard(t *testing.T) {
 			"plugin_version": "1.0.0", "draft_config": validObjectiveDraftConfig("4"),
 		})
 		defer r.Body.Close()
-		var body struct { Problem struct { ID string `json:"id"` } `json:"problem"` }
+		var body struct {
+			Problem struct {
+				ID string `json:"id"`
+			} `json:"problem"`
+		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || r.StatusCode != http.StatusCreated {
 			t.Fatalf("create problem: status=%d err=%v", r.StatusCode, err)
 		}
@@ -406,7 +408,9 @@ func TestPanel_ProblemDraftImmutableAndDiscard(t *testing.T) {
 			"files": []map[string]string{{"path": "data.txt", "content": content}},
 		})
 		defer r.Body.Close()
-		var body struct { Digest string `json:"dataset_digest"` }
+		var body struct {
+			Digest string `json:"dataset_digest"`
+		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || r.StatusCode != http.StatusCreated {
 			t.Fatalf("upload dataset: status=%d err=%v", r.StatusCode, err)
 		}
@@ -415,9 +419,15 @@ func TestPanel_ProblemDraftImmutableAndDiscard(t *testing.T) {
 	publishedDigest := upload("original")
 	r = admin.DoJSON(t, http.MethodPost, "/api/v1/problems/"+id+"/dataset/changes", map[string]any{"create_directories": []string{"published/empty"}})
 	r.Body.Close()
-	if r.StatusCode != http.StatusOK { t.Fatalf("create published directory: %d", r.StatusCode) }
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("create published directory: %d", r.StatusCode)
+	}
 	r = admin.DoJSON(t, http.MethodPost, "/api/v1/problems/"+id+"/publish", nil)
-	var published struct { Revision struct { ID string `json:"id"` } `json:"revision"` }
+	var published struct {
+		Revision struct {
+			ID string `json:"id"`
+		} `json:"revision"`
+	}
 	var numbered struct {
 		Problem struct {
 			ProblemCode string `json:"slug"`
@@ -435,40 +445,56 @@ func TestPanel_ProblemDraftImmutableAndDiscard(t *testing.T) {
 		"title": "changed", "statement_md": "changed", "visibility": "public", "draft_config": map[string]any{"changed": true},
 	})
 	r.Body.Close()
-	if r.StatusCode != http.StatusOK { t.Fatalf("change draft: %d", r.StatusCode) }
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("change draft: %d", r.StatusCode)
+	}
 	upload("changed")
 	r = admin.DoJSON(t, http.MethodPost, "/api/v1/problems/"+id+"/dataset/changes", map[string]any{"delete": []string{"published"}, "create_directories": []string{"changed"}})
 	r.Body.Close()
-	if r.StatusCode != http.StatusOK { t.Fatalf("change directories: %d", r.StatusCode) }
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("change directories: %d", r.StatusCode)
+	}
 	r = admin.DoJSON(t, http.MethodPost, "/api/v1/problems/"+id+"/draft/discard", map[string]any{"latest_revision_id": nil})
 	r.Body.Close()
-	if r.StatusCode != http.StatusConflict { t.Fatalf("stale delete confirmation: %d", r.StatusCode) }
+	if r.StatusCode != http.StatusConflict {
+		t.Fatalf("stale delete confirmation: %d", r.StatusCode)
+	}
 	r = admin.DoJSON(t, http.MethodPost, "/api/v1/problems/"+id+"/draft/discard", map[string]any{"latest_revision_id": published.Revision.ID})
 	r.Body.Close()
-	if r.StatusCode != http.StatusOK { t.Fatalf("revert draft: %d", r.StatusCode) }
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("revert draft: %d", r.StatusCode)
+	}
 	r = admin.DoJSON(t, http.MethodGet, "/api/v1/problems/"+id, nil)
-	var restored struct { Problem struct {
-		Title string `json:"title"`
-		Statement string `json:"statement_md"`
-		Visibility string `json:"visibility"`
-		Digest string `json:"draft_dataset_digest"`
-		Config map[string]any `json:"draft_config"`
-		Latest string `json:"latest_revision_id"`
-	} `json:"problem"` }
+	var restored struct {
+		Problem struct {
+			Title      string         `json:"title"`
+			Statement  string         `json:"statement_md"`
+			Visibility string         `json:"visibility"`
+			Digest     string         `json:"draft_dataset_digest"`
+			Config     map[string]any `json:"draft_config"`
+			Latest     string         `json:"latest_revision_id"`
+		} `json:"problem"`
+	}
 	if err := json.NewDecoder(r.Body).Decode(&restored); err != nil || r.StatusCode != http.StatusOK {
 		t.Fatalf("read restored draft: status=%d err=%v", r.StatusCode, err)
 	}
 	r.Body.Close()
 	if restored.Problem.Title != "published" || restored.Problem.Statement != "published statement" || restored.Problem.Visibility != "private" ||
 		restored.Problem.Digest != publishedDigest || restored.Problem.Latest != published.Revision.ID ||
-		restored.Problem.Config["items"] == nil || restored.Problem.Config["changed"] != nil {
+		restored.Problem.Config["kind"] != "single_choice" || restored.Problem.Config["changed"] != nil {
 		t.Fatalf("incorrect restored draft: %+v", restored.Problem)
 	}
 	r = admin.DoJSON(t, http.MethodGet, "/api/v1/problems/"+id+"/dataset/summary", nil)
-	var workspace struct { Directories []string `json:"directories"` }
-	if err := json.NewDecoder(r.Body).Decode(&workspace); err != nil { t.Fatal(err) }
+	var workspace struct {
+		Directories []string `json:"directories"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&workspace); err != nil {
+		t.Fatal(err)
+	}
 	r.Body.Close()
-	if len(workspace.Directories) != 1 || workspace.Directories[0] != "published/empty" { t.Fatalf("incorrect restored directories: %v", workspace.Directories) }
+	if len(workspace.Directories) != 1 || workspace.Directories[0] != "published/empty" {
+		t.Fatalf("incorrect restored directories: %v", workspace.Directories)
+	}
 }
 
 func TestPanel_ProblemCodeSkipsReservedCodeAndSurvivesPublish(t *testing.T) {

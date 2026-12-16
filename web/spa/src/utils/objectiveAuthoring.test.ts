@@ -1,0 +1,185 @@
+import { describe, expect, it } from 'vitest';
+import {
+  deriveDefaultTitleFromMarkdown,
+  extractBlankIdsFromMarkdown,
+  nextBlankId,
+  nextOptionId,
+  readObjectiveConfig,
+  reorderArray,
+  serializeObjectiveConfig,
+  simulateObjectiveGrade,
+  switchObjectiveKind,
+  type ObjectiveKindCache,
+} from './objectiveAuthoring';
+
+describe('objectiveAuthoring', () => {
+  it('preserves empty {} without fabricating missing required defaults on read -> serialize', () => {
+    const parsed = readObjectiveConfig({});
+    expect(parsed.kind).toBeUndefined();
+    expect(parsed.options).toBeUndefined();
+    expect(parsed.answer_key).toBeUndefined();
+    expect(serializeObjectiveConfig(parsed)).toEqual({});
+  });
+
+  it('round-trips full config and preserves unknown fields losslessly', () => {
+    const raw = {
+      kind: 'multi_choice',
+      points: 4,
+      partial_credit_mode: 'half_credit',
+      options: [
+        { option_id: 'opt_a', content_md: 'Alpha $x^2$' },
+        { option_id: 'opt_b', content_md: 'Beta' },
+      ],
+      answer_key: ['opt_a', 'opt_b'],
+      explanation_md: 'Because both hold.',
+      show_explanation_in_practice: true,
+      custom_future_field: { kept: 1 },
+    };
+    const parsed = readObjectiveConfig(raw);
+    expect(serializeObjectiveConfig(parsed)).toEqual(raw);
+  });
+
+  it('switches between single_choice and multi_choice while preserving options, explanation, and converting answer_key', () => {
+    const initial = {
+      kind: 'single_choice',
+      points: 3,
+      options: [
+        { option_id: 'opt_a', content_md: 'Option A' },
+        { option_id: 'opt_b', content_md: 'Option B' },
+      ],
+      answer_key: 'opt_b',
+      explanation_md: 'Detailed explanation',
+      show_explanation_in_practice: true,
+    };
+
+    const toMulti = switchObjectiveKind(initial, 'multi_choice', {});
+    expect(toMulti.config).toMatchObject({
+      kind: 'multi_choice',
+      points: 3,
+      options: initial.options,
+      answer_key: ['opt_b'],
+      partial_credit_mode: 'none',
+      explanation_md: 'Detailed explanation',
+      show_explanation_in_practice: true,
+    });
+
+    const backToSingle = switchObjectiveKind(toMulti.config, 'single_choice', toMulti.cache);
+    expect(backToSingle.config).toMatchObject({
+      kind: 'single_choice',
+      points: 3,
+      options: initial.options,
+      answer_key: 'opt_b',
+      explanation_md: 'Detailed explanation',
+      show_explanation_in_practice: true,
+    });
+    expect(backToSingle.config).not.toHaveProperty('partial_credit_mode');
+  });
+
+  it('caches choice options when switching to true_false and restores them on switch back', () => {
+    const initial = {
+      kind: 'single_choice',
+      points: 2,
+      options: [
+        { option_id: 'opt_a', content_md: 'Keep me A' },
+        { option_id: 'opt_b', content_md: 'Keep me B' },
+      ],
+      answer_key: 'opt_a',
+      explanation_md: 'Keep explanation',
+    };
+
+    const toTf = switchObjectiveKind(initial, 'true_false', {});
+    expect(toTf.config).toMatchObject({
+      kind: 'true_false',
+      points: 2,
+      answer_key: true,
+      explanation_md: 'Keep explanation',
+    });
+    expect(toTf.config).not.toHaveProperty('options');
+
+    const back = switchObjectiveKind(toTf.config, 'single_choice', toTf.cache as ObjectiveKindCache);
+    expect(back.config.options).toEqual(initial.options);
+    expect(back.config.answer_key).toBe('opt_a');
+  });
+
+  it('initializes fill_blank from {{blank_id}} placeholders in statement_md', () => {
+    const switched = switchObjectiveKind(
+      { kind: 'true_false', points: 5, answer_key: false, explanation_md: 'Exp' },
+      'fill_blank',
+      {},
+      'The capital of France is {{blank_1}} and 2+2={{blank_2}}.',
+    );
+    expect(switched.config.kind).toBe('fill_blank');
+    expect(switched.config.points).toBe(5);
+    expect(switched.config.explanation_md).toBe('Exp');
+    expect(switched.config.blanks).toEqual([
+      { blank_id: 'blank_1', case_insensitive: false, trim_whitespace: true, accepted_answers: [] },
+      { blank_id: 'blank_2', case_insensitive: false, trim_whitespace: true, accepted_answers: [] },
+    ]);
+  });
+
+  it('derives concise plain-text title from statement_md', () => {
+    expect(deriveDefaultTitleFromMarkdown('# **Hello** `World` [Link](https://example.com)')).toBe(
+      'Hello World Link',
+    );
+    const longMd = '这是一道非常长的客观题题干内容用来测试自动截取三十到四十个字符作为默认标题的功能行为';
+    const derived = deriveDefaultTitleFromMarkdown(longMd, 36);
+    expect(derived.length).toBeLessThanOrEqual(37);
+    expect(derived.endsWith('…')).toBe(true);
+    expect(deriveDefaultTitleFromMarkdown('Fill {{blank_1}} here')).toBe('Fill ____ here');
+  });
+
+  it('extracts unique blank IDs and generates next option/blank IDs', () => {
+    expect(extractBlankIdsFromMarkdown('A {{blank_1}}, B {{blank_2}}, repeat {{blank_1}}')).toEqual([
+      'blank_1',
+      'blank_2',
+    ]);
+    expect(
+      nextOptionId([
+        { option_id: 'opt_a', content_md: '' },
+        { option_id: 'opt_b', content_md: '' },
+        { option_id: 'opt_c', content_md: '' },
+        { option_id: 'opt_d', content_md: '' },
+      ]),
+    ).toBe('opt_e');
+    expect(nextBlankId([{ blank_id: 'blank_1' }, { blank_id: 'blank_2' }])).toBe('blank_3');
+    expect(reorderArray(['a', 'b', 'c'], 2, 0)).toEqual(['c', 'a', 'b']);
+  });
+
+  it('simulates live graded preview for multi_choice half_credit and fill_blank', () => {
+    const mcConfig = {
+      kind: 'multi_choice',
+      points: 4,
+      partial_credit_mode: 'half_credit',
+      options: [
+        { option_id: 'opt_a', content_md: 'A' },
+        { option_id: 'opt_b', content_md: 'B' },
+        { option_id: 'opt_c', content_md: 'C' },
+      ],
+      answer_key: ['opt_a', 'opt_b'],
+      explanation_md: 'A and B are correct',
+    };
+    const partial = simulateObjectiveGrade(mcConfig, { selected_option_ids: ['opt_a'] });
+    expect(partial?.verdict).toBe('Partial');
+    expect(partial?.rawScore).toBe(2);
+    expect(partial?.rawMaxScore).toBe(4);
+    expect(partial?.meta.feedback_revealed).toBe(true);
+    expect(partial?.meta.explanation_md).toBe('A and B are correct');
+
+    const wrong = simulateObjectiveGrade(mcConfig, { selected_option_ids: ['opt_a', 'opt_c'] });
+    expect(wrong?.verdict).toBe('WrongAnswer');
+    expect(wrong?.rawScore).toBe(0);
+
+    const fbConfig = {
+      kind: 'fill_blank',
+      points: 6,
+      blanks: [
+        { blank_id: 'b1', weight: 1, case_insensitive: true, trim_whitespace: true, accepted_answers: ['Paris'] },
+        { blank_id: 'b2', weight: 2, case_insensitive: false, trim_whitespace: true, accepted_answers: ['4'] },
+      ],
+    };
+    const fbGrade = simulateObjectiveGrade(fbConfig, { blank_answers: { b1: '  paris ', b2: '5' } });
+    expect(fbGrade?.verdict).toBe('Partial');
+    expect(fbGrade?.rawScore).toBe(2);
+    expect(fbGrade?.rawMaxScore).toBe(6);
+  });
+});

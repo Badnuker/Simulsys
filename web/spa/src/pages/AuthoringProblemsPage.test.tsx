@@ -224,18 +224,120 @@ describe('AuthoringProblemsPage', () => {
     await user.clear(searchInput);
     expect(screen.getByText('Two Sum Problem')).toBeInTheDocument();
 
-    // Filter by question type
-    const typeSelect = screen.getByTestId('authoring-problems-type-filter');
-    await user.selectOptions(typeSelect, 'oi_coding');
+    // Filter by question type via quick filter tabs
+    const filterTabs = screen.getByTestId('authoring-type-filter-tabs');
+    expect(filterTabs).toBeInTheDocument();
+    await user.click(screen.getByTestId('authoring-type-tab-plugin.oi_coding'));
     expect(screen.getByText('Two Sum Problem')).toBeInTheDocument();
     expect(screen.queryByText('Math Single Choice')).not.toBeInTheDocument();
 
     // Filter by publish status
-    await user.selectOptions(typeSelect, '');
+    await user.click(screen.getByTestId('authoring-type-tab-all'));
     const statusSelect = screen.getByTestId('authoring-problems-status-filter');
     await user.selectOptions(statusSelect, 'published');
     expect(screen.getByText('Two Sum Problem')).toBeInTheDocument();
     expect(screen.queryByText('Math Single Choice')).not.toBeInTheDocument();
+  });
+
+  it('dynamically renders third-party Plugin Manifest cards in New Problem modal and filter tabs', async () => {
+    const thirdPartyPlugin: PluginListItem = {
+      id: 'plg-4',
+      plugin_id: 'plugin.verilog_sim',
+      version: '2.1.0',
+      major_version: 2,
+      plugin_api_version: 'v1',
+      execution_mode: 'staged_dag',
+      enabled: true,
+      manifest: {
+        display_name: 'Verilog Simulation',
+        description: 'RTL synthesis and waveform grading',
+      },
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z',
+    };
+    const thirdPartyProblem: ProblemSummary = {
+      id: 'prob-4',
+      slug: 'P1009',
+      title: '4-bit Counter RTL',
+      statement_md: '# Counter',
+      visibility: 'private',
+      plugin_id: 'plugin.verilog_sim',
+      plugin_version: '2.1.0',
+      latest_revision: null,
+      is_maintainer: true,
+      created_at: '2026-05-05T00:00:00Z',
+      updated_at: '2026-05-05T10:00:00Z',
+    };
+
+    let createdPayload: unknown = null;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : '';
+      if (url.endsWith('/api/v1/problems') && init?.method === 'POST') {
+        createdPayload = JSON.parse(String(init.body));
+        return new Response(
+          JSON.stringify({
+            problem: {
+              id: 'prob-verilog-new',
+              slug: null,
+              title: 'Untitled Problem',
+              visibility: 'private',
+              plugin_id: 'plugin.verilog_sim',
+              plugin_version: '2.1.0',
+            },
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/api/v1/problems')) {
+        return new Response(JSON.stringify({ problems: [...mockProblems, thirdPartyProblem] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/plugins?enabled=true')) {
+        return new Response(JSON.stringify({ plugins: [...mockPlugins, thirdPartyPlugin] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ error: 'not found' }), { status: 404 });
+    });
+
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={['/authoring/problems']}>
+        <LocaleProvider>
+          <Routes>
+            <Route path="/authoring/problems" element={<AuthoringProblemsPage />} />
+            <Route path="/authoring/problems/:problemId" element={<div data-testid="workbench-page">Workbench</div>} />
+          </Routes>
+        </LocaleProvider>
+      </MemoryRouter>,
+    );
+
+    await screen.findByText('4-bit Counter RTL');
+
+    // Colored type icon badge sits right next to the Problem Code
+    expect(screen.getByTestId('problem-code-cell-prob-4')).toHaveTextContent('P1009');
+    expect(screen.getByTestId('problem-code-cell-prob-4')).toHaveTextContent('Verilog Simulation');
+
+    // Third-party plugin appears in quick filter tabs
+    await user.click(screen.getByTestId('authoring-type-tab-plugin.verilog_sim'));
+    expect(screen.getByText('4-bit Counter RTL')).toBeInTheDocument();
+    expect(screen.queryByText('Two Sum Problem')).not.toBeInTheDocument();
+
+    // Open New Problem card modal and verify third-party manifest title & description appear
+    await user.click(screen.getByTestId('authoring-new-problem-btn'));
+    expect(screen.getByText('RTL synthesis and waveform grading')).toBeInTheDocument();
+    await user.click(screen.getByTestId('quick-create-card-plugin.verilog_sim'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('workbench-page')).toBeInTheDocument();
+    });
+    expect(createdPayload).toMatchObject({
+      plugin_id: 'plugin.verilog_sim',
+      plugin_version: '2.1.0',
+    });
   });
 
   it.each([

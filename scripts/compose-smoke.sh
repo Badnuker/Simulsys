@@ -215,24 +215,21 @@ OBJ_PROB_ID="$(api_post_json "/api/v1/problems" '{
   "plugin_id": "builtin.objective",
   "plugin_version": "1.0.0",
   "draft_config": {
-    "items": [
-      {
-        "item_id": "q1",
-        "kind": "single_choice",
-        "prompt": "2 + 2 = ?",
-        "options": ["3", "4", "5"],
-        "points": 10,
-        "visibility": "public",
-        "answer_key": "4"
-      }
-    ]
+    "kind": "single_choice",
+    "points": 10,
+    "options": [
+      {"option_id": "opt_a", "content_md": "3"},
+      {"option_id": "opt_b", "content_md": "4"},
+      {"option_id": "opt_c", "content_md": "5"}
+    ],
+    "answer_key": "opt_b"
   }
 }' | jq -r '.problem.id')"
 api_post_json "/api/v1/problems/${OBJ_PROB_ID}/publish" '{}' >/dev/null
 OBJ_EVAL_ID="$(api_post_json "/api/v1/problems/${OBJ_PROB_ID}/submissions" '{
   "answer_payload": {
     "schema_version": "v1",
-    "content": {"q1": "4"},
+    "content": {"selected_option_id": "opt_b"},
     "attachments": []
   }
 }' | jq -r '.evaluation.id')"

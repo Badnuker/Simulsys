@@ -301,3 +301,90 @@ describe('direct case data', () => {
     expect(await screen.findByLabelText('直接填写输入数据')).toHaveValue('readable input');
   });
 });
+
+describe('objective authoring workbench integration', () => {
+  const objectiveProblem = {
+    id: 'p-obj-1',
+    title: 'Untitled Problem',
+    slug: null,
+    visibility: 'private' as const,
+    plugin_id: 'builtin.objective',
+    plugin_version: '1.0.0',
+    statement_md: '',
+    draft_config: {
+      kind: 'single_choice',
+      points: 2,
+      options: [
+        { option_id: 'opt_a', content_md: '' },
+        { option_id: 'opt_b', content_md: '' },
+        { option_id: 'opt_c', content_md: '' },
+        { option_id: 'opt_d', content_md: '' },
+      ],
+      answer_key: 'opt_a',
+      explanation_md: '',
+      show_explanation_in_practice: false,
+    },
+    draft_version: 1,
+    draft_dataset_digest: null,
+    created_by: 'u1',
+    created_at: '',
+    updated_at: '',
+  };
+
+  it('hides Dataset Workspace, supports Ctrl+S save, and restores local draft recovery', async () => {
+    vi.mocked(problemsApi.list).mockResolvedValue({ problems: [objectiveProblem] });
+    vi.mocked(authoringApi.getProblem).mockResolvedValue({ problem: objectiveProblem });
+    vi.mocked(authoringApi.updateDraft).mockResolvedValue({
+      problem: { ...objectiveProblem, draft_version: 2 },
+    });
+
+    const view = render(
+      <LocaleProvider>
+        <MemoryRouter initialEntries={['/authoring/problems/p-obj-1']}>
+          <Routes>
+            <Route path="/authoring/problems/:problemId" element={<ProblemAuthoringPage />} />
+          </Routes>
+        </MemoryRouter>
+      </LocaleProvider>,
+    );
+
+    expect(await screen.findByTestId('objective-authoring-workbench')).toBeInTheDocument();
+    expect(screen.queryByTestId('authoring-workbench-3col')).not.toBeInTheDocument();
+    expect(screen.queryByText('数据包清单摘要')).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByTestId('objective-stem-input'), {
+      target: { value: 'Which language runs in browsers?' },
+    });
+    expect(screen.getByTestId('objective-title-input')).toHaveValue('Which language runs in browsers?');
+
+    // Unmount and remount to verify localStorage recovery before saving
+    view.unmount();
+    render(
+      <LocaleProvider>
+        <MemoryRouter initialEntries={['/authoring/problems/p-obj-1']}>
+          <Routes>
+            <Route path="/authoring/problems/:problemId" element={<ProblemAuthoringPage />} />
+          </Routes>
+        </MemoryRouter>
+      </LocaleProvider>,
+    );
+
+    expect(await screen.findByTestId('objective-stem-input')).toHaveValue(
+      'Which language runs in browsers?',
+    );
+    expect(screen.getByText('已恢复此浏览器中未保存的草稿修改。')).toBeInTheDocument();
+
+    // Press Ctrl+S to save draft
+    fireEvent.keyDown(window, { key: 's', ctrlKey: true });
+    await waitFor(() =>
+      expect(authoringApi.updateDraft).toHaveBeenCalledWith(
+        'p-obj-1',
+        expect.objectContaining({
+          title: 'Which language runs in browsers?',
+          statement_md: 'Which language runs in browsers?',
+          expected_draft_version: 1,
+        }),
+      ),
+    );
+  });
+});

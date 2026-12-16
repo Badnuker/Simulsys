@@ -153,7 +153,7 @@ func TestActiveManifests_HaveExpectedUISchemaAndSlots(t *testing.T) {
 		if err := json.Unmarshal(parsed.UISchema, &ui); err != nil {
 			t.Fatalf("unmarshal ui_schema: %v", err)
 		}
-		if ui["answer_input"]["widget"] != "form" || ui["answer_input"]["workspace_layout"] != "inline_sheet" || ui["answer_input"]["layout"] != "item_cards" {
+		if ui["answer_input"]["widget"] != "form" || ui["answer_input"]["workspace_layout"] != "inline_sheet" || ui["answer_input"]["layout"] != "objective_item" {
 			t.Fatalf("unexpected objective answer_input ui_schema: %+v", ui["answer_input"])
 		}
 		if ui["problem_editor"]["widget"] != "form" || ui["report_viewer"]["widget"] != "grade_report" {

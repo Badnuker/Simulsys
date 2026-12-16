@@ -89,7 +89,7 @@ func (f *scheduleFixture) publish(t *testing.T, author *testkit.CookieClient) st
 func scheduleSubmit(t *testing.T, actor *testkit.CookieClient, problem string) (evaluation, submission string) {
 	t.Helper()
 	created := scheduleJSON(t, actor.DoJSON(t, http.MethodPost, "/api/v1/problems/"+problem+"/submissions", map[string]any{
-		"answer_payload": map[string]any{"schema_version": "v1", "content": map[string]any{"q1": "4"}},
+		"answer_payload": map[string]any{"schema_version": "v1", "content": map[string]any{"selected_option_id": "4"}},
 	}), http.StatusCreated)
 	return created["evaluation"].(map[string]any)["id"].(string), created["submission"].(map[string]any)["id"].(string)
 }

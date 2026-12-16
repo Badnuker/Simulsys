@@ -30,6 +30,15 @@ import {
   validateAgainstJsonSchema,
   type SchemaValidationError,
 } from '../utils/jsonSchemaValidator';
+import {
+  buildFreePracticeDraftKey,
+  clearLocalAnswerDraft,
+  computeObjectiveAnswerProgress,
+  hasNonEmptyAnswerContent,
+  isObjectivePublicConfig,
+  loadLocalAnswerDraft,
+  saveLocalAnswerDraft,
+} from '../utils/objectiveDraftStorage';
 
 type StudentSubPage = 'solve' | 'report' | 'submissions';
 
@@ -154,7 +163,10 @@ export function ProblemDetailPage() {
         if (!active) return;
 
         setDescriptor(descRes);
-        setAnswerContent(buildInitialAnswerContent(descRes, pubConfig));
+        const draftKey = revision?.id ? buildFreePracticeDraftKey(prob.id, revision.id) : null;
+        const restored =
+          draftKey && isObjectivePublicConfig(pubConfig) ? loadLocalAnswerDraft(draftKey) : null;
+        setAnswerContent(restored ?? buildInitialAnswerContent(descRes, pubConfig));
         setAttachments([]);
         setSubmissions(subsRes.submissions ?? []);
         setNextCursor(subsRes.next_cursor ?? null);
@@ -278,6 +290,9 @@ export function ProblemDetailPage() {
       );
 
       setSubmissions((prev) => [res.submission, ...prev]);
+      if (isObjectivePublicConfig(publicProblemConfig)) {
+        clearLocalAnswerDraft(buildFreePracticeDraftKey(problem.id, revision.id));
+      }
       setSelectedSubmissionId(res.submission.id);
       setSelectedEvaluationId(res.evaluation.id);
       setInitialEvaluation(res.evaluation);
@@ -457,6 +472,9 @@ export function ProblemDetailPage() {
             liveEvaluation={liveEvaluation}
             onAnswerChange={(next) => {
               setAnswerContent(next);
+              if (revision && isObjectivePublicConfig(publicProblemConfig)) {
+                saveLocalAnswerDraft(buildFreePracticeDraftKey(problem.id, revision.id), next);
+              }
               if (validationErrors.length > 0) setValidationErrors([]);
             }}
             onAttachmentsChange={setAttachments}
@@ -479,6 +497,9 @@ export function ProblemDetailPage() {
             liveEvaluation={liveEvaluation}
             onAnswerChange={(next) => {
               setAnswerContent(next);
+              if (revision && isObjectivePublicConfig(publicProblemConfig)) {
+                saveLocalAnswerDraft(buildFreePracticeDraftKey(problem.id, revision.id), next);
+              }
               if (validationErrors.length > 0) setValidationErrors([]);
             }}
             onAttachmentsChange={setAttachments}
@@ -801,12 +822,10 @@ function InlineSheetSolveView({
   onOpenReport,
 }: SolveViewProps) {
   const { t } = useLocale();
-  const items = (publicProblemConfig as ObjectivePublicConfig)?.items ?? [];
-  const totalPoints = items.reduce((acc, it) => acc + (Number(it.points) || 0), 0);
-  const answeredCount = items.filter((it) => {
-    const v = answerContent[it.item_id];
-    return Array.isArray(v) ? v.length > 0 : typeof v === 'string' && v.trim().length > 0;
-  }).length;
+  const objectiveCfg = publicProblemConfig as ObjectivePublicConfig;
+  const totalPoints = typeof objectiveCfg.points === 'number' ? objectiveCfg.points : 1;
+  const progress = computeObjectiveAnswerProgress(publicProblemConfig, answerContent);
+  const draftSaved = hasNonEmptyAnswerContent(answerContent);
 
   const latestVerdict = liveEvaluation?.verdict ?? latestSubmission?.effective_verdict;
   const latestStatus = liveEvaluation?.status ?? latestSubmission?.effective_status;
@@ -815,16 +834,23 @@ function InlineSheetSolveView({
 
   return (
     <div className="va-grid-sheet" data-testid="solve-layout-inline-sheet">
-      {/* Left Wide Pane: Statement + Objective Question Cards */}
+      {/* Left Wide Pane: Statement + Objective Answer Card */}
       <div className="card va-pane-locked">
         <div className="card-head">
           <div>
             <strong>{problem.title}</strong>
             <div style={{ fontSize: '12.5px', color: 'var(--text-soft)' }}>
-              {items.length} · {totalPoints} {t('problems.pointsUnit')}
+              {totalPoints} {t('problems.pointsUnit')}
             </div>
           </div>
-          <span className="badge badge-accent mono">inline_sheet</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+            {draftSaved && (
+              <span className="badge" data-testid="local-draft-saved-badge">
+                {t('problems.draftSavedLocally')}
+              </span>
+            )}
+            <span className="badge badge-accent mono">inline_sheet</span>
+          </div>
         </div>
         <div className="va-pane-body">
           {statementMd.trim() && (
@@ -864,11 +890,11 @@ function InlineSheetSolveView({
           <strong>{t('problems.answerSheetTitle')}</strong>
           <span
             className={`badge mono ${
-              items.length > 0 && answeredCount === items.length ? 'badge-ok' : 'badge-warn'
+              progress.total > 0 && progress.answered === progress.total ? 'badge-ok' : 'badge-warn'
             }`}
             data-testid="answer-sheet-progress"
           >
-            {answeredCount} / {items.length}
+            {progress.answered} / {progress.total}
           </span>
         </div>
         <div className="va-pane-body">
@@ -884,39 +910,37 @@ function InlineSheetSolveView({
               marginBottom: '16px',
             }}
           >
-            {items.map((it, idx) => {
-              const v = answerContent[it.item_id];
-              const done = Array.isArray(v)
-                ? v.length > 0
-                : typeof v === 'string' && v.trim().length > 0;
-              return (
-                <button
-                  key={it.item_id}
-                  type="button"
-                  onClick={() => {
-                    document
-                      .getElementById(`objective-item-${it.item_id}`)
-                      ?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-                  }}
-                  style={{
-                    padding: '9px 6px',
-                    borderRadius: 'var(--radius-sm)',
-                    border: `1px solid ${done ? 'var(--ok-border)' : 'var(--border)'}`,
-                    background: done ? 'var(--ok-bg)' : 'var(--surface-subtle)',
-                    color: 'var(--text)',
-                    cursor: 'pointer',
-                    textAlign: 'center',
-                  }}
-                >
-                  <div className="mono" style={{ fontWeight: 700, fontSize: '13.5px' }}>
-                    Q{idx + 1}
-                  </div>
-                  <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
-                    {it.points} {t('problems.pointsUnit')}
-                  </div>
-                </button>
-              );
-            })}
+            {progress.slots.map((slot) => (
+              <button
+                key={slot.id}
+                type="button"
+                onClick={() => {
+                  const targetId =
+                    objectiveCfg.kind === 'fill_blank'
+                      ? `objective-blank-${slot.id}`
+                      : 'objective-item-answer';
+                  document
+                    .getElementById(targetId)
+                    ?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                }}
+                style={{
+                  padding: '9px 6px',
+                  borderRadius: 'var(--radius-sm)',
+                  border: `1px solid ${slot.filled ? 'var(--ok-border)' : 'var(--border)'}`,
+                  background: slot.filled ? 'var(--ok-bg)' : 'var(--surface-subtle)',
+                  color: 'var(--text)',
+                  cursor: 'pointer',
+                  textAlign: 'center',
+                }}
+              >
+                <div className="mono" style={{ fontWeight: 700, fontSize: '13.5px' }}>
+                  {slot.label}
+                </div>
+                <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
+                  {slot.filled ? t('problems.answered') : t('problems.unanswered')}
+                </div>
+              </button>
+            ))}
           </div>
 
           <div

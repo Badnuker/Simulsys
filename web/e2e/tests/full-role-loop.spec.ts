@@ -325,36 +325,33 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
     // -------------------------------------------------------------------------
     await loginViaUI(page, stack.baseUrl, 'instructor1', 'InstPass123!');
 
-    // 2a. Objective Problem (inline_sheet) + x-student-visible preview check
-    const objectiveProblemId = await createProblemViaAuthoringUI(page, stack, {
-      title: 'E2E Objective Quiz',
-      pluginKey: 'builtin.objective@1.0.0',
-      statement: '# Objective Quiz\n\nAnswer both items.',
-      config: {
-        items: [
-          {
-            item_id: 'q1',
-            kind: 'single_choice',
-            prompt: 'What is 2 + 2?',
-            options: ['3', '4', '5'],
-            answer_key: '4',
-            points: 50,
-          },
-          {
-            item_id: 'q2',
-            kind: 'multi_choice',
-            prompt: 'Select prime numbers:',
-            options: ['2', '3', '4'],
-            answer_key: ['2', '3'],
-            points: 50,
-          },
-        ],
-      },
-    });
-    // Verify x-student-visible preview strips secret answer_key fields.
-    await expect(page.getByTestId('stripped-fields-list')).toContainText('answer_key');
-    const objPreview = await page.getByTestId('student-visible-preview-json').textContent();
-    expect(objPreview).not.toContain('"answer_key"');
+    // 2a. Objective Problem (native single-item ObjectiveProblemWorkbench)
+    await page.goto(`${stack.baseUrl}/authoring/problems`, { waitUntil: 'domcontentloaded' });
+    await page.getByTestId('authoring-new-problem-btn').click();
+    const createObjPromise = page.waitForResponse(
+      (r) => r.url().endsWith('/api/v1/problems') && r.request().method() === 'POST',
+    );
+    await page.getByTestId('quick-create-card-builtin.objective').click();
+    const createObjResp = await createObjPromise;
+    expect(createObjResp.status()).toBe(201);
+    const createdObjBody = (await createObjResp.json()) as { problem: { id: string } };
+    const objectiveProblemId = createdObjBody.problem.id;
+
+    const objWb = page.getByTestId('objective-authoring-workbench');
+    await expect(objWb).toBeVisible();
+    await objWb.getByTestId('objective-title-input').fill('E2E Objective Quiz');
+    await objWb.getByTestId('objective-stem-input').fill('What is 2 + 2?');
+    await objWb.getByTestId('objective-option-input-opt_a').fill('3');
+    await objWb.getByTestId('objective-option-input-opt_b').fill('4');
+    await objWb.getByTestId('objective-option-input-opt_c').fill('5');
+    await objWb.getByTestId('objective-option-input-opt_d').fill('6');
+    await objWb.getByTestId('objective-answer-toggle-opt_b').click();
+    await objWb.getByTestId('objective-explanation-toggle').click();
+    await objWb.getByTestId('objective-explanation-input').fill('2 + 2 equals 4.');
+    await objWb.getByTestId('objective-show-explanation-toggle').check();
+    await objWb.getByTestId('objective-advanced-drawer-toggle').click();
+    await objWb.getByTestId('objective-advanced-drawer').locator('select').first().selectOption('public');
+
     const pubObjPromise = page.waitForResponse(
       (r) => r.url().includes(`/api/v1/problems/${objectiveProblemId}/publish`) && r.request().method() === 'POST',
     );
@@ -525,16 +522,15 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
       { timeout: 30_000 },
     );
 
-    // 3b. Objective Problem in unified 3-subpages (inline_sheet + SSE -> Grade Report + History)
+    // 3b. Objective Problem in unified 3-subpages (inline_sheet + SSE -> visual ObjectiveGradeCard + History)
     await page.goto(`${stack.baseUrl}/problems/${objectiveProblemId}`, {
       waitUntil: 'domcontentloaded',
     });
     await expect(page.getByTestId('solve-layout-inline-sheet')).toBeVisible();
+    await expect(page.getByTestId('widget-objective-item')).toBeVisible();
 
-    // Select correct answers for q1 ("4") and q2 ("2", "3").
-    await page.getByTestId('objective-item-q1').locator('input[type="radio"][value="4"]').check();
-    await page.getByTestId('objective-item-q2').locator('input[type="checkbox"][value="2"]').check();
-    await page.getByTestId('objective-item-q2').locator('input[type="checkbox"][value="3"]').check();
+    // Select correct answer ("4" -> opt_b) and submit.
+    await page.getByTestId('objective-option-opt_b').locator('input[type="radio"]').check();
     await page.getByTestId('submit-answer-button').click();
 
     await expect(page.getByTestId('subpage-report')).toBeVisible();
@@ -542,6 +538,8 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
       timeout: 30_000,
     });
     await expect(page.getByTestId('report-verdict-value')).toContainText(/Accepted|通过/);
+    await expect(page.getByTestId('objective-grade-card')).toBeVisible();
+    await expect(page.getByTestId('objective-grade-card')).toContainText('2 + 2 equals 4.');
 
     // Check Subpage 3: Submission History
     await page.getByTestId('subtab-submissions').click();

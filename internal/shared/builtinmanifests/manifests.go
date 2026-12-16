@@ -25,86 +25,128 @@ const objectiveManifestJSON = `{
   "version": "1.0.0",
   "plugin_api_version": "v1",
   "execution_mode": "single_shot",
-  "display_name": "Objective Questions",
-  "description": "Built-in single-choice, multi-choice, and fill-in-the-blank objective question plugin",
+  "display_name": "Objective Question",
+  "description": "Built-in single-item objective question plugin supporting single-choice, multi-choice, true/false, and multi-blank fill-in-the-blank",
   "base_capabilities": ["plugin:builtin.objective@^1.0"],
   "problem_config_schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "type": "object",
-    "required": ["items"],
+    "required": ["kind"],
     "additionalProperties": false,
     "properties": {
-      "items": {
+      "kind": {
+        "type": "string",
+        "enum": ["single_choice", "multi_choice", "true_false", "fill_blank"],
+        "x-student-visible": true
+      },
+      "points": {
+        "type": "number",
+        "exclusiveMinimum": 0,
+        "x-student-visible": true
+      },
+      "options": {
         "type": "array",
-        "minItems": 1,
         "x-student-visible": true,
         "items": {
           "type": "object",
-          "required": ["item_id", "kind", "prompt", "points", "answer_key"],
+          "required": ["option_id", "content_md"],
           "additionalProperties": false,
           "properties": {
-            "item_id": {
+            "option_id": {
               "type": "string",
               "minLength": 1,
               "x-student-visible": true
             },
-            "kind": {
-              "type": "string",
-              "enum": ["single_choice", "multi_choice", "fill_blank"],
-              "x-student-visible": true
-            },
-            "prompt": {
+            "content_md": {
               "type": "string",
               "x-student-visible": true
+            }
+          }
+        }
+      },
+      "partial_credit_mode": {
+        "type": "string",
+        "enum": ["none", "proportional", "half_credit"],
+        "x-student-visible": true
+      },
+      "blanks": {
+        "type": "array",
+        "x-student-visible": true,
+        "items": {
+          "type": "object",
+          "required": ["blank_id", "accepted_answers"],
+          "additionalProperties": false,
+          "properties": {
+            "blank_id": {
+              "type": "string",
+              "minLength": 1,
+              "x-student-visible": true
             },
-            "options": {
-              "type": "array",
-              "x-student-visible": true,
-              "items": { "type": "string" }
+            "label": {
+              "type": "string",
+              "x-student-visible": true
             },
-            "points": {
+            "weight": {
               "type": "number",
               "exclusiveMinimum": 0,
-              "x-student-visible": true
-            },
-            "partial_credit": {
-              "type": "boolean",
               "x-student-visible": true
             },
             "case_insensitive": {
               "type": "boolean",
               "x-student-visible": true
             },
-            "visibility": {
-              "type": "string",
-              "enum": ["public", "hidden", "after_close"]
+            "trim_whitespace": {
+              "type": "boolean",
+              "x-student-visible": true
             },
-            "answer_key": {
-              "oneOf": [
-                { "type": "string" },
-                { "type": "array", "items": { "type": "string" } }
-              ]
+            "accepted_answers": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
             }
           }
         }
+      },
+      "answer_key": {
+        "oneOf": [
+          { "type": "string" },
+          { "type": "array", "items": { "type": "string" } },
+          { "type": "boolean" }
+        ]
+      },
+      "explanation_md": {
+        "type": "string"
+      },
+      "show_explanation_in_practice": {
+        "type": "boolean"
       }
     }
   },
   "answer_payload_schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "type": "object",
-    "additionalProperties": {
-      "oneOf": [
-        { "type": "string" },
-        { "type": "array", "items": { "type": "string" } }
-      ]
+    "additionalProperties": false,
+    "properties": {
+      "selected_option_id": { "type": "string" },
+      "selected_option_ids": {
+        "type": "array",
+        "items": { "type": "string" }
+      },
+      "boolean_answer": { "type": "boolean" },
+      "blank_answers": {
+        "type": "object",
+        "additionalProperties": { "type": "string" }
+      }
     }
   },
   "ui_schema": {
     "answer_input": {
       "widget": "form",
       "workspace_layout": "inline_sheet",
-      "layout": "item_cards"
+      "layout": "objective_item"
     },
     "problem_editor": {
       "widget": "form"
@@ -114,16 +156,17 @@ const objectiveManifestJSON = `{
     }
   },
   "default_template": {
-    "items": [
-      {
-        "item_id": "1",
-        "kind": "single_choice",
-        "prompt": "",
-        "options": ["", "", "", ""],
-        "points": 1,
-        "answer_key": ""
-      }
-    ]
+    "kind": "single_choice",
+    "points": 1,
+    "options": [
+      { "option_id": "opt_a", "content_md": "" },
+      { "option_id": "opt_b", "content_md": "" },
+      { "option_id": "opt_c", "content_md": "" },
+      { "option_id": "opt_d", "content_md": "" }
+    ],
+    "answer_key": "opt_a",
+    "explanation_md": "",
+    "show_explanation_in_practice": false
   }
 }`
 

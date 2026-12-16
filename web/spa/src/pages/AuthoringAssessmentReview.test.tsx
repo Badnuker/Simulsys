@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clearCsrfToken } from '../api/client';
@@ -10,6 +11,7 @@ import { ThemeProvider } from '../contexts/ThemeContext';
 import type { AssessmentRole, GlobalRole } from '../types/api';
 import { canWaiveLatePenalty, validateRubricConsistency } from '../utils/reviewValidation';
 import { projectStudentVisible } from '../utils/studentVisibility';
+import { buildAssessmentDraftKey } from '../utils/objectiveDraftStorage';
 import { AssessmentDetailPage } from './AssessmentDetailPage';
 import { ReviewWorkbenchPage } from './ReviewWorkbenchPage';
 
@@ -443,5 +445,196 @@ describe('AssessmentDetailPage countdown expiry auto-switches to readonly', () =
     });
     expect(screen.getByTestId('assessment-submit-btn')).toBeDisabled();
     expect(screen.getByTestId('topbar-countdown-slot').className).toContain('countdown-expired');
+  });
+
+  it('tracks objective answer-sheet count accurately and clears local draft after assessment submit', async () => {
+    window.localStorage.clear();
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/v1/auth/me') {
+        return jsonResp({
+          user: {
+            id: 'u-stu',
+            username: 'student1',
+            email: 's1@simulsys.local',
+            display_name: 'Student One',
+            global_role: 'student',
+            is_active: true,
+          },
+          principal_type: 'human_session',
+          csrf_token: 'csrf-test',
+        });
+      }
+      if (url === '/api/v1/assessments/a-obj') {
+        return jsonResp({
+          assessment: {
+            id: 'a-obj',
+            title: 'Objective Exam',
+            description_md: '',
+            access_mode: 'public',
+            starts_at: '2026-06-01T09:00:00.000Z',
+            ends_at: '2026-06-01T12:00:00.000Z',
+            closed_at: null,
+            late_policy: 'reject',
+            cooldown_seconds: 0,
+            scoring_aggregation: 'best_score',
+            during_assessment: 'full_feedback',
+            after_assessment: 'full_feedback',
+            created_by: 'u-inst',
+            created_at: '2026-06-01T08:00:00.000Z',
+          },
+          items: [
+            {
+              id: 'item-obj',
+              assessment_id: 'a-obj',
+              problem_id: 'p-obj',
+              problem_revision_id: 'rev-obj',
+              ordinal: 1,
+              max_points: 10,
+              created_at: '2026-06-01T08:00:00Z',
+            },
+          ],
+          my_roles: ['participant'],
+          my_attempt: {
+            id: 'att-obj',
+            assessment_id: 'a-obj',
+            user_id: 'u-stu',
+            started_at: '2026-06-01T09:00:00.000Z',
+            effective_deadline: '2099-06-01T12:00:00.000Z',
+          },
+        });
+      }
+      if (url === '/api/v1/assessments/a-obj/items/item-obj/revision') {
+        return jsonResp({
+          revision: {
+            id: 'rev-obj',
+            problem_id: 'p-obj',
+            revision_no: 1,
+            title: 'Single Choice Q1',
+            statement_md: 'What is 2 + 2?',
+            plugin_id: 'builtin.objective',
+            plugin_version: '1.0.0',
+            public_problem_config: {
+              kind: 'single_choice',
+              points: 10,
+              options: [
+                { option_id: 'opt_3', content_md: '3' },
+                { option_id: 'opt_4', content_md: '4' },
+              ],
+            },
+            created_at: '2026-06-01T08:00:00Z',
+          },
+        });
+      }
+      if (url.startsWith('/api/v1/plugins/builtin.objective/ui-descriptor')) {
+        return jsonResp({
+          plugin_id: 'builtin.objective',
+          requested_version: '1.0.0',
+          resolved_version: '1.0.0',
+          display_name: 'Objective Question',
+          execution_mode: 'single_shot',
+          answer_payload_schema: {
+            type: 'object',
+            additionalProperties: false,
+            properties: { selected_option_id: { type: 'string' } },
+          },
+          ui_schema: {
+            answer_input: {
+              widget: 'form',
+              workspace_layout: 'inline_sheet',
+              layout: 'objective_item',
+            },
+          },
+        });
+      }
+      if (url === '/api/v1/assessments/a-obj/submissions') {
+        return jsonResp({ submissions: [] });
+      }
+      if (url === '/api/v1/assessments/a-obj/items/item-obj/submissions' && init?.method === 'POST') {
+        return jsonResp(
+          {
+            submission: {
+              id: 'sub-1',
+              user_id: 'u-stu',
+              problem_id: 'p-obj',
+              problem_revision_id: 'rev-obj',
+              assessment_id: 'a-obj',
+              assessment_item_id: 'item-obj',
+              is_late: false,
+              late_penalty_ratio: 0,
+              active_evaluation_id: 'ev-1',
+              rejudge_in_progress: false,
+              effective_status: 'Completed',
+              effective_verdict: 'Accepted',
+              effective_normalized_score: 1,
+              has_review_record: false,
+              late_waived: false,
+              created_at: '2026-06-01T09:05:00Z',
+            },
+            evaluation: {
+              id: 'ev-1',
+              submission_id: 'sub-1',
+              eval_seq: 1,
+              trigger_kind: 'initial',
+              status: 'Completed',
+              verdict: 'Accepted',
+              effective_normalized_score: 1,
+              created_at: '2026-06-01T09:05:00Z',
+              updated_at: '2026-06-01T09:05:01Z',
+            },
+          },
+          201,
+        );
+      }
+      if (url === '/api/v1/evaluations/ev-1') {
+        return jsonResp({
+          evaluation: {
+            id: 'ev-1',
+            submission_id: 'sub-1',
+            eval_seq: 1,
+            trigger_kind: 'initial',
+            status: 'Completed',
+            verdict: 'Accepted',
+            effective_normalized_score: 1,
+            created_at: '2026-06-01T09:05:00Z',
+            updated_at: '2026-06-01T09:05:01Z',
+          },
+        });
+      }
+      return jsonResp({ error: { code: 'NOT_FOUND', message: url } }, 404);
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/assessments/a-obj']}>
+        <ThemeProvider>
+          <LocaleProvider>
+            <AuthProvider>
+              <CountdownProvider>
+                <Routes>
+                  <Route path="/assessments/:assessmentId" element={<AssessmentDetailPage />} />
+                </Routes>
+              </CountdownProvider>
+            </AuthProvider>
+          </LocaleProvider>
+        </ThemeProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('assessment-answer-sheet-progress')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('assessment-answer-sheet-progress')).toHaveTextContent('0 / 1');
+
+    const draftKey = buildAssessmentDraftKey('a-obj', 'item-obj', 'rev-obj');
+    await user.click(screen.getByTestId('objective-option-opt_4'));
+    expect(screen.getByTestId('assessment-answer-sheet-progress')).toHaveTextContent('1 / 1');
+    expect(window.localStorage.getItem(draftKey)).not.toBeNull();
+
+    await user.click(screen.getByTestId('assessment-submit-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('subpage-report')).toBeInTheDocument();
+    });
+    expect(window.localStorage.getItem(draftKey)).toBeNull();
   });
 });

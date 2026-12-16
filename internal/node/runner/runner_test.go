@@ -74,8 +74,8 @@ func TestRunner_ExecuteObjective_RetransmitCache_AckAndSlotRelease(t *testing.T)
 		ExecutionClass:    simulsysv1.ExecutionClass_EXECUTION_CLASS_LIGHTWEIGHT,
 		PluginId:          "builtin.objective",
 		PluginVersion:     "1.0.0",
-		ProblemConfigJson: []byte(`{"items":[{"item_id":"q1","kind":"single_choice","prompt":"2+2","options":["3","4"],"points":10,"answer_key":"4"}]}`),
-		AnswerPayloadJson: []byte(`{"schema_version":"v1","content":{"q1":"4"},"attachments":[]}`),
+		ProblemConfigJson: []byte(`{"kind":"single_choice","options":[{"option_id":"opt_a","content_md":"3"},{"option_id":"opt_b","content_md":"4"}],"points":10,"answer_key":"opt_b"}`),
+		AnswerPayloadJson: []byte(`{"schema_version":"v1","content":{"selected_option_id":"opt_b"},"attachments":[]}`),
 		Budget:            &simulsysv1.ResourceBudget{LightweightSlots: 1, TimeoutMs: 5000},
 	}
 
@@ -356,7 +356,7 @@ func TestRunner_StagedDAG_PlanExecuteAggregate_AndTaskWorkDirCleanup(t *testing.
 	r.HandleDispatchWork(context.Background(), &simulsysv1.DispatchWorkUnit{
 		WorkUnitId: "wu-agg", LeaseId: "lease-agg", AttemptNo: 1,
 		StageResultsJson: []byte(`{"stages":[]}`),
-		Kind: simulsysv1.WorkUnitKind_WORK_UNIT_KIND_AGGREGATE, ExecutionClass: simulsysv1.ExecutionClass_EXECUTION_CLASS_LIGHTWEIGHT,
+		Kind:             simulsysv1.WorkUnitKind_WORK_UNIT_KIND_AGGREGATE, ExecutionClass: simulsysv1.ExecutionClass_EXECUTION_CLASS_LIGHTWEIGHT,
 		PluginId: "test.staged", PluginVersion: "1.0.0", DataAccessToken: "sim_data_secret_4",
 		Budget: &simulsysv1.ResourceBudget{LightweightSlots: 1, TimeoutMs: 5000},
 	})

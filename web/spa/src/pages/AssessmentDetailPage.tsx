@@ -34,6 +34,15 @@ import {
   validateAgainstJsonSchema,
   type SchemaValidationError,
 } from '../utils/jsonSchemaValidator';
+import {
+  buildAssessmentDraftKey,
+  clearLocalAnswerDraft,
+  computeObjectiveAnswerProgress,
+  hasNonEmptyAnswerContent,
+  isObjectivePublicConfig,
+  loadLocalAnswerDraft,
+  saveLocalAnswerDraft,
+} from '../utils/objectiveDraftStorage';
 
 type DetailTab = 'solve' | 'manage' | 'members' | 'gradebook';
 type SolveSubPage = 'solve' | 'report' | 'submissions';
@@ -167,7 +176,9 @@ export function AssessmentDetailPage() {
         const pubCfg = (rev.public_problem_config ?? rev.problem_config) as
           | Record<string, unknown>
           | undefined;
-        setAnswerContent(buildInitialAnswer(desc, pubCfg));
+        const draftKey = buildAssessmentDraftKey(assessmentId, selectedItemId, rev.id);
+        const restored = isObjectivePublicConfig(pubCfg) ? loadLocalAnswerDraft(draftKey) : null;
+        setAnswerContent(restored ?? buildInitialAnswer(desc, pubCfg));
         setAttachments([]);
         setValidationErrors([]);
         setSolveSubPage('solve');
@@ -271,6 +282,9 @@ export function AssessmentDetailPage() {
         },
         myAttempt?.id,
       );
+      if (itemRevision && isObjectivePublicConfig(publicConfig)) {
+        clearLocalAnswerDraft(buildAssessmentDraftKey(assessmentId, selectedItemId, itemRevision.id));
+      }
       setActiveSubId(res.submission.id);
       setActiveEvalId(res.evaluation.id);
       setInitialEval(res.evaluation);
@@ -536,18 +550,18 @@ export function AssessmentDetailPage() {
               {itemRevision && (() => {
                 const workspaceLayout =
                   descriptor?.ui_schema?.answer_input?.workspace_layout ?? 'split';
-                const objectiveItems = Array.isArray(publicConfig.items)
-                  ? (publicConfig.items as Array<{ id?: string; prompt?: string }>)
-                  : [];
-                const answersMap =
-                  answerContent.answers && typeof answerContent.answers === 'object'
-                    ? (answerContent.answers as Record<string, unknown>)
-                    : {};
-                const answeredCount = objectiveItems.filter((it) => {
-                  const v = it.id ? answersMap[it.id] : undefined;
-                  if (Array.isArray(v)) return v.length > 0;
-                  return v !== undefined && v !== null && String(v).trim() !== '';
-                }).length;
+                const objectiveProgress = computeObjectiveAnswerProgress(publicConfig, answerContent);
+                const draftSaved =
+                  isObjectivePublicConfig(publicConfig) && hasNonEmptyAnswerContent(answerContent);
+                const handleAnswerChange = (next: Record<string, unknown>) => {
+                  setAnswerContent(next);
+                  if (isObjectivePublicConfig(publicConfig)) {
+                    saveLocalAnswerDraft(
+                      buildAssessmentDraftKey(assessmentId, selectedItemId, itemRevision.id),
+                      next,
+                    );
+                  }
+                };
                 return (
                   <>
                     <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
@@ -583,7 +597,14 @@ export function AssessmentDetailPage() {
                           <section className="card va-pane-locked">
                             <div className="card-head">
                               <strong>{itemRevision.title}</strong>
-                              <span className="badge mono">{itemRevision.plugin_id}</span>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                {draftSaved && (
+                                  <span className="badge" data-testid="local-draft-saved-badge">
+                                    {t('problems.draftSavedLocally')}
+                                  </span>
+                                )}
+                                <span className="badge mono">{itemRevision.plugin_id}</span>
+                              </div>
                             </div>
                             <div className="va-pane-body" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
                               <SafeMarkdown content={itemRevision.statement_md} />
@@ -592,7 +613,7 @@ export function AssessmentDetailPage() {
                                 publicProblemConfig={publicConfig}
                                 value={answerContent}
                                 attachments={attachments}
-                                onChange={setAnswerContent}
+                                onChange={handleAnswerChange}
                                 onAttachmentsChange={setAttachments}
                                 errors={validationErrors}
                                 readOnly={isReadOnly}
@@ -607,24 +628,22 @@ export function AssessmentDetailPage() {
                               {isReadOnly && <span className="badge badge-err mono">readonly</span>}
                             </div>
                             <div className="va-pane-body" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                              <div className="mono" style={{ fontSize: '13px', color: 'var(--text-soft)' }}>
-                                {answeredCount} / {objectiveItems.length}
+                              <div
+                                className="mono"
+                                data-testid="assessment-answer-sheet-progress"
+                                style={{ fontSize: '13px', color: 'var(--text-soft)' }}
+                              >
+                                {objectiveProgress.answered} / {objectiveProgress.total}
                               </div>
                               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
-                                {objectiveItems.map((it, idx) => {
-                                  const v = it.id ? answersMap[it.id] : undefined;
-                                  const filled = Array.isArray(v)
-                                    ? v.length > 0
-                                    : v !== undefined && v !== null && String(v).trim() !== '';
-                                  return (
-                                    <span
-                                      key={it.id ?? idx}
-                                      className={`badge mono${filled ? ' badge-ok' : ''}`}
-                                    >
-                                      {it.id ?? idx + 1}
-                                    </span>
-                                  );
-                                })}
+                                {objectiveProgress.slots.map((slot) => (
+                                  <span
+                                    key={slot.id}
+                                    className={`badge mono${slot.filled ? ' badge-ok' : ''}`}
+                                  >
+                                    {slot.label}
+                                  </span>
+                                ))}
                               </div>
                             </div>
                             <div className="va-pane-footer">

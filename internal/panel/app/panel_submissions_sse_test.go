@@ -21,7 +21,7 @@ func createFreePracticeObjectiveSubmission(t *testing.T, client *testkit.CookieC
 	resp := client.DoJSON(t, http.MethodPost, "/api/v1/problems/"+problemID+"/submissions", map[string]any{
 		"answer_payload": map[string]any{
 			"schema_version": "1",
-			"content":        map[string]any{"q1": ans},
+			"content":        map[string]any{"selected_option_id": ans},
 		},
 	})
 	if resp.StatusCode != http.StatusCreated {

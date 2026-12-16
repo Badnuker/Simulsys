@@ -24,10 +24,10 @@ type stubCompiledPlugin struct {
 	caps    []string
 }
 
-func (p *stubCompiledPlugin) PluginID() string          { return p.id }
-func (p *stubCompiledPlugin) Version() string           { return p.version }
-func (p *stubCompiledPlugin) PluginAPIVersion() string  { return "v1" }
-func (p *stubCompiledPlugin) ExecutionMode() string     { return p.mode }
+func (p *stubCompiledPlugin) PluginID() string           { return p.id }
+func (p *stubCompiledPlugin) Version() string            { return p.version }
+func (p *stubCompiledPlugin) PluginAPIVersion() string   { return "v1" }
+func (p *stubCompiledPlugin) ExecutionMode() string      { return p.mode }
 func (p *stubCompiledPlugin) BaseCapabilities() []string { return p.caps }
 func (p *stubCompiledPlugin) ValidateProblem(_ context.Context, _ *simulsysv1.ValidateProblemRequest) (*simulsysv1.PluginValidateProblemResponse, error) {
 	return &simulsysv1.PluginValidateProblemResponse{Valid: true}, nil
@@ -39,33 +39,54 @@ func sampleObjectiveManifest(version string) map[string]any {
 		"version":            version,
 		"plugin_api_version": "v1",
 		"execution_mode":     "single_shot",
-		"display_name":       "Objective Questions",
+		"display_name":       "Objective Question",
 		"base_capabilities":  []string{"plugin:builtin.objective@^1.0"},
 		"problem_config_schema": map[string]any{
 			"$schema":              "https://json-schema.org/draft/2020-12/schema",
 			"type":                 "object",
-			"required":             []string{"items"},
+			"required":             []string{"kind"},
 			"additionalProperties": false,
 			"properties": map[string]any{
-				"items": map[string]any{
+				"kind":   map[string]any{"type": "string", "enum": []string{"single_choice", "multi_choice", "true_false", "fill_blank"}, "x-student-visible": true},
+				"points": map[string]any{"type": "number", "exclusiveMinimum": 0, "x-student-visible": true},
+				"options": map[string]any{
 					"type":              "array",
-					"minItems":          1,
 					"x-student-visible": true,
 					"items": map[string]any{
 						"type":     "object",
-						"required": []string{"item_id", "kind", "prompt", "points", "answer_key"},
+						"required": []string{"option_id", "content_md"},
 						"properties": map[string]any{
-							"item_id":           map[string]any{"type": "string", "minLength": 1, "x-student-visible": true},
-							"kind":              map[string]any{"type": "string", "enum": []string{"single_choice", "multi_choice", "fill_blank"}, "x-student-visible": true},
-							"prompt":            map[string]any{"type": "string", "x-student-visible": true},
-							"options":           map[string]any{"type": "array", "x-student-visible": true, "items": map[string]any{"type": "string"}},
-							"points":            map[string]any{"type": "number", "exclusiveMinimum": 0, "x-student-visible": true},
-							"partial_credit":    map[string]any{"type": "boolean", "x-student-visible": true},
-							"case_insensitive":  map[string]any{"type": "boolean", "x-student-visible": true},
-							"answer_key":        map[string]any{"oneOf": []any{map[string]any{"type": "string"}, map[string]any{"type": "array", "items": map[string]any{"type": "string"}}}},
+							"option_id":  map[string]any{"type": "string", "minLength": 1, "x-student-visible": true},
+							"content_md": map[string]any{"type": "string", "x-student-visible": true},
 						},
 					},
 				},
+				"partial_credit_mode": map[string]any{"type": "string", "enum": []string{"none", "proportional", "half_credit"}, "x-student-visible": true},
+				"blanks": map[string]any{
+					"type":              "array",
+					"x-student-visible": true,
+					"items": map[string]any{
+						"type":     "object",
+						"required": []string{"blank_id", "accepted_answers"},
+						"properties": map[string]any{
+							"blank_id":         map[string]any{"type": "string", "minLength": 1, "x-student-visible": true},
+							"label":            map[string]any{"type": "string", "x-student-visible": true},
+							"weight":           map[string]any{"type": "number", "exclusiveMinimum": 0, "x-student-visible": true},
+							"case_insensitive": map[string]any{"type": "boolean", "x-student-visible": true},
+							"trim_whitespace":  map[string]any{"type": "boolean", "x-student-visible": true},
+							"accepted_answers": map[string]any{"type": "array", "minItems": 1, "items": map[string]any{"type": "string", "minLength": 1}},
+						},
+					},
+				},
+				"answer_key": map[string]any{
+					"oneOf": []any{
+						map[string]any{"type": "string"},
+						map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+						map[string]any{"type": "boolean"},
+					},
+				},
+				"explanation_md":               map[string]any{"type": "string"},
+				"show_explanation_in_practice": map[string]any{"type": "boolean"},
 			},
 		},
 		"answer_payload_schema": map[string]any{

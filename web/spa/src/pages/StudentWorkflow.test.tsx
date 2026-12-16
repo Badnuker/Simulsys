@@ -7,6 +7,7 @@ import { ThemeProvider } from '../contexts/ThemeContext';
 import type { EvaluationView, PluginUIDescriptor, ProblemSummary, SubmissionView } from '../types/api';
 import { ProblemDetailPage } from './ProblemDetailPage';
 import { SubmissionsPage } from './SubmissionsPage';
+import { buildFreePracticeDraftKey } from '../utils/objectiveDraftStorage';
 
 function jsonResp(data: unknown, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -33,14 +34,15 @@ function renderProblemDetail(initialEntry: string) {
 describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    window.localStorage.clear();
   });
 
-  it('renders builtin.objective in inline_sheet layout and auto-switches to Grade Report on submit', async () => {
+  it('renders builtin.objective in inline_sheet layout, persists local draft, clears on submit, and shows visual grading card', async () => {
     const user = userEvent.setup();
     const prob: ProblemSummary = {
       id: 'prob-obj',
       title: 'Quiz 1',
-      statement_md: 'Answer all questions carefully.',
+      statement_md: 'Fill in both blanks carefully.',
       visibility: 'public',
       plugin_id: 'builtin.objective',
       plugin_version: '1.0.0',
@@ -50,24 +52,15 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
         problem_id: 'prob-obj',
         revision_no: 1,
         title: 'Quiz 1',
-        statement_md: 'Answer all questions carefully.',
+        statement_md: 'Fill in both blanks carefully.',
         plugin_id: 'builtin.objective',
         plugin_version: '1.0.0',
         public_problem_config: {
-          items: [
-            {
-              item_id: 'q1',
-              kind: 'single_choice',
-              prompt: '2 + 2 = ?',
-              options: ['3', '4'],
-              points: 10,
-            },
-            {
-              item_id: 'q2',
-              kind: 'fill_blank',
-              prompt: 'Capital of France',
-              points: 10,
-            },
+          kind: 'fill_blank',
+          points: 20,
+          blanks: [
+            { blank_id: 'b1', label: 'Blank 1', case_insensitive: true },
+            { blank_id: 'b2', label: 'Blank 2' },
           ],
         },
         created_at: '2026-01-01T00:00:00Z',
@@ -80,20 +73,24 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
       plugin_id: 'builtin.objective',
       requested_version: '1.0.0',
       resolved_version: '1.0.0',
-      display_name: 'Objective Questions',
+      display_name: 'Objective Question',
       execution_mode: 'single_shot',
       answer_payload_schema: {
         $schema: 'https://json-schema.org/draft/2020-12/schema',
         type: 'object',
-        additionalProperties: {
-          oneOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }],
+        additionalProperties: false,
+        properties: {
+          selected_option_id: { type: 'string' },
+          selected_option_ids: { type: 'array', items: { type: 'string' } },
+          boolean_answer: { type: 'boolean' },
+          blank_answers: { type: 'object', additionalProperties: { type: 'string' } },
         },
       },
       ui_schema: {
         answer_input: {
           widget: 'form',
           workspace_layout: 'inline_sheet',
-          layout: 'item_cards',
+          layout: 'objective_item',
         },
       },
     };
@@ -111,6 +108,34 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
         normalized_score: 1,
         raw_score: 20,
         raw_max_score: 20,
+        metrics: {
+          objective: {
+            kind: 'fill_blank',
+            blanks: [
+              {
+                blank_id: 'b1',
+                label: 'Blank 1',
+                student_answer: 'Paris',
+                verdict: 'Accepted',
+                score: 10,
+                max_score: 10,
+                accepted_answers: ['Paris'],
+              },
+              {
+                blank_id: 'b2',
+                label: 'Blank 2',
+                student_answer: 'Go',
+                verdict: 'Accepted',
+                score: 10,
+                max_score: 10,
+                accepted_answers: ['Go'],
+              },
+            ],
+            student_answer: { blank_answers: { b1: 'Paris', b2: 'Go' } },
+            explanation_md: 'Paris and Go are correct.',
+            feedback_revealed: true,
+          },
+        },
       },
       created_at: '2026-01-01T00:01:00Z',
       updated_at: '2026-01-01T00:01:02Z',
@@ -144,15 +169,27 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
       return jsonResp({}, 404);
     });
 
-    renderProblemDetail('/problems/prob-obj');
+    const firstRender = renderProblemDetail('/problems/prob-obj');
 
     await waitFor(() => {
       expect(screen.getByTestId('solve-layout-inline-sheet')).toBeInTheDocument();
     });
     expect(screen.getByTestId('answer-sheet-progress')).toHaveTextContent('0 / 2');
 
-    await user.click(screen.getByRole('radio', { name: '4' }));
-    fireEvent.change(screen.getByLabelText('q2'), { target: { value: 'Paris' } });
+    fireEvent.change(screen.getByLabelText('Blank 1'), { target: { value: 'Paris' } });
+    expect(screen.getByTestId('answer-sheet-progress')).toHaveTextContent('1 / 2');
+    expect(screen.getByTestId('local-draft-saved-badge')).toBeInTheDocument();
+
+    // Unmount and remount to verify local draft recovery!
+    firstRender.unmount();
+    renderProblemDetail('/problems/prob-obj');
+    await waitFor(() => {
+      expect(screen.getByTestId('solve-layout-inline-sheet')).toBeInTheDocument();
+    });
+    expect(screen.getByLabelText('Blank 1')).toHaveValue('Paris');
+    expect(screen.getByTestId('answer-sheet-progress')).toHaveTextContent('1 / 2');
+
+    fireEvent.change(screen.getByLabelText('Blank 2'), { target: { value: 'Go' } });
     expect(screen.getByTestId('answer-sheet-progress')).toHaveTextContent('2 / 2');
 
     await user.click(screen.getByTestId('submit-answer-button'));
@@ -161,6 +198,11 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
       expect(screen.getByTestId('subpage-report')).toBeInTheDocument();
     });
     expect(screen.getByTestId('report-score-value')).toHaveTextContent('100% (20 / 20)');
+    expect(screen.getByTestId('objective-grade-card')).toBeInTheDocument();
+    expect(screen.getByTestId('objective-report-explanation')).toBeInTheDocument();
+    expect(screen.queryByTestId('report-stages')).not.toBeInTheDocument();
+    // Local draft MUST be cleared after successful submission!
+    expect(window.localStorage.getItem(buildFreePracticeDraftKey('prob-obj', 'rev-1'))).toBeNull();
     expect(fetchMock).toHaveBeenCalledWith(
       '/api/v1/problems/prob-obj/submissions',
       expect.objectContaining({ method: 'POST' }),

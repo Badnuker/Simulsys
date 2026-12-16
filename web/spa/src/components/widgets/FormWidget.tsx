@@ -1,7 +1,11 @@
 import { useState } from 'react';
 import { useLocale } from '../../contexts/LocaleContext';
-import type { ObjectiveItemConfig, ObjectivePublicConfig } from '../../types/api';
+import type { ObjectiveKind, ObjectivePublicConfig } from '../../types/api';
 import type { SchemaValidationError } from '../../utils/jsonSchemaValidator';
+import {
+  computeObjectiveAnswerProgress,
+  isObjectivePublicConfig,
+} from '../../utils/objectiveDraftStorage';
 import { SafeMarkdown } from './SafeMarkdown';
 
 export interface FormWidgetProps {
@@ -33,37 +37,18 @@ export function FormWidget({
   const [newKey, setNewKey] = useState('');
   const [newVal, setNewVal] = useState('');
 
-  const objectiveItems = (publicConfig as ObjectivePublicConfig | undefined)?.items;
-  if (layout === 'item_cards' && Array.isArray(objectiveItems)) {
+  if (
+    (layout === 'objective_item' || layout === 'item_cards') &&
+    isObjectivePublicConfig(publicConfig)
+  ) {
     return (
-      <div
-        data-testid="widget-form-item-cards"
-        style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}
-      >
-        {objectiveItems.map((item, idx) => (
-          <ObjectiveItemCard
-            key={item.item_id}
-            index={idx}
-            item={item}
-            value={value[item.item_id]}
-            error={getFieldError(errors, item.item_id)}
-            readOnly={readOnly}
-            onChange={(itemVal) => {
-              const next = { ...value };
-              if (
-                itemVal === undefined ||
-                itemVal === '' ||
-                (Array.isArray(itemVal) && itemVal.length === 0)
-              ) {
-                delete next[item.item_id];
-              } else {
-                next[item.item_id] = itemVal;
-              }
-              onChange(next);
-            }}
-          />
-        ))}
-      </div>
+      <ObjectiveSingleItemCard
+        config={publicConfig}
+        value={value}
+        errors={errors}
+        readOnly={readOnly}
+        onChange={onChange}
+      />
     );
   }
 
@@ -423,40 +408,70 @@ export function FormWidget({
   );
 }
 
-function ObjectiveItemCard({
-  index,
-  item,
+function optionLetter(index: number): string {
+  if (index >= 0 && index < 26) {
+    return String.fromCharCode(65 + index);
+  }
+  return String(index + 1);
+}
+
+function ObjectiveSingleItemCard({
+  config,
   value,
-  error,
+  errors,
   readOnly,
   onChange,
 }: {
-  index: number;
-  item: ObjectiveItemConfig;
-  value: unknown;
-  error: string | null;
+  config: ObjectivePublicConfig & { kind: ObjectiveKind };
+  value: Record<string, unknown>;
+  errors?: SchemaValidationError[];
   readOnly: boolean;
-  onChange: (next: string | string[] | undefined) => void;
+  onChange: (next: Record<string, unknown>) => void;
 }) {
   const { t } = useLocale();
-  const isAnswered = Array.isArray(value)
-    ? value.length > 0
-    : typeof value === 'string' && value.trim().length > 0;
+  const progress = computeObjectiveAnswerProgress(
+    config as unknown as Record<string, unknown>,
+    value,
+  );
+  const isAnswered = progress.total > 0 && progress.answered === progress.total;
+  const firstError = errors?.[0]?.message ?? null;
 
   const kindLabel =
-    item.kind === 'single_choice'
+    config.kind === 'single_choice'
       ? t('widgets.singleChoiceHint')
-      : item.kind === 'multi_choice'
+      : config.kind === 'multi_choice'
         ? t('widgets.multiChoiceHint')
-        : t('widgets.fillBlankHint');
+        : config.kind === 'true_false'
+          ? t('widgets.trueFalseHint')
+          : t('widgets.fillBlankHint');
+
+  const partialModeHint =
+    config.kind === 'multi_choice'
+      ? config.partial_credit_mode === 'proportional'
+        ? t('widgets.partialCreditProportional')
+        : config.partial_credit_mode === 'half_credit'
+          ? t('widgets.partialCreditHalf')
+          : t('widgets.partialCreditNone')
+      : null;
+
+  const selectedSingle =
+    typeof value.selected_option_id === 'string' ? value.selected_option_id : '';
+  const selectedMulti = Array.isArray(value.selected_option_ids)
+    ? value.selected_option_ids.map(String)
+    : [];
+  const boolVal = typeof value.boolean_answer === 'boolean' ? value.boolean_answer : null;
+  const blankAnswers =
+    value.blank_answers && typeof value.blank_answers === 'object' && !Array.isArray(value.blank_answers)
+      ? (value.blank_answers as Record<string, string>)
+      : {};
 
   return (
     <div
-      id={`objective-item-${item.item_id}`}
-      data-testid={`objective-item-${item.item_id}`}
+      id="objective-item-answer"
+      data-testid="widget-objective-item"
       className="card"
       style={{
-        borderColor: error
+        borderColor: firstError
           ? 'var(--err-border)'
           : isAnswered
             ? 'var(--ok-border)'
@@ -465,11 +480,13 @@ function ObjectiveItemCard({
     >
       <div className="card-head" style={{ padding: '10px 14px' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-          <strong className="mono">Q{index + 1}</strong>
-          <span className="badge">{kindLabel}</span>
-          <span className="badge mono">
-            {item.points} {t('problems.pointsUnit')}
-          </span>
+          <span className="badge badge-accent">{kindLabel}</span>
+          {typeof config.points === 'number' && (
+            <span className="badge mono">
+              {config.points} {t('problems.pointsUnit')}
+            </span>
+          )}
+          {partialModeHint && <span className="badge">{partialModeHint}</span>}
         </div>
         <span className={`badge ${isAnswered ? 'badge-ok' : ''}`}>
           {isAnswered ? t('problems.answered') : t('problems.unanswered')}
@@ -477,22 +494,19 @@ function ObjectiveItemCard({
       </div>
 
       <div className="card-pad" style={{ padding: '14px 16px' }}>
-        <div style={{ marginBottom: '12px' }}>
-          <SafeMarkdown content={item.prompt} />
-        </div>
-
-        {item.kind === 'single_choice' && Array.isArray(item.options) && (
+        {config.kind === 'single_choice' && Array.isArray(config.options) && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-            {item.options.map((opt) => {
-              const checked = value === opt;
+            {config.options.map((opt, idx) => {
+              const checked = selectedSingle === opt.option_id;
               return (
                 <label
-                  key={opt}
+                  key={opt.option_id}
+                  data-testid={`objective-option-${opt.option_id}`}
                   style={{
                     display: 'flex',
-                    alignItems: 'center',
+                    alignItems: 'flex-start',
                     gap: '10px',
-                    padding: '9px 12px',
+                    padding: '10px 12px',
                     borderRadius: 'var(--radius-sm)',
                     border: checked ? '1px solid var(--accent)' : '1px solid var(--border)',
                     background: checked ? 'var(--accent-soft)' : 'var(--surface-subtle)',
@@ -501,32 +515,38 @@ function ObjectiveItemCard({
                 >
                   <input
                     type="radio"
-                    name={`objective-${item.item_id}`}
-                    value={opt}
+                    name="objective-single-choice"
+                    value={opt.option_id}
                     checked={checked}
                     disabled={readOnly}
-                    onChange={() => onChange(opt)}
+                    style={{ marginTop: '3px' }}
+                    onChange={() => onChange({ selected_option_id: opt.option_id })}
                   />
-                  <span>{opt}</span>
+                  <span className="badge mono" style={{ flexShrink: 0 }}>
+                    {optionLetter(idx)}
+                  </span>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <SafeMarkdown content={opt.content_md} />
+                  </div>
                 </label>
               );
             })}
           </div>
         )}
 
-        {item.kind === 'multi_choice' && Array.isArray(item.options) && (
+        {config.kind === 'multi_choice' && Array.isArray(config.options) && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-            {item.options.map((opt) => {
-              const selected = Array.isArray(value) ? value.map(String) : [];
-              const checked = selected.includes(opt);
+            {config.options.map((opt, idx) => {
+              const checked = selectedMulti.includes(opt.option_id);
               return (
                 <label
-                  key={opt}
+                  key={opt.option_id}
+                  data-testid={`objective-option-${opt.option_id}`}
                   style={{
                     display: 'flex',
-                    alignItems: 'center',
+                    alignItems: 'flex-start',
                     gap: '10px',
-                    padding: '9px 12px',
+                    padding: '10px 12px',
                     borderRadius: 'var(--radius-sm)',
                     border: checked ? '1px solid var(--accent)' : '1px solid var(--border)',
                     background: checked ? 'var(--accent-soft)' : 'var(--surface-subtle)',
@@ -535,37 +555,122 @@ function ObjectiveItemCard({
                 >
                   <input
                     type="checkbox"
-                    value={opt}
+                    value={opt.option_id}
                     checked={checked}
                     disabled={readOnly}
+                    style={{ marginTop: '3px' }}
                     onChange={() => {
                       const next = checked
-                        ? selected.filter((x) => x !== opt)
-                        : [...selected, opt];
-                      onChange(next);
+                        ? selectedMulti.filter((x) => x !== opt.option_id)
+                        : [...selectedMulti, opt.option_id];
+                      onChange(next.length > 0 ? { selected_option_ids: next } : {});
                     }}
                   />
-                  <span>{opt}</span>
+                  <span className="badge mono" style={{ flexShrink: 0 }}>
+                    {optionLetter(idx)}
+                  </span>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <SafeMarkdown content={opt.content_md} />
+                  </div>
                 </label>
               );
             })}
           </div>
         )}
 
-        {item.kind === 'fill_blank' && (
-          <input
-            type="text"
-            className="input"
-            aria-label={item.item_id}
-            placeholder={t('widgets.fillBlankPlaceholder')}
-            value={typeof value === 'string' ? value : ''}
-            disabled={readOnly}
-            onChange={(e) => onChange(e.target.value)}
-          />
+        {config.kind === 'true_false' && (
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '10px' }}>
+            {[
+              { val: true, label: t('widgets.trueOption'), testId: 'objective-tf-true' },
+              { val: false, label: t('widgets.falseOption'), testId: 'objective-tf-false' },
+            ].map((choice) => {
+              const checked = boolVal === choice.val;
+              return (
+                <label
+                  key={String(choice.val)}
+                  data-testid={choice.testId}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '8px',
+                    padding: '12px 14px',
+                    borderRadius: 'var(--radius-sm)',
+                    border: checked ? '1px solid var(--accent)' : '1px solid var(--border)',
+                    background: checked ? 'var(--accent-soft)' : 'var(--surface-subtle)',
+                    fontWeight: 600,
+                    cursor: readOnly ? 'default' : 'pointer',
+                  }}
+                >
+                  <input
+                    type="radio"
+                    name="objective-true-false"
+                    checked={checked}
+                    disabled={readOnly}
+                    onChange={() => onChange({ boolean_answer: choice.val })}
+                  />
+                  <span>{choice.label}</span>
+                </label>
+              );
+            })}
+          </div>
         )}
 
-        {error && (
-          <div style={{ fontSize: '13px', color: 'var(--err)', marginTop: '8px' }}>{error}</div>
+        {config.kind === 'fill_blank' && Array.isArray(config.blanks) && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            {config.blanks.map((blank, idx) => {
+              const blankVal = typeof blankAnswers[blank.blank_id] === 'string' ? blankAnswers[blank.blank_id] : '';
+              const labelText = blank.label?.trim() || `${t('widgets.blankLabelPrefix')} ${idx + 1}`;
+              return (
+                <div
+                  key={blank.blank_id}
+                  id={`objective-blank-${blank.blank_id}`}
+                  data-testid={`objective-blank-${blank.blank_id}`}
+                  style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}
+                >
+                  <label
+                    htmlFor={`input-blank-${blank.blank_id}`}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      fontSize: '13px',
+                      fontWeight: 600,
+                    }}
+                  >
+                    <span>{labelText}</span>
+                    {blank.case_insensitive && (
+                      <span className="badge" style={{ fontWeight: 400 }}>
+                        {t('widgets.caseInsensitiveHint')}
+                      </span>
+                    )}
+                  </label>
+                  <input
+                    id={`input-blank-${blank.blank_id}`}
+                    type="text"
+                    className="input"
+                    aria-label={labelText}
+                    placeholder={t('widgets.fillBlankPlaceholder')}
+                    value={blankVal}
+                    disabled={readOnly}
+                    onChange={(e) => {
+                      const nextBlanks = { ...blankAnswers, [blank.blank_id]: e.target.value };
+                      if (!e.target.value) {
+                        delete nextBlanks[blank.blank_id];
+                      }
+                      onChange(
+                        Object.keys(nextBlanks).length > 0 ? { blank_answers: nextBlanks } : {},
+                      );
+                    }}
+                  />
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {firstError && (
+          <div style={{ fontSize: '13px', color: 'var(--err)', marginTop: '8px' }}>{firstError}</div>
         )}
       </div>
     </div>

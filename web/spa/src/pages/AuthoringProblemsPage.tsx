@@ -2,13 +2,38 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { authoringApi } from '../api/authoring';
 import { problemsApi } from '../api/problems';
+import { PluginTypeBadge, PluginTypeIcon } from '../components/common/PluginTypeBadge';
 import { useLocale } from '../contexts/LocaleContext';
-import type { PluginListItem, ProblemSummary } from '../types/api';
-import {
-  AUTHORING_QUESTION_TYPE_OPTIONS,
-  getQuestionTypeFromPluginId,
-} from '../utils/codingAuthoring';
+import type { PluginListItem, PluginManifestPayload, ProblemSummary } from '../types/api';
 import { formatDateTime } from '../utils/format';
+import {
+  buildPluginFilterTabs,
+  buildQuickCreateCards,
+  resolvePluginPresentation,
+  type PluginTone,
+  type QuickCreatePluginCard,
+} from '../utils/pluginPresentation';
+
+function toneIconContainerStyle(tone: PluginTone): React.CSSProperties {
+  if (tone === 'ok') {
+    return { background: 'var(--ok-bg)', borderColor: 'var(--ok-border)', color: 'var(--ok)' };
+  }
+  if (tone === 'accent') {
+    return {
+      background: 'var(--accent-soft)',
+      borderColor: 'var(--accent-border)',
+      color: 'var(--accent)',
+    };
+  }
+  if (tone === 'warn') {
+    return { background: 'var(--warn-bg)', borderColor: 'var(--warn-border)', color: 'var(--warn)' };
+  }
+  return {
+    background: 'var(--purple-bg)',
+    borderColor: 'var(--purple-border)',
+    color: 'var(--purple)',
+  };
+}
 
 export function AuthoringProblemsPage() {
   const { locale, t } = useLocale();
@@ -51,16 +76,30 @@ export function AuthoringProblemsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const manifestByPluginId = useMemo(() => {
+    const map = new Map<string, PluginManifestPayload>();
+    for (const pl of plugins) {
+      if (!map.has(pl.plugin_id)) {
+        map.set(pl.plugin_id, pl.manifest);
+      }
+    }
+    return map;
+  }, [plugins]);
+
+  const quickCreateCards = useMemo(() => buildQuickCreateCards(plugins, t), [plugins, t]);
+
+  const filterTabs = useMemo(
+    () => buildPluginFilterTabs(plugins, problems, t),
+    [plugins, problems, t],
+  );
+
   const filteredProblems = useMemo(() => {
     const q = search.trim().toLowerCase();
     return problems.filter((p) => {
-      // Type filter
-      if (typeFilter) {
-        const qType = getQuestionTypeFromPluginId(p.plugin_id);
-        if (qType !== typeFilter) return false;
+      if (typeFilter && p.plugin_id !== typeFilter) {
+        return false;
       }
 
-      // Status filter
       if (statusFilter === 'published' && !p.latest_revision) {
         return false;
       }
@@ -68,7 +107,6 @@ export function AuthoringProblemsPage() {
         return false;
       }
 
-      // Keyword search (title / code / slug)
       if (!q) return true;
       const titleMatch = (p.title || '').toLowerCase().includes(q);
       const slugMatch = (p.slug || '').toLowerCase().includes(q);
@@ -76,18 +114,14 @@ export function AuthoringProblemsPage() {
     });
   }, [problems, search, statusFilter, typeFilter]);
 
-  async function handleQuickCreate(opt: (typeof AUTHORING_QUESTION_TYPE_OPTIONS)[number]) {
+  async function handleQuickCreate(card: QuickCreatePluginCard) {
     if (creating) return;
     setCreating(true);
     setError(null);
     try {
-      // Match enabled plugin by plugin_id
-      const targetPlugin = plugins.find((pl) => pl.plugin_id === opt.pluginId);
-      const pluginVersion = targetPlugin?.version ?? '1.0.0';
-
       const res = await authoringApi.createProblem({
-        plugin_id: opt.pluginId,
-        plugin_version: pluginVersion,
+        plugin_id: card.pluginId,
+        plugin_version: card.version,
         visibility: 'private',
       });
       setShowCreateModal(false);
@@ -99,7 +133,13 @@ export function AuthoringProblemsPage() {
   }
 
   async function handleDiscardDraft(problem: ProblemSummary) {
-    if (!window.confirm(t(problem.latest_revision_id ? 'authoring.confirmRevertDraft' : 'authoring.confirmDeleteDraft'))) return;
+    if (
+      !window.confirm(
+        t(problem.latest_revision_id ? 'authoring.confirmRevertDraft' : 'authoring.confirmDeleteDraft'),
+      )
+    ) {
+      return;
+    }
     setError(null);
     try {
       await authoringApi.discardDraft(problem.id, problem.latest_revision_id ?? null);
@@ -107,20 +147,6 @@ export function AuthoringProblemsPage() {
     } catch (err) {
       setError(err instanceof Error ? err.message : t('common.unknownError'));
     }
-  }
-
-  function renderTypeBadge(pluginId: string) {
-    const qType = getQuestionTypeFromPluginId(pluginId);
-    if (qType === 'oi_coding') {
-      return <span className="badge badge-accent">{t('authoring.typeOiCoding')}</span>;
-    }
-    if (qType === 'objective') {
-      return <span className="badge badge-ok">{t('authoring.typeObjective')}</span>;
-    }
-    if (qType === 'short_answer') {
-      return <span className="badge badge-warn">{t('authoring.typeShortAnswer')}</span>;
-    }
-    return <span className="badge">{pluginId || t('authoring.typeBadgeOther')}</span>;
   }
 
   return (
@@ -154,42 +180,66 @@ export function AuthoringProblemsPage() {
         </button>
       </div>
 
-      {/* Filter toolbar */}
+      {/* Quick Filter Tabs & Search Toolbar */}
       <div
         className="card card-pad"
         style={{
           display: 'flex',
-          gap: '10px',
-          flexWrap: 'wrap',
-          alignItems: 'center',
-          justifyContent: 'space-between',
+          flexDirection: 'column',
+          gap: '12px',
         }}
       >
-        <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', flex: 1 }}>
+        <div
+          data-testid="authoring-type-filter-tabs"
+          role="tablist"
+          aria-label={t('authoring.allTypes')}
+          style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={typeFilter === ''}
+            data-testid="authoring-type-tab-all"
+            className={`btn btn-sm${typeFilter === '' ? ' btn-primary' : ''}`}
+            onClick={() => setTypeFilter('')}
+          >
+            <span>{t('authoring.allTypes')}</span>
+            <span className="mono" style={{ opacity: 0.8, fontSize: '11.5px' }}>
+              {problems.length}
+            </span>
+          </button>
+          {filterTabs.map((tab) => {
+            const active = typeFilter === tab.pluginId;
+            return (
+              <button
+                key={tab.pluginId}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                data-testid={`authoring-type-tab-${tab.pluginId}`}
+                className={`btn btn-sm${active ? ' btn-primary' : ''}`}
+                onClick={() => setTypeFilter(tab.pluginId)}
+              >
+                <PluginTypeIcon kind={tab.iconKind} size={13} />
+                <span>{tab.label}</span>
+                <span className="mono" style={{ opacity: 0.8, fontSize: '11.5px' }}>
+                  {tab.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
           <input
             type="search"
             className="input"
-            style={{ minWidth: '220px', maxWidth: '320px' }}
+            style={{ minWidth: '220px', maxWidth: '340px' }}
             placeholder={t('authoring.searchPlaceholder')}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             data-testid="authoring-problems-search"
           />
-
-          <select
-            className="input"
-            style={{ width: 'auto', minWidth: '150px' }}
-            value={typeFilter}
-            onChange={(e) => setTypeFilter(e.target.value)}
-            data-testid="authoring-problems-type-filter"
-          >
-            <option value="">{t('authoring.allTypes')}</option>
-            {AUTHORING_QUESTION_TYPE_OPTIONS.map((opt) => (
-              <option key={opt.id} value={opt.id}>
-                {t(opt.labelKey as any)}
-              </option>
-            ))}
-          </select>
 
           <select
             className="input"
@@ -237,21 +287,30 @@ export function AuthoringProblemsPage() {
             <table className="tbl" data-testid="authoring-problems-table">
               <thead>
                 <tr>
-                  <th style={{ width: '120px' }}>{t('authoring.colCode')}</th>
+                  <th style={{ width: '250px' }}>{t('authoring.colCode')}</th>
                   <th>{t('authoring.colTitle')}</th>
-                  <th style={{ width: '180px' }}>{t('authoring.colType')}</th>
                   <th style={{ width: '150px' }}>{t('authoring.colStatus')}</th>
                   <th style={{ width: '160px' }}>{t('authoring.colUpdated')}</th>
-                  <th style={{ width: '120px', textAlign: 'right' }}>{t('authoring.colAction')}</th>
+                  <th style={{ width: '180px', textAlign: 'right' }}>{t('authoring.colAction')}</th>
                 </tr>
               </thead>
               <tbody>
                 {filteredProblems.map((p) => {
                   const revNo = p.latest_revision?.revision_no;
+                  const presentation = resolvePluginPresentation(
+                    p.plugin_id,
+                    manifestByPluginId.get(p.plugin_id),
+                    t,
+                  );
                   return (
                     <tr key={p.id}>
-                      <td className="mono" style={{ fontWeight: 600 }}>
-                        {p.slug || '-'}
+                      <td data-testid={`problem-code-cell-${p.id}`}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                          <span className="mono" style={{ fontWeight: 600 }}>
+                            {p.slug || '-'}
+                          </span>
+                          <PluginTypeBadge presentation={presentation} compact />
+                        </div>
                       </td>
                       <td>
                         <Link
@@ -265,7 +324,6 @@ export function AuthoringProblemsPage() {
                           {p.title}
                         </Link>
                       </td>
-                      <td>{renderTypeBadge(p.plugin_id)}</td>
                       <td>
                         {revNo ? (
                           <span className="badge badge-ok">
@@ -284,9 +342,12 @@ export function AuthoringProblemsPage() {
                           className="btn btn-xs btn-primary"
                         >
                           {t('authoring.openWorkbench')}
-                        </Link>
-                        {' '}
-                        <button type="button" className="btn btn-xs" onClick={() => void handleDiscardDraft(p)}>
+                        </Link>{' '}
+                        <button
+                          type="button"
+                          className="btn btn-xs"
+                          onClick={() => void handleDiscardDraft(p)}
+                        >
                           {t(p.latest_revision_id ? 'authoring.revertDraft' : 'authoring.deleteDraft')}
                         </button>
                       </td>
@@ -299,7 +360,7 @@ export function AuthoringProblemsPage() {
         )}
       </section>
 
-      {/* Lightweight Quick-Create Dialog */}
+      {/* Card-based Quick-Create Dialog (dynamically populated from enabled Plugin Manifests) */}
       {showCreateModal && (
         <div
           style={{
@@ -320,49 +381,88 @@ export function AuthoringProblemsPage() {
         >
           <div
             className="card card-pad"
+            data-testid="quick-create-modal"
             style={{
-              maxWidth: '520px',
+              maxWidth: '680px',
               width: '100%',
               display: 'flex',
               flexDirection: 'column',
               gap: '16px',
-              boxShadow: 'var(--shadow-lg)',
+              boxShadow: 'var(--shadow-md)',
             }}
           >
             <div>
               <h2 style={{ margin: '0 0 6px', fontSize: '18px', fontWeight: 700 }}>
                 {t('authoring.quickCreateTitle')}
               </h2>
-              <p style={{ margin: 0, color: 'var(--text-muted)', fontSize: '13px' }}>
+              <p style={{ margin: 0, color: 'var(--text-muted)', fontSize: '13.5px' }}>
                 {t('authoring.quickCreateSubtitle')}
               </p>
             </div>
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-              {AUTHORING_QUESTION_TYPE_OPTIONS.map((opt) => (
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))',
+                gap: '12px',
+              }}
+            >
+              {quickCreateCards.map((card) => (
                 <button
-                  key={opt.id}
+                  key={card.pluginId}
                   type="button"
-                  className="card card-pad"
+                  data-testid={`quick-create-card-${card.pluginId}`}
+                  className="card"
                   disabled={creating}
                   style={{
                     display: 'flex',
-                    flexDirection: 'column',
                     alignItems: 'flex-start',
-                    gap: '4px',
+                    gap: '12px',
+                    padding: '14px 16px',
                     textAlign: 'left',
                     cursor: creating ? 'not-allowed' : 'pointer',
                     border: '1px solid var(--border)',
-                    background: 'var(--bg-card)',
+                    background: 'var(--surface)',
                     transition: 'border-color 0.15s, background-color 0.15s',
                   }}
-                  onClick={() => void handleQuickCreate(opt)}
+                  onClick={() => void handleQuickCreate(card)}
                 >
-                  <div style={{ fontSize: '14px', fontWeight: 600, color: 'var(--text)' }}>
-                    {t(opt.labelKey as any)}
+                  <div
+                    style={{
+                      width: '36px',
+                      height: '36px',
+                      borderRadius: 'var(--radius)',
+                      border: '1px solid',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      flexShrink: 0,
+                      ...toneIconContainerStyle(card.tone),
+                    }}
+                  >
+                    <PluginTypeIcon kind={card.iconKind} size={18} />
                   </div>
-                  <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-                    {t(opt.descKey as any)}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', minWidth: 0 }}>
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        flexWrap: 'wrap',
+                      }}
+                    >
+                      <span style={{ fontSize: '14.5px', fontWeight: 700, color: 'var(--text)' }}>
+                        {card.label}
+                      </span>
+                      {card.isThirdParty && (
+                        <span className="badge badge-purple" style={{ fontSize: '11px', padding: '1px 6px' }}>
+                          {t('authoring.quickCreateThirdPartyTag')}
+                        </span>
+                      )}
+                    </div>
+                    <div style={{ fontSize: '12.5px', color: 'var(--text-muted)', lineHeight: 1.45 }}>
+                      {card.description}
+                    </div>
                   </div>
                 </button>
               ))}

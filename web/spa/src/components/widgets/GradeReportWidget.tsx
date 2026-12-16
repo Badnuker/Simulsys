@@ -13,6 +13,7 @@ import {
 } from '../../utils/format';
 import { PluginSlotFrame } from '../plugin/PluginSlotFrame';
 import { DiffLogViewerWidget } from './DiffLogViewerWidget';
+import { extractObjectiveReportMeta, ObjectiveGradeCard } from './ObjectiveGradeCard';
 
 export interface GradeReportWidgetProps {
   evaluation: EvaluationView | null;
@@ -91,6 +92,7 @@ export function GradeReportWidget({
   const effectiveSubmissionId = submissionId || evaluation.submission_id;
   const isRunning = !isTerminalEvaluationStatus(evaluation.status);
   const report = evaluation.report ?? null;
+  const objectiveMeta = extractObjectiveReportMeta(report?.metrics);
   const verdict = report?.verdict ?? evaluation.verdict ?? null;
   const normalizedScore =
     report?.normalized_score ?? evaluation.effective_normalized_score ?? null;
@@ -374,8 +376,18 @@ export function GradeReportWidget({
             </section>
           )}
 
-          {/* Score Items Breakdown */}
-          {report?.score_items && report.score_items.length > 0 && (
+          {/* Visual Objective Grading Card (replaces raw Score Items / Stages tables by default) */}
+          {objectiveMeta ? (
+            <ObjectiveGradeCard
+              meta={objectiveMeta}
+              verdict={verdict}
+              rawScore={report?.raw_score}
+              rawMaxScore={report?.raw_max_score}
+            />
+          ) : (
+            <>
+              {/* Score Items Breakdown */}
+              {report?.score_items && report.score_items.length > 0 && (
             <section className="card" data-testid="report-score-items">
               <div className="card-head">
                 <strong>{t('report.scoreItemsTitle')}</strong>
@@ -490,6 +502,8 @@ export function GradeReportWidget({
                 ))}
               </div>
             </section>
+          )}
+            </>
           )}
         </>
       )}

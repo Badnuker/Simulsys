@@ -1,8 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { problemsApi } from '../api/problems';
+import { PluginTypeBadge, PluginTypeIcon } from '../components/common/PluginTypeBadge';
 import { useLocale } from '../contexts/LocaleContext';
 import type { ProblemSummary } from '../types/api';
+import {
+  buildPluginFilterTabs,
+  resolvePluginPresentation,
+} from '../utils/pluginPresentation';
 
 export function ProblemsPage() {
   const { t } = useLocale();
@@ -30,13 +35,10 @@ export function ProblemsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const pluginOptions = useMemo(() => {
-    const set = new Set<string>();
-    for (const p of problems) {
-      if (p.plugin_id) set.add(p.plugin_id);
-    }
-    return Array.from(set).sort();
-  }, [problems]);
+  const filterTabs = useMemo(
+    () => buildPluginFilterTabs([], problems, t),
+    [problems, t],
+  );
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -74,35 +76,63 @@ export function ProblemsPage() {
           </p>
         </div>
 
-        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
-          <input
-            type="search"
-            className="input"
-            style={{ width: '240px' }}
-            placeholder={t('problems.searchPlaceholder')}
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            data-testid="problems-search-input"
-          />
-          <select
-            className="input mono"
-            style={{ width: 'auto', minWidth: '170px' }}
-            value={pluginFilter}
-            onChange={(e) => setPluginFilter(e.target.value)}
-            data-testid="problems-plugin-filter"
-          >
-            <option value="">{t('problems.allPlugins')}</option>
-            {pluginOptions.map((pid) => (
-              <option key={pid} value={pid}>
-                {pid}
-              </option>
-            ))}
-          </select>
-        </div>
+        <input
+          type="search"
+          className="input"
+          style={{ width: '240px' }}
+          placeholder={t('problems.searchPlaceholder')}
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          data-testid="problems-search-input"
+        />
       </div>
 
+      {filterTabs.length > 0 && (
+        <div
+          data-testid="problems-type-filter-tabs"
+          role="tablist"
+          aria-label={t('problems.allPlugins')}
+          style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={pluginFilter === ''}
+            className={`btn btn-sm${pluginFilter === '' ? ' btn-primary' : ''}`}
+            onClick={() => setPluginFilter('')}
+          >
+            <span>{t('problems.allPlugins')}</span>
+            <span className="mono" style={{ opacity: 0.8, fontSize: '11.5px' }}>
+              {problems.length}
+            </span>
+          </button>
+          {filterTabs.map((tab) => {
+            const active = pluginFilter === tab.pluginId;
+            return (
+              <button
+                key={tab.pluginId}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                className={`btn btn-sm${active ? ' btn-primary' : ''}`}
+                onClick={() => setPluginFilter(tab.pluginId)}
+              >
+                <PluginTypeIcon kind={tab.iconKind} size={13} />
+                <span>{tab.label}</span>
+                <span className="mono" style={{ opacity: 0.8, fontSize: '11.5px' }}>
+                  {tab.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {error && (
-        <div className="alert alert-err" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
+        <div
+          className="alert alert-err"
+          style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}
+        >
           <span>{error}</span>
           <button type="button" className="btn btn-xs" onClick={() => void loadProblems()}>
             {t('common.retry')}
@@ -132,53 +162,59 @@ export function ProblemsPage() {
                 </tr>
               </thead>
               <tbody>
-                {filtered.map((p) => (
-                  <tr key={p.id}>
-                    <td>
-                      <Link
-                        to={`/problems/${p.id}`}
-                        style={{
-                          fontWeight: 600,
-                          color: 'var(--text)',
-                          textDecoration: 'none',
-                        }}
-                      >
-                        {p.title}
-                      </Link>
-                      {p.slug && (
-                        <div className="mono" style={{ fontSize: '12px', color: 'var(--text-soft)' }}>
-                          {p.slug}
+                {filtered.map((p) => {
+                  const presentation = resolvePluginPresentation(p.plugin_id, undefined, t);
+                  return (
+                    <tr key={p.id}>
+                      <td>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                          {p.slug && (
+                            <span className="mono" style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text-muted)' }}>
+                              {p.slug}
+                            </span>
+                          )}
+                          <PluginTypeBadge presentation={presentation} compact />
+                          <Link
+                            to={`/problems/${p.id}`}
+                            style={{
+                              fontWeight: 600,
+                              color: 'var(--text)',
+                              textDecoration: 'none',
+                            }}
+                          >
+                            {p.title}
+                          </Link>
                         </div>
-                      )}
-                    </td>
-                    <td>
-                      <span className="badge badge-accent mono">
-                        {p.plugin_id}@{p.plugin_version}
-                      </span>
-                    </td>
-                    <td>
-                      <span className={`badge ${p.visibility === 'public' ? 'badge-ok' : ''}`}>
-                        {p.visibility === 'public'
-                          ? t('problems.visibilityPublic')
-                          : t('problems.visibilityPrivate')}
-                      </span>
-                    </td>
-                    <td className="mono">
-                      {p.latest_revision ? (
-                        <span className="badge mono">rev-{p.latest_revision.revision_no}</span>
-                      ) : (
-                        <span style={{ color: 'var(--text-soft)', fontSize: '13px' }}>
-                          {t('problems.unpublished')}
+                      </td>
+                      <td>
+                        <span className="badge mono">
+                          {p.plugin_id}@{p.plugin_version}
                         </span>
-                      )}
-                    </td>
-                    <td>
-                      <Link to={`/problems/${p.id}`} className="btn btn-xs btn-primary">
-                        {t('problems.openProblem')}
-                      </Link>
-                    </td>
-                  </tr>
-                ))}
+                      </td>
+                      <td>
+                        <span className={`badge ${p.visibility === 'public' ? 'badge-ok' : ''}`}>
+                          {p.visibility === 'public'
+                            ? t('problems.visibilityPublic')
+                            : t('problems.visibilityPrivate')}
+                        </span>
+                      </td>
+                      <td className="mono">
+                        {p.latest_revision ? (
+                          <span className="badge mono">rev-{p.latest_revision.revision_no}</span>
+                        ) : (
+                          <span style={{ color: 'var(--text-soft)', fontSize: '13px' }}>
+                            {t('problems.unpublished')}
+                          </span>
+                        )}
+                      </td>
+                      <td>
+                        <Link to={`/problems/${p.id}`} className="btn btn-xs btn-primary">
+                          {t('problems.openProblem')}
+                        </Link>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

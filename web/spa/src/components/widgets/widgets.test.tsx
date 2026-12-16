@@ -22,78 +22,177 @@ function Providers({ children }: { children: ReactNode }) {
 }
 
 describe('6 built-in host widgets', () => {
-  it('FormWidget renders builtin.objective item_cards (single_choice, multi_choice, fill_blank)', async () => {
+  it('FormWidget renders builtin.objective single-item cards for all 4 kinds', async () => {
     const user = userEvent.setup();
     let latest: Record<string, unknown> = {};
     const onChange = vi.fn((next: Record<string, unknown>) => {
       latest = next;
     });
 
-    const publicConfig = {
-      items: [
-        {
-          item_id: 'q1',
-          kind: 'single_choice',
-          prompt: 'Select $2+2$',
-          options: ['3', '4', '5'],
-          points: 10,
+    // 1. single_choice
+    const { rerender } = render(
+      <Providers>
+        <FormWidget
+          layout="objective_item"
+          publicConfig={{
+            kind: 'single_choice',
+            points: 5,
+            options: [
+              { option_id: 'opt_a', content_md: '3' },
+              { option_id: 'opt_b', content_md: '4' },
+            ],
+          }}
+          value={latest}
+          onChange={onChange}
+        />
+      </Providers>,
+    );
+    expect(screen.getByTestId('widget-objective-item')).toBeInTheDocument();
+    await user.click(screen.getByTestId('objective-option-opt_b'));
+    expect(latest).toEqual({ selected_option_id: 'opt_b' });
+
+    // 2. multi_choice
+    latest = {};
+    rerender(
+      <Providers>
+        <FormWidget
+          layout="objective_item"
+          publicConfig={{
+            kind: 'multi_choice',
+            points: 10,
+            partial_credit_mode: 'half_credit',
+            options: [
+              { option_id: 'o1', content_md: '2' },
+              { option_id: 'o2', content_md: '3' },
+            ],
+          }}
+          value={latest}
+          onChange={onChange}
+        />
+      </Providers>,
+    );
+    await user.click(screen.getByTestId('objective-option-o1'));
+    expect(latest).toEqual({ selected_option_ids: ['o1'] });
+
+    // 3. true_false
+    latest = {};
+    rerender(
+      <Providers>
+        <FormWidget
+          layout="objective_item"
+          publicConfig={{ kind: 'true_false', points: 2 }}
+          value={latest}
+          onChange={onChange}
+        />
+      </Providers>,
+    );
+    await user.click(screen.getByTestId('objective-tf-false'));
+    expect(latest).toEqual({ boolean_answer: false });
+
+    // 4. multi-blank fill_blank
+    latest = {};
+    rerender(
+      <Providers>
+        <FormWidget
+          layout="objective_item"
+          publicConfig={{
+            kind: 'fill_blank',
+            points: 10,
+            blanks: [
+              { blank_id: 'b1', label: 'Capital', case_insensitive: true },
+              { blank_id: 'b2', label: 'Status' },
+            ],
+          }}
+          value={latest}
+          onChange={onChange}
+        />
+      </Providers>,
+    );
+    fireEvent.change(screen.getByLabelText('Capital'), { target: { value: 'Paris' } });
+    expect(latest).toEqual({ blank_answers: { b1: 'Paris' } });
+  });
+
+  it('GradeReportWidget renders ObjectiveGradeCard with explanation when revealed and hides raw Stages table', () => {
+    const revealedEval: EvaluationView = {
+      id: 'eval-obj-vis',
+      submission_id: 'sub-obj-vis',
+      eval_seq: 1,
+      trigger_kind: 'initial',
+      status: 'Completed',
+      verdict: 'Partial',
+      effective_normalized_score: 0.5,
+      report: {
+        verdict: 'Partial',
+        normalized_score: 0.5,
+        raw_score: 5,
+        raw_max_score: 10,
+        stages: [
+          {
+            stage_id: 'single_shot',
+            kind: 'run',
+            verdict: 'Partial',
+            case_runs: [{ case_id: 'answer', verdict: 'Partial' }],
+          },
+        ],
+        score_items: [{ id: 'answer', score: 5, max_score: 10, verdict: 'Partial' }],
+        metrics: {
+          objective: {
+            kind: 'multi_choice',
+            partial_credit_mode: 'half_credit',
+            options: [
+              { option_id: 'a', content_md: 'Option A' },
+              { option_id: 'b', content_md: 'Option B' },
+            ],
+            student_answer: { selected_option_ids: ['a'] },
+            reference_answer: ['a', 'b'],
+            explanation_md: 'Both $A$ and $B$ are correct.',
+            feedback_revealed: true,
+          },
         },
-        {
-          item_id: 'q2',
-          kind: 'multi_choice',
-          prompt: 'Select primes',
-          options: ['2', '3', '4'],
-          points: 15,
-        },
-        {
-          item_id: 'q3',
-          kind: 'fill_blank',
-          prompt: 'HTTP status for Forbidden',
-          points: 5,
-        },
-      ],
+      },
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:01Z',
     };
 
     const { rerender } = render(
       <Providers>
-        <FormWidget
-          layout="item_cards"
-          publicConfig={publicConfig}
-          value={latest}
-          onChange={onChange}
-        />
+        <GradeReportWidget evaluation={revealedEval} submissionId="sub-obj-vis" />
       </Providers>,
     );
 
-    expect(screen.getByTestId('widget-form-item-cards')).toBeInTheDocument();
-    await user.click(screen.getByRole('radio', { name: '4' }));
-    expect(latest).toEqual({ q1: '4' });
+    expect(screen.getByTestId('objective-grade-card')).toBeInTheDocument();
+    expect(screen.getByTestId('objective-ref-option-a')).toBeInTheDocument();
+    expect(screen.getByTestId('objective-ref-option-b')).toBeInTheDocument();
+    expect(screen.getByTestId('objective-report-explanation')).toBeInTheDocument();
+    expect(screen.queryByTestId('report-stages')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('report-score-items')).not.toBeInTheDocument();
 
+    // When feedback_revealed=false, reference answers and explanation are hidden.
+    const hiddenEval: EvaluationView = {
+      ...revealedEval,
+      report: {
+        ...revealedEval.report!,
+        metrics: {
+          objective: {
+            kind: 'multi_choice',
+            options: [
+              { option_id: 'a', content_md: 'Option A' },
+              { option_id: 'b', content_md: 'Option B' },
+            ],
+            student_answer: { selected_option_ids: ['a'] },
+            feedback_revealed: false,
+          },
+        },
+      },
+    };
     rerender(
       <Providers>
-        <FormWidget
-          layout="item_cards"
-          publicConfig={publicConfig}
-          value={latest}
-          onChange={onChange}
-        />
+        <GradeReportWidget evaluation={hiddenEval} submissionId="sub-obj-vis" />
       </Providers>,
     );
-    await user.click(screen.getByRole('checkbox', { name: '2' }));
-    expect(latest).toEqual({ q1: '4', q2: ['2'] });
-
-    rerender(
-      <Providers>
-        <FormWidget
-          layout="item_cards"
-          publicConfig={publicConfig}
-          value={latest}
-          onChange={onChange}
-        />
-      </Providers>,
-    );
-    fireEvent.change(screen.getByLabelText('q3'), { target: { value: '403' } });
-    expect(latest).toEqual({ q1: '4', q2: ['2'], q3: '403' });
+    expect(screen.queryByTestId('objective-ref-option-a')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('objective-report-explanation')).not.toBeInTheDocument();
+    expect(screen.getByTestId('objective-report-feedback-hidden')).toBeInTheDocument();
   });
 
   it('CodeEditorWidget mounts CodeMirror 6, syncs allowed_languages, and supports readOnly', async () => {
