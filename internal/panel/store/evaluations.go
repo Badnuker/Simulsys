@@ -152,9 +152,35 @@ func (s *EvaluationStore) ListChildrenByParentTx(ctx context.Context, tx pgx.Tx,
 	return listChildrenByParent(ctx, tx, parentEvaluationID)
 }
 
+// GetLatestChildForUpdateTx locks and returns the latest child Evaluation for (parentEvaluationID, memberID).
+func (s *EvaluationStore) GetLatestChildForUpdateTx(ctx context.Context, tx pgx.Tx, parentEvaluationID uuid.UUID, memberID string) (Evaluation, error) {
+	return scanEvaluation(tx.QueryRow(ctx, `
+		SELECT `+evaluationSelectCols+`
+		FROM evaluations
+		WHERE parent_evaluation_id = $1 AND group_member_id = $2
+		ORDER BY eval_seq DESC
+		LIMIT 1
+		FOR UPDATE`, parentEvaluationID, memberID))
+}
+
+// HasReviewForParentMemberTx reports whether any child Evaluation for (parentEvaluationID, memberID)
+// has at least one committed Review Record.
+func (s *EvaluationStore) HasReviewForParentMemberTx(ctx context.Context, tx pgx.Tx, parentEvaluationID uuid.UUID, memberID string) (bool, error) {
+	var exists bool
+	err := tx.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			FROM evaluations e
+			JOIN review_records r ON r.evaluation_id = e.id
+			WHERE e.parent_evaluation_id = $1 AND e.group_member_id = $2
+		)`, parentEvaluationID, memberID).Scan(&exists)
+	return exists, err
+}
+
 func listChildrenByParent(ctx context.Context, q interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
-}, parentEvaluationID uuid.UUID) ([]Evaluation, error) {
+}, parentEvaluationID uuid.UUID,
+) ([]Evaluation, error) {
 	rows, err := q.Query(ctx, `
 		SELECT DISTINCT ON (group_member_id) `+evaluationSelectCols+`
 		FROM evaluations

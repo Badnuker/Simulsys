@@ -164,6 +164,7 @@ export interface GroupRevisionMemberPublicView {
   plugin_id: string;
   plugin_version: string;
   public_problem_config?: Record<string, unknown>;
+  problem_config?: Record<string, unknown>;
   default_scoring?: Record<string, unknown>;
 }
 
@@ -382,11 +383,14 @@ export interface MemberEvaluationView {
   plugin_id: string;
   plugin_version: string;
   evaluation_id: string;
+  eval_seq?: number;
   status: EvaluationStatus;
   verdict?: Verdict | string | null;
   auto_normalized_score?: number | null;
   effective_normalized_score?: number | null;
   earned_points?: number | null;
+  latest_review_id?: string | null;
+  next_review_seq?: number;
   summary?: string;
   report?: GradeReport | null;
   live_progress?: LiveProgressSnapshot | null;
@@ -399,6 +403,8 @@ export interface MemberEvaluationView {
 export interface EvaluationView {
   id: string;
   submission_id: string;
+  parent_evaluation_id?: string | null;
+  group_member_id?: string | null;
   eval_seq: number;
   trigger_kind: string;
   rejudge_batch_id?: string | null;
@@ -831,6 +837,7 @@ export interface ReviewScoreItem {
 export interface ReviewRecord {
   id: string;
   evaluation_id: string;
+  member_id?: string | null;
   review_seq: number;
   kind: ReviewKind;
   reviewer_id: string;
@@ -844,6 +851,8 @@ export interface ReviewRecord {
 }
 
 export interface CreateReviewRequest {
+  member_id?: string;
+  expected_review_seq?: number;
   kind: ReviewKind;
   normalized_score: number;
   score_item_scores?: ReviewScoreItem[];
@@ -855,6 +864,7 @@ export interface CreateReviewRequest {
 export interface RejudgeRequest {
   force_override_reviewed?: boolean;
   reason?: string;
+  member_id?: string;
 }
 
 export interface RejudgeBatchRequest extends RejudgeRequest {

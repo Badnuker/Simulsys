@@ -77,7 +77,7 @@ func (s *SubmissionStore) CreateTx(ctx context.Context, tx pgx.Tx, sub Submissio
 
 // Read the effective projection and progress hint in the same MVCC snapshot.
 const rejudgeInProgressColumn = `, EXISTS (SELECT 1 FROM evaluations e
-	WHERE e.submission_id=submissions.id AND e.parent_evaluation_id IS NULL AND e.trigger_kind <> 'initial' AND e.status IN ('Pending','Running'))`
+	WHERE e.submission_id=submissions.id AND e.trigger_kind <> 'initial' AND e.status IN ('Pending','Running'))`
 
 // GetByID fetches a Submission by primary key.
 func (s *SubmissionStore) GetByID(ctx context.Context, id uuid.UUID) (Submission, error) {

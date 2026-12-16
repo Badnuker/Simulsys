@@ -81,6 +81,7 @@ type GroupRevisionMemberPublicView struct {
 	PluginID               string          `json:"plugin_id"`
 	PluginVersion          string          `json:"plugin_version"`
 	PublicProblemConfig    json.RawMessage `json:"public_problem_config"`
+	ProblemConfig          json.RawMessage `json:"problem_config,omitempty"`
 	DefaultScoring         json.RawMessage `json:"default_scoring"`
 }
 

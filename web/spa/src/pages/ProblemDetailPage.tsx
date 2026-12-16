@@ -8,6 +8,7 @@ import { extractAllowedLanguages } from '../components/widgets/AnswerInputRender
 import { GradeReportWidget } from '../components/widgets/GradeReportWidget';
 import { ProblemGroupSolver } from '../components/widgets/ProblemGroupSolver';
 import { SafeMarkdown } from '../components/widgets/SafeMarkdown';
+import { useOptionalAuth } from '../contexts/AuthContext';
 import { useLocale } from '../contexts/LocaleContext';
 import { useEvaluationLiveStream } from '../hooks/useEvaluationLiveStream';
 import type { TranslationKey } from '../i18n';
@@ -82,6 +83,7 @@ function buildInitialAnswerContent(
 export function ProblemDetailPage() {
   const { problemId = '' } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
+  const user = useOptionalAuth()?.user ?? null;
   const { locale, t } = useLocale();
 
   const [subPage, setSubPage] = useState<StudentSubPage>(() =>
@@ -303,6 +305,7 @@ export function ProblemDetailPage() {
 
   const revision = problem?.latest_revision ?? null;
   const isProblemGroup = revision?.problem_kind === 'group' || problem?.problem_kind === 'group';
+  const canManageGroupEval = Boolean(user?.global_role === 'admin' || problem?.is_maintainer);
   const groupMembers = revision?.group_members ?? [];
   const publicProblemConfig = useMemo(
     () =>
@@ -690,7 +693,9 @@ export function ProblemDetailPage() {
             connectionMode={connectionMode}
             descriptor={descriptor}
             memberDescriptors={memberDescriptors}
-            slotMode="readonly"
+            slotMode={canManageGroupEval ? 'review' : 'readonly'}
+            canRejudgeMembers={canManageGroupEval}
+            canReviewMembers={canManageGroupEval}
             onRefresh={() => void refreshEvaluation()}
           />
         </div>

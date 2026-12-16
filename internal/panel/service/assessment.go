@@ -478,6 +478,15 @@ func (s *AssessmentService) ItemRevision(ctx context.Context, actor *auth.Princi
 	if err != nil || role == "" {
 		return public, err
 	}
+	if rev.ProblemKind == store.ProblemKindGroup && len(public.GroupMembers) > 0 {
+		for i := range public.GroupMembers {
+			childRev, err := s.problems.getStoredRevision(ctx, public.GroupMembers[i].ChildProblemRevisionID)
+			if err != nil {
+				return nil, assessmentError(err)
+			}
+			public.GroupMembers[i].ProblemConfig = json.RawMessage(childRev.ProblemConfigJSON)
+		}
+	}
 	return struct {
 		RevisionPublicView
 		ReviewConfig json.RawMessage `json:"problem_config"`

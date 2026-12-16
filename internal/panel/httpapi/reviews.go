@@ -20,7 +20,7 @@ func (h *SubmissionHandler) handleListReviews(w http.ResponseWriter, r *http.Req
 		WriteError(w, r, http.StatusBadRequest, CodeBadRequest, "invalid evaluation_id", nil)
 		return
 	}
-	reviews, err := h.submissions.ListReviews(r.Context(), p, id)
+	reviews, err := h.submissions.ListReviews(r.Context(), p, id, r.URL.Query().Get("member_id"))
 	if err != nil {
 		writeServiceError(w, r, "submission", err)
 		return

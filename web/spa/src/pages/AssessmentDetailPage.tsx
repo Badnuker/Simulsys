@@ -289,7 +289,7 @@ export function AssessmentDetailPage() {
     }
   }, [assessmentId, isManager, tab, newItemProblemId]);
 
-  const { evaluation: liveEval } = useEvaluationLiveStream({
+  const { evaluation: liveEval, refresh: refreshEval } = useEvaluationLiveStream({
     evaluationId: activeEvalId,
     initialEvaluation: initialEval,
   });
@@ -878,7 +878,10 @@ export function AssessmentDetailPage() {
                               submissionId={activeSubId}
                               descriptor={descriptor}
                               memberDescriptors={memberDescriptors}
-                              slotMode="readonly"
+                              slotMode={isGrader ? 'review' : 'readonly'}
+                              canRejudgeMembers={isManager}
+                              canReviewMembers={isGrader}
+                              onRefresh={() => void refreshEval()}
                             />
                           </div>
                         ) : (
@@ -1227,7 +1230,25 @@ export function AssessmentDetailPage() {
                     <td className="mono">
                       {formatNormalizedScore(sub.effective_normalized_score)}
                     </td>
-                    <td>
+                    <td style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                      {sub.active_evaluation_id && (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => {
+                            setActiveSubId(sub.id);
+                            setActiveEvalId(sub.active_evaluation_id ?? null);
+                            setInitialEval(null);
+                            if (sub.assessment_item_id) {
+                              setSelectedItemId(sub.assessment_item_id);
+                            }
+                            setTab('solve');
+                            setSolveSubPage('report');
+                          }}
+                        >
+                          {t('submissions.viewReport')}
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="btn btn-sm"

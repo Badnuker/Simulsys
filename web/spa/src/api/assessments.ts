@@ -141,10 +141,12 @@ export const assessmentsApi = {
       {},
     ),
 
-  listReviews: (evaluationId: string) =>
-    apiClient.get<{ reviews: ReviewRecord[] }>(
-      `/api/v1/evaluations/${encodeURIComponent(evaluationId)}/reviews`,
-    ),
+  listReviews: (evaluationId: string, memberId?: string) => {
+    const qs = memberId ? `?member_id=${encodeURIComponent(memberId)}` : '';
+    return apiClient.get<{ reviews: ReviewRecord[] }>(
+      `/api/v1/evaluations/${encodeURIComponent(evaluationId)}/reviews${qs}`,
+    );
+  },
 
   createReview: (evaluationId: string, body: CreateReviewRequest) =>
     apiClient.post<{ review: ReviewRecord }>(

@@ -147,7 +147,7 @@ func (s *SubmissionService) RunRejudgeBatches(ctx context.Context, logger *slog.
 }
 
 func (s *SubmissionService) buildRejudgeWave(ctx context.Context) (found, more bool, err error) {
-	var workIDs [rejudgeBatchPageSize]uuid.UUID
+	var workIDs []uuid.UUID
 	created := 0
 	err = store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		b, err := s.rejudgeBatches.NextForUpdateTx(ctx, tx)
@@ -173,6 +173,20 @@ func (s *SubmissionService) buildRejudgeWave(ctx context.Context) (found, more b
 				skippedCount++
 				continue
 			}
+			if candidate.ProblemKind == store.ProblemKindGroup {
+				_, groupWorkIDs, err := s.rejudgeGroupFullTx(ctx, tx, candidate.ID, candidate.ProblemRevisionID,
+					store.EvalTriggerBatchRejudge, b.ForceOverrideReviewed, &b.ID, b.Reason, store.WorkUnitPriorityBatchRejudge, now)
+				if errors.Is(err, ErrPluginDisabled) || errors.Is(err, ErrInvalidInput) {
+					skippedCount++
+					continue
+				}
+				if err != nil {
+					return fmt.Errorf("create group Evaluation in rejudge batch %s: %w", b.ID, err)
+				}
+				workIDs = append(workIDs, groupWorkIDs...)
+				created++
+				continue
+			}
 			if !candidate.PluginEnabled || requireActivatedExecutionMode(candidate.ExecutionMode) != nil {
 				skippedCount++
 				continue
@@ -184,7 +198,7 @@ func (s *SubmissionService) buildRejudgeWave(ctx context.Context) (found, more b
 			if err != nil {
 				return fmt.Errorf("create Evaluation in rejudge batch %s: %w", b.ID, err)
 			}
-			workIDs[created] = workID
+			workIDs = append(workIDs, workID)
 			created++
 		}
 		more = len(candidates) == rejudgeBatchPageSize && *b.Cursor != *b.UpperSubmissionID
@@ -193,8 +207,8 @@ func (s *SubmissionService) buildRejudgeWave(ctx context.Context) (found, more b
 		}
 		return s.rejudgeBatches.AdvanceTx(ctx, tx, b.ID, b.Cursor, created, reviewedSkipped, skippedCount, b.FinishedAt)
 	})
-	if err == nil {
-		for _, workID := range workIDs[:created] {
+	if err == nil && s.enqueuer != nil {
+		for _, workID := range workIDs {
 			s.enqueuer.Enqueue(workID)
 		}
 	}

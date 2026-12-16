@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -18,12 +19,14 @@ import (
 )
 
 type ReviewInput struct {
-	Kind             string             `json:"kind"`
-	NormalizedScore  *float64           `json:"normalized_score"`
-	ScoreItemScores  []ReviewScoreInput `json:"score_item_scores"`
-	Comment          string             `json:"comment"`
-	InternalNote     string             `json:"internal_note"`
-	WaiveLatePenalty bool               `json:"waive_late_penalty"`
+	MemberID          string             `json:"member_id,omitempty"`
+	ExpectedReviewSeq *int               `json:"expected_review_seq,omitempty"`
+	Kind              string             `json:"kind"`
+	NormalizedScore   *float64           `json:"normalized_score"`
+	ScoreItemScores   []ReviewScoreInput `json:"score_item_scores"`
+	Comment           string             `json:"comment"`
+	InternalNote      string             `json:"internal_note"`
+	WaiveLatePenalty  bool               `json:"waive_late_penalty"`
 }
 
 type ReviewScoreInput struct {
@@ -82,12 +85,54 @@ func (s *SubmissionService) CreateReview(ctx context.Context, actor *auth.Princi
 		return store.ReviewRecord{}, err
 	}
 	var rec store.ReviewRecord
+	var targetEvalID uuid.UUID
+	var parentEvalID *uuid.UUID
+	memberID := strings.TrimSpace(input.MemberID)
 	err = store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		// Share the Submission -> Evaluation lock order with scheduler transitions via evaluation.Lifecycle.
-		sub, ev, err := s.execution.lifecycle.LockTx(ctx, tx, meta.SubmissionID, evaluationID)
-		if err != nil {
-			return err
+		// For Problem Group child evaluations, always lock Submission -> Parent Evaluation -> Child Evaluation.
+		var sub store.Submission
+		var ev store.Evaluation
+		if meta.ParentEvaluationID != nil {
+			var err error
+			sub, _, err = s.execution.lifecycle.LockTx(ctx, tx, meta.SubmissionID, *meta.ParentEvaluationID)
+			if err != nil {
+				return err
+			}
+			ev, err = s.evaluations.GetForUpdateTx(ctx, tx, evaluationID)
+			if err != nil {
+				return err
+			}
+			if memberID != "" && (ev.GroupMemberID == nil || *ev.GroupMemberID != memberID) {
+				return fmt.Errorf("%w: member_id %q does not match target child evaluation", ErrInvalidInput, memberID)
+			}
+		} else {
+			var err error
+			sub, ev, err = s.execution.lifecycle.LockTx(ctx, tx, meta.SubmissionID, evaluationID)
+			if err != nil {
+				return err
+			}
+			subRev, err := s.problems.GetRevisionTx(ctx, tx, sub.ProblemRevisionID)
+			if err != nil {
+				return err
+			}
+			if subRev.ProblemKind == store.ProblemKindGroup {
+				if memberID == "" {
+					return fmt.Errorf("%w: member_id is required to review a Problem Group evaluation", ErrInvalidInput)
+				}
+				child, err := s.evaluations.GetLatestChildForUpdateTx(ctx, tx, ev.ID, memberID)
+				if errors.Is(err, store.ErrNotFound) {
+					return fmt.Errorf("%w: unknown problem group member_id %q", ErrInvalidInput, memberID)
+				}
+				if err != nil {
+					return err
+				}
+				ev = child
+			} else if memberID != "" {
+				return fmt.Errorf("%w: member_id is only supported for Problem Group evaluations", ErrInvalidInput)
+			}
 		}
+
 		role, err := s.evaluationStaff(ctx, tx, actor, sub.AssessmentID, sub.ProblemID)
 		if err != nil {
 			return err
@@ -95,6 +140,9 @@ func (s *SubmissionService) CreateReview(ctx context.Context, actor *auth.Princi
 		self := actor.User.ID == sub.UserID
 		if !role.CanCreateReview(self, input.WaiveLatePenalty) {
 			return ErrForbidden
+		}
+		if input.ExpectedReviewSeq != nil && *input.ExpectedReviewSeq != ev.NextReviewSeq {
+			return ErrConflict
 		}
 		switch input.Kind {
 		case store.ReviewKindInitial:
@@ -114,7 +162,11 @@ func (s *SubmissionService) CreateReview(ctx context.Context, actor *auth.Princi
 		score := *input.NormalizedScore
 		var detail []store.ReviewScoreItem
 		if input.ScoreItemScores != nil {
-			rev, err := s.problems.GetRevisionTx(ctx, tx, sub.ProblemRevisionID)
+			revID := sub.ProblemRevisionID
+			if ev.ProblemRevisionID != nil {
+				revID = *ev.ProblemRevisionID
+			}
+			rev, err := s.problems.GetRevisionTx(ctx, tx, revID)
 			if err != nil {
 				return err
 			}
@@ -129,7 +181,8 @@ func (s *SubmissionService) CreateReview(ctx context.Context, actor *auth.Princi
 		}
 		now := s.clk.Now().UTC()
 		rec = store.ReviewRecord{
-			ID: uuidv7.NewAt(now), EvaluationID: ev.ID, ReviewSeq: ev.NextReviewSeq + 1, Kind: input.Kind,
+			ID: uuidv7.NewAt(now), EvaluationID: ev.ID, GroupMemberID: ev.GroupMemberID,
+			ReviewSeq: ev.NextReviewSeq + 1, Kind: input.Kind,
 			ReviewerID: actor.User.ID, NormalizedScore: score, ScoreItemScores: detail, Comment: input.Comment,
 			InternalNote: input.InternalNote, WaiveLatePenalty: input.WaiveLatePenalty, SelfReview: self, CreatedAt: now,
 		}
@@ -137,24 +190,45 @@ func (s *SubmissionService) CreateReview(ctx context.Context, actor *auth.Princi
 		if err != nil {
 			return err
 		}
+		targetEvalID = ev.ID
+		parentEvalID = ev.ParentEvaluationID
+
+		auditMeta := map[string]any{
+			"evaluation_id":      ev.ID,
+			"submission_id":      sub.ID,
+			"kind":               rec.Kind,
+			"review_seq":         rec.ReviewSeq,
+			"self_review":        self,
+			"waive_late_penalty": rec.WaiveLatePenalty,
+		}
+		if ev.ParentEvaluationID != nil {
+			auditMeta["parent_evaluation_id"] = *ev.ParentEvaluationID
+		}
+		if ev.GroupMemberID != nil {
+			auditMeta["member_id"] = *ev.GroupMemberID
+		}
 		actorID, actorType := auth.ActorFromPrincipal(actor)
 		return s.execution.audit.RecordTx(ctx, tx, auth.AuditEntry{
 			ActorUserID: actorID, ActorType: actorType, Action: auth.AuditActionReviewRecordCreated,
 			TargetType: "review_record", TargetID: rec.ID.String(), IPAddress: ip,
-			Metadata: map[string]any{"evaluation_id": ev.ID, "submission_id": sub.ID, "kind": rec.Kind,
-				"review_seq": rec.ReviewSeq, "self_review": self, "waive_late_penalty": rec.WaiveLatePenalty},
+			Metadata: auditMeta,
 		})
 	})
 	if err != nil {
 		return store.ReviewRecord{}, err
 	}
 	if s.events != nil {
-		s.events.Publish(auth.EvaluationEventTopic(evaluationID), []byte("review"))
+		if targetEvalID != uuid.Nil {
+			s.events.Publish(auth.EvaluationEventTopic(targetEvalID), []byte("review"))
+		}
+		if parentEvalID != nil && *parentEvalID != targetEvalID {
+			s.events.Publish(auth.EvaluationEventTopic(*parentEvalID), []byte("review"))
+		}
 	}
 	return rec, nil
 }
 
-func (s *SubmissionService) ListReviews(ctx context.Context, actor *auth.Principal, evaluationID uuid.UUID) ([]store.ReviewRecord, error) {
+func (s *SubmissionService) ListReviews(ctx context.Context, actor *auth.Principal, evaluationID uuid.UUID, memberID string) ([]store.ReviewRecord, error) {
 	if !actor.AllowsAnyScope(rbac.ScopeSubmissionsRead, rbac.ScopeReviewsWrite) {
 		return nil, ErrForbidden
 	}
@@ -175,6 +249,23 @@ func (s *SubmissionService) ListReviews(ctx context.Context, actor *auth.Princip
 	}
 	if !role.CanListReviews(actor.User.ID == sub.UserID) {
 		return nil, ErrForbidden
+	}
+	trimmedMember := strings.TrimSpace(memberID)
+	if ev.ParentEvaluationID == nil {
+		subRev, err := s.problems.GetRevision(ctx, sub.ProblemRevisionID)
+		if err != nil {
+			return nil, err
+		}
+		if subRev.ProblemKind == store.ProblemKindGroup {
+			return s.evaluations.ListReviewsByParent(ctx, evaluationID, trimmedMember)
+		}
+		if trimmedMember != "" {
+			return nil, fmt.Errorf("%w: member_id is only supported for Problem Group evaluations", ErrInvalidInput)
+		}
+		return s.evaluations.ListReviews(ctx, evaluationID)
+	}
+	if trimmedMember != "" && (ev.GroupMemberID == nil || *ev.GroupMemberID != trimmedMember) {
+		return nil, fmt.Errorf("%w: member_id %q does not match target child evaluation", ErrInvalidInput, trimmedMember)
 	}
 	return s.evaluations.ListReviews(ctx, evaluationID)
 }
@@ -265,7 +356,11 @@ func (s *SubmissionService) applyReviewReport(ctx context.Context, ev store.Eval
 		if !exists {
 			// A failed automatic preflight may have no Rubric draft. Use the frozen labels.
 			if labels == nil {
-				rev, err := s.problems.GetRevision(ctx, sub.ProblemRevisionID)
+				revID := sub.ProblemRevisionID
+				if ev.ProblemRevisionID != nil {
+					revID = *ev.ProblemRevisionID
+				}
+				rev, err := s.problems.GetRevision(ctx, revID)
 				if err != nil {
 					return err
 				}

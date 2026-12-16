@@ -96,6 +96,8 @@ type SubmissionView struct {
 type EvaluationView struct {
 	ID                       uuid.UUID                       `json:"id"`
 	SubmissionID             uuid.UUID                       `json:"submission_id"`
+	ParentEvaluationID       *uuid.UUID                      `json:"parent_evaluation_id,omitempty"`
+	GroupMemberID            *string                         `json:"group_member_id,omitempty"`
 	EvalSeq                  int                             `json:"eval_seq"`
 	TriggerKind              string                          `json:"trigger_kind"`
 	RejudgeBatchID           *uuid.UUID                      `json:"rejudge_batch_id,omitempty"`
@@ -747,7 +749,11 @@ func (s *SubmissionService) GetEvaluation(ctx context.Context, actor *auth.Princ
 		}
 		report = visibility.RedactGradeReport(role, report)
 		if report != nil {
-			if err := s.applyObjectiveFeedbackVisibility(ctx, role, sub, visibility, report); err != nil {
+			revID := sub.ProblemRevisionID
+			if ev.ProblemRevisionID != nil {
+				revID = *ev.ProblemRevisionID
+			}
+			if err := s.applyObjectiveFeedbackVisibilityForRevision(ctx, role, sub, revID, visibility, report); err != nil {
 				return EvaluationView{}, err
 			}
 		}
@@ -978,6 +984,8 @@ func toEvaluationView(ev store.Evaluation, report *gradereport.GradeReport, diag
 	return EvaluationView{
 		ID:                       ev.ID,
 		SubmissionID:             ev.SubmissionID,
+		ParentEvaluationID:       ev.ParentEvaluationID,
+		GroupMemberID:            ev.GroupMemberID,
 		EvalSeq:                  ev.EvalSeq,
 		TriggerKind:              ev.TriggerKind,
 		RejudgeBatchID:           ev.RejudgeBatchID,

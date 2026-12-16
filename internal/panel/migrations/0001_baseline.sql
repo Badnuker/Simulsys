@@ -533,7 +533,7 @@ ALTER TABLE evaluations
         NOT force_override_reviewed OR (trigger_kind <> 'initial' AND rejudge_reason IS NOT NULL AND btrim(rejudge_reason) <> '')
     );
 
-CREATE UNIQUE INDEX idx_evaluations_one_per_rejudge_batch ON evaluations (rejudge_batch_id, submission_id) WHERE rejudge_batch_id IS NOT NULL;
+CREATE UNIQUE INDEX idx_evaluations_one_per_rejudge_batch ON evaluations (rejudge_batch_id, submission_id) WHERE rejudge_batch_id IS NOT NULL AND parent_evaluation_id IS NULL;
 CREATE INDEX idx_evaluations_rejudge_in_progress ON evaluations (submission_id)
     WHERE trigger_kind <> 'initial' AND status IN ('Pending', 'Running');
 

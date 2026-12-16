@@ -11,6 +11,8 @@ import type {
   AssessmentRole,
   AssessmentSummary,
   EvaluationView,
+  GroupRevisionMemberPublicView,
+  MemberEvaluationView,
   PluginUIDescriptor,
   ReviewKind,
   ReviewRecord,
@@ -18,7 +20,7 @@ import type {
   ShortAnswerRubricItem,
   SubmissionView,
 } from '../types/api';
-import { formatBytes, formatDateTime, formatNormalizedScore } from '../utils/format';
+import { formatBytes, formatDateTime, formatNormalizedScore, verdictBadgeClass } from '../utils/format';
 import { canWaiveLatePenalty, validateRubricConsistency } from '../utils/reviewValidation';
 
 export function ReviewWorkbenchPage() {
@@ -39,6 +41,8 @@ export function ReviewWorkbenchPage() {
   const [selectedSub, setSelectedSub] = useState<SubmissionView | null>(null);
   const [selectedEval, setSelectedEval] = useState<EvaluationView | null>(null);
   const [selectedDescriptor, setSelectedDescriptor] = useState<PluginUIDescriptor | null>(null);
+  const [itemGroupMembers, setItemGroupMembers] = useState<GroupRevisionMemberPublicView[]>([]);
+  const [selectedMemberId, setSelectedMemberId] = useState<string>('');
   const [reviewHistory, setReviewHistory] = useState<ReviewRecord[]>([]);
   const [referenceSolution, setReferenceSolution] = useState<string | null>(null);
   const [rubric, setRubric] = useState<ShortAnswerRubricItem[]>([]);
@@ -125,6 +129,8 @@ export function ReviewWorkbenchPage() {
       setSelectedSub(null);
       setSelectedEval(null);
       setSelectedDescriptor(null);
+      setItemGroupMembers([]);
+      setSelectedMemberId('');
       setReviewHistory([]);
       setReferenceSolution(null);
       setRubric([]);
@@ -155,6 +161,8 @@ export function ReviewWorkbenchPage() {
         const ev = evRes?.evaluation ?? null;
         setSelectedEval(ev);
         const itemRev = itemRevRes?.revision;
+        const groupMeta = itemRev?.group_members ?? [];
+        setItemGroupMembers(groupMeta);
         if (itemRev?.plugin_id && itemRev?.plugin_version) {
           problemsApi
             .getPluginUIDescriptor(itemRev.plugin_id, itemRev.plugin_version)
@@ -168,29 +176,64 @@ export function ReviewWorkbenchPage() {
           setSelectedDescriptor(null);
         }
         setReviewHistory(revHistRes.reviews ?? []);
-        setKind(ev?.status === 'AwaitingReview' ? 'initial_review' : 'score_override');
 
-        const cfg = (itemRevRes?.revision?.problem_config ??
-          itemRevRes?.revision?.public_problem_config ??
-          {}) as Record<string, unknown>;
-        setReferenceSolution(
-          typeof cfg.reference_solution === 'string' ? cfg.reference_solution : null,
-        );
-        const parsedRubric = Array.isArray(cfg.rubric)
-          ? (cfg.rubric as ShortAnswerRubricItem[])
-          : [];
-        setRubric(parsedRubric);
+        const memberEvals = ev?.member_evaluations ?? [];
+        if (memberEvals.length > 0) {
+          const awaitingMember =
+            memberEvals.find((m) => m.status === 'AwaitingReview') ?? memberEvals[0];
+          setSelectedMemberId(awaitingMember.member_id);
+          const memberDef = groupMeta.find((gm) => gm.member_id === awaitingMember.member_id);
+          const memberCfg = (memberDef?.problem_config ??
+            memberDef?.public_problem_config ??
+            {}) as Record<string, unknown>;
+          setReferenceSolution(
+            typeof memberCfg.reference_solution === 'string'
+              ? memberCfg.reference_solution
+              : null,
+          );
+          const parsedRubric = Array.isArray(memberCfg.rubric)
+            ? (memberCfg.rubric as ShortAnswerRubricItem[])
+            : [];
+          setRubric(parsedRubric);
+          const initScores: Record<string, { score: string; comment: string }> = {};
+          for (const r of parsedRubric) {
+            initScores[r.id] = { score: String(r.max_points), comment: '' };
+          }
+          setRubricScores(initScores);
+          setKind(
+            awaitingMember.status === 'AwaitingReview' ? 'initial_review' : 'score_override',
+          );
+          setNormalizedScoreText(
+            awaitingMember.effective_normalized_score != null
+              ? awaitingMember.effective_normalized_score.toFixed(4).replace(/\.?0+$/, '')
+              : '1',
+          );
+        } else {
+          setSelectedMemberId('');
+          setKind(ev?.status === 'AwaitingReview' ? 'initial_review' : 'score_override');
 
-        const initScores: Record<string, { score: string; comment: string }> = {};
-        for (const r of parsedRubric) {
-          initScores[r.id] = { score: String(r.max_points), comment: '' };
+          const cfg = (itemRevRes?.revision?.problem_config ??
+            itemRevRes?.revision?.public_problem_config ??
+            {}) as Record<string, unknown>;
+          setReferenceSolution(
+            typeof cfg.reference_solution === 'string' ? cfg.reference_solution : null,
+          );
+          const parsedRubric = Array.isArray(cfg.rubric)
+            ? (cfg.rubric as ShortAnswerRubricItem[])
+            : [];
+          setRubric(parsedRubric);
+
+          const initScores: Record<string, { score: string; comment: string }> = {};
+          for (const r of parsedRubric) {
+            initScores[r.id] = { score: String(r.max_points), comment: '' };
+          }
+          setRubricScores(initScores);
+          setNormalizedScoreText(
+            ev?.effective_normalized_score != null
+              ? ev.effective_normalized_score.toFixed(4).replace(/\.?0+$/, '')
+              : '1',
+          );
         }
-        setRubricScores(initScores);
-        setNormalizedScoreText(
-          ev?.effective_normalized_score != null
-            ? ev.effective_normalized_score.toFixed(4).replace(/\.?0+$/, '')
-            : '1',
-        );
         setComment('');
         setInternalNote('');
         setWaiveLatePenalty(false);
@@ -207,6 +250,54 @@ export function ReviewWorkbenchPage() {
 
   const isSelfSubmission = Boolean(user && selectedSub && user.id === selectedSub.user_id);
   const allowWaiveLate = canWaiveLatePenalty(user?.global_role, myRoles);
+  const memberEvaluations = selectedEval?.member_evaluations ?? [];
+  const isGroupSubmission = memberEvaluations.length > 0;
+  const selectedMemberEval: MemberEvaluationView | null = useMemo(
+    () =>
+      isGroupSubmission
+        ? (memberEvaluations.find((m) => m.member_id === selectedMemberId) ??
+          memberEvaluations[0] ??
+          null)
+        : null,
+    [isGroupSubmission, memberEvaluations, selectedMemberId],
+  );
+  const visibleReviewHistory = useMemo(
+    () =>
+      isGroupSubmission && selectedMemberEval
+        ? reviewHistory.filter((r) => r.member_id === selectedMemberEval.member_id)
+        : reviewHistory,
+    [isGroupSubmission, selectedMemberEval, reviewHistory],
+  );
+
+  function handleSelectGroupMember(member: MemberEvaluationView) {
+    setSelectedMemberId(member.member_id);
+    setError(null);
+    setNotice(null);
+    const memberDef = itemGroupMembers.find((gm) => gm.member_id === member.member_id);
+    const memberCfg = (memberDef?.problem_config ??
+      memberDef?.public_problem_config ??
+      {}) as Record<string, unknown>;
+    setReferenceSolution(
+      typeof memberCfg.reference_solution === 'string' ? memberCfg.reference_solution : null,
+    );
+    const parsedRubric = Array.isArray(memberCfg.rubric)
+      ? (memberCfg.rubric as ShortAnswerRubricItem[])
+      : [];
+    setRubric(parsedRubric);
+    const initScores: Record<string, { score: string; comment: string }> = {};
+    for (const r of parsedRubric) {
+      initScores[r.id] = { score: String(r.max_points), comment: '' };
+    }
+    setRubricScores(initScores);
+    setKind(member.status === 'AwaitingReview' ? 'initial_review' : 'score_override');
+    setNormalizedScoreText(
+      member.effective_normalized_score != null
+        ? member.effective_normalized_score.toFixed(4).replace(/\.?0+$/, '')
+        : '1',
+    );
+    setComment('');
+    setInternalNote('');
+  }
 
   const builtScoreItems: ReviewScoreItem[] = useMemo(
     () =>
@@ -240,6 +331,11 @@ export function ReviewWorkbenchPage() {
     setNotice(null);
     try {
       await assessmentsApi.createReview(selectedEval.id, {
+        member_id: isGroupSubmission && selectedMemberEval ? selectedMemberEval.member_id : undefined,
+        expected_review_seq:
+          isGroupSubmission && selectedMemberEval
+            ? (selectedMemberEval.next_review_seq ?? 0)
+            : undefined,
         kind,
         normalized_score: parsedNormalizedScore,
         score_item_scores: rubric.length > 0 ? builtScoreItems : undefined,
@@ -254,6 +350,14 @@ export function ReviewWorkbenchPage() {
       ]);
       setSelectedEval(evRes.evaluation);
       setReviewHistory(revRes.reviews ?? []);
+      if (evRes.evaluation.member_evaluations && evRes.evaluation.member_evaluations.length > 0) {
+        const updatedMember = evRes.evaluation.member_evaluations.find(
+          (m) => m.member_id === selectedMemberId,
+        );
+        if (updatedMember) {
+          setKind(updatedMember.status === 'AwaitingReview' ? 'initial_review' : 'score_override');
+        }
+      }
       await loadQueue();
     } catch (err) {
       setError(err instanceof Error ? err.message : t('common.unknownError'));
@@ -397,25 +501,81 @@ export function ReviewWorkbenchPage() {
               <div style={{ color: 'var(--text-soft)' }}>{t('review.selectSubmissionPrompt')}</div>
             ) : (
               <>
+                {isGroupSubmission && selectedMemberEval && (
+                  <div data-testid="review-group-member-tabs">
+                    <div style={{ fontWeight: 700, fontSize: '13.5px', marginBottom: '6px' }}>
+                      {t('groupReport.selectGroupMemberTitle')}
+                    </div>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                      {memberEvaluations.map((m, idx) => {
+                        const isActive = m.member_id === selectedMemberEval.member_id;
+                        return (
+                          <button
+                            key={m.member_id}
+                            type="button"
+                            data-testid={`review-member-tab-${m.member_id}`}
+                            className={`btn btn-sm${isActive ? ' btn-primary' : ''}`}
+                            onClick={() => handleSelectGroupMember(m)}
+                            style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
+                          >
+                            <span>
+                              #{idx + 1} {m.title}
+                            </span>
+                            <span className={verdictBadgeClass(m.verdict ?? null, m.status)}>
+                              {m.status}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
                 <div>
                   <div style={{ fontWeight: 700, fontSize: '13.5px', marginBottom: '6px' }}>
                     {t('review.studentAnswerTitle')}
                   </div>
-                  {typeof selectedSub.answer_payload?.content?.text === 'string' ? (
-                    <div
-                      style={{
-                        border: '1px solid var(--border)',
-                        borderRadius: 'var(--radius-sm)',
-                        padding: '10px 12px',
-                      }}
-                    >
-                      <SafeMarkdown content={selectedSub.answer_payload.content.text} />
-                    </div>
-                  ) : (
-                    <pre className="diff-log-box" style={{ padding: '10px', margin: 0 }}>
-                      {JSON.stringify(selectedSub.answer_payload?.content ?? {}, null, 2)}
-                    </pre>
-                  )}
+                  {(() => {
+                    const rawContent = selectedSub.answer_payload?.content;
+                    const memberContent =
+                      isGroupSubmission &&
+                      selectedMemberEval &&
+                      rawContent &&
+                      typeof rawContent === 'object'
+                        ? (rawContent as Record<string, unknown>)[selectedMemberEval.member_id]
+                        : rawContent;
+                    if (isGroupSubmission && memberContent === undefined) {
+                      return (
+                        <div style={{ fontSize: '13px', color: 'var(--text-soft)' }}>
+                          {t('groupReport.memberUnanswered')}
+                        </div>
+                      );
+                    }
+                    if (
+                      memberContent &&
+                      typeof memberContent === 'object' &&
+                      typeof (memberContent as Record<string, unknown>).text === 'string'
+                    ) {
+                      return (
+                        <div
+                          style={{
+                            border: '1px solid var(--border)',
+                            borderRadius: 'var(--radius-sm)',
+                            padding: '10px 12px',
+                          }}
+                        >
+                          <SafeMarkdown
+                            content={(memberContent as Record<string, unknown>).text as string}
+                          />
+                        </div>
+                      );
+                    }
+                    return (
+                      <pre className="diff-log-box" style={{ padding: '10px', margin: 0 }}>
+                        {JSON.stringify(memberContent ?? {}, null, 2)}
+                      </pre>
+                    );
+                  })()}
                 </div>
 
                 {selectedSub.answer_payload?.attachments &&
@@ -456,6 +616,45 @@ export function ReviewWorkbenchPage() {
                   )}
                 </div>
 
+                {isGroupSubmission && selectedMemberEval && (
+                  <div
+                    data-testid="review-member-auto-reference"
+                    style={{
+                      border: '1px solid var(--border)',
+                      borderRadius: 'var(--radius-sm)',
+                      padding: '10px 12px',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '6px',
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <strong style={{ fontSize: '13.5px' }}>
+                        {t('groupReport.memberAutoResultTitle')}
+                      </strong>
+                      <span className="mono" style={{ fontSize: '12.5px' }}>
+                        {formatNormalizedScore(selectedMemberEval.effective_normalized_score ?? null)}{' '}
+                        ({selectedMemberEval.points} pts)
+                      </span>
+                    </div>
+                    {(selectedMemberEval.report?.summary || selectedMemberEval.summary) && (
+                      <div style={{ fontSize: '13px', whiteSpace: 'pre-wrap' }}>
+                        {selectedMemberEval.report?.summary || selectedMemberEval.summary}
+                      </div>
+                    )}
+                    {selectedMemberEval.report?.score_items &&
+                      selectedMemberEval.report.score_items.length > 0 && (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                          {selectedMemberEval.report.score_items.map((si) => (
+                            <span key={si.id} className="badge mono">
+                              {si.label || si.id}: {si.score ?? '-'}/{si.max_score}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                  </div>
+                )}
+
                 {selectedEval && (
                   <div>
                     <div style={{ fontWeight: 700, fontSize: '13.5px', marginBottom: '6px' }}>
@@ -485,6 +684,20 @@ export function ReviewWorkbenchPage() {
               <div style={{ color: 'var(--text-soft)' }}>{t('review.selectSubmissionPrompt')}</div>
             ) : (
               <>
+                {isGroupSubmission && selectedMemberEval && (
+                  <div
+                    className="alert"
+                    data-testid="review-target-member-banner"
+                    style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}
+                  >
+                    <span>
+                      <strong>{t('groupReport.targetMemberLabel')}:</strong>{' '}
+                      {selectedMemberEval.title}
+                    </span>
+                    <span className="badge mono">{selectedMemberEval.member_id}</span>
+                  </div>
+                )}
+
                 {isSelfSubmission && (
                   <div className="alert alert-err" data-testid="self-review-blocked" role="alert">
                     {t('review.selfReviewBlocked')}
@@ -706,15 +919,15 @@ export function ReviewWorkbenchPage() {
                 {/* Review History */}
                 <div style={{ borderTop: '1px solid var(--border)', paddingTop: '10px' }}>
                   <div style={{ fontWeight: 700, fontSize: '13px', marginBottom: '6px' }}>
-                    {t('review.historyTitle')} ({reviewHistory.length})
+                    {t('review.historyTitle')} ({visibleReviewHistory.length})
                   </div>
-                  {reviewHistory.length === 0 ? (
+                  {visibleReviewHistory.length === 0 ? (
                     <div style={{ fontSize: '12.5px', color: 'var(--text-soft)' }}>
                       {t('review.historyEmpty')}
                     </div>
                   ) : (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                      {reviewHistory.map((rec) => (
+                      {visibleReviewHistory.map((rec) => (
                         <div
                           key={rec.id}
                           style={{

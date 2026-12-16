@@ -1089,6 +1089,15 @@ export const zhCN = {
     memberOverviewTitle: '各成员评测状态',
     lazyReportHint: '此成员包含自定义评测报告视图，可按需加载查看详情。',
     loadCustomReport: '加载自定义报告',
+    rejudgeMemberBtn: '仅重测此题',
+    rejudgingMember: '重测中...',
+    reviewMemberBtn: '人工改分',
+    memberRejudgeQueued: '已发起成员独立重测，其他成员不受影响。',
+    memberReviewModalTitle: '成员人工评阅与改分',
+    memberUnanswered: '该成员未作答',
+    selectGroupMemberTitle: '题组成员列表',
+    targetMemberLabel: '当前评阅成员',
+    memberAutoResultTitle: '自动评测参考结果',
   },
 } as const;
 

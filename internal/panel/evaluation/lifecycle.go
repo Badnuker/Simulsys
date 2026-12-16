@@ -466,6 +466,18 @@ func (l *Lifecycle) ApplyReviewTx(
 	if err := l.evaluations.AppendReviewTx(ctx, tx, rec, eval); err != nil {
 		return store.Evaluation{}, err
 	}
+	if eval.ParentEvaluationID != nil {
+		lateWaived, err := l.submissions.ProjectGroupMemberReviewTx(ctx, tx, sub, *eval.ParentEvaluationID)
+		if err != nil {
+			return store.Evaluation{}, err
+		}
+		sub.HasReviewRecord = true
+		sub.LateWaived = lateWaived
+		if _, err := l.RecomputeGroupParentTx(ctx, tx, sub, *eval.ParentEvaluationID, now); err != nil {
+			return store.Evaluation{}, err
+		}
+		return eval, nil
+	}
 	active, err := l.submissions.ProjectReviewTx(ctx, tx, sub, eval)
 	if err != nil {
 		return store.Evaluation{}, err

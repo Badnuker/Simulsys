@@ -48,9 +48,13 @@ func (s *AssessmentStore) ProjectScoresTx(ctx context.Context, tx pgx.Tx, id uui
         SELECT 1 FROM review_records WHERE evaluation_id=e.id AND review_seq=1 AND kind='initial_review')
       THEN 'Graded' ELSE e.verdict END AS verdict,
  CASE WHEN e.status='Completed'
-      THEN COALESCE(latest.normalized_score,e.auto_normalized_score)
+      THEN COALESCE(latest.normalized_score,e.effective_normalized_score,e.auto_normalized_score)
       END AS normalized_score,
- CASE WHEN EXISTS(SELECT 1 FROM review_records WHERE evaluation_id=e.id AND waive_late_penalty)
+ CASE WHEN EXISTS(
+        SELECT 1 FROM review_records rr
+        WHERE (rr.evaluation_id=e.id OR rr.evaluation_id IN (SELECT c.id FROM evaluations c WHERE c.parent_evaluation_id=e.id))
+          AND rr.waive_late_penalty
+      )
       THEN 0 ELSE s.late_penalty_ratio END AS penalty,
  i.max_points,COALESCE(i.policy_overrides_json->>'scoring_aggregation',a.scoring_aggregation) AS aggregation,
  COALESCE(latest.created_at,e.finished_at,s.created_at) AS event_time

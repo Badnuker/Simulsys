@@ -31,11 +31,14 @@ type MemberEvaluationView struct {
 	PluginID                 string                          `json:"plugin_id"`
 	PluginVersion            string                          `json:"plugin_version"`
 	EvaluationID             uuid.UUID                       `json:"evaluation_id"`
+	EvalSeq                  int                             `json:"eval_seq"`
 	Status                   string                          `json:"status"`
 	Verdict                  *string                         `json:"verdict"`
 	AutoNormalizedScore      *float64                        `json:"auto_normalized_score"`
 	EffectiveNormalizedScore *float64                        `json:"effective_normalized_score"`
 	EarnedPoints             *float64                        `json:"earned_points,omitempty"`
+	LatestReviewID           *uuid.UUID                      `json:"latest_review_id,omitempty"`
+	NextReviewSeq            int                             `json:"next_review_seq"`
 	Summary                  string                          `json:"summary,omitempty"`
 	Report                   *gradereport.GradeReport        `json:"report,omitempty"`
 	LiveProgress             *stageddag.LiveProgressSnapshot `json:"live_progress,omitempty"`
@@ -413,11 +416,14 @@ func (s *SubmissionService) loadGroupMemberEvaluations(
 			PluginID:                 childRev.PluginID,
 			PluginVersion:            childRev.PluginVersion,
 			EvaluationID:             child.ID,
+			EvalSeq:                  child.EvalSeq,
 			Status:                   child.Status,
 			Verdict:                  redacted.Verdict,
 			AutoNormalizedScore:      redacted.AutoNormalizedScore,
 			EffectiveNormalizedScore: redacted.EffectiveNormalizedScore,
 			EarnedPoints:             earned,
+			LatestReviewID:           child.LatestReviewID,
+			NextReviewSeq:            child.NextReviewSeq,
 			Summary:                  redacted.Summary,
 			Report:                   childReport,
 			LiveProgress:             liveProg,
@@ -428,4 +434,390 @@ func (s *SubmissionService) loadGroupMemberEvaluations(
 		})
 	}
 	return out, nil
+}
+
+// rejudgeGroupMemberTx creates a new child Evaluation (eval_seq + 1) for a single Problem Group
+// member under the Submission's active parent Evaluation without re-running any other member.
+func (s *SubmissionService) rejudgeGroupMemberTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	target store.RejudgeTarget,
+	memberID string,
+	force bool,
+	reason *string,
+	now time.Time,
+) (parentID uuid.UUID, childEval store.Evaluation, workIDs []uuid.UUID, err error) {
+	if target.ActiveEvaluationID == nil {
+		return uuid.Nil, store.Evaluation{}, nil, ErrConflict
+	}
+	sub, err := s.submissions.GetForUpdateTx(ctx, tx, target.ID)
+	if err != nil {
+		return uuid.Nil, store.Evaluation{}, nil, err
+	}
+	parent, err := s.evaluations.GetForUpdateTx(ctx, tx, *target.ActiveEvaluationID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return uuid.Nil, store.Evaluation{}, nil, ErrNotFound
+		}
+		return uuid.Nil, store.Evaluation{}, nil, err
+	}
+	latestChild, err := s.evaluations.GetLatestChildForUpdateTx(ctx, tx, parent.ID, memberID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return uuid.Nil, store.Evaluation{}, nil, fmt.Errorf("%w: unknown problem group member_id %q", ErrInvalidInput, memberID)
+		}
+		return uuid.Nil, store.Evaluation{}, nil, err
+	}
+	reviewed, err := s.evaluations.HasReviewForParentMemberTx(ctx, tx, parent.ID, memberID)
+	if err != nil {
+		return uuid.Nil, store.Evaluation{}, nil, err
+	}
+	if (reviewed || latestChild.LatestReviewID != nil) && !force {
+		return uuid.Nil, store.Evaluation{}, nil, ErrConflict
+	}
+	if latestChild.ProblemRevisionID == nil || latestChild.MemberPoints == nil {
+		return uuid.Nil, store.Evaluation{}, nil, ErrInvalidInput
+	}
+	childRev, err := s.problems.GetRevisionTx(ctx, tx, *latestChild.ProblemRevisionID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return uuid.Nil, store.Evaluation{}, nil, ErrNotFound
+		}
+		return uuid.Nil, store.Evaluation{}, nil, err
+	}
+	pluginRec, _, err := decodeStoredPlugin(s.pluginSvc.plugins.GetForSubmissionTx(ctx, tx, childRev.PluginID, childRev.PluginVersion))
+	if err != nil {
+		return uuid.Nil, store.Evaluation{}, nil, err
+	}
+	if !pluginRec.Enabled {
+		return uuid.Nil, store.Evaluation{}, nil, fmt.Errorf("%w: plugin %s@%s is disabled", ErrPluginDisabled, childRev.PluginID, childRev.PluginVersion)
+	}
+	if err := requireActivatedExecutionMode(pluginRec.ExecutionMode); err != nil {
+		return uuid.Nil, store.Evaluation{}, nil, err
+	}
+
+	// If the previous child evaluation for this member is still open, cancel its open work units.
+	if latestChild.Status == gradereport.StatusPending || latestChild.Status == gradereport.StatusRunning {
+		if err := s.evaluations.CancelTx(ctx, tx, latestChild.ID, now); err != nil && !errors.Is(err, store.ErrConflict) {
+			return uuid.Nil, store.Evaluation{}, nil, err
+		}
+		if _, err := s.workUnits.CancelOpenForEvaluationTx(ctx, tx, latestChild.ID, now); err != nil {
+			return uuid.Nil, store.Evaluation{}, nil, err
+		}
+	}
+
+	childID := uuidv7.NewAt(now)
+	nextSeq := latestChild.EvalSeq + 1
+	pts := *latestChild.MemberPoints
+	childRevID := *latestChild.ProblemRevisionID
+
+	if len(bytes.TrimSpace(latestChild.MemberAnswerPayloadJSON)) == 0 {
+		zero := 0.0
+		verdict := gradereport.VerdictWrongAnswer
+		childEval = store.Evaluation{
+			ID:                       childID,
+			SubmissionID:             sub.ID,
+			ParentEvaluationID:       &parent.ID,
+			GroupMemberID:            &memberID,
+			ProblemRevisionID:        &childRevID,
+			MemberPoints:             &pts,
+			EvalSeq:                  nextSeq,
+			TriggerKind:              store.EvalTriggerSingleRejudge,
+			ForceOverrideReviewed:    force,
+			RejudgeReason:            reason,
+			Status:                   gradereport.StatusCompleted,
+			Verdict:                  &verdict,
+			AutoNormalizedScore:      &zero,
+			EffectiveNormalizedScore: &zero,
+			Summary:                  "Unanswered",
+			StartedAt:                &now,
+			FinishedAt:               &now,
+			CreatedAt:                now,
+			UpdatedAt:                now,
+		}
+		if err := s.evaluations.CreateTx(ctx, tx, childEval); err != nil {
+			return uuid.Nil, store.Evaluation{}, nil, err
+		}
+		rawScore := 0.0
+		rawMax := pts
+		repJSON, err := json.Marshal(gradereport.GradeReport{
+			Verdict:         &verdict,
+			NormalizedScore: &zero,
+			RawScore:        &rawScore,
+			RawMaxScore:     &rawMax,
+			Summary:         "Unanswered",
+		})
+		if err != nil {
+			return uuid.Nil, store.Evaluation{}, nil, err
+		}
+		if err := s.evaluations.InsertReportOnceTx(ctx, tx, store.EvaluationReport{
+			EvaluationID: childID,
+			ReportJSON:   repJSON,
+			CreatedAt:    now,
+		}); err != nil {
+			return uuid.Nil, store.Evaluation{}, nil, err
+		}
+	} else {
+		childEval = store.Evaluation{
+			ID:                      childID,
+			SubmissionID:            sub.ID,
+			ParentEvaluationID:      &parent.ID,
+			GroupMemberID:           &memberID,
+			ProblemRevisionID:       &childRevID,
+			MemberPoints:            &pts,
+			MemberAnswerPayloadJSON: latestChild.MemberAnswerPayloadJSON,
+			EvalSeq:                 nextSeq,
+			TriggerKind:             store.EvalTriggerSingleRejudge,
+			ForceOverrideReviewed:   force,
+			RejudgeReason:           reason,
+			Status:                  gradereport.StatusPending,
+			CreatedAt:               now,
+			UpdatedAt:               now,
+		}
+		if err := s.evaluations.CreateTx(ctx, tx, childEval); err != nil {
+			return uuid.Nil, store.Evaluation{}, nil, err
+		}
+		workID := uuidv7.NewAt(now)
+		stageID, unitID, kind := "single_shot", "single_shot", store.WorkUnitKindSingleShot
+		if pluginRec.ExecutionMode == store.ExecutionModeStagedDAG {
+			stageID, unitID, kind = stageddag.PlanStageID, stageddag.PlanUnitID, store.WorkUnitKindPlan
+		}
+		if err := s.workUnits.CreateTx(ctx, tx, store.WorkUnit{
+			ID:              workID,
+			EvaluationID:    childID,
+			StageID:         stageID,
+			UnitID:          unitID,
+			Kind:            kind,
+			ExecutionClass:  store.ExecutionClassLightweight,
+			Priority:        store.WorkUnitPrioritySingleRejudge,
+			Status:          store.WorkUnitStatusQueued,
+			MaxAttempts:     3,
+			UnitPayloadJSON: []byte(`{}`),
+			CreatedAt:       now,
+			UpdatedAt:       now,
+		}); err != nil {
+			return uuid.Nil, store.Evaluation{}, nil, err
+		}
+		workIDs = append(workIDs, workID)
+	}
+
+	if s.execution.lifecycle != nil {
+		if _, err := s.execution.lifecycle.RecomputeGroupParentTx(ctx, tx, sub, parent.ID, now); err != nil {
+			return uuid.Nil, store.Evaluation{}, nil, err
+		}
+	}
+	return parent.ID, childEval, workIDs, nil
+}
+
+// rejudgeGroupFullTx creates a new top-level Problem Group Evaluation and fans out fresh child
+// Evaluations for all frozen members using the Submission's immutable Answer Payload.
+func (s *SubmissionService) rejudgeGroupFullTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	submissionID uuid.UUID,
+	problemRevisionID uuid.UUID,
+	triggerKind string,
+	force bool,
+	batchID *uuid.UUID,
+	reason *string,
+	priority string,
+	now time.Time,
+) (store.Evaluation, []uuid.UUID, error) {
+	sub, err := s.submissions.GetForUpdateTx(ctx, tx, submissionID)
+	if err != nil {
+		return store.Evaluation{}, nil, err
+	}
+	members, err := s.problems.ListGroupRevisionMembersTx(ctx, tx, problemRevisionID)
+	if err != nil {
+		return store.Evaluation{}, nil, err
+	}
+	if len(members) == 0 {
+		return store.Evaluation{}, nil, fmt.Errorf("%w: problem group revision has no frozen members", ErrInvalidInput)
+	}
+
+	var envelope AnswerPayload
+	if err := json.Unmarshal(sub.AnswerPayloadJSON, &envelope); err != nil {
+		return store.Evaluation{}, nil, fmt.Errorf("unmarshal submission answer payload: %w", err)
+	}
+	var rawMemberMap map[string]json.RawMessage
+	if len(bytes.TrimSpace(envelope.Content)) > 0 {
+		if err := json.Unmarshal(envelope.Content, &rawMemberMap); err != nil {
+			return store.Evaluation{}, nil, fmt.Errorf("unmarshal group answer map: %w", err)
+		}
+	}
+
+	prepared := make([]preparedGroupMember, 0, len(members))
+	for _, m := range members {
+		childRev, err := s.problems.GetRevisionTx(ctx, tx, m.ChildProblemRevisionID)
+		if err != nil {
+			return store.Evaluation{}, nil, err
+		}
+		pluginRec, _, err := decodeStoredPlugin(s.pluginSvc.plugins.GetForSubmissionTx(ctx, tx, childRev.PluginID, childRev.PluginVersion))
+		if err != nil {
+			return store.Evaluation{}, nil, err
+		}
+		if !pluginRec.Enabled {
+			return store.Evaluation{}, nil, fmt.Errorf("%w: plugin %s@%s is disabled", ErrPluginDisabled, childRev.PluginID, childRev.PluginVersion)
+		}
+		if err := requireActivatedExecutionMode(pluginRec.ExecutionMode); err != nil {
+			return store.Evaluation{}, nil, err
+		}
+		rawAns, exists := rawMemberMap[m.MemberID]
+		trimmedAns := bytes.TrimSpace(rawAns)
+		if !exists || len(trimmedAns) == 0 || bytes.Equal(trimmedAns, []byte("null")) {
+			prepared = append(prepared, preparedGroupMember{
+				member:        m,
+				childRev:      childRev,
+				executionMode: pluginRec.ExecutionMode,
+				answered:      false,
+			})
+			continue
+		}
+		memberPayloadRaw, err := json.Marshal(AnswerPayload{
+			SchemaVersion: envelope.SchemaVersion,
+			Content:       trimmedAns,
+			Attachments:   envelope.Attachments,
+		})
+		if err != nil {
+			return store.Evaluation{}, nil, err
+		}
+		prepared = append(prepared, preparedGroupMember{
+			member:           m,
+			childRev:         childRev,
+			executionMode:    pluginRec.ExecutionMode,
+			answered:         true,
+			memberPayloadRaw: memberPayloadRaw,
+		})
+	}
+
+	seq, err := s.submissions.AllocateNextEvalSeqTx(ctx, tx, sub.ID)
+	if err != nil {
+		return store.Evaluation{}, nil, err
+	}
+	parentEval := store.Evaluation{
+		ID:                    uuidv7.NewAt(now),
+		SubmissionID:          sub.ID,
+		EvalSeq:               seq,
+		TriggerKind:           triggerKind,
+		ForceOverrideReviewed: force,
+		RejudgeBatchID:        batchID,
+		RejudgeReason:         reason,
+		Status:                gradereport.StatusPending,
+		CreatedAt:             now,
+		UpdatedAt:             now,
+	}
+	if err := s.evaluations.CreateTx(ctx, tx, parentEval); err != nil {
+		return store.Evaluation{}, nil, err
+	}
+
+	workIDs := make([]uuid.UUID, 0, len(prepared))
+	hasUnanswered := false
+	for _, item := range prepared {
+		memberID := item.member.MemberID
+		childRevID := item.member.ChildProblemRevisionID
+		pts := item.member.Points
+		childID := uuidv7.NewAt(now)
+		if !item.answered {
+			hasUnanswered = true
+			zero := 0.0
+			verdict := gradereport.VerdictWrongAnswer
+			childEval := store.Evaluation{
+				ID:                       childID,
+				SubmissionID:             sub.ID,
+				ParentEvaluationID:       &parentEval.ID,
+				GroupMemberID:            &memberID,
+				ProblemRevisionID:        &childRevID,
+				MemberPoints:             &pts,
+				EvalSeq:                  1,
+				TriggerKind:              triggerKind,
+				ForceOverrideReviewed:    force,
+				RejudgeBatchID:           batchID,
+				RejudgeReason:            reason,
+				Status:                   gradereport.StatusCompleted,
+				Verdict:                  &verdict,
+				AutoNormalizedScore:      &zero,
+				EffectiveNormalizedScore: &zero,
+				Summary:                  "Unanswered",
+				StartedAt:                &now,
+				FinishedAt:               &now,
+				CreatedAt:                now,
+				UpdatedAt:                now,
+			}
+			if err := s.evaluations.CreateTx(ctx, tx, childEval); err != nil {
+				return store.Evaluation{}, nil, err
+			}
+			rawScore := 0.0
+			rawMax := pts
+			repJSON, err := json.Marshal(gradereport.GradeReport{
+				Verdict:         &verdict,
+				NormalizedScore: &zero,
+				RawScore:        &rawScore,
+				RawMaxScore:     &rawMax,
+				Summary:         "Unanswered",
+			})
+			if err != nil {
+				return store.Evaluation{}, nil, err
+			}
+			if err := s.evaluations.InsertReportOnceTx(ctx, tx, store.EvaluationReport{
+				EvaluationID: childID,
+				ReportJSON:   repJSON,
+				CreatedAt:    now,
+			}); err != nil {
+				return store.Evaluation{}, nil, err
+			}
+			continue
+		}
+
+		childEval := store.Evaluation{
+			ID:                      childID,
+			SubmissionID:            sub.ID,
+			ParentEvaluationID:      &parentEval.ID,
+			GroupMemberID:           &memberID,
+			ProblemRevisionID:       &childRevID,
+			MemberPoints:            &pts,
+			MemberAnswerPayloadJSON: item.memberPayloadRaw,
+			EvalSeq:                 1,
+			TriggerKind:             triggerKind,
+			ForceOverrideReviewed:   force,
+			RejudgeBatchID:          batchID,
+			RejudgeReason:           reason,
+			Status:                  gradereport.StatusPending,
+			CreatedAt:               now,
+			UpdatedAt:               now,
+		}
+		if err := s.evaluations.CreateTx(ctx, tx, childEval); err != nil {
+			return store.Evaluation{}, nil, err
+		}
+		workID := uuidv7.NewAt(now)
+		stageID, unitID, kind := "single_shot", "single_shot", store.WorkUnitKindSingleShot
+		if item.executionMode == store.ExecutionModeStagedDAG {
+			stageID, unitID, kind = stageddag.PlanStageID, stageddag.PlanUnitID, store.WorkUnitKindPlan
+		}
+		if err := s.workUnits.CreateTx(ctx, tx, store.WorkUnit{
+			ID:              workID,
+			EvaluationID:    childID,
+			StageID:         stageID,
+			UnitID:          unitID,
+			Kind:            kind,
+			ExecutionClass:  store.ExecutionClassLightweight,
+			Priority:        priority,
+			Status:          store.WorkUnitStatusQueued,
+			MaxAttempts:     3,
+			UnitPayloadJSON: []byte(`{}`),
+			CreatedAt:       now,
+			UpdatedAt:       now,
+		}); err != nil {
+			return store.Evaluation{}, nil, err
+		}
+		workIDs = append(workIDs, workID)
+	}
+
+	if hasUnanswered && s.execution.lifecycle != nil {
+		recomputed, err := s.execution.lifecycle.RecomputeGroupParentTx(ctx, tx, sub, parentEval.ID, now)
+		if err != nil {
+			return store.Evaluation{}, nil, err
+		}
+		parentEval = recomputed
+	}
+	return parentEval, workIDs, nil
 }

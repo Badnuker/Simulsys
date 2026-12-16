@@ -23,6 +23,7 @@ type ReviewScoreItem struct {
 type ReviewRecord struct {
 	ID               uuid.UUID         `json:"id"`
 	EvaluationID     uuid.UUID         `json:"evaluation_id"`
+	GroupMemberID    *string           `json:"member_id,omitempty"`
 	ReviewSeq        int               `json:"review_seq"`
 	Kind             string            `json:"kind"`
 	ReviewerID       uuid.UUID         `json:"reviewer_id"`
@@ -57,9 +58,28 @@ func (s *EvaluationStore) AppendReviewTx(ctx context.Context, tx pgx.Tx, r Revie
 }
 
 func (s *EvaluationStore) ListReviews(ctx context.Context, evaluationID uuid.UUID) ([]ReviewRecord, error) {
-	rows, err := s.pool.Query(ctx, `SELECT id, evaluation_id, review_seq, kind, reviewer_id, normalized_score,
-		score_item_scores, comment, internal_note, waive_late_penalty, self_review, created_at
-		FROM review_records WHERE evaluation_id=$1 ORDER BY review_seq`, evaluationID)
+	rows, err := s.pool.Query(ctx, `SELECT r.id, r.evaluation_id, e.group_member_id, r.review_seq, r.kind, r.reviewer_id, r.normalized_score,
+		r.score_item_scores, r.comment, r.internal_note, r.waive_late_penalty, r.self_review, r.created_at
+		FROM review_records r
+		JOIN evaluations e ON e.id = r.evaluation_id
+		WHERE r.evaluation_id=$1
+		ORDER BY r.review_seq`, evaluationID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[ReviewRecord])
+}
+
+// ListReviewsByParent returns all Review Records attached to child Evaluations of parentEvaluationID,
+// optionally filtered by a specific group_member_id.
+func (s *EvaluationStore) ListReviewsByParent(ctx context.Context, parentEvaluationID uuid.UUID, memberID string) ([]ReviewRecord, error) {
+	rows, err := s.pool.Query(ctx, `SELECT r.id, r.evaluation_id, e.group_member_id, r.review_seq, r.kind, r.reviewer_id, r.normalized_score,
+		r.score_item_scores, r.comment, r.internal_note, r.waive_late_penalty, r.self_review, r.created_at
+		FROM review_records r
+		JOIN evaluations e ON e.id = r.evaluation_id
+		WHERE e.parent_evaluation_id=$1
+		  AND ($2::text = '' OR e.group_member_id = $2)
+		ORDER BY r.created_at ASC, r.review_seq ASC`, parentEvaluationID, memberID)
 	if err != nil {
 		return nil, err
 	}
@@ -93,4 +113,24 @@ func (s *SubmissionStore) ProjectReviewTx(ctx context.Context, tx pgx.Tx, sub Su
 		effective_normalized_score=$4, late_waived=EXISTS(SELECT 1 FROM review_records WHERE evaluation_id=$5 AND waive_late_penalty)
 		WHERE id=$1`, sub.ID, eval.Status, eval.Verdict, eval.EffectiveNormalizedScore, eval.ID)
 	return true, err
+}
+
+// ProjectGroupMemberReviewTx marks has_review_record=true on the locked Submission and updates
+// late_waived when parentEvalID is the Submission's active Evaluation.
+func (s *SubmissionStore) ProjectGroupMemberReviewTx(ctx context.Context, tx pgx.Tx, sub Submission, parentEvalID uuid.UUID) (lateWaived bool, err error) {
+	if sub.ActiveEvaluationID == nil || *sub.ActiveEvaluationID != parentEvalID {
+		if !sub.HasReviewRecord {
+			_, err = tx.Exec(ctx, `UPDATE submissions SET has_review_record=true WHERE id=$1`, sub.ID)
+		}
+		return sub.LateWaived, err
+	}
+	err = tx.QueryRow(ctx, `UPDATE submissions SET has_review_record=true,
+		late_waived=EXISTS(
+			SELECT 1 FROM review_records rr
+			JOIN evaluations e ON e.id = rr.evaluation_id
+			WHERE (e.id=$2 OR e.parent_evaluation_id=$2) AND rr.waive_late_penalty
+		)
+		WHERE id=$1
+		RETURNING late_waived`, sub.ID, parentEvalID).Scan(&lateWaived)
+	return lateWaived, err
 }

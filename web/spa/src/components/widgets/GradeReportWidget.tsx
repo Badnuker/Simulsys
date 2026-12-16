@@ -3,7 +3,12 @@ import { submissionsApi } from '../../api/submissions';
 import { useLocale } from '../../contexts/LocaleContext';
 import type { LiveConnectionMode } from '../../hooks/useEvaluationLiveStream';
 import type { TranslationKey } from '../../i18n';
-import type { CaseRunReport, EvaluationView, PluginUIDescriptor } from '../../types/api';
+import type {
+  CaseRunReport,
+  EvaluationView,
+  MemberEvaluationView,
+  PluginUIDescriptor,
+} from '../../types/api';
 import {
   formatBytes,
   formatDateTime,
@@ -30,6 +35,11 @@ export interface GradeReportWidgetProps {
   /** Optional explicit custom slot override (used in unit tests or custom wrappers). */
   customReportSlot?: ReactNode;
   customReportSlotMode?: 'augment' | 'replace';
+  /** Permission-gated per-member actions for Problem Group evaluations. */
+  canRejudgeMembers?: boolean;
+  canReviewMembers?: boolean;
+  onRejudgeMember?: (member: MemberEvaluationView) => void | Promise<void>;
+  onReviewMember?: (member: MemberEvaluationView) => void;
 }
 function formatMetrics(metrics?: Record<string, unknown>): string {
   if (!metrics) return '-';
@@ -59,6 +69,10 @@ export function GradeReportWidget({
   slotMode = 'readonly',
   customReportSlot,
   customReportSlotMode = 'augment',
+  canRejudgeMembers = false,
+  canReviewMembers = false,
+  onRejudgeMember,
+  onReviewMember,
 }: GradeReportWidgetProps) {
   const { locale, t } = useLocale();
   const [expandedCases, setExpandedCases] = useState<Record<string, boolean>>({});
@@ -388,6 +402,11 @@ export function GradeReportWidget({
               memberEvaluations={evaluation.member_evaluations}
               memberDescriptors={memberDescriptors}
               slotMode={slotMode}
+              canRejudgeMembers={canRejudgeMembers}
+              canReviewMembers={canReviewMembers}
+              onRejudgeMember={onRejudgeMember}
+              onReviewMember={onReviewMember}
+              onRefresh={onRefresh}
             />
           )}
 
