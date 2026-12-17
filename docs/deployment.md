@@ -170,7 +170,7 @@ curl -s -X POST http://127.0.0.1:2077/api/v1/admin/nodes/enrollment-tokens \
 - **`lang:*` 自动探测**：仅当设置了 `SIMULSYS_GO_JUDGE_ADDR` 时，节点在启动时一次性在本机 `PATH` 中查找 `gcc`、`g++`、`python3`（或 `pypy3`；若设置了 `SIMULSYS_OI_GCC_BIN` / `SIMULSYS_OI_GPP_BIN` / `SIMULSYS_OI_PYTHON3_BIN` 则查找其指定的可执行名），将找到的对应 `lang:c` / `lang:cpp` / `lang:python3` 并入上报能力。探测只增不减：手工配置的 `SIMULSYS_NODE_CAPABILITIES` 始终保留。
 - **探测的局限**：这是基于节点本机 `PATH` 的启发式判断，不读取 `SIMULSYS_OI_LANGUAGES_CONFIG` / `SIMULSYS_OI_LANGUAGES_JSON` 声明的额外语言，也无法保证边车容器内同样装有工具链；自定义语言（如 `java`）或工具链仅存在于边车容器内时，请用 `SIMULSYS_NODE_CAPABILITIES` 手工声明。
 - **`grace_period_ms` 与 `SIMULSYS_PIPE_PROXY_CPU` 尽力而为**：节点会校验并钳制 `RunProcessGroup` 的宽限期，并通过自定义 gRPC 元数据（`x-simulsys-grace-period-ms`、`x-simulsys-pipe-proxy-cpu`）传给边车；真实 `go-judge` 目前会忽略这些元数据，因此二者**尚未被真实边车强制执行**。硬性保障仍然生效：每个进程的 `clock_limit` 由 `go-judge` 强制，超时后由 cgroup（`cgroup.kill`）清理进程树。
-- **Tier 2 未开放**：`ProcessSpec.sandbox_profile` 目前只接受空值或 `precision_sandbox`，`toolchain_image` 必须为空；否则 HostService 以 `InvalidArgument` 拒绝。
+- **沙箱配置限制**：`ProcessSpec.sandbox_profile` 只接受空值或 `precision_sandbox`，`toolchain_image` 必须为空。其他配置会被 HostService 拒绝并返回 `InvalidArgument`。
 
 ---
 

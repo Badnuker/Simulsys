@@ -1,18 +1,14 @@
 # 系统架构概览
 
-本文档面向**技术选型者与开发者**，介绍 Simulsys 的整体架构、组件职责、评测生命周期与代码组织。
+面板（Panel）管理题库、测评活动和提交。测评节点（Judge Node）主动连接面板，接收评测任务并回传结果。单机和多机使用相同的 gRPC 协议及节点凭证。
 
+## 1. 数据与安全边界
 
----
-
-## 1. 设计目标与核心不变量
-
-Simulsys 希望用一套简洁、可自托管的架构，从单机教学部署平滑演进到百节点异构评测集群。系统围绕以下几条硬性架构原则构建：
-
-1. **控制面与执行面彻底解耦**：`Panel`（`simulsys-panel`）负责业务、数据面与调度，**永不执行任何 `Problem Plugin` 后端代码**（该约束由 `internal/archguard` 自动化测试强制守护）。所有题型评测与发布校验统一经结构化契约派发至 `Judge Node`（`simulsys-node`）。
-2. **单机与多机严格同契约**：单机部署与多机部署复用完全一致的 `NodeControlService` gRPC 双向流协议与 `Node Credential` 鉴权，不存在“单机直调旁路”。
-3. **单一数据库，零 Redis**：状态真源统一收敛在 **PostgreSQL 16+** 与 `BlobStore`（当前为 `LocalFS`，后续可扩展 S3）；调度队列、短时会话缓存、登录限流与 5 秒心跳续约驻留 `Panel` 内存，并通过 PostgreSQL 会话级 Advisory Lock 强保证 `Panel` 单活。
-4. **双端显式确认插件**：`Panel` 仅保存声明式 `Plugin Manifest` 并负责 JSON Schema 校验；`Judge Node` 仅运行管理员显式启用的插件。`Panel` 绝不向节点远程推送任意可执行代码。
+- **持久化**：PostgreSQL 保存业务记录，文件内容按摘要存入本地 `BlobStore`。同一个数据库只允许一个面板持有会话级排他锁。队列、短期会话缓存、登录限流和心跳续约保存在内存中。
+- **插件**：面板读取声明式清单、校验 JSON Schema、提供静态资源，不加载插件后端或向节点分发程序。节点只运行管理员在本机启用的插件，负责发布前的语义校验及评测。第三方前端扩展运行在 `sandbox="allow-scripts"` 的 iframe 中。
+- **授权**：服务端根据登录身份或有效租约确定上传归属及文件可见性，不能接受客户端声明的所有者。活动中的提交权限由活动角色决定，维护题目本身不授予查看活动提交的权限。
+- **审计**：高风险管理操作和原始数据包导出必须写入审计日志。无法写入时，中止操作或回滚事务。
+- **快照**：发布时冻结题目版本与数据集摘要。分次读取文件和清单时须使用同一摘要，防止混用不同版本。
 
 ---
 
@@ -104,6 +100,7 @@ stateDiagram-v2
 │   └── simulsys-plugin-oi-coding/ # 外置编程/交互题插件二进制入口（plugin.oi_coding）
 ├── proto/simulsys/v1/             # 冻结的 v1 Protobuf 契约（NodeControl / ProblemPlugin / HostService）
 ├── gen/                           # 由 buf generate 生成的 Go Protobuf/gRPC 桩代码
+├── oicases/                       # 面板与编程题插件共享的测试数据格式
 ├── sdk/
 │   ├── go/pluginsdk/              # 官方 Go 插件 SDK（服务端、HostClient、Checker/Batch/Interactive 助手与 FakeHostService）
 │   └── python/                    # 官方 Python 插件 SDK（simulsys_sdk + 生成桩代码 + pytest 一致性测试）
@@ -158,11 +155,14 @@ stateDiagram-v2
 │   └── testkit/                   # 集成测试隔离库、Panel/Node 脚手架、假 go-judge 边车与外置测试插件
 ├── testdata/sdk_conformance/      # Go/Python SDK 跨语言行为一致性测试向量
 ├── scripts/                       # 本地校验脚本（check.ps1）、Docker Compose 黑盒冒烟（compose-smoke.sh）与 Git pre-commit 钩子安装脚本
-└── docs/
+└── docs/                          # 快速上手、功能使用、部署运维与架构说明文档
 ```
 
 ---
 
 ## 5. 延伸阅读
 
+- **[领域术语表](glossary.md)**：题目、评测、权限及插件术语。
+- **[贡献指南](../CONTRIBUTING.md)**：本地开发环境搭建、测试校验命令与代码规范。
+- **[部署与运维指南](deployment.md)**：单机与多节点部署、TLS 配置、监控指标与灾备恢复。
 - **[Protobuf 契约定义](../proto/simulsys/v1/)**：`NodeControlService`、`ProblemPluginService` 与 `HostService` 完整定义。

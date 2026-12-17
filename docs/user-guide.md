@@ -2,6 +2,7 @@
 
 本指南面向**教师、助教与系统管理员**，介绍 Simulsys 的核心概念与日常使用方式。
 
+> 若尚未启动服务，请先查阅[快速上手指南](getting-started.md)。
 
 ---
 
@@ -56,7 +57,10 @@ Simulsys 将题目拆分为**可编辑草稿（`Problem`）**与**不可变版�
 
 ## 3. 题型插件说明
 
-当前版本提供两款内置题型插件与一款随仓发布的官方外置编程/交互题插件（`plugin.oi_coding`）。注意：**任何插件均需同时在面板侧注册并启用清单（`POST /api/v1/admin/plugins`，默认启用，也可传 `"enabled": false`），并在测评节点侧显式激活（内置插件通过 `--enabled-plugins` / `SIMULSYS_ENABLED_PLUGINS`，外置插件包按 `<plugins-dir>/<plugin_id>/<version>/` 放置于 `--plugins-dir` / `SIMULSYS_PLUGINS_DIR` 下）**后才能使用。
+系统内置客观题和主观简答题插件，另提供编程题插件 `plugin.oi_coding`。使用题型前需要在两端启用插件：
+
+- **面板**：启动时通过 `--bootstrap-plugins-dir` 自动注册内置清单及指定目录中的插件包，或手动调用 `POST /api/v1/admin/plugins` 注册清单。手动注册时默认启用。
+- **测评节点**：用 `--enabled-plugins` 启用内置插件；外置插件包按 `<plugins-dir>/<plugin_id>/<version>/` 放置在 `--plugins-dir` 指定的目录中。
 
 ### 3.1 客观单题（`builtin.objective`）
 
@@ -197,4 +201,4 @@ Simulsys 不区分“作业系统”和“考试系统”，而是用统一的 *
   - **其余 `Problem Plugin` 等高三栏出题工作台**：面向 `builtin.short_answer` 及提供自定义 `problem_editor` `Plugin UI Slot` 的第三方 `Problem Plugin`，保留等高三栏布局，并行展示只读 `Dataset Manifest` 摘要（不触发原始数据包下载审计）、`problem_editor` 槽位/`ui_schema` 表单/JSON 源码切换与 `ValidateProblem` 发布诊断，以及剥离敏感字段后的实时 `x-student-visible` 考生预览；
   - **人工评阅工作台**：按活动筛选 `AwaitingReview` 与全部提交（支持跨题型 `Problem Group` 按成员标签页逐项评阅），由宿主 SPA 原生独占掌控 `Review Record` Rubric 表单（实时校验分项之和与归一化总分一致、禁止自评、仅 `Assessment Manager`/`Admin` 可见迟交豁免、`internal_note` 永不下发考生）。
 - **Plugin Package 上传与沙箱 `Plugin UI Slot`**：管理员可在插件管理页上传 `.tar.gz`/`.zip` `Plugin Package`（含 `manifest.json` 与 `web/` 静态资产，忽略 `runtime.json`），宿主通过 `/plugin-assets/{plugin_id}/{version}/...`（`connect-src 'none'` CSP + `Access-Control-Allow-Origin: *`）在禁用 `allow-same-origin` 的 `sandbox="allow-scripts"` `iframe` 中安全挂载自定义槽位（如 `plugin.oi_coding` 交互对局回放器），遇 `5s` 超时或异常自动确定性降级为宿主基础视图。
-- **内置运维台与 `SystemError` 排障**：管理员运维页每 5 秒自动轮询 `/api/v1/admin/ops/status` 与 `/api/v1/admin/nodes`，醒目展示 全部 5 类高危红灯、三类 `Execution Class` 队列深度/等待时长及节点 Credit 与熔断状态，并提供节点注册令牌/排空/吊销、用户批量导入、不可变审计日志导出，以及按 `Work Unit` 尝试时间线与 14 天 TTL 溢出诊断附件排查 `SystemError` 的在线排障工作台。
+- **内置运维台与 `SystemError` 排障**：管理员运维页每 5 秒自动轮询 `/api/v1/admin/ops/status` 与 `/api/v1/admin/nodes`，醒目展示全部 5 类高危红灯、三类 `Execution Class` 队列深度/等待时长及节点 Credit 与熔断状态，并提供节点注册令牌/排空/吊销、用户批量导入、不可变审计日志导出，以及按 `Work Unit` 尝试时间线与 14 天 TTL 溢出诊断附件排查 `SystemError` 的在线排障工作台。
