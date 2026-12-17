@@ -16,6 +16,9 @@ vi.mock('../../api/authoring', () => ({
     updateDraft: vi.fn(),
     replaceGroupMembers: vi.fn(),
     appendGroupMembers: vi.fn(),
+    createInlineGroupMembers: vi.fn(),
+    promoteGroupMember: vi.fn(),
+    syncGroupMembers: vi.fn(),
     publishRevision: vi.fn(),
     discardDraft: vi.fn(),
   },
@@ -36,6 +39,7 @@ const MOCK_PLUGINS: PluginListItem[] = [
     plugin_api_version: 'v1',
     execution_mode: 'single_shot',
     enabled: true,
+    supports_inline_group_authoring: true,
     manifest: { display_name: 'Objective' },
     created_at: '2026-06-01T00:00:00Z',
     updated_at: '2026-06-01T00:00:00Z',
@@ -48,6 +52,7 @@ const MOCK_PLUGINS: PluginListItem[] = [
     plugin_api_version: 'v1',
     execution_mode: 'staged_dag',
     enabled: true,
+    supports_inline_group_authoring: false,
     manifest: { display_name: 'OI Coding' },
     created_at: '2026-06-01T00:00:00Z',
     updated_at: '2026-06-01T00:00:00Z',
@@ -275,6 +280,192 @@ describe('ProblemGroupWorkbench & Library Integration', () => {
         visibility: 'private',
       });
       expect(screen.getByTestId('navigated-workbench')).toBeInTheDocument();
+    });
+  });
+
+  it('supports declarative inline authoring, inline edit, promote to bank, and upstream revision sync', async () => {
+    const user = userEvent.setup();
+    const onReload = vi.fn().mockResolvedValue(undefined);
+    const detailWithInlineAndOutdated: ProblemAuthoringDetail = {
+      ...MOCK_GROUP_DETAIL,
+      draft_version: 5,
+      group_members: [
+        {
+          member_id: 'm_inline_1',
+          ordinal: 1,
+          points: 10,
+          source_problem_id: 'p-inline-1',
+          source_title: 'Inline Objective Q1',
+          source_statement_md: 'Old stem',
+          source_draft_config: {
+            kind: 'single_choice',
+            points: 10,
+            options: [
+              { option_id: 'opt_a', content_md: 'A1' },
+              { option_id: 'opt_b', content_md: 'B1' },
+            ],
+            answer_key: 'opt_a',
+          },
+          source_draft_version: 1,
+          source_visibility: 'private',
+          source_visibility_scope: 'group_private',
+          source_plugin_id: 'builtin.objective',
+          source_plugin_version: '1.0.0',
+          pinned_revision_no: 0,
+          has_upstream_update: false,
+          needs_inline_publish: true,
+        },
+        {
+          member_id: 'm_lib_1',
+          ordinal: 2,
+          points: 20,
+          source_problem_id: 'p-oi-1',
+          source_slug: 'P1001',
+          source_title: 'A+B Coding',
+          source_visibility: 'private',
+          source_visibility_scope: 'library',
+          source_plugin_id: 'plugin.oi_coding',
+          source_plugin_version: '1.0.0',
+          pinned_source_revision_id: 'rev-oi-1',
+          pinned_revision_no: 1,
+          latest_source_revision_id: 'rev-oi-2',
+          latest_revision_no: 2,
+          has_upstream_update: true,
+          upstream_changes: ['title', 'statement'],
+        },
+      ],
+    };
+
+    vi.mocked(authoringApi.updateDraft).mockResolvedValue({
+      problem: { ...MOCK_GROUP_DETAIL, id: 'p-inline-1', draft_version: 2 },
+    });
+    vi.mocked(authoringApi.promoteGroupMember).mockResolvedValue({
+      problem: { ...detailWithInlineAndOutdated, draft_version: 6 },
+      promoted_problem: { ...MOCK_GROUP_DETAIL, id: 'p-inline-1', slug: 'P1010' },
+    });
+    vi.mocked(authoringApi.syncGroupMembers).mockResolvedValue({
+      problem: { ...detailWithInlineAndOutdated, draft_version: 6 },
+      synced_count: 1,
+    });
+
+    render(
+      <LocaleProvider>
+        <MemoryRouter>
+          <ProblemGroupWorkbench
+            detail={detailWithInlineAndOutdated}
+            plugins={MOCK_PLUGINS}
+            onReload={onReload}
+          />
+        </MemoryRouter>
+      </LocaleProvider>,
+    );
+
+    // Declarative inline button: shown for builtin.objective (true), NOT shown for plugin.oi_coding (false)
+    expect(screen.getByTestId('create-inline-btn-builtin.objective')).toBeInTheDocument();
+    expect(screen.queryByTestId('create-inline-btn-plugin.oi_coding')).not.toBeInTheDocument();
+
+    // Expand inline editor, update stem, save
+    await user.click(screen.getByTestId('member-edit-inline-0'));
+    const stemInput = screen.getByTestId('inline-editor-stem-m_inline_1');
+    await user.clear(stemInput);
+    await user.type(stemInput, 'Updated inline stem');
+    await user.click(screen.getByTestId('inline-editor-save-m_inline_1'));
+
+    await waitFor(() => {
+      expect(authoringApi.updateDraft).toHaveBeenCalledWith(
+        'p-inline-1',
+        expect.objectContaining({
+          statement_md: 'Updated inline stem',
+          expected_draft_version: 1,
+        }),
+      );
+    });
+
+    // Promote inline member to bank
+    await user.click(screen.getByTestId('member-promote-0'));
+    await waitFor(() => {
+      expect(authoringApi.promoteGroupMember).toHaveBeenCalledWith(
+        'group-1',
+        'm_inline_1',
+        expect.objectContaining({ expected_draft_version: 5 }),
+      );
+    });
+
+    // Upstream update banner and single-member sync
+    expect(screen.getByTestId('group-upstream-update-banner')).toBeInTheDocument();
+    expect(screen.getByTestId('member-upstream-badge-1')).toHaveTextContent('v1 -> v2');
+    await user.click(screen.getByTestId('member-sync-btn-1'));
+    await waitFor(() => {
+      expect(authoringApi.syncGroupMembers).toHaveBeenCalledWith('group-1', {
+        expected_draft_version: 5,
+        member_ids: ['m_lib_1'],
+      });
+    });
+
+    // Sync All button
+    await user.click(screen.getByTestId('group-sync-all-btn'));
+    await waitFor(() => {
+      expect(authoringApi.syncGroupMembers).toHaveBeenCalledWith('group-1', {
+        expected_draft_version: 5,
+        member_ids: undefined,
+      });
+    });
+  });
+
+  it('parses pasted objective text in Smart Batch Import modal, highlights issues for inline fix, and batch-creates inline items', async () => {
+    const user = userEvent.setup();
+    const onReload = vi.fn().mockResolvedValue(undefined);
+    vi.mocked(authoringApi.createInlineGroupMembers).mockResolvedValue({
+      problem: { ...MOCK_GROUP_DETAIL, draft_version: 2 },
+      created_member_ids: ['m_batch_1'],
+    });
+
+    render(
+      <LocaleProvider>
+        <MemoryRouter>
+          <ProblemGroupWorkbench
+            detail={MOCK_GROUP_DETAIL}
+            plugins={MOCK_PLUGINS}
+            onReload={onReload}
+          />
+        </MemoryRouter>
+      </LocaleProvider>,
+    );
+
+    await user.click(screen.getByTestId('open-batch-import-btn'));
+    expect(screen.getByTestId('smart-batch-import-modal')).toBeInTheDocument();
+
+    const textarea = screen.getByTestId('batch-import-textarea');
+    await user.type(textarea, '1. What is 2+2?\nA. 3\nB. 4');
+
+    // Missing answer issue highlighted and confirm button disabled
+    expect(screen.getByTestId('batch-item-issue-0-missing_answer')).toBeInTheDocument();
+    expect(screen.getByTestId('batch-import-confirm-btn')).toBeDisabled();
+
+    // Fix answer inline by clicking option B
+    await user.click(screen.getByTestId('batch-item-opt-0-opt_b'));
+    expect(screen.queryByTestId('batch-item-issue-0-missing_answer')).not.toBeInTheDocument();
+    expect(screen.getByTestId('batch-import-confirm-btn')).toBeEnabled();
+
+    await user.click(screen.getByTestId('batch-import-confirm-btn'));
+    await waitFor(() => {
+      expect(authoringApi.createInlineGroupMembers).toHaveBeenCalledWith(
+        'group-1',
+        expect.objectContaining({
+          expected_draft_version: 1,
+          items: [
+            expect.objectContaining({
+              plugin_id: 'builtin.objective',
+              statement_md: 'What is 2+2?',
+              draft_config: expect.objectContaining({
+                kind: 'single_choice',
+                answer_key: 'opt_b',
+              }),
+            }),
+          ],
+        }),
+      );
+      expect(onReload).toHaveBeenCalled();
     });
   });
 });

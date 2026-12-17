@@ -129,15 +129,22 @@ export interface GroupDraftMemberView {
   source_problem_id: string;
   source_slug?: string | null;
   source_title: string;
+  source_statement_md?: string;
+  source_draft_config?: Record<string, unknown>;
+  source_draft_version?: number;
   source_visibility: 'public' | 'private';
   source_visibility_scope: ProblemVisibilityScope;
   source_plugin_id: string;
   source_plugin_version: string;
   pinned_source_revision_id?: string | null;
   pinned_revision_no: number;
+  pinned_revision_title?: string;
   latest_source_revision_id?: string | null;
   latest_revision_no?: number | null;
+  latest_revision_title?: string;
   has_upstream_update: boolean;
+  upstream_changes?: string[];
+  needs_inline_publish?: boolean;
 }
 
 export interface GroupRevisionMemberAuthorView {
@@ -613,6 +620,7 @@ export interface PluginListItem {
   plugin_api_version: string;
   execution_mode: string;
   enabled: boolean;
+  supports_inline_group_authoring?: boolean;
   manifest: PluginManifestPayload;
   created_at: string;
   updated_at: string;

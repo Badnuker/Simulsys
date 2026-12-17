@@ -10,8 +10,14 @@ import type {
   ProblemSummary,
 } from '../../types/api';
 import { getQuestionTypeFromPluginId } from '../../utils/codingAuthoring';
+import {
+  parsedObjectiveItemToDraftConfig,
+  type ParsedObjectiveItem,
+} from '../../utils/objectiveBatchParser';
 import { SafeMarkdown } from '../widgets/SafeMarkdown';
 import { GroupLibraryPickerDrawer } from './GroupLibraryPickerDrawer';
+import { InlineGroupMemberEditor } from './InlineGroupMemberEditor';
+import { SmartBatchImportModal } from './SmartBatchImportModal';
 
 export interface ProblemGroupWorkbenchProps {
   detail: ProblemAuthoringDetail;
@@ -65,6 +71,14 @@ export function ProblemGroupWorkbench({
   const [quickCreatePluginKey, setQuickCreatePluginKey] = useState('');
   const [quickCreating, setQuickCreating] = useState(false);
 
+  // Inline authoring, promote, sync, and smart batch import states
+  const [expandedInlineMemberId, setExpandedInlineMemberId] = useState<string | null>(null);
+  const [inlineCreatingPlugin, setInlineCreatingPlugin] = useState<string | null>(null);
+  const [promotingMemberId, setPromotingMemberId] = useState<string | null>(null);
+  const [syncingTarget, setSyncingTarget] = useState<string | null>(null);
+  const [batchImportOpen, setBatchImportOpen] = useState(false);
+  const [batchImporting, setBatchImporting] = useState(false);
+
   useEffect(() => {
     setTitle(detail.title || '');
     setVisibility(detail.visibility || 'private');
@@ -109,6 +123,24 @@ export function ProblemGroupWorkbench({
       setBatchPluginId(breakdown[0].pluginId);
     }
   }, [batchPluginId, breakdown]);
+
+  const inlineCapablePlugins = useMemo(
+    () => plugins.filter((pl) => pl.enabled && pl.supports_inline_group_authoring === true),
+    [plugins],
+  );
+
+  const objectiveInlinePlugin = useMemo(
+    () =>
+      inlineCapablePlugins.find(
+        (pl) => getQuestionTypeFromPluginId(pl.plugin_id) === 'objective',
+      ) ?? null,
+    [inlineCapablePlugins],
+  );
+
+  const outdatedMembers = useMemo(
+    () => members.filter((m) => m.has_upstream_update),
+    [members],
+  );
 
   function formatPluginLabel(pluginId: string): string {
     const qType = getQuestionTypeFromPluginId(pluginId);
@@ -302,6 +334,143 @@ export function ProblemGroupWorkbench({
     }
   }
 
+  async function ensureGroupSavedDraftVersion(): Promise<number | null> {
+    if (!dirty) {
+      return detail.draft_version ?? 1;
+    }
+    return saveGroup();
+  }
+
+  async function handleCreateInlineMember(plugin: PluginListItem) {
+    if (inlineCreatingPlugin) return;
+    setInlineCreatingPlugin(plugin.plugin_id);
+    setError(null);
+    setNotice(null);
+    try {
+      const draftVersion = await ensureGroupSavedDraftVersion();
+      if (draftVersion === null) return;
+      const res = await authoringApi.createInlineGroupMembers(detail.id, {
+        expected_draft_version: draftVersion,
+        items: [
+          {
+            title: t('problemGroup.inlineDefaultTitle', {
+              type: formatPluginLabel(plugin.plugin_id),
+            }),
+            statement_md: '',
+            plugin_id: plugin.plugin_id,
+            plugin_version: plugin.version,
+            points: 5,
+          },
+        ],
+      });
+      const createdId = res.created_member_ids[0] ?? null;
+      await onReload();
+      if (createdId) {
+        setExpandedInlineMemberId(createdId);
+      }
+      setNotice(t('problemGroup.inlineCreatedNotice'));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('common.unknownError'));
+    } finally {
+      setInlineCreatingPlugin(null);
+    }
+  }
+
+  async function handlePromoteMember(member: EditableMember) {
+    if (promotingMemberId || !member.member_id) return;
+    setPromotingMemberId(member.member_id);
+    setError(null);
+    setNotice(null);
+    try {
+      const draftVersion = await ensureGroupSavedDraftVersion();
+      if (draftVersion === null) return;
+      const res = await authoringApi.promoteGroupMember(detail.id, member.member_id, {
+        expected_draft_version: draftVersion,
+        visibility: 'private',
+      });
+      if (expandedInlineMemberId === member.member_id) {
+        setExpandedInlineMemberId(null);
+      }
+      setNotice(
+        t('problemGroup.promotedNotice', {
+          code: res.promoted_problem.slug || res.promoted_problem.title,
+        }),
+      );
+      await onReload();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('common.unknownError'));
+    } finally {
+      setPromotingMemberId(null);
+    }
+  }
+
+  async function handleSyncMembers(memberIds?: string[]) {
+    if (syncingTarget) return;
+    const key = memberIds && memberIds.length === 1 ? memberIds[0] : 'all';
+    setSyncingTarget(key);
+    setError(null);
+    setNotice(null);
+    try {
+      const draftVersion = await ensureGroupSavedDraftVersion();
+      if (draftVersion === null) return;
+      const res = await authoringApi.syncGroupMembers(detail.id, {
+        expected_draft_version: draftVersion,
+        member_ids: memberIds,
+      });
+      setNotice(t('problemGroup.syncedNotice', { count: String(res.synced_count) }));
+      await onReload();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('common.unknownError'));
+    } finally {
+      setSyncingTarget(null);
+    }
+  }
+
+  async function handleBatchImport(items: ParsedObjectiveItem[], mode: 'inline' | 'bank') {
+    if (!objectiveInlinePlugin || items.length === 0) return;
+    setBatchImporting(true);
+    setError(null);
+    setNotice(null);
+    try {
+      let draftVersion = await ensureGroupSavedDraftVersion();
+      if (draftVersion === null) return;
+      const created = await authoringApi.createInlineGroupMembers(detail.id, {
+        expected_draft_version: draftVersion,
+        items: items.map((item) => ({
+          title: item.title,
+          statement_md: item.statement_md,
+          plugin_id: objectiveInlinePlugin.plugin_id,
+          plugin_version: objectiveInlinePlugin.version,
+          draft_config: parsedObjectiveItemToDraftConfig(item),
+          points: item.points,
+        })),
+      });
+      draftVersion = created.problem.draft_version ?? draftVersion + 1;
+
+      if (mode === 'bank') {
+        for (const memberId of created.created_member_ids) {
+          const promoted = await authoringApi.promoteGroupMember(detail.id, memberId, {
+            expected_draft_version: draftVersion,
+            visibility: 'private',
+          });
+          draftVersion = promoted.problem.draft_version ?? draftVersion + 1;
+        }
+      }
+
+      setBatchImportOpen(false);
+      setNotice(
+        t('problemGroup.batchImportedNotice', {
+          count: String(created.created_member_ids.length),
+        }),
+      );
+      await onReload();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('common.unknownError'));
+    } finally {
+      setBatchImporting(false);
+    }
+  }
+
   const revNo = detail.latest_revision?.revision_no;
 
   return (
@@ -411,6 +580,33 @@ export function ProblemGroupWorkbench({
       {error && <div className="alert alert-err" data-testid="group-error-alert">{error}</div>}
       {notice && <div className="alert alert-ok" data-testid="group-notice-alert">{notice}</div>}
 
+      {outdatedMembers.length > 0 && (
+        <div
+          className="alert alert-warn"
+          data-testid="group-upstream-update-banner"
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '12px',
+            flexWrap: 'wrap',
+          }}
+        >
+          <span>
+            {t('problemGroup.upstreamBannerText', { count: String(outdatedMembers.length) })}
+          </span>
+          <button
+            type="button"
+            className="btn btn-primary btn-xs"
+            disabled={syncingTarget !== null || saving || publishing}
+            onClick={() => void handleSyncMembers()}
+            data-testid="group-sync-all-btn"
+          >
+            {syncingTarget === 'all' ? t('common.loading') : t('problemGroup.syncAllBtn')}
+          </button>
+        </div>
+      )}
+
       {/* Zones 2 & 3: Main Stream + Right Outline/Breakdown Sidebar */}
       <div
         style={{
@@ -481,6 +677,28 @@ export function ProblemGroupWorkbench({
                 >
                   + {t('problemGroup.pickFromLibrary')}
                 </button>
+                {inlineCapablePlugins.map((pl) => (
+                  <button
+                    key={`${pl.plugin_id}@${pl.version}`}
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={inlineCreatingPlugin !== null || saving || publishing}
+                    onClick={() => void handleCreateInlineMember(pl)}
+                    data-testid={`create-inline-btn-${pl.plugin_id}`}
+                  >
+                    + {t('problemGroup.createInlineBtn', { type: formatPluginLabel(pl.plugin_id) })}
+                  </button>
+                ))}
+                {objectiveInlinePlugin && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setBatchImportOpen(true)}
+                    data-testid="open-batch-import-btn"
+                  >
+                    {t('problemGroup.batchImportBtn')}
+                  </button>
+                )}
                 <button
                   type="button"
                   className="btn btn-sm"
@@ -621,18 +839,39 @@ export function ProblemGroupWorkbench({
                         </div>
                         <div style={{ display: 'flex', gap: '6px', marginTop: '4px', flexWrap: 'wrap' }}>
                           <span className="badge badge-accent">{formatPluginLabel(m.source_plugin_id)}</span>
-                          <span className={`badge ${m.source_visibility === 'public' ? 'badge-ok' : ''}`}>
-                            {m.source_visibility === 'public'
-                              ? t('problems.visibilityPublic')
-                              : t('problems.visibilityPrivate')}
-                          </span>
-                          <span className="badge">
-                            {t('problemGroup.pinnedVersion', { rev: String(m.pinned_revision_no || 1) })}
-                          </span>
-                          {m.has_upstream_update && m.latest_revision_no && (
-                            <span className="badge badge-warn">
-                              {t('problemGroup.upstreamUpdateBadge', { rev: String(m.latest_revision_no) })}
-                            </span>
+                          {m.source_visibility_scope === 'group_private' ? (
+                            <>
+                              <span className="badge" data-testid={`member-inline-badge-${idx}`}>
+                                {t('problemGroup.inlinePrivateBadge')}
+                              </span>
+                              {m.needs_inline_publish && (
+                                <span className="badge badge-warn">
+                                  {t('problemGroup.inlinePendingPublishBadge')}
+                                </span>
+                              )}
+                            </>
+                          ) : (
+                            <>
+                              <span className={`badge ${m.source_visibility === 'public' ? 'badge-ok' : ''}`}>
+                                {m.source_visibility === 'public'
+                                  ? t('problems.visibilityPublic')
+                                  : t('problems.visibilityPrivate')}
+                              </span>
+                              <span className="badge">
+                                {t('problemGroup.pinnedVersion', { rev: String(m.pinned_revision_no || 1) })}
+                              </span>
+                              {m.has_upstream_update && m.latest_revision_no && (
+                                <span className="badge badge-warn" data-testid={`member-upstream-badge-${idx}`}>
+                                  {t('problemGroup.upstreamVersionTransition', {
+                                    from: String(m.pinned_revision_no || 1),
+                                    to: String(m.latest_revision_no),
+                                  })}
+                                  {m.upstream_changes && m.upstream_changes.length > 0
+                                    ? ` (${m.upstream_changes.join(', ')})`
+                                    : ''}
+                                </span>
+                              )}
+                            </>
                           )}
                         </div>
                       </div>
@@ -652,13 +891,58 @@ export function ProblemGroupWorkbench({
                         onChange={(e) => updateMemberPoints(idx, e.target.value)}
                         data-testid={`member-points-input-${idx}`}
                       />
-                      <Link
-                        to={`/authoring/problems/${m.source_problem_id}`}
-                        className="btn btn-xs"
-                        data-testid={`member-open-original-${idx}`}
-                      >
-                        {t('problemGroup.openOriginal')}
-                      </Link>
+                      {m.source_visibility_scope === 'group_private' ? (
+                        <>
+                          <button
+                            type="button"
+                            className="btn btn-xs"
+                            onClick={() =>
+                              setExpandedInlineMemberId((cur) =>
+                                cur === m.member_id ? null : m.member_id,
+                              )
+                            }
+                            data-testid={`member-edit-inline-${idx}`}
+                          >
+                            {expandedInlineMemberId === m.member_id
+                              ? t('problemGroup.inlineCloseEditor')
+                              : t('problemGroup.inlineEditBtn')}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-xs"
+                            disabled={promotingMemberId !== null || saving || publishing}
+                            onClick={() => void handlePromoteMember(m)}
+                            data-testid={`member-promote-${idx}`}
+                          >
+                            {promotingMemberId === m.member_id
+                              ? t('common.loading')
+                              : t('problemGroup.promoteToBankBtn')}
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          {m.has_upstream_update && (
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-xs"
+                              disabled={syncingTarget !== null || saving || publishing}
+                              onClick={() => void handleSyncMembers([m.member_id])}
+                              data-testid={`member-sync-btn-${idx}`}
+                            >
+                              {syncingTarget === m.member_id
+                                ? t('common.loading')
+                                : t('problemGroup.syncSingleBtn')}
+                            </button>
+                          )}
+                          <Link
+                            to={`/authoring/problems/${m.source_problem_id}`}
+                            className="btn btn-xs"
+                            data-testid={`member-open-original-${idx}`}
+                          >
+                            {t('problemGroup.openOriginal')}
+                          </Link>
+                        </>
+                      )}
                       <button
                         type="button"
                         className="btn btn-xs"
@@ -686,6 +970,14 @@ export function ProblemGroupWorkbench({
                         {t('problemGroup.removeMember')}
                       </button>
                     </div>
+                    {m.source_visibility_scope === 'group_private' &&
+                      expandedInlineMemberId === m.member_id && (
+                        <InlineGroupMemberEditor
+                          member={m}
+                          onSaved={onReload}
+                          onClose={() => setExpandedInlineMemberId(null)}
+                        />
+                      )}
                   </div>
                 ))}
               </div>
@@ -784,6 +1076,14 @@ export function ProblemGroupWorkbench({
         plugins={plugins}
         onClose={() => setPickerOpen(false)}
         onAdd={handleAddFromPicker}
+      />
+
+      {/* Smart Batch Paste Import Modal */}
+      <SmartBatchImportModal
+        open={batchImportOpen}
+        importing={batchImporting}
+        onClose={() => setBatchImportOpen(false)}
+        onImport={handleBatchImport}
       />
 
       {/* Quick-Create & Attach Modal */}

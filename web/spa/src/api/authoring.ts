@@ -33,6 +33,48 @@ export interface ReplaceGroupMembersRequest {
   members: GroupMemberMutationItem[];
 }
 
+export interface CreateInlineGroupMemberItem {
+  member_id?: string;
+  title: string;
+  statement_md: string;
+  plugin_id: string;
+  plugin_version: string;
+  draft_config?: Record<string, unknown>;
+  points: number;
+}
+
+export interface CreateInlineGroupMembersRequest {
+  expected_draft_version?: number;
+  items: CreateInlineGroupMemberItem[];
+}
+
+export interface CreateInlineGroupMembersResponse {
+  problem: ProblemAuthoringDetail;
+  created_member_ids: string[];
+}
+
+export interface PromoteGroupMemberRequest {
+  expected_draft_version?: number;
+  visibility?: 'public' | 'private';
+  slug?: string | null;
+  title?: string;
+}
+
+export interface PromoteGroupMemberResponse {
+  problem: ProblemAuthoringDetail;
+  promoted_problem: ProblemAuthoringDetail;
+}
+
+export interface SyncGroupMembersRequest {
+  expected_draft_version?: number;
+  member_ids?: string[];
+}
+
+export interface SyncGroupMembersResponse {
+  problem: ProblemAuthoringDetail;
+  synced_count: number;
+}
+
 export interface UpdateProblemDraftRequest {
   slug?: string | null;
   title?: string;
@@ -104,6 +146,28 @@ export const authoringApi = {
   appendGroupMembers: (problemId: string, body: ReplaceGroupMembersRequest) =>
     apiClient.post<{ problem: ProblemAuthoringDetail }>(
       `/api/v1/problems/${encodeURIComponent(problemId)}/group/members`,
+      body,
+    ),
+
+  createInlineGroupMembers: (problemId: string, body: CreateInlineGroupMembersRequest) =>
+    apiClient.post<CreateInlineGroupMembersResponse>(
+      `/api/v1/problems/${encodeURIComponent(problemId)}/group/inline-members`,
+      body,
+    ),
+
+  promoteGroupMember: (
+    problemId: string,
+    memberId: string,
+    body: PromoteGroupMemberRequest = {},
+  ) =>
+    apiClient.post<PromoteGroupMemberResponse>(
+      `/api/v1/problems/${encodeURIComponent(problemId)}/group/members/${encodeURIComponent(memberId)}/promote`,
+      body,
+    ),
+
+  syncGroupMembers: (problemId: string, body: SyncGroupMembersRequest = {}) =>
+    apiClient.post<SyncGroupMembersResponse>(
+      `/api/v1/problems/${encodeURIComponent(problemId)}/group/members/sync`,
       body,
     ),
 
