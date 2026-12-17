@@ -5,10 +5,12 @@ import {
   nextBlankId,
   nextOptionId,
   readObjectiveConfig,
+  removeBlankPlaceholderFromMarkdown,
   reorderArray,
   serializeObjectiveConfig,
   simulateObjectiveGrade,
   switchObjectiveKind,
+  syncBlanksWithStatement,
   type ObjectiveKindCache,
 } from './objectiveAuthoring';
 
@@ -193,6 +195,33 @@ describe('objectiveAuthoring', () => {
       { blank_id: 'blank_1', case_insensitive: false, trim_whitespace: true, accepted_answers: [] },
       { blank_id: 'blank_2', case_insensitive: false, trim_whitespace: true, accepted_answers: [] },
     ]);
+  });
+
+  it('does not create an orphan blank_1 when switching to fill_blank with empty stem, and syncs blanks with stem edits', () => {
+    const switched = switchObjectiveKind(
+      { kind: 'single_choice', points: 1, options: [{ option_id: 'opt_a', content_md: 'A' }], answer_key: 'opt_a' },
+      'fill_blank',
+      {},
+      '1 + 1 =',
+    );
+    expect(switched.config.blanks).toEqual([]);
+
+    const added = syncBlanksWithStatement('1 + 1 = {{blank_1}}', []);
+    expect(added.changed).toBe(true);
+    expect(added.blanks.map((b) => b.blank_id)).toEqual(['blank_1']);
+
+    // Removing an empty placeholder auto-prunes it
+    const pruned = syncBlanksWithStatement('1 + 1 =', added.blanks);
+    expect(pruned.changed).toBe(true);
+    expect(pruned.blanks).toEqual([]);
+
+    // Removing a placeholder that already has answers preserves it so work is not lost
+    const withAnswer = [{ ...added.blanks[0], accepted_answers: ['2'] }];
+    const kept = syncBlanksWithStatement('1 + 1 =', withAnswer);
+    expect(kept.changed).toBe(false);
+    expect(kept.blanks).toEqual(withAnswer);
+
+    expect(removeBlankPlaceholderFromMarkdown('1 + 1 = {{blank_1}}!', 'blank_1')).toBe('1 + 1 = !');
   });
 
   it('derives concise plain-text title from statement_md', () => {

@@ -7,6 +7,7 @@ import { submissionsApi } from '../api/submissions';
 import { extractAllowedLanguages } from '../components/widgets/AnswerInputRenderer';
 import { GradeReportWidget } from '../components/widgets/GradeReportWidget';
 import { ProblemGroupSolver } from '../components/widgets/ProblemGroupSolver';
+import { hasInlineFillBlanks } from '../components/widgets/FillBlankInlineStem';
 import { SafeMarkdown } from '../components/widgets/SafeMarkdown';
 import { useOptionalAuth } from '../contexts/AuthContext';
 import { useLocale } from '../contexts/LocaleContext';
@@ -1000,7 +1001,7 @@ function InlineSheetSolveView({
           </div>
         </div>
         <div className="va-pane-body">
-          {statementMd.trim() && (
+          {statementMd.trim() && !hasInlineFillBlanks(publicProblemConfig, statementMd) && (
             <div
               style={{
                 padding: '12px 14px',
@@ -1022,6 +1023,7 @@ function InlineSheetSolveView({
           <AnswerInputSlot
             descriptor={descriptor}
             publicProblemConfig={publicProblemConfig}
+            statementMd={statementMd}
             value={answerContent}
             attachments={attachments}
             onChange={onAnswerChange}

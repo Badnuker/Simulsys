@@ -15,6 +15,7 @@ export interface AnswerInputRendererProps {
   uiSchema?: UISchema;
   answerPayloadSchema?: Record<string, unknown>;
   publicProblemConfig?: Record<string, unknown>;
+  statementMd?: string;
   value: Record<string, unknown>;
   attachments: AnswerAttachment[];
   onChange: (next: Record<string, unknown>) => void;
@@ -45,13 +46,13 @@ export function extractAllowedLanguages(
 
 /**
  * Declaratively renders the built-in answer widget specified by `manifest.ui_schema.answer_input`.
- * Can be replaced by a sandboxed `Plugin UI Slot` (`answer_input`)
- * and fall back to this component deterministically on timeout/error.
+ * Also used when a sandboxed answer slot times out or fails.
  */
 export function AnswerInputRenderer({
   uiSchema,
   answerPayloadSchema,
   publicProblemConfig,
+  statementMd,
   value,
   attachments,
   onChange,
@@ -137,6 +138,7 @@ export function AnswerInputRenderer({
       <FormWidget
         schema={answerPayloadSchema}
         publicConfig={publicProblemConfig}
+        statementMd={statementMd}
         layout={inputSpec?.layout}
         value={value}
         onChange={onChange}

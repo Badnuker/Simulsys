@@ -13,6 +13,7 @@ import {
   isPureObjectiveGroup,
 } from '../../utils/groupSolving';
 import { AnswerInputSlot } from '../plugin/AnswerInputSlot';
+import { hasInlineFillBlanks } from './FillBlankInlineStem';
 import { SafeMarkdown } from './SafeMarkdown';
 
 export interface ProblemGroupSolverProps {
@@ -209,10 +210,14 @@ export function ProblemGroupSolver({
                 </button>
               </div>
               <div className="card-pad" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                {member.statement_md && <SafeMarkdown content={member.statement_md} />}
+                {member.statement_md &&
+                  !hasInlineFillBlanks(member.public_problem_config, member.statement_md) && (
+                    <SafeMarkdown content={member.statement_md} />
+                  )}
                 <AnswerInputSlot
                   descriptor={descriptor}
                   publicProblemConfig={member.public_problem_config}
+                  statementMd={member.statement_md}
                   value={answersByMember[member.member_id] ?? {}}
                   attachments={attachments}
                   onChange={(next) => onMemberAnswerChange(member.member_id, next)}
@@ -450,10 +455,14 @@ export function ProblemGroupSolver({
                 </div>
                 {isExpanded ? (
                   <div className="card-pad" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                    {member.statement_md && <SafeMarkdown content={member.statement_md} />}
+                    {member.statement_md &&
+                      !hasInlineFillBlanks(member.public_problem_config, member.statement_md) && (
+                        <SafeMarkdown content={member.statement_md} />
+                      )}
                     <AnswerInputSlot
                       descriptor={descriptor}
                       publicProblemConfig={member.public_problem_config}
+                      statementMd={member.statement_md}
                       value={answersByMember[member.member_id] ?? {}}
                       attachments={attachments}
                       onChange={(next) => onMemberAnswerChange(member.member_id, next)}

@@ -184,19 +184,26 @@ describe('ObjectiveProblemWorkbench', () => {
     await user.click(screen.getByTestId('objective-tf-card-false'));
     expect(latestConfig.answer_key).toBe(false);
 
-    // Switch to fill_blank, insert a blank, and add tag-chip accepted answers
+    // Switch to fill_blank: no orphan blank_1 before inserting into stem
     await user.click(screen.getByTestId('objective-kind-fill_blank'));
+    expect(screen.getByTestId('objective-blanks-empty')).toBeInTheDocument();
+    expect(latestConfig.blanks).toEqual([]);
+
+    // Insert a blank: creates blank_1 in both stem and blanks list, and renders inline input in preview
     await user.click(screen.getByTestId('objective-insert-blank-btn'));
-    const chipInput = screen.getAllByTestId(/^objective-blank-chip-input-/)[0];
+    expect(screen.getByTestId('objective-stem-input')).toHaveValue('{{blank_1}}');
+    expect(screen.getByTestId('fill-blank-inline-stem')).toBeInTheDocument();
+    expect(screen.getByTestId('objective-blank-blank_1')).toBeInTheDocument();
+
+    const chipInput = screen.getByTestId('objective-blank-chip-input-blank_1');
     await user.type(chipInput, 'Paris{Enter}');
     await user.type(chipInput, 'paris{Enter}');
-    expect(latestConfig.blanks).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          accepted_answers: ['Paris', 'paris'],
-        }),
-      ]),
-    );
+    expect(latestConfig.blanks).toEqual([
+      expect.objectContaining({
+        blank_id: 'blank_1',
+        accepted_answers: ['Paris', 'paris'],
+      }),
+    ]);
   });
 
   it('renders live preview in Solving View and Graded View with explanation', async () => {

@@ -14,15 +14,18 @@ import {
   nextBlankId,
   nextOptionId,
   readObjectiveConfig,
+  removeBlankPlaceholderFromMarkdown,
   reorderArray,
   serializeObjectiveConfig,
   simulateObjectiveGrade,
   switchObjectiveKind,
+  syncBlanksWithStatement,
   type ObjectiveBlankAuthoring,
   type ObjectiveDraftConfig,
   type ObjectiveKindCache,
 } from '../../utils/objectiveAuthoring';
 import type { StudentVisibilityProjection } from '../../utils/studentVisibility';
+import { FillBlankStaticStem, hasInlineFillBlanks } from '../widgets/FillBlankInlineStem';
 import { FormWidget } from '../widgets/FormWidget';
 import { ObjectiveGradeCard } from '../widgets/ObjectiveGradeCard';
 import { SafeMarkdown } from '../widgets/SafeMarkdown';
@@ -97,16 +100,10 @@ export function ObjectiveProblemWorkbench({
     [cfg.blanks],
   );
 
-  const detectedBlankIds = useMemo(
-    () => (cfg.kind === 'fill_blank' ? extractBlankIdsFromMarkdown(statementMd) : []),
+  const detectedBlankIdSet = useMemo(
+    () => new Set(cfg.kind === 'fill_blank' ? extractBlankIdsFromMarkdown(statementMd) : []),
     [cfg.kind, statementMd],
   );
-
-  const missingDetectedBlankIds = useMemo(() => {
-    if (cfg.kind !== 'fill_blank') return [];
-    const existing = new Set((cfg.blanks ?? []).map((b) => b.blank_id));
-    return detectedBlankIds.filter((id) => !existing.has(id));
-  }, [cfg.kind, cfg.blanks, detectedBlankIds]);
 
   const simulatedGrade = useMemo(
     () => simulateObjectiveGrade(configObj, previewAnswer),
@@ -147,13 +144,19 @@ export function ObjectiveProblemWorkbench({
     onConfigChange(result.config);
   }
 
-  function handleStemChange(nextStatement: string) {
+  function handleStemChange(nextStatement: string, skipAutoBlankSync = false) {
     onStatementChange(nextStatement);
     if (isAutoTitleEligible(title, lastAutoTitleRef.current)) {
       const derived = deriveDefaultTitleFromMarkdown(nextStatement);
       lastAutoTitleRef.current = derived;
       if (derived) {
         onTitleChange(derived);
+      }
+    }
+    if (!skipAutoBlankSync && cfg.kind === 'fill_blank') {
+      const synced = syncBlanksWithStatement(nextStatement, cfg.blanks ?? []);
+      if (synced.changed) {
+        commitConfig((prev) => ({ ...prev, blanks: synced.blanks }));
       }
     }
   }
@@ -165,10 +168,11 @@ export function ObjectiveProblemWorkbench({
     onTitleChange(nextTitle);
   }
 
-  function handleInsertBlank() {
+  function handleInsertBlank(reuseBlankId?: string) {
     const blanks = cfg.blanks ?? [];
-    const newId = nextBlankId(blanks);
-    const placeholder = `{{${newId}}}`;
+    const unreferenced = blanks.find((b) => !detectedBlankIdSet.has(b.blank_id));
+    const targetId = reuseBlankId ?? unreferenced?.blank_id ?? nextBlankId(blanks);
+    const placeholder = `{{${targetId}}}`;
     const el = stemRef.current;
     let nextStatement: string;
     if (el && typeof el.selectionStart === 'number' && typeof el.selectionEnd === 'number') {
@@ -178,21 +182,27 @@ export function ObjectiveProblemWorkbench({
     } else {
       nextStatement = statementMd ? `${statementMd} ${placeholder}` : placeholder;
     }
-    handleStemChange(nextStatement);
+    handleStemChange(nextStatement, true);
     commitConfig((prev) => {
       const existing = prev.blanks ?? [];
-      if (existing.some((b) => b.blank_id === newId)) return prev;
-      return { ...prev, blanks: [...existing, buildDefaultBlank(newId)] };
+      if (existing.some((b) => b.blank_id === targetId)) {
+        const synced = syncBlanksWithStatement(nextStatement, existing);
+        return { ...prev, blanks: synced.blanks };
+      }
+      const synced = syncBlanksWithStatement(nextStatement, [...existing, buildDefaultBlank(targetId)]);
+      return { ...prev, blanks: synced.blanks };
     });
   }
 
-  function handleSyncDetectedBlanks() {
-    if (missingDetectedBlankIds.length === 0) return;
-    commitConfig((prev) => {
-      const existing = prev.blanks ?? [];
-      const added = missingDetectedBlankIds.map((id) => buildDefaultBlank(id));
-      return { ...prev, blanks: [...existing, ...added] };
-    });
+  function handleRemoveBlank(blankId: string) {
+    const nextStatement = removeBlankPlaceholderFromMarkdown(statementMd, blankId);
+    if (nextStatement !== statementMd) {
+      handleStemChange(nextStatement, true);
+    }
+    commitConfig((prev) => ({
+      ...prev,
+      blanks: (prev.blanks ?? []).filter((b) => b.blank_id !== blankId),
+    }));
   }
 
   function handleAddOption(afterIndex?: number) {
@@ -428,7 +438,7 @@ export function ObjectiveProblemWorkbench({
                     type="button"
                     className="btn btn-xs btn-primary"
                     data-testid="objective-insert-blank-btn"
-                    onClick={handleInsertBlank}
+                    onClick={() => handleInsertBlank()}
                   >
                     + {t('authoring.objective.insertBlankBtn')}
                   </button>
@@ -696,210 +706,227 @@ export function ObjectiveProblemWorkbench({
                   </div>
                 </div>
 
-                {missingDetectedBlankIds.length > 0 && (
+                {(cfg.blanks ?? []).length === 0 ? (
                   <div
-                    className="alert alert-warn"
-                    style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}
+                    data-testid="objective-blanks-empty"
+                    style={{
+                      padding: '16px',
+                      borderRadius: 'var(--radius-sm)',
+                      border: '1px dashed var(--border-strong, var(--border))',
+                      background: 'var(--surface-subtle)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      alignItems: 'flex-start',
+                      gap: '10px',
+                    }}
                   >
-                    <span className="mono" style={{ fontSize: '12.5px' }}>
-                      {missingDetectedBlankIds.join(', ')}
-                    </span>
+                    <div style={{ fontSize: '13px', color: 'var(--text-muted)' }}>
+                      {t('authoring.objective.blanksEmptyHint')}
+                    </div>
                     <button
                       type="button"
-                      className="btn btn-xs btn-primary"
-                      data-testid="objective-sync-blanks-btn"
-                      onClick={handleSyncDetectedBlanks}
+                      className="btn btn-sm btn-primary"
+                      data-testid="objective-add-blank-btn"
+                      onClick={() => handleInsertBlank()}
                     >
-                      {t('authoring.objective.syncDetectedBlanks')}
+                      + {t('authoring.objective.insertBlankBtn')}
                     </button>
                   </div>
-                )}
-
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                  {(cfg.blanks ?? []).map((blank, idx) => (
-                    <div
-                      key={blank.blank_id}
-                      data-testid={`objective-blank-card-${blank.blank_id}`}
-                      style={{
-                        padding: '12px 14px',
-                        borderRadius: 'var(--radius-sm)',
-                        border: '1px solid var(--border)',
-                        background: 'var(--surface-subtle)',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: '10px',
-                      }}
-                    >
-                      <div
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          gap: '8px',
-                          flexWrap: 'wrap',
-                        }}
-                      >
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flex: 1, minWidth: '180px' }}>
-                          <span className="badge badge-accent mono">
-                            #{idx + 1} {blank.blank_id}
-                          </span>
-                          <input
-                            type="text"
-                            className="input"
-                            style={{ maxWidth: '200px', padding: '4px 8px', fontSize: '12.5px' }}
-                            placeholder={t('authoring.objective.blankLabelPlaceholder')}
-                            value={blank.label ?? ''}
-                            onChange={(e) =>
-                              updateBlank(blank.blank_id, (b) => ({ ...b, label: e.target.value }))
-                            }
-                          />
-                        </div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                          {hasCustomWeights && (
-                            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '12.5px' }}>
-                              <span>{t('authoring.objective.weightLabel')}</span>
-                              <input
-                                type="number"
-                                min={0.1}
-                                step="any"
-                                className="input mono"
-                                style={{ width: '72px', padding: '4px 6px', fontSize: '12.5px' }}
-                                value={typeof blank.weight === 'number' ? String(blank.weight) : '1'}
-                                onChange={(e) => {
-                                  const num = Number(e.target.value);
-                                  if (!Number.isNaN(num) && num > 0) {
-                                    updateBlank(blank.blank_id, (b) => ({ ...b, weight: num }));
-                                  }
-                                }}
-                              />
-                            </label>
-                          )}
-                          <button
-                            type="button"
-                            className="btn btn-xs btn-danger"
-                            disabled={(cfg.blanks?.length ?? 0) <= 1}
-                            onClick={() =>
-                              commitConfig((prev) => ({
-                                ...prev,
-                                blanks: (prev.blanks ?? []).filter((b) => b.blank_id !== blank.blank_id),
-                              }))
-                            }
-                          >
-                            {t('authoring.objective.removeOption')}
-                          </button>
-                        </div>
-                      </div>
-
-                      {/* Tag-chip accepted answers */}
-                      <div>
-                        <div style={{ fontSize: '12px', fontWeight: 600, marginBottom: '6px' }}>
-                          {t('authoring.objective.acceptedAnswersLabel')}
-                        </div>
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '6px' }}>
-                          {blank.accepted_answers.map((ans) => (
-                            <span key={ans} className="badge badge-ok mono" style={{ gap: '6px' }}>
-                              <span>{ans}</span>
-                              <button
-                                type="button"
-                                aria-label={`${t('authoring.objective.removeOption')} ${ans}`}
-                                onClick={() =>
-                                  updateBlank(blank.blank_id, (b) => ({
-                                    ...b,
-                                    accepted_answers: b.accepted_answers.filter((item) => item !== ans),
-                                  }))
-                                }
-                                style={{
-                                  border: 0,
-                                  background: 'transparent',
-                                  color: 'inherit',
-                                  cursor: 'pointer',
-                                  padding: 0,
-                                  fontWeight: 700,
-                                }}
-                              >
-                                &times;
-                              </button>
-                            </span>
-                          ))}
-                        </div>
-                        <div style={{ display: 'flex', gap: '6px' }}>
-                          <input
-                            type="text"
-                            className="input"
-                            data-testid={`objective-blank-chip-input-${blank.blank_id}`}
-                            placeholder={t('authoring.objective.acceptedAnswerPlaceholder')}
-                            value={blankChipDrafts[blank.blank_id] ?? ''}
-                            onChange={(e) =>
-                              setBlankChipDrafts((prev) => ({
-                                ...prev,
-                                [blank.blank_id]: e.target.value,
-                              }))
-                            }
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') {
-                                e.preventDefault();
-                                handleAddAcceptedAnswer(blank.blank_id);
-                              }
+                ) : (
+                  <>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                      {(cfg.blanks ?? []).map((blank, idx) => {
+                        const isReferenced = detectedBlankIdSet.has(blank.blank_id);
+                        return (
+                          <div
+                            key={blank.blank_id}
+                            data-testid={`objective-blank-card-${blank.blank_id}`}
+                            style={{
+                              padding: '12px 14px',
+                              borderRadius: 'var(--radius-sm)',
+                              border: `1px solid ${isReferenced ? 'var(--border)' : 'var(--warn)'}`,
+                              background: 'var(--surface-subtle)',
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: '10px',
                             }}
-                          />
-                          <button
-                            type="button"
-                            className="btn btn-sm"
-                            onClick={() => handleAddAcceptedAnswer(blank.blank_id)}
                           >
-                            {t('authoring.objective.addAcceptedAnswer')}
-                          </button>
-                        </div>
-                      </div>
+                            <div
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                gap: '8px',
+                                flexWrap: 'wrap',
+                              }}
+                            >
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flex: 1, minWidth: '180px', flexWrap: 'wrap' }}>
+                                <span className="badge badge-accent mono">
+                                  #{idx + 1} {blank.blank_id}
+                                </span>
+                                {!isReferenced && (
+                                  <>
+                                    <span className="badge badge-warn">
+                                      {t('authoring.objective.blankUnreferencedBadge')}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      className="btn btn-xs"
+                                      onClick={() => handleInsertBlank(blank.blank_id)}
+                                    >
+                                      + {t('authoring.objective.insertExistingBlankBtn')}
+                                    </button>
+                                  </>
+                                )}
+                                <input
+                                  type="text"
+                                  className="input"
+                                  style={{ maxWidth: '200px', padding: '4px 8px', fontSize: '12.5px' }}
+                                  placeholder={t('authoring.objective.blankLabelPlaceholder')}
+                                  value={blank.label ?? ''}
+                                  onChange={(e) =>
+                                    updateBlank(blank.blank_id, (b) => ({ ...b, label: e.target.value }))
+                                  }
+                                />
+                              </div>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                {hasCustomWeights && (
+                                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '12.5px' }}>
+                                    <span>{t('authoring.objective.weightLabel')}</span>
+                                    <input
+                                      type="number"
+                                      min={0.1}
+                                      step="any"
+                                      className="input mono"
+                                      style={{ width: '72px', padding: '4px 6px', fontSize: '12.5px' }}
+                                      value={typeof blank.weight === 'number' ? String(blank.weight) : '1'}
+                                      onChange={(e) => {
+                                        const num = Number(e.target.value);
+                                        if (!Number.isNaN(num) && num > 0) {
+                                          updateBlank(blank.blank_id, (b) => ({ ...b, weight: num }));
+                                        }
+                                      }}
+                                    />
+                                  </label>
+                                )}
+                                <button
+                                  type="button"
+                                  className="btn btn-xs btn-danger"
+                                  onClick={() => handleRemoveBlank(blank.blank_id)}
+                                >
+                                  {t('authoring.objective.removeOption')}
+                                </button>
+                              </div>
+                            </div>
 
-                      {/* Case-insensitive & Trim whitespace toggles */}
-                      <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', fontSize: '12.5px' }}>
-                        <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
-                          <input
-                            type="checkbox"
-                            checked={Boolean(blank.case_insensitive)}
-                            onChange={(e) =>
-                              updateBlank(blank.blank_id, (b) => ({
-                                ...b,
-                                case_insensitive: e.target.checked,
-                              }))
-                            }
-                          />
-                          <span>{t('authoring.objective.caseInsensitiveToggle')}</span>
-                        </label>
-                        <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
-                          <input
-                            type="checkbox"
-                            checked={blank.trim_whitespace !== false}
-                            onChange={(e) =>
-                              updateBlank(blank.blank_id, (b) => ({
-                                ...b,
-                                trim_whitespace: e.target.checked,
-                              }))
-                            }
-                          />
-                          <span>{t('authoring.objective.trimWhitespaceToggle')}</span>
-                        </label>
-                      </div>
+                            {/* Tag-chip accepted answers */}
+                            <div>
+                              <div style={{ fontSize: '12px', fontWeight: 600, marginBottom: '6px' }}>
+                                {t('authoring.objective.acceptedAnswersLabel')}
+                              </div>
+                              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '6px' }}>
+                                {blank.accepted_answers.map((ans) => (
+                                  <span key={ans} className="badge badge-ok mono" style={{ gap: '6px' }}>
+                                    <span>{ans}</span>
+                                    <button
+                                      type="button"
+                                      aria-label={`${t('authoring.objective.removeOption')} ${ans}`}
+                                      onClick={() =>
+                                        updateBlank(blank.blank_id, (b) => ({
+                                          ...b,
+                                          accepted_answers: b.accepted_answers.filter((item) => item !== ans),
+                                        }))
+                                      }
+                                      style={{
+                                        border: 0,
+                                        background: 'transparent',
+                                        color: 'inherit',
+                                        cursor: 'pointer',
+                                        padding: 0,
+                                        fontWeight: 700,
+                                      }}
+                                    >
+                                      &times;
+                                    </button>
+                                  </span>
+                                ))}
+                              </div>
+                              <div style={{ display: 'flex', gap: '6px' }}>
+                                <input
+                                  type="text"
+                                  className="input"
+                                  data-testid={`objective-blank-chip-input-${blank.blank_id}`}
+                                  placeholder={t('authoring.objective.acceptedAnswerPlaceholder')}
+                                  value={blankChipDrafts[blank.blank_id] ?? ''}
+                                  onChange={(e) =>
+                                    setBlankChipDrafts((prev) => ({
+                                      ...prev,
+                                      [blank.blank_id]: e.target.value,
+                                    }))
+                                  }
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      handleAddAcceptedAnswer(blank.blank_id);
+                                    }
+                                  }}
+                                />
+                                <button
+                                  type="button"
+                                  className="btn btn-sm"
+                                  onClick={() => handleAddAcceptedAnswer(blank.blank_id)}
+                                >
+                                  {t('authoring.objective.addAcceptedAnswer')}
+                                </button>
+                              </div>
+                            </div>
+
+                            {/* Case-insensitive & Trim whitespace toggles */}
+                            <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', fontSize: '12.5px' }}>
+                              <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(blank.case_insensitive)}
+                                  onChange={(e) =>
+                                    updateBlank(blank.blank_id, (b) => ({
+                                      ...b,
+                                      case_insensitive: e.target.checked,
+                                    }))
+                                  }
+                                />
+                                <span>{t('authoring.objective.caseInsensitiveToggle')}</span>
+                              </label>
+                              <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+                                <input
+                                  type="checkbox"
+                                  checked={blank.trim_whitespace !== false}
+                                  onChange={(e) =>
+                                    updateBlank(blank.blank_id, (b) => ({
+                                      ...b,
+                                      trim_whitespace: e.target.checked,
+                                    }))
+                                  }
+                                />
+                                <span>{t('authoring.objective.trimWhitespaceToggle')}</span>
+                              </label>
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
-                  ))}
-                </div>
 
-                <div>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    data-testid="objective-add-blank-btn"
-                    onClick={() =>
-                      commitConfig((prev) => ({
-                        ...prev,
-                        blanks: [...(prev.blanks ?? []), buildDefaultBlank(nextBlankId(prev.blanks ?? []))],
-                      }))
-                    }
-                  >
-                    + {t('authoring.objective.addBlank')}
-                  </button>
-                </div>
+                    <div>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        data-testid="objective-add-blank-btn"
+                        onClick={() => handleInsertBlank()}
+                      >
+                        + {t('authoring.objective.insertBlankBtn')}
+                      </button>
+                    </div>
+                  </>
+                )}
               </div>
             )}
 
@@ -1083,16 +1110,22 @@ export function ObjectiveProblemWorkbench({
                 <h2 style={{ margin: '0 0 8px', fontSize: '16px', fontWeight: 700 }}>{title}</h2>
               )}
               {statementMd.trim() ? (
-                <div
-                  style={{
-                    padding: '12px 14px',
-                    borderRadius: 'var(--radius-sm)',
-                    border: '1px solid var(--border)',
-                    background: 'var(--surface-subtle)',
-                  }}
-                >
-                  <SafeMarkdown content={statementMd} />
-                </div>
+                previewMode === 'solving' && hasInlineFillBlanks(previewPublicConfig, statementMd) ? null : (
+                  <div
+                    style={{
+                      padding: '12px 14px',
+                      borderRadius: 'var(--radius-sm)',
+                      border: '1px solid var(--border)',
+                      background: 'var(--surface-subtle)',
+                    }}
+                  >
+                    {cfg.kind === 'fill_blank' ? (
+                      <FillBlankStaticStem statementMd={statementMd} blanks={cfg.blanks ?? []} />
+                    ) : (
+                      <SafeMarkdown content={statementMd} />
+                    )}
+                  </div>
+                )
               ) : (
                 <div style={{ fontSize: '13px', color: 'var(--text-soft)' }}>
                   {t('authoring.objective.previewEmptyStem')}
@@ -1105,6 +1138,7 @@ export function ObjectiveProblemWorkbench({
                 <FormWidget
                   layout="objective_item"
                   publicConfig={previewPublicConfig}
+                  statementMd={statementMd}
                   value={previewAnswer}
                   onChange={setPreviewAnswer}
                 />

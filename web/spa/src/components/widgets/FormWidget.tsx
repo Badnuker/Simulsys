@@ -6,11 +6,17 @@ import {
   computeObjectiveAnswerProgress,
   isObjectivePublicConfig,
 } from '../../utils/objectiveDraftStorage';
+import {
+  FillBlankInlineStem,
+  getUnreferencedBlanks,
+  hasInlineFillBlanks,
+} from './FillBlankInlineStem';
 import { SafeMarkdown } from './SafeMarkdown';
 
 export interface FormWidgetProps {
   schema?: Record<string, unknown>;
   publicConfig?: Record<string, unknown>;
+  statementMd?: string;
   layout?: string;
   value: Record<string, unknown>;
   onChange: (next: Record<string, unknown>) => void;
@@ -27,6 +33,7 @@ function getFieldError(errors: SchemaValidationError[] | undefined, field: strin
 export function FormWidget({
   schema,
   publicConfig,
+  statementMd,
   layout,
   value,
   onChange,
@@ -44,6 +51,7 @@ export function FormWidget({
     return (
       <ObjectiveSingleItemCard
         config={publicConfig}
+        statementMd={statementMd}
         value={value}
         errors={errors}
         readOnly={readOnly}
@@ -417,12 +425,14 @@ function optionLetter(index: number): string {
 
 function ObjectiveSingleItemCard({
   config,
+  statementMd,
   value,
   errors,
   readOnly,
   onChange,
 }: {
   config: ObjectivePublicConfig & { kind: ObjectiveKind };
+  statementMd?: string;
   value: Record<string, unknown>;
   errors?: SchemaValidationError[];
   readOnly: boolean;
@@ -616,58 +626,98 @@ function ObjectiveSingleItemCard({
           </div>
         )}
 
-        {config.kind === 'fill_blank' && Array.isArray(config.blanks) && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-            {config.blanks.map((blank, idx) => {
-              const blankVal = typeof blankAnswers[blank.blank_id] === 'string' ? blankAnswers[blank.blank_id] : '';
-              const labelText = blank.label?.trim() || `${t('widgets.blankLabelPrefix')} ${idx + 1}`;
-              return (
-                <div
-                  key={blank.blank_id}
-                  id={`objective-blank-${blank.blank_id}`}
-                  data-testid={`objective-blank-${blank.blank_id}`}
-                  style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}
-                >
-                  <label
-                    htmlFor={`input-blank-${blank.blank_id}`}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      fontSize: '13px',
-                      fontWeight: 600,
-                    }}
-                  >
-                    <span>{labelText}</span>
-                    {blank.case_insensitive && (
-                      <span className="badge" style={{ fontWeight: 400 }}>
-                        {t('widgets.caseInsensitiveHint')}
-                      </span>
-                    )}
-                  </label>
-                  <input
-                    id={`input-blank-${blank.blank_id}`}
-                    type="text"
-                    className="input"
-                    aria-label={labelText}
-                    placeholder={t('widgets.fillBlankPlaceholder')}
-                    value={blankVal}
-                    disabled={readOnly}
-                    onChange={(e) => {
-                      const nextBlanks = { ...blankAnswers, [blank.blank_id]: e.target.value };
-                      if (!e.target.value) {
-                        delete nextBlanks[blank.blank_id];
-                      }
-                      onChange(
-                        Object.keys(nextBlanks).length > 0 ? { blank_answers: nextBlanks } : {},
-                      );
-                    }}
-                  />
+        {config.kind === 'fill_blank' && Array.isArray(config.blanks) && (() => {
+          const handleBlankValueChange = (blankId: string, nextVal: string) => {
+            const nextBlanks = { ...blankAnswers, [blankId]: nextVal };
+            if (!nextVal) {
+              delete nextBlanks[blankId];
+            }
+            onChange(Object.keys(nextBlanks).length > 0 ? { blank_answers: nextBlanks } : {});
+          };
+
+          const inlineActive = hasInlineFillBlanks(
+            config as unknown as Record<string, unknown>,
+            statementMd,
+          );
+          const fallbackBlanks = inlineActive
+            ? getUnreferencedBlanks(config, statementMd)
+            : config.blanks;
+
+          return (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              {inlineActive && statementMd && (
+                <FillBlankInlineStem
+                  statementMd={statementMd}
+                  blanks={config.blanks}
+                  blankAnswers={blankAnswers}
+                  readOnly={readOnly}
+                  onChangeBlank={handleBlankValueChange}
+                />
+              )}
+
+              {fallbackBlanks.length > 0 && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px' }}>
+                  {fallbackBlanks.map((blank) => {
+                    const idx = config.blanks!.findIndex((b) => b.blank_id === blank.blank_id);
+                    const blankVal =
+                      typeof blankAnswers[blank.blank_id] === 'string'
+                        ? blankAnswers[blank.blank_id]
+                        : '';
+                    const labelText =
+                      blank.label?.trim() || `${t('widgets.blankLabelPrefix')} ${idx + 1}`;
+                    return (
+                      <div
+                        key={blank.blank_id}
+                        id={`objective-blank-${blank.blank_id}`}
+                        data-testid={`objective-blank-${blank.blank_id}`}
+                        style={{
+                          flex: '1 1 220px',
+                          maxWidth: '340px',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '5px',
+                        }}
+                      >
+                        <label
+                          htmlFor={`input-blank-${blank.blank_id}`}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: '6px',
+                            fontSize: '12.5px',
+                            fontWeight: 600,
+                            color: 'var(--text-muted)',
+                          }}
+                        >
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                            <span className="fb-inline-num">{idx + 1}</span>
+                            <span>{labelText}</span>
+                          </span>
+                          {blank.case_insensitive && (
+                            <span className="badge" style={{ fontWeight: 400 }}>
+                              {t('widgets.caseInsensitiveHint')}
+                            </span>
+                          )}
+                        </label>
+                        <input
+                          id={`input-blank-${blank.blank_id}`}
+                          type="text"
+                          className="input"
+                          aria-label={labelText}
+                          placeholder={t('widgets.fillBlankPlaceholder')}
+                          value={blankVal}
+                          disabled={readOnly}
+                          onChange={(e) => handleBlankValueChange(blank.blank_id, e.target.value)}
+                        />
+                      </div>
+                    );
+                  })}
                 </div>
-              );
-            })}
-          </div>
-        )}
+              )}
+            </div>
+          );
+        })()}
 
         {firstError && (
           <div style={{ fontSize: '13px', color: 'var(--err)', marginTop: '8px' }}>{firstError}</div>

@@ -8,6 +8,7 @@ import { AnswerInputSlot } from '../components/plugin/AnswerInputSlot';
 import { extractAllowedLanguages } from '../components/widgets/AnswerInputRenderer';
 import { GradeReportWidget } from '../components/widgets/GradeReportWidget';
 import { ProblemGroupSolver } from '../components/widgets/ProblemGroupSolver';
+import { hasInlineFillBlanks } from '../components/widgets/FillBlankInlineStem';
 import { SafeMarkdown } from '../components/widgets/SafeMarkdown';
 import { useAuth } from '../contexts/AuthContext';
 import { useCountdown } from '../contexts/CountdownContext';
@@ -847,10 +848,13 @@ export function AssessmentDetailPage() {
                               </div>
                             </div>
                             <div className="va-pane-body" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                              <SafeMarkdown content={itemRevision.statement_md} />
+                              {!hasInlineFillBlanks(publicConfig, itemRevision.statement_md) && (
+                                <SafeMarkdown content={itemRevision.statement_md} />
+                              )}
                               <AnswerInputSlot
                                 descriptor={descriptor}
                                 publicProblemConfig={publicConfig}
+                                statementMd={itemRevision.statement_md}
                                 value={answerContent}
                                 attachments={attachments}
                                 onChange={handleAnswerChange}

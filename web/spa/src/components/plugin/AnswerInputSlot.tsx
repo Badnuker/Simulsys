@@ -9,6 +9,7 @@ import { PluginSlotFrame } from './PluginSlotFrame';
 export interface AnswerInputSlotProps {
   descriptor: PluginUIDescriptor | null;
   publicProblemConfig?: Record<string, unknown>;
+  statementMd?: string;
   value: Record<string, unknown>;
   attachments: AnswerAttachment[];
   onChange: (next: Record<string, unknown>) => void;
@@ -25,6 +26,7 @@ export interface AnswerInputSlotProps {
 export function AnswerInputSlot({
   descriptor,
   publicProblemConfig,
+  statementMd,
   value,
   attachments,
   onChange,
@@ -40,6 +42,7 @@ export function AnswerInputSlot({
       uiSchema={descriptor?.ui_schema}
       answerPayloadSchema={descriptor?.answer_payload_schema}
       publicProblemConfig={publicProblemConfig}
+      statementMd={statementMd}
       value={value}
       attachments={attachments}
       onChange={onChange}

@@ -318,9 +318,59 @@ export function nextOptionId(options: readonly ObjectiveOption[]): string {
 
 export function nextBlankId(blanks: readonly { blank_id: string }[]): string {
   const existing = new Set(blanks.map((b) => b.blank_id));
-  let n = blanks.length + 1;
+  let n = 1;
   while (existing.has(`blank_${n}`)) n++;
   return `blank_${n}`;
+}
+
+function isEmptyBlankConfig(blank: ObjectiveBlankAuthoring): boolean {
+  return (
+    blank.accepted_answers.length === 0 &&
+    !blank.label?.trim() &&
+    blank.weight === undefined
+  );
+}
+
+/**
+ * Keeps fill_blank `blanks` automatically synchronized with `{{blank_id}}` placeholders
+ * in `statementMd`:
+ * - Adds newly typed placeholders in order of appearance.
+ * - Drops blanks removed from `statementMd` when they have no answers/label/weight yet.
+ * - Preserves removed blanks that already have answers so authors never silently lose work.
+ */
+export function syncBlanksWithStatement(
+  statementMd: string,
+  currentBlanks: readonly ObjectiveBlankAuthoring[],
+): { blanks: ObjectiveBlankAuthoring[]; changed: boolean } {
+  const detected = extractBlankIdsFromMarkdown(statementMd);
+  const detectedSet = new Set(detected);
+  const byId = new Map<string, ObjectiveBlankAuthoring>();
+  for (const b of currentBlanks) {
+    byId.set(b.blank_id, b);
+  }
+
+  const next: ObjectiveBlankAuthoring[] = [];
+  for (const id of detected) {
+    next.push(byId.get(id) ?? buildDefaultBlank(id));
+  }
+  for (const b of currentBlanks) {
+    if (!detectedSet.has(b.blank_id) && !isEmptyBlankConfig(b)) {
+      next.push(b);
+    }
+  }
+
+  const changed =
+    next.length !== currentBlanks.length ||
+    next.some((b, i) => b.blank_id !== currentBlanks[i]?.blank_id);
+  return { blanks: next, changed };
+}
+
+export function removeBlankPlaceholderFromMarkdown(statementMd: string, blankId: string): string {
+  const escaped = blankId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return statementMd
+    .replace(new RegExp(`\\{\\{${escaped}\\}\\}`, 'g'), '')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/ +(\r?\n)/g, '$1');
 }
 
 export function reorderArray<T>(items: readonly T[], fromIndex: number, toIndex: number): T[] {
@@ -423,10 +473,10 @@ export function switchObjectiveKind(
     const detected = extractBlankIdsFromMarkdown(statementMd);
     if (detected.length > 0) {
       next.blanks = detected.map((id) => cachedById.get(id) ?? buildDefaultBlank(id));
-    } else if (nextCache.blanks && nextCache.blanks.length > 0) {
-      next.blanks = nextCache.blanks;
+    } else if (nextCache.blanks && nextCache.blanks.some((b) => !isEmptyBlankConfig(b))) {
+      next.blanks = nextCache.blanks.filter((b) => !isEmptyBlankConfig(b));
     } else {
-      next.blanks = [buildDefaultBlank('blank_1')];
+      next.blanks = [];
     }
   }
 
