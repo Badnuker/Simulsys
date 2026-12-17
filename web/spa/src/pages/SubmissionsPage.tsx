@@ -5,7 +5,7 @@ import { submissionsApi } from '../api/submissions';
 import { useLocale } from '../contexts/LocaleContext';
 import type { TranslationKey } from '../i18n';
 import type { EvaluationStatus, ProblemSummary, SubmissionView, Verdict } from '../types/api';
-import { formatDateTime, formatNormalizedScore, verdictBadgeClass } from '../utils/format';
+import { formatDateTime, formatNormalizedScore, shortId, verdictBadgeClass } from '../utils/format';
 
 const STATUS_OPTIONS: readonly EvaluationStatus[] = [
   'Pending',
@@ -214,13 +214,14 @@ export function SubmissionsPage() {
                     const reportHref = `/problems/${sub.problem_id}?${reportQuery.toString()}`;
                     return (
                       <tr key={sub.id}>
-                        <td className="mono">{sub.id.slice(0, 8)}</td>
+                        <td className="mono" title={sub.id}>{shortId(sub.id)}</td>
                         <td>
                           <Link
                             to={`/problems/${sub.problem_id}`}
+                            title={sub.problem_id}
                             style={{ color: 'var(--text)', fontWeight: 600, textDecoration: 'none' }}
                           >
-                            {problemTitleById.get(sub.problem_id) || sub.problem_id.slice(0, 8)}
+                            {problemTitleById.get(sub.problem_id) || shortId(sub.problem_id)}
                           </Link>
                         </td>
                         <td>

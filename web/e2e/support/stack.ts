@@ -8,6 +8,12 @@ import { test as base, type Page } from '@playwright/test';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = path.resolve(__dirname, '../../..');
 
+export function reviewQueueEntry(page: Page, submissionId: string) {
+  return page.getByTestId('review-workbench-3col').getByRole('button').filter({
+    has: page.getByTitle(submissionId, { exact: true }),
+  });
+}
+
 export interface StackInfo {
   baseUrl: string;
   opsUrl: string;
@@ -151,7 +157,7 @@ async function startGoHarness(): Promise<{ info: StackInfo; stop: () => Promise<
 
 export const test = base.extend<object, { stack: StackInfo }>({
   stack: [
-    async ({}, use) => {
+    async ({ }, use) => {
       const externalUrl = process.env.SIMULSYS_E2E_BASE_URL;
       if (externalUrl) {
         await use({

@@ -43,7 +43,7 @@ import {
   type CaseReorderCheckpoint,
 } from '../utils/authoringRecovery';
 import { undoCaseReorder } from '../utils/undoCaseReorder';
-import { formatBytes, formatDateTime } from '../utils/format';
+import { formatBytes, formatDateTime, shortId } from '../utils/format';
 import {
   validateAgainstJsonSchema,
   type SchemaValidationError,
@@ -1147,8 +1147,8 @@ export function ProblemAuthoringPage() {
             <tbody>
               {revisions.map((r) => (
                 <tr key={r.id}>
-                  <td className="mono">
-                    v{r.revision_no} ({r.id.slice(0, 8)})
+                  <td className="mono" title={r.id}>
+                    v{r.revision_no} ({shortId(r.id)})
                   </td>
                   <td>
                     <span className={`badge ${r.archived_at ? 'badge-warn' : 'badge-ok'}`}>

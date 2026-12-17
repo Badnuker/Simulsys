@@ -32,6 +32,7 @@ import type {
 import {
   formatDateTime,
   formatNormalizedScore,
+  shortId,
   verdictBadgeClass,
 } from '../utils/format';
 import {
@@ -560,7 +561,7 @@ export function AssessmentDetailPage() {
         reason: rejudgeReason.trim() || undefined,
       });
       setLastBatch(res.batch);
-      setNotice(`${t('assessments.batchRejudgeCreated')} (${res.batch.id.slice(0, 8)})`);
+      setNotice(`${t('assessments.batchRejudgeCreated')} (${shortId(res.batch.id)})`);
     } catch (err) {
       setError(err instanceof Error ? err.message : t('common.unknownError'));
     }
@@ -1023,7 +1024,7 @@ export function AssessmentDetailPage() {
                               <tbody>
                                 {itemSubmissions.map((sub) => (
                                   <tr key={sub.id}>
-                                    <td className="mono">{sub.id.slice(0, 8)}</td>
+                                    <td className="mono" title={sub.id}>{shortId(sub.id)}</td>
                                     <td>{sub.effective_status ?? '-'}</td>
                                     <td>
                                       <span className={verdictBadgeClass(sub.effective_verdict, sub.effective_status)}>
@@ -1363,7 +1364,7 @@ export function AssessmentDetailPage() {
                   {scores.map((s) => (
                     <tr key={`${s.user_id}-${s.assessment_item_id}`}>
                       <td className="mono">{s.user_id}</td>
-                      <td className="mono">{s.assessment_item_id.slice(0, 8)}</td>
+                      <td className="mono" title={s.assessment_item_id}>{shortId(s.assessment_item_id)}</td>
                       <td className="mono">{s.effective_points.toFixed(2)}</td>
                       <td>
                         {s.effective_verdict ? (
@@ -1432,8 +1433,8 @@ export function AssessmentDetailPage() {
               <tbody>
                 {submissions.map((sub) => (
                   <tr key={sub.id}>
-                    <td className="mono">{sub.id.slice(0, 8)}</td>
-                    <td className="mono">{sub.user_id.slice(0, 8)}</td>
+                    <td className="mono" title={sub.id}>{shortId(sub.id)}</td>
+                    <td className="mono" title={sub.user_id}>{shortId(sub.user_id)}</td>
                     <td>
                       <span className="badge">{sub.effective_status}</span>{' '}
                       {sub.has_review_record && (

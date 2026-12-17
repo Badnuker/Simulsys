@@ -3,6 +3,7 @@ import {
   expect,
   loginViaUI,
   logoutViaUI,
+  reviewQueueEntry,
   test,
   type StackInfo,
 } from '../support/stack';
@@ -681,10 +682,7 @@ test.describe('Problem Group, 4-Kind Objective, Assessment Shuffling & Security 
     await page.goto(`${stack.baseUrl}/review`, { waitUntil: 'domcontentloaded' });
     await expect(page.getByTestId('review-workbench-3col')).toBeVisible();
 
-    await page
-      .getByTestId('review-workbench-3col')
-      .getByRole('button', { name: new RegExp(groupSubId.slice(0, 8)) })
-      .click();
+    await reviewQueueEntry(page, groupSubId).click();
     await expect(page.getByTestId('review-group-member-tabs')).toBeVisible();
     await page.getByTestId(`review-member-tab-${inlineSaMemberId}`).click();
     const rubricInputs = page.locator('input[aria-label^="rubric-score-"]');

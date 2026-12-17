@@ -27,6 +27,7 @@ import {
   formatDateTime,
   formatNormalizedScore,
   isTerminalEvaluationStatus,
+  shortId,
   verdictBadgeClass,
 } from '../utils/format';
 import {
@@ -732,7 +733,7 @@ export function ProblemDetailPage() {
                   <tbody>
                     {submissions.map((sub) => (
                       <tr key={sub.id}>
-                        <td className="mono">{sub.id.slice(0, 8)}</td>
+                        <td className="mono" title={sub.id}>{shortId(sub.id)}</td>
                         <td>
                           <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                             <span className="badge">

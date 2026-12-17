@@ -20,7 +20,7 @@ import type {
   ShortAnswerRubricItem,
   SubmissionView,
 } from '../types/api';
-import { formatBytes, formatDateTime, formatNormalizedScore, verdictBadgeClass } from '../utils/format';
+import { formatBytes, formatDateTime, formatNormalizedScore, shortId, verdictBadgeClass } from '../utils/format';
 import { canWaiveLatePenalty, validateRubricConsistency } from '../utils/reviewValidation';
 
 export function ReviewWorkbenchPage() {
@@ -152,8 +152,8 @@ export function ReviewWorkbenchPage() {
           evalId ? assessmentsApi.listReviews(evalId).catch(() => ({ reviews: [] })) : Promise.resolve({ reviews: [] }),
           sub.assessment_item_id
             ? assessmentsApi
-                .getItemRevision(selectedAssessmentId, sub.assessment_item_id)
-                .catch(() => null)
+              .getItemRevision(selectedAssessmentId, sub.assessment_item_id)
+              .catch(() => null)
             : Promise.resolve(null),
         ]);
         if (!active) return;
@@ -185,7 +185,7 @@ export function ReviewWorkbenchPage() {
           const memberDef = groupMeta.find((gm) => gm.member_id === awaitingMember.member_id);
           const memberCfg = (memberDef?.problem_config ??
             memberDef?.public_problem_config ??
-            {}) as Record<string, unknown>;
+          {}) as Record<string, unknown>;
           setReferenceSolution(
             typeof memberCfg.reference_solution === 'string'
               ? memberCfg.reference_solution
@@ -214,7 +214,7 @@ export function ReviewWorkbenchPage() {
 
           const cfg = (itemRevRes?.revision?.problem_config ??
             itemRevRes?.revision?.public_problem_config ??
-            {}) as Record<string, unknown>;
+          {}) as Record<string, unknown>;
           setReferenceSolution(
             typeof cfg.reference_solution === 'string' ? cfg.reference_solution : null,
           );
@@ -276,7 +276,7 @@ export function ReviewWorkbenchPage() {
     const memberDef = itemGroupMembers.find((gm) => gm.member_id === member.member_id);
     const memberCfg = (memberDef?.problem_config ??
       memberDef?.public_problem_config ??
-      {}) as Record<string, unknown>;
+    {}) as Record<string, unknown>;
     setReferenceSolution(
       typeof memberCfg.reference_solution === 'string' ? memberCfg.reference_solution : null,
     );
@@ -466,8 +466,8 @@ export function ReviewWorkbenchPage() {
                     }}
                   >
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <span className="mono" style={{ fontWeight: 600, fontSize: '13px' }}>
-                        {sub.id.slice(0, 8)}
+                      <span className="mono" title={sub.id} style={{ fontWeight: 600, fontSize: '13px' }}>
+                        {shortId(sub.id)}
                       </span>
                       <span className="badge">{sub.effective_status}</span>
                     </div>
@@ -494,7 +494,7 @@ export function ReviewWorkbenchPage() {
         <section className="card va-pane-locked">
           <div className="card-head">
             <strong>{t('review.answerColTitle')}</strong>
-            {selectedSub && <span className="badge mono">{selectedSub.id.slice(0, 8)}</span>}
+            {selectedSub && <span className="badge mono" title={selectedSub.id}>{shortId(selectedSub.id)}</span>}
           </div>
           <div className="va-pane-body" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
             {!selectedSub ? (
@@ -539,9 +539,9 @@ export function ReviewWorkbenchPage() {
                     const rawContent = selectedSub.answer_payload?.content;
                     const memberContent =
                       isGroupSubmission &&
-                      selectedMemberEval &&
-                      rawContent &&
-                      typeof rawContent === 'object'
+                        selectedMemberEval &&
+                        rawContent &&
+                        typeof rawContent === 'object'
                         ? (rawContent as Record<string, unknown>)[selectedMemberEval.member_id]
                         : rawContent;
                     if (isGroupSubmission && memberContent === undefined) {

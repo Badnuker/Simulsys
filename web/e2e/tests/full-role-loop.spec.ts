@@ -3,6 +3,7 @@ import {
   expect,
   loginViaUI,
   logoutViaUI,
+  reviewQueueEntry,
   test,
   type StackInfo,
 } from '../support/stack';
@@ -623,8 +624,7 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
     await expect(page.getByTestId('review-workbench-3col')).toBeVisible();
 
     // Select student1's Short Answer submission in the review queue.
-    const shortIdPrefix = assessmentShortAnswerSubId.slice(0, 8);
-    await page.getByTestId('review-workbench-3col').getByRole('button', { name: new RegExp(shortIdPrefix) }).click();
+    await reviewQueueEntry(page, assessmentShortAnswerSubId).click();
 
     await page.getByLabel('rubric-score-correctness').fill('50');
     await page.getByLabel('rubric-score-clarity').fill('35');

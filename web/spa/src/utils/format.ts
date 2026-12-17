@@ -81,6 +81,23 @@ export function verdictBadgeClass(
   }
 }
 
+/**
+ * Returns a short display identifier from a UUID.
+ * Because Simulsys IDs are UUIDv7 (timestamp-prefixed, where the leading 8 hex chars
+ * stay identical for ~65.5 seconds), we slice from the random tail so consecutive
+ * submissions and records are immediately distinguishable.
+ */
+export function shortId(id: string | null | undefined, length = 8): string {
+  if (!id) {
+    return '-';
+  }
+  const trimmed = id.trim();
+  if (trimmed.length <= length) {
+    return trimmed;
+  }
+  return trimmed.slice(-length);
+}
+
 export function resolvePathValue(obj: unknown, dotPath: string): unknown {
   if (!obj || typeof obj !== 'object' || !dotPath) {
     return undefined;
