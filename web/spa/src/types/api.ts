@@ -131,6 +131,7 @@ export interface GroupDraftMemberView {
   source_title: string;
   source_statement_md?: string;
   source_draft_config?: Record<string, unknown>;
+  source_public_config?: Record<string, unknown>;
   source_draft_version?: number;
   source_visibility: 'public' | 'private';
   source_visibility_scope: ProblemVisibilityScope;
@@ -774,6 +775,8 @@ export interface AssessmentSummary {
   scoring_aggregation: ScoringAggregation;
   during_assessment: VisibilityPolicy;
   after_assessment: VisibilityPolicy;
+  shuffle_items?: boolean;
+  shuffle_options?: boolean;
   created_by: string;
   created_at: string;
   my_roles?: AssessmentRole[];

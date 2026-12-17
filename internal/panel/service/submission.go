@@ -773,6 +773,11 @@ func (s *SubmissionService) GetEvaluation(ctx context.Context, actor *auth.Princ
 	if len(memberEvals) > 0 {
 		view.MemberEvaluations = memberEvals
 	}
+	if !role.IsStaffViewer() && sub.AssessmentID != nil && sub.AssessmentItemID != nil && sub.AssessmentAttemptID != nil && s.assessments != nil {
+		if policy, pErr := s.assessments.ResolveItemPolicy(ctx, *sub.AssessmentID, *sub.AssessmentItemID); pErr == nil && (policy.ShuffleItems || policy.ShuffleOptions) {
+			applyAssessmentShuffleToReport(view.Report, view.MemberEvaluations, *sub.AssessmentAttemptID, sub.ProblemRevisionID, policy.ShuffleItems, policy.ShuffleOptions)
+		}
+	}
 	if (ev.Status == gradereport.StatusPending || ev.Status == gradereport.StatusRunning) && s.execution.canceler != nil {
 		view.LiveProgress = visibility.RedactLiveProgress(role, s.execution.canceler.LiveProgress(ev.ID))
 	}

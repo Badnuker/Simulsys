@@ -468,4 +468,150 @@ describe('ProblemGroupWorkbench & Library Integration', () => {
       expect(onReload).toHaveBeenCalled();
     });
   });
+
+  it('supports simulating item and option shuffling in the right-hand preview panel while pinning shared material and keeping true_false fixed', async () => {
+    const user = userEvent.setup();
+    const onReload = vi.fn().mockResolvedValue(undefined);
+
+    const detailWithMembers: ProblemAuthoringDetail = {
+      ...MOCK_GROUP_DETAIL,
+      statement_md: 'Shared Passage Header',
+      group_members: [
+        {
+          member_id: 'm_1',
+          ordinal: 1,
+          points: 10,
+          source_problem_id: 'p-1',
+          source_title: 'Q1 Single',
+          source_visibility: 'private',
+          source_visibility_scope: 'group_private',
+          source_plugin_id: 'builtin.objective',
+          source_plugin_version: '1.0.0',
+          source_draft_config: {
+            kind: 'single_choice',
+            options: [
+              { option_id: 'o1', content_md: 'Alpha' },
+              { option_id: 'o2', content_md: 'Beta' },
+              { option_id: 'o3', content_md: 'Gamma' },
+              { option_id: 'o4', content_md: 'Delta' },
+            ],
+            answer_key: 'o1',
+          },
+          pinned_revision_no: 1,
+          has_upstream_update: false,
+        },
+        {
+          member_id: 'm_2',
+          ordinal: 2,
+          points: 10,
+          source_problem_id: 'p-2',
+          source_title: 'Q2 TrueFalse',
+          source_visibility: 'private',
+          source_visibility_scope: 'group_private',
+          source_plugin_id: 'builtin.objective',
+          source_plugin_version: '1.0.0',
+          source_draft_config: { kind: 'true_false', answer_key: true },
+          pinned_revision_no: 1,
+          has_upstream_update: false,
+        },
+        {
+          member_id: 'm_3',
+          ordinal: 3,
+          points: 10,
+          source_problem_id: 'p-3',
+          source_title: 'Q3 Choice',
+          source_visibility: 'public',
+          source_visibility_scope: 'library',
+          source_plugin_id: 'builtin.objective',
+          source_plugin_version: '1.0.0',
+          source_public_config: {
+            kind: 'single_choice',
+            options: [
+              { option_id: 'x1', content_md: 'One' },
+              { option_id: 'x2', content_md: 'Two' },
+              { option_id: 'x3', content_md: 'Three' },
+            ],
+          },
+          pinned_revision_no: 1,
+          has_upstream_update: false,
+        },
+        {
+          member_id: 'm_4',
+          ordinal: 4,
+          points: 10,
+          source_problem_id: 'p-4',
+          source_title: 'Q4 Coding',
+          source_visibility: 'public',
+          source_visibility_scope: 'library',
+          source_plugin_id: 'plugin.oi_coding',
+          source_plugin_version: '1.0.0',
+          pinned_revision_no: 1,
+          has_upstream_update: false,
+        },
+      ],
+    };
+
+    render(
+      <LocaleProvider>
+        <MemoryRouter>
+          <ProblemGroupWorkbench
+            detail={detailWithMembers}
+            plugins={MOCK_PLUGINS}
+            onReload={onReload}
+          />
+        </MemoryRouter>
+      </LocaleProvider>,
+    );
+
+    const previewPanel = screen.getByTestId('group-preview-panel');
+    expect(previewPanel).toBeInTheDocument();
+    expect(screen.getByTestId('preview-shared-material')).toHaveTextContent('Shared Passage Header');
+
+    const getPreviewMemberOrder = () =>
+      Array.from(screen.getByTestId('preview-member-list').children).map((el) =>
+        el.getAttribute('data-testid'),
+      );
+    const getPreviewQ1Options = () =>
+      Array.from(screen.getByTestId('preview-options-m_1').children).map((el) =>
+        el.getAttribute('data-testid'),
+      );
+
+    expect(getPreviewMemberOrder()).toEqual([
+      'preview-member-m_1',
+      'preview-member-m_2',
+      'preview-member-m_3',
+      'preview-member-m_4',
+    ]);
+    expect(getPreviewQ1Options()).toEqual([
+      'preview-option-o1',
+      'preview-option-o2',
+      'preview-option-o3',
+      'preview-option-o4',
+    ]);
+
+    // Toggle both simulated shuffle checkboxes
+    await user.click(screen.getByTestId('preview-simulate-shuffle-items'));
+    await user.click(screen.getByTestId('preview-simulate-shuffle-options'));
+    expect(screen.getByTestId('preview-reroll-shuffle-btn')).toBeInTheDocument();
+
+    // Shared material stays pinned above member list
+    expect(screen.getByTestId('preview-shared-material')).toHaveTextContent('Shared Passage Header');
+    // True/False member never renders shuffled options
+    expect(screen.queryByTestId('preview-options-m_2')).not.toBeInTheDocument();
+
+    // Re-rolling seed changes permutation across attempts without altering the main authoring list
+    const seenMemberOrders = new Set<string>([getPreviewMemberOrder().join(',')]);
+    const seenOptionOrders = new Set<string>([getPreviewQ1Options().join(',')]);
+    for (let i = 0; i < 6; i++) {
+      await user.click(screen.getByTestId('preview-reroll-shuffle-btn'));
+      seenMemberOrders.add(getPreviewMemberOrder().join(','));
+      seenOptionOrders.add(getPreviewQ1Options().join(','));
+    }
+    expect(seenMemberOrders.size).toBeGreaterThan(1);
+    expect(seenOptionOrders.size).toBeGreaterThan(1);
+
+    // Authoring member cards remain in canonical order
+    expect(screen.getByTestId('group-member-card-0')).toHaveTextContent('Q1 Single');
+    expect(screen.getByTestId('group-member-card-1')).toHaveTextContent('Q2 TrueFalse');
+  });
 });

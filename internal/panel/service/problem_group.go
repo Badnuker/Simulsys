@@ -46,6 +46,7 @@ type GroupDraftMemberView struct {
 	SourceTitle            string          `json:"source_title"`
 	SourceStatementMD      string          `json:"source_statement_md,omitempty"`
 	SourceDraftConfig      json.RawMessage `json:"source_draft_config,omitempty"`
+	SourcePublicConfig     json.RawMessage `json:"source_public_config,omitempty"`
 	SourceDraftVersion     int64           `json:"source_draft_version,omitempty"`
 	SourceVisibility       string          `json:"source_visibility"`
 	SourceVisibilityScope  string          `json:"source_visibility_scope"`
@@ -1505,6 +1506,11 @@ func (s *ProblemService) loadGroupDraftMembersView(ctx context.Context, groupID 
 			mv.SourceStatementMD = srcProb.StatementMD
 			mv.SourceDraftConfig = json.RawMessage(srcProb.DraftConfigJSON)
 			mv.SourceDraftVersion = srcProb.DraftVersion
+		} else if pinnedRev != nil {
+			mv.SourceStatementMD = pinnedRev.StatementMD
+			if pub, err := s.projectRevisionForStudent(ctx, *pinnedRev); err == nil {
+				mv.SourcePublicConfig = pub.PublicProblemConfig
+			}
 		}
 		views = append(views, mv)
 	}

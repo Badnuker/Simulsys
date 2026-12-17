@@ -422,6 +422,8 @@ CREATE TABLE assessments (
     scoring_aggregation      TEXT NOT NULL DEFAULT 'best_score' CHECK (scoring_aggregation IN ('best_score', 'latest_submission')),
     visibility_during        TEXT NOT NULL DEFAULT 'score_and_verdict_only' CHECK (visibility_during IN ('none', 'score_and_verdict_only', 'case_summary', 'full_feedback')),
     visibility_after         TEXT NOT NULL DEFAULT 'full_feedback' CHECK (visibility_after IN ('none', 'score_and_verdict_only', 'case_summary', 'full_feedback')),
+    shuffle_items            BOOLEAN NOT NULL DEFAULT FALSE,
+    shuffle_options          BOOLEAN NOT NULL DEFAULT FALSE,
     created_by               UUID NOT NULL REFERENCES users(id),
     created_at               TIMESTAMPTZ NOT NULL,
     updated_at               TIMESTAMPTZ NOT NULL,

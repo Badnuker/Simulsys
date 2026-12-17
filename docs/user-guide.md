@@ -58,19 +58,17 @@ Simulsys 将题目拆分为**可编辑草稿（`Problem`）**与**不可变版�
 
 当前版本提供两款内置题型插件与一款随仓发布的官方外置编程/交互题插件（`plugin.oi_coding`）。注意：**任何插件均需同时在面板侧注册并启用清单（`POST /api/v1/admin/plugins`，默认启用，也可传 `"enabled": false`），并在测评节点侧显式激活（内置插件通过 `--enabled-plugins` / `SIMULSYS_ENABLED_PLUGINS`，外置插件包按 `<plugins-dir>/<plugin_id>/<version>/` 放置于 `--plugins-dir` / `SIMULSYS_PLUGINS_DIR` 下）**后才能使用。
 
-### 3.1 客观题（`builtin.objective`）
+### 3.1 客观单题（`builtin.objective`）
 
-支持在单道题目中组合多道小题，自动判分并秒级出分。
+每道 `builtin.objective` 题目严格对应 **1 道客观小题**，外层 `statement_md` 即唯一题干（支持 Markdown、LaTeX 数学公式与代码块），由 `Judge Node` 自动判分并秒级出分；如需组合多道客观题或混编其他题型，请使用平台级 **`Problem Group`（题组）**。
 
-支持的小题类型（`kind`）：
-- **`single_choice`（单选题）**：提供 `options` 选项列表与字符串 `answer_key`，选中正确答案得满分。
-- **`multi_choice`（多选题）**：提供 `options` 与字符串数组 `answer_key`。
-  - 选出全部正确答案得满分；
-  - 只要包含任意错误选项，无论是否开启部分得分均得 0 分；
-  - 若漏选且开启 `partial_credit: true`，按选对个数占正确选项总数的比例给分（判定结论为 `Partial`）。
-- **`fill_blank`（填空题）**：支持单个标准答案字符串或等价答案数组，自动去除首尾空白；可通过 `case_insensitive: true` 忽略英文大小写。
+支持的 4 种客观小题类型（`kind`）：
+- **`single_choice`（单选题）**：每个选项携带不可变 `option_id` 与支持 Markdown/LaTeX 的 `content_md`，隐藏的 `answer_key` 仅引用稳定 `option_id`（修改选项文字或开启活动打乱均不会破坏判分）。
+- **`multi_choice`（多选题）**：`answer_key` 为 `option_id` 数组；只要选入任意错误选项即判定 `WrongAnswer` 得 0 分；漏选时支持三档部分得分策略（`partial_credit_mode`：`none` 严格全对 / `proportional` 按命中比例 / `half_credit` 非空真子集给半分）。
+- **`true_false`（判断题）**：布尔型 `answer_key`，界面固定呈现「正确 / 错误」两张卡片，且永不参与选项打乱。
+- **`fill_blank`（一题多空填空题）**：在题干中插入规范空位占位符，按 `blanks[]` 定义每个空位的稳定 `blank_id`、可选权重 `weight`、多个等价参考答案 `accepted_answers[]`，以及每空独立的忽略大小写（`case_insensitive`）与去除首尾空白（`trim_whitespace`）开关。
 
-每道小题可单独设置反馈可见性 `visibility`（`public`、`hidden`、`after_close`，控制该小题评分项与用例结果的可见范围，不隐藏题干也不从总分排除）与分值 `points`，系统自动计算每道小题的得分明细（`Score Item`）与整题归一化总分（`0` ～ `1`）。
+所有客观单题均支持可选的 `explanation_md`（题目解析，支持 Markdown/LaTeX）与自由练习解析开关 `show_explanation_in_practice`。标准答案与解析均不标注 `x-student-visible`，作答期绝不下发；在测评活动（`Assessment`）中是否展示参考答案与解析，统一由活动的 `during_assessment` / `after_assessment` 策略决定。
 
 ### 3.2 主观简答题（`builtin.short_answer`）
 
@@ -104,6 +102,15 @@ Simulsys 将题目拆分为**可编辑草稿（`Problem`）**与**不可变版�
   - 支持扁平测试点列表（`cases`）或带依赖关系的子任务（`subtasks`：支持 `scoring_mode: "min" | "sum"`、`depends_on`、`fail_fast`），并可通过顶层 `batch_size` 控制测试点打包调度粒度；评测期间通过 `live_progress` 实时上报已完成用例数；
   - 测试点路径（`cases`、`subtasks[].cases`）、`checker`、`interactor`、`extra_compile_files` 与 `batch_size` 均默认为服务端隐藏字段，绝不会下发给普通学生。
 - **自定义题型扩展**：如需开发新题型插件，可使用仓库内置的 Go SDK（`sdk/go/pluginsdk`）或 Python SDK（`sdk/python`，附带参考插件 `plugins/python_reference` 与离线 `FakeHostService` 单测替身）。
+
+### 3.4 平台级题组（`Problem Group`）
+
+`Problem Group` 是 `Panel` 原生提供的跨题型容器型 `Problem`（首次发布分配独立 `G1000+` `Problem Code`，原子题保持 `P1000+`；严格禁止题组嵌套题组），可将任意已安装 `Problem Plugin`（包括客观单题、主观简答题、OI 编程/交互题及第三方自定义槽位插件）按自定义分值权重组合为一个可复用的整体：
+
+- **多种高效组题路径**：支持从题库按题型/关键词/题号多选已发布原子题、对声明式轻量题型（如客观题、简答题）在题组内直接**行内新建**（底层为 `group_private` 私有子题，不污染公共题库，可随时一键「沉淀到题库」转为独立原子题）、对重型插件快捷新建并回挂，以及通过**智能批量粘贴导入**将纯文本/Markdown 题库一键解析纠错并批量建题。
+- **不可变版本冻结与源题同步**：发布题组版本时，系统原子校验并发布所有变更过的 `group_private` 行内成员，冻结锁定每个成员的不可变 `child_problem_revision_id`、顺序与分值权重（零拷贝复用大型测试数据包并受引用保护）。草稿期自动检测引用库题的上游新版本（如 `v1 -> v2`），支持单题或一键全部同步。
+- **上下文权限继承与防越权隔离**：教师可将 `private` 考题直接编入题组并挂载进测评活动；学生在授权的题组或活动上下文内自动继承读取冻结成员的公开视图，但直接通过题号 URL 脱离上下文访问 `private` 源题或 `group_private` 子题会被严格拒绝。
+- **插件无关扇出评测、渐进出分与单成员治理**：学生整组提交单份 `Submission` 后，`Panel` 插件无关地为各成员扇出标准子评测并通过 SSE 实时汇聚进度与加权归一化总分（客观题等快任务秒级出分，重型/主观成员异步推进）；支持针对单个成员独立发起 `Rejudge` 或追加人工 `Review Record`，避免重复消耗同组其他成员算力。
 
 ---
 
@@ -139,6 +146,7 @@ Simulsys 不区分“作业系统”和“考试系统”，而是用统一的 *
   4. `full_feedback`：展示完整允许公开的明细与产物。
   > 活动可见性设置会与题目内各测试点/小题自身的 `public` / `hidden` / `after_close` 标签**取更严格的交集**生效。
 - **题项级覆盖**：向活动添加题目（`Assessment Item`）时，可设定本题在本次活动中的满分权重 `max_points`（将题目的 `0` ～ `1` 归一化得分按权重折算），也可通过 `policy_overrides` 为单道题单独覆写策略。
+- **活动级防抄袭确定性打乱（`shuffle_items` / `shuffle_options`）**：可在 `Assessment` 级配置活动默认开关，并在 `Assessment Item` 级通过 `policy_overrides` 单项覆盖（支持创建时配置与管理页随时编辑；纯题库自由练习永不打乱）。开启后，学生进入作答场次拉取题项以及交卷后回看 `Grade Report` 时，服务端均按 `(assessment_attempt_id, revision_id, member_id)` 确定性派生展示顺序——不同学生看到不同题序与选项序，同一学生刷新页面、断网重连及回看报告时顺序始终一致；题组公共 `statement_md` 固定置顶，判断题始终保持「正确 / 错误」顺序；提交载荷仅记录稳定 `member_id`、`option_id` 与 `blank_id`，判分结果与不打乱时完全一致。
 - **成绩册**：`Admin` 与 `Assessment Manager` 可通过 `GET /api/v1/assessments/{assessment_id}/gradebook` 查询活动成绩册，也可调用 `POST /api/v1/assessments/{assessment_id}/gradebook/rebuild` 基于不可变历史记录全量重建成绩册投影。
 
 ---
@@ -184,7 +192,9 @@ Simulsys 不区分“作业系统”和“考试系统”，而是用统一的 *
     - 确认导入后，按[测试数据包规则](#2-题库管理与不可变版本)更新草稿。「测试数据与文件」可实时预览由当前编辑内容生成的 `dataset.json`，但不会将它存为评测文件。「导出数据包」可选 `.tar` 或 `.zip`，导出的压缩包可重新导入。
     - 点击「添加测试点」后默认直接填写数据。可见性右侧的「保存」只提交本行配置和文件，刷新清单并切换为「关联数据文件路径」。其他修改留在编辑器中。要修改已保存的数据，切回「直接填写用例数据」即可读入原文。
     - 移除测试点或子任务后，文件列表立即以新路径预览保留的文件。点击「撤销结构调整」可恢复原顺序和被移除的测试点，不影响其他题目设置；点击「保存草稿」才会提交重排。文件内容统一在「评测配置与子任务」中编辑。
-  - **其余 `Problem Plugin` 等高三栏出题工作台**：面向 `builtin.objective`、`builtin.short_answer` 及提供自定义 `problem_editor` `Plugin UI Slot` 的其他 `Problem Plugin`，保留等高三栏布局，并行展示只读 `Dataset Manifest` 摘要（不触发原始数据包下载审计）、`problem_editor` 槽位/`ui_schema` 表单/JSON 源码切换与 `ValidateProblem` 发布诊断，以及剥离敏感字段后的实时 `x-student-visible` 考生预览；
-  - **人工评阅工作台**：按活动筛选 `AwaitingReview` 与全部提交，由宿主 SPA 原生独占掌控 `Review Record` Rubric 表单（实时校验分项之和与归一化总分一致、禁止自评、仅 `Assessment Manager`/`Admin` 可见迟交豁免、`internal_note` 永不下发考生）。
+  - **客观单题原生工作台（`builtin.objective`）**：隐藏无关的 `Dataset Workspace`，采用左编右览双屏（窄屏自动切 Tab），支持 4 种题型胶囊无损切换、题干缺省标题自动推导、点击勾选标答、拖拽排序与回车增项、多空填空标签芯片录入、三档多选部分分、折叠解析区以及「作答态 / 批改态」实时学生预览；提交后以可视化逐题批改卡片呈现作答、得分、按策略高亮的标准答案与渲染后的 Markdown/LaTeX 解析。
+  - **`Problem Group` 三段式编排工作台**：顶栏实时汇总题数、总分与发布状态，主区支持可折叠公共材料、成员排序与内联改分、按题型/目标总分批量设分、库题多选抽屉、行内新建与一键沉淀、纯前端**智能批量粘贴导入**与上游源题更新同步横幅；右侧提供结构大纲、题型分值占比以及支持本地切换「模拟打乱题目 / 模拟打乱选项」的实时考生预览面板。
+  - **其余 `Problem Plugin` 等高三栏出题工作台**：面向 `builtin.short_answer` 及提供自定义 `problem_editor` `Plugin UI Slot` 的第三方 `Problem Plugin`，保留等高三栏布局，并行展示只读 `Dataset Manifest` 摘要（不触发原始数据包下载审计）、`problem_editor` 槽位/`ui_schema` 表单/JSON 源码切换与 `ValidateProblem` 发布诊断，以及剥离敏感字段后的实时 `x-student-visible` 考生预览；
+  - **人工评阅工作台**：按活动筛选 `AwaitingReview` 与全部提交（支持跨题型 `Problem Group` 按成员标签页逐项评阅），由宿主 SPA 原生独占掌控 `Review Record` Rubric 表单（实时校验分项之和与归一化总分一致、禁止自评、仅 `Assessment Manager`/`Admin` 可见迟交豁免、`internal_note` 永不下发考生）。
 - **Plugin Package 上传与沙箱 `Plugin UI Slot`**：管理员可在插件管理页上传 `.tar.gz`/`.zip` `Plugin Package`（含 `manifest.json` 与 `web/` 静态资产，忽略 `runtime.json`），宿主通过 `/plugin-assets/{plugin_id}/{version}/...`（`connect-src 'none'` CSP + `Access-Control-Allow-Origin: *`）在禁用 `allow-same-origin` 的 `sandbox="allow-scripts"` `iframe` 中安全挂载自定义槽位（如 `plugin.oi_coding` 交互对局回放器），遇 `5s` 超时或异常自动确定性降级为宿主基础视图。
 - **内置运维台与 `SystemError` 排障**：管理员运维页每 5 秒自动轮询 `/api/v1/admin/ops/status` 与 `/api/v1/admin/nodes`，醒目展示 全部 5 类高危红灯、三类 `Execution Class` 队列深度/等待时长及节点 Credit 与熔断状态，并提供节点注册令牌/排空/吊销、用户批量导入、不可变审计日志导出，以及按 `Work Unit` 尝试时间线与 14 天 TTL 溢出诊断附件排查 `SystemError` 的在线排障工作台。

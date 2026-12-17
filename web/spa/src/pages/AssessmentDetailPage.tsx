@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { assessmentsApi } from '../api/assessments';
 import { problemsApi } from '../api/problems';
+import { submissionsApi } from '../api/submissions';
 import { AnswerInputSlot } from '../components/plugin/AnswerInputSlot';
 import { extractAllowedLanguages } from '../components/widgets/AnswerInputRenderer';
 import { GradeReportWidget } from '../components/widgets/GradeReportWidget';
@@ -116,6 +117,11 @@ export function AssessmentDetailPage() {
   const [newItemMaxPoints, setNewItemMaxPoints] = useState('100');
   const [newItemOrdinal, setNewItemOrdinal] = useState('');
   const [newItemOverrides, setNewItemOverrides] = useState('{}');
+  const [newItemShuffleItemsOverride, setNewItemShuffleItemsOverride] = useState<'inherit' | 'on' | 'off'>('inherit');
+  const [newItemShuffleOptionsOverride, setNewItemShuffleOptionsOverride] = useState<'inherit' | 'on' | 'off'>('inherit');
+  const [editShuffleItems, setEditShuffleItems] = useState(false);
+  const [editShuffleOptions, setEditShuffleOptions] = useState(false);
+  const [savingShuffle, setSavingShuffle] = useState(false);
   const [members, setMembers] = useState<AssessmentMember[]>([]);
   const [grantUserId, setGrantUserId] = useState('');
   const [grantRole, setGrantRole] = useState<AssessmentRole>('participant');
@@ -135,6 +141,8 @@ export function AssessmentDetailPage() {
     try {
       const res = await assessmentsApi.get(assessmentId);
       setAssessment(res.assessment);
+      setEditShuffleItems(Boolean(res.assessment.shuffle_items));
+      setEditShuffleOptions(Boolean(res.assessment.shuffle_options));
       setItems(res.items ?? []);
       setMyRoles(res.my_roles ?? []);
       setMyAttempt(res.my_attempt ?? null);
@@ -183,8 +191,8 @@ export function AssessmentDetailPage() {
         const rev = revRes.revision;
         setItemRevision(rev);
         const isGroup = rev.problem_kind === 'group' && Array.isArray(rev.group_members);
-        const subsRes = await assessmentsApi
-          .listSubmissions(assessmentId)
+        const subsRes = await submissionsApi
+          .list({ assessment_id: assessmentId, limit: 50 })
           .catch(() => ({ submissions: [] }));
         if (!active) return;
         const filteredSubs = (subsRes.submissions ?? []).filter(
@@ -263,7 +271,7 @@ export function AssessmentDetailPage() {
     return () => {
       active = false;
     };
-  }, [assessmentId, selectedItemId, t]);
+  }, [assessmentId, selectedItemId, myAttempt?.id, t]);
 
   // Load manager datasets when switching to manager tabs.
   useEffect(() => {
@@ -349,8 +357,8 @@ export function AssessmentDetailPage() {
         setActiveEvalId(res.evaluation.id);
         setInitialEval(res.evaluation);
         setSolveSubPage('report');
-        assessmentsApi
-          .listSubmissions(assessmentId)
+        submissionsApi
+          .list({ assessment_id: assessmentId, limit: 50 })
           .then((r) =>
             setItemSubmissions(
               (r.submissions ?? []).filter((s) => s.assessment_item_id === selectedItemId),
@@ -392,8 +400,8 @@ export function AssessmentDetailPage() {
       setActiveEvalId(res.evaluation.id);
       setInitialEval(res.evaluation);
       setSolveSubPage('report');
-      assessmentsApi
-        .listSubmissions(assessmentId)
+      submissionsApi
+        .list({ assessment_id: assessmentId, limit: 50 })
         .then((r) =>
           setItemSubmissions(
             (r.submissions ?? []).filter((s) => s.assessment_item_id === selectedItemId),
@@ -418,6 +426,49 @@ export function AssessmentDetailPage() {
     }
   }
 
+  async function handleSaveShufflePolicy() {
+    if (!assessmentId || savingShuffle) return;
+    setSavingShuffle(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await assessmentsApi.update(assessmentId, {
+        shuffle_items: editShuffleItems,
+        shuffle_options: editShuffleOptions,
+      });
+      setAssessment(res.assessment);
+      setNotice(t('assessments.shufflePolicySaved'));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('common.unknownError'));
+    } finally {
+      setSavingShuffle(false);
+    }
+  }
+
+  async function handleUpdateItemShuffleOverride(
+    item: AssessmentItem,
+    field: 'shuffle_items' | 'shuffle_options',
+    value: 'inherit' | 'on' | 'off',
+  ) {
+    if (!assessmentId) return;
+    setError(null);
+    try {
+      const nextOverrides: Record<string, unknown> = { ...(item.policy_overrides ?? {}) };
+      if (value === 'inherit') {
+        delete nextOverrides[field];
+      } else {
+        nextOverrides[field] = value === 'on';
+      }
+      const res = await assessmentsApi.updateItem(assessmentId, item.id, {
+        policy_overrides: nextOverrides,
+      });
+      setItems((prev) => prev.map((it) => (it.id === item.id ? res.item : it)));
+      setNotice(t('assessments.shufflePolicySaved'));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('common.unknownError'));
+    }
+  }
+
   async function handleAddItem() {
     if (!assessmentId || !newItemProblemId) return;
     setError(null);
@@ -425,6 +476,12 @@ export function AssessmentDetailPage() {
       const overrides = newItemOverrides.trim()
         ? (JSON.parse(newItemOverrides) as Record<string, unknown>)
         : {};
+      if (newItemShuffleItemsOverride !== 'inherit') {
+        overrides.shuffle_items = newItemShuffleItemsOverride === 'on';
+      }
+      if (newItemShuffleOptionsOverride !== 'inherit') {
+        overrides.shuffle_options = newItemShuffleOptionsOverride === 'on';
+      }
       await assessmentsApi.addItem(assessmentId, {
         problem_id: newItemProblemId,
         max_points: Number(newItemMaxPoints) || 100,
@@ -967,7 +1024,44 @@ export function AssessmentDetailPage() {
 
       {/* Tab 2: Manage Items */}
       {tab === 'manage' && isManager && (
-        <div className="card card-pad" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+          <div className="card card-pad" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }} data-testid="assessment-shuffle-policy-card">
+            <div style={{ fontWeight: 700 }}>{t('assessments.shufflePolicyTitle')}</div>
+            <div style={{ fontSize: '12.5px', color: 'var(--text-soft)' }}>
+              {t('assessments.shufflePolicyHint')}
+            </div>
+            <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', alignItems: 'center' }}>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '13px', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={editShuffleItems}
+                  onChange={(e) => setEditShuffleItems(e.target.checked)}
+                  data-testid="manage-shuffle-items-toggle"
+                />
+                <span>{t('assessments.shuffleItemsLabel')}</span>
+              </label>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '13px', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={editShuffleOptions}
+                  onChange={(e) => setEditShuffleOptions(e.target.checked)}
+                  data-testid="manage-shuffle-options-toggle"
+                />
+                <span>{t('assessments.shuffleOptionsLabel')}</span>
+              </label>
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                disabled={savingShuffle}
+                onClick={() => void handleSaveShufflePolicy()}
+                data-testid="manage-save-shuffle-btn"
+              >
+                {t('assessments.saveShufflePolicy')}
+              </button>
+            </div>
+          </div>
+
+          <div className="card card-pad" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
           <div style={{ fontWeight: 700 }}>{t('assessments.addItemTitle')}</div>
           <div
             style={{
@@ -1016,6 +1110,36 @@ export function AssessmentDetailPage() {
                 onChange={(e) => setNewItemOrdinal(e.target.value)}
               />
             </label>
+            <label>
+              <div style={{ fontSize: '12.5px', fontWeight: 600, marginBottom: '4px' }}>
+                {t('assessments.shuffleItemsLabel')}
+              </div>
+              <select
+                className="input"
+                value={newItemShuffleItemsOverride}
+                onChange={(e) => setNewItemShuffleItemsOverride(e.target.value as 'inherit' | 'on' | 'off')}
+                data-testid="add-item-shuffle-items-select"
+              >
+                <option value="inherit">{t('assessments.overrideInherit')}</option>
+                <option value="on">{t('assessments.overrideEnabled')}</option>
+                <option value="off">{t('assessments.overrideDisabled')}</option>
+              </select>
+            </label>
+            <label>
+              <div style={{ fontSize: '12.5px', fontWeight: 600, marginBottom: '4px' }}>
+                {t('assessments.shuffleOptionsLabel')}
+              </div>
+              <select
+                className="input"
+                value={newItemShuffleOptionsOverride}
+                onChange={(e) => setNewItemShuffleOptionsOverride(e.target.value as 'inherit' | 'on' | 'off')}
+                data-testid="add-item-shuffle-options-select"
+              >
+                <option value="inherit">{t('assessments.overrideInherit')}</option>
+                <option value="on">{t('assessments.overrideEnabled')}</option>
+                <option value="off">{t('assessments.overrideDisabled')}</option>
+              </select>
+            </label>
           </div>
           <label>
             <div style={{ fontSize: '12.5px', fontWeight: 600, marginBottom: '4px' }}>
@@ -1041,19 +1165,66 @@ export function AssessmentDetailPage() {
                 <th>problem_id</th>
                 <th>problem_revision_id</th>
                 <th>{t('assessments.addItemMaxPoints')}</th>
+                <th>{t('assessments.colShuffleOverride')}</th>
               </tr>
             </thead>
             <tbody>
-              {items.map((it) => (
-                <tr key={it.id}>
-                  <td className="mono">{it.ordinal}</td>
-                  <td className="mono">{it.problem_id}</td>
-                  <td className="mono">{it.problem_revision_id}</td>
-                  <td className="mono">{it.max_points}</td>
-                </tr>
-              ))}
+              {items.map((it) => {
+                const ov = (it.policy_overrides ?? {}) as Record<string, unknown>;
+                const itemsVal: 'inherit' | 'on' | 'off' =
+                  typeof ov.shuffle_items === 'boolean' ? (ov.shuffle_items ? 'on' : 'off') : 'inherit';
+                const optsVal: 'inherit' | 'on' | 'off' =
+                  typeof ov.shuffle_options === 'boolean' ? (ov.shuffle_options ? 'on' : 'off') : 'inherit';
+                return (
+                  <tr key={it.id}>
+                    <td className="mono">{it.ordinal}</td>
+                    <td className="mono">{it.problem_id}</td>
+                    <td className="mono">{it.problem_revision_id}</td>
+                    <td className="mono">{it.max_points}</td>
+                    <td>
+                      <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                        <select
+                          className="input"
+                          style={{ width: 'auto', padding: '2px 6px', fontSize: '12px' }}
+                          aria-label={t('assessments.shuffleItemsLabel')}
+                          value={itemsVal}
+                          onChange={(e) =>
+                            void handleUpdateItemShuffleOverride(
+                              it,
+                              'shuffle_items',
+                              e.target.value as 'inherit' | 'on' | 'off',
+                            )
+                          }
+                        >
+                          <option value="inherit">{t('assessments.overrideInherit')}</option>
+                          <option value="on">{t('assessments.overrideEnabled')}</option>
+                          <option value="off">{t('assessments.overrideDisabled')}</option>
+                        </select>
+                        <select
+                          className="input"
+                          style={{ width: 'auto', padding: '2px 6px', fontSize: '12px' }}
+                          aria-label={t('assessments.shuffleOptionsLabel')}
+                          value={optsVal}
+                          onChange={(e) =>
+                            void handleUpdateItemShuffleOverride(
+                              it,
+                              'shuffle_options',
+                              e.target.value as 'inherit' | 'on' | 'off',
+                            )
+                          }
+                        >
+                          <option value="inherit">{t('assessments.overrideInherit')}</option>
+                          <option value="on">{t('assessments.overrideEnabled')}</option>
+                          <option value="off">{t('assessments.overrideDisabled')}</option>
+                        </select>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
+          </div>
         </div>
       )}
 

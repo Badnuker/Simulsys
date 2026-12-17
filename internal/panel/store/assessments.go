@@ -26,6 +26,8 @@ type AssessmentPolicy struct {
 	ScoringAggregation string          `json:"scoring_aggregation"`
 	DuringAssessment   string          `json:"during_assessment"`
 	AfterAssessment    string          `json:"after_assessment"`
+	ShuffleItems       bool            `json:"shuffle_items"`
+	ShuffleOptions     bool            `json:"shuffle_options"`
 }
 
 type Assessment struct {
@@ -72,11 +74,11 @@ type AssessmentStore struct{ pool *pgxpool.Pool }
 func NewAssessmentStore(pool *pgxpool.Pool) *AssessmentStore { return &AssessmentStore{pool: pool} }
 
 const assessmentColumns = `id,title,description_md,access_mode,invite_code_hash,starts_at,ends_at,closed_at,duration_seconds,
- late_policy,late_deadline,late_penalty_config_json,max_submissions,cooldown_seconds,scoring_aggregation,visibility_during,visibility_after,created_by,created_at`
+ late_policy,late_deadline,late_penalty_config_json,max_submissions,cooldown_seconds,scoring_aggregation,visibility_during,visibility_after,shuffle_items,shuffle_options,created_by,created_at`
 
 func scanAssessment(row pgx.Row) (a Assessment, err error) {
 	err = row.Scan(&a.ID, &a.Title, &a.DescriptionMD, &a.AccessMode, &a.InviteCodeHash, &a.StartsAt, &a.EndsAt, &a.ClosedAt, &a.DurationSeconds,
-		&a.LatePolicy, &a.LateDeadline, &a.LatePenaltyConfig, &a.MaxSubmissions, &a.CooldownSeconds, &a.ScoringAggregation, &a.DuringAssessment, &a.AfterAssessment, &a.CreatedBy, &a.CreatedAt)
+		&a.LatePolicy, &a.LateDeadline, &a.LatePenaltyConfig, &a.MaxSubmissions, &a.CooldownSeconds, &a.ScoringAggregation, &a.DuringAssessment, &a.AfterAssessment, &a.ShuffleItems, &a.ShuffleOptions, &a.CreatedBy, &a.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = ErrNotFound
 	}
@@ -85,10 +87,14 @@ func scanAssessment(row pgx.Row) (a Assessment, err error) {
 
 func (s *AssessmentStore) CreateTx(ctx context.Context, tx pgx.Tx, a Assessment) error {
 	_, err := tx.Exec(ctx, `INSERT INTO assessments (`+assessmentColumns+`,updated_at)
- VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$19)`,
+ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$21)`,
 		a.ID, a.Title, a.DescriptionMD, a.AccessMode, a.InviteCodeHash, a.StartsAt, a.EndsAt, a.ClosedAt, a.DurationSeconds,
-		a.LatePolicy, a.LateDeadline, a.LatePenaltyConfig, a.MaxSubmissions, a.CooldownSeconds, a.ScoringAggregation, a.DuringAssessment, a.AfterAssessment, a.CreatedBy, a.CreatedAt)
+		a.LatePolicy, a.LateDeadline, a.LatePenaltyConfig, a.MaxSubmissions, a.CooldownSeconds, a.ScoringAggregation, a.DuringAssessment, a.AfterAssessment, a.ShuffleItems, a.ShuffleOptions, a.CreatedBy, a.CreatedAt)
 	return err
+}
+
+func (s *AssessmentStore) UpdateShuffleTx(ctx context.Context, tx pgx.Tx, id uuid.UUID, shuffleItems, shuffleOptions bool, now time.Time) (Assessment, error) {
+	return scanAssessment(tx.QueryRow(ctx, `UPDATE assessments SET shuffle_items=$2,shuffle_options=$3,updated_at=$4 WHERE id=$1 RETURNING `+assessmentColumns, id, shuffleItems, shuffleOptions, now))
 }
 
 func (s *AssessmentStore) Get(ctx context.Context, id uuid.UUID) (Assessment, error) {
@@ -232,6 +238,15 @@ func (s *AssessmentStore) Items(ctx context.Context, id uuid.UUID) ([]Assessment
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[AssessmentItem])
+}
+
+func (s *AssessmentStore) UpdateItemPolicyOverridesTx(ctx context.Context, tx pgx.Tx, assessmentID, itemID uuid.UUID, overrides json.RawMessage) (a AssessmentItem, err error) {
+	err = tx.QueryRow(ctx, `UPDATE assessment_items SET policy_overrides_json=$3 WHERE assessment_id=$1 AND id=$2 RETURNING `+assessmentItemColumns, assessmentID, itemID, overrides).
+		Scan(&a.ID, &a.AssessmentID, &a.ProblemID, &a.PinnedRevisionID, &a.Ordinal, &a.MaxPoints, &a.PolicyOverrides, &a.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = ErrNotFound
+	}
+	return
 }
 
 func (s *AssessmentStore) StartAttemptTx(ctx context.Context, tx pgx.Tx, a AssessmentAttempt) (AssessmentAttempt, error) {

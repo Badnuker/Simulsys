@@ -40,6 +40,8 @@ export interface CreateAssessmentRequest {
   scoring_aggregation: ScoringAggregation;
   during_assessment: VisibilityPolicy;
   after_assessment: VisibilityPolicy;
+  shuffle_items?: boolean;
+  shuffle_options?: boolean;
 }
 
 export interface AddAssessmentItemRequest {
@@ -67,6 +69,15 @@ export const assessmentsApi = {
       `/api/v1/assessments/${encodeURIComponent(assessmentId)}`,
     ),
 
+  update: (
+    assessmentId: string,
+    body: { shuffle_items?: boolean; shuffle_options?: boolean },
+  ) =>
+    apiClient.patch<{ assessment: AssessmentSummary }>(
+      `/api/v1/assessments/${encodeURIComponent(assessmentId)}`,
+      body,
+    ),
+
   close: (assessmentId: string) =>
     apiClient.post<void>(`/api/v1/assessments/${encodeURIComponent(assessmentId)}/close`, {}),
 
@@ -89,6 +100,16 @@ export const assessmentsApi = {
   addItem: (assessmentId: string, body: AddAssessmentItemRequest) =>
     apiClient.post<{ item: AssessmentItem }>(
       `/api/v1/assessments/${encodeURIComponent(assessmentId)}/items`,
+      body,
+    ),
+
+  updateItem: (
+    assessmentId: string,
+    itemId: string,
+    body: { policy_overrides: Record<string, unknown> },
+  ) =>
+    apiClient.patch<{ item: AssessmentItem }>(
+      `/api/v1/assessments/${encodeURIComponent(assessmentId)}/items/${encodeURIComponent(itemId)}`,
       body,
     ),
 

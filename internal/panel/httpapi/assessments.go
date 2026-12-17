@@ -78,6 +78,14 @@ func (h *AssessmentHandler) RegisterRoutes(mux *http.ServeMux) {
 		roles, attempt, err := h.assessments.MyRolesAndAttempt(r.Context(), p, id)
 		return map[string]any{"assessment": a, "items": items, "my_roles": roles, "my_attempt": attempt}, err
 	})
+	register("PATCH /api/v1/assessments/{assessment_id}", http.StatusOK, false, func(w http.ResponseWriter, r *http.Request, p *auth.Principal, id, _ uuid.UUID) (any, error) {
+		var in service.UpdateAssessmentInput
+		if err := decodeJSONBody(w, r, defaultJSONBodyMaxBytes, &in); err != nil {
+			return nil, service.ErrInvalidInput
+		}
+		a, err := h.assessments.Update(r.Context(), p, id, in)
+		return map[string]any{"assessment": a}, err
+	})
 	register("POST /api/v1/assessments/{assessment_id}/close", http.StatusNoContent, false, func(_ http.ResponseWriter, r *http.Request, p *auth.Principal, id, _ uuid.UUID) (any, error) {
 		return nil, h.assessments.Close(r.Context(), p, id)
 	})
@@ -108,6 +116,14 @@ func (h *AssessmentHandler) RegisterRoutes(mux *http.ServeMux) {
 			return nil, service.ErrInvalidInput
 		}
 		item, err := h.assessments.AddItem(r.Context(), p, id, in)
+		return map[string]any{"item": item}, err
+	})
+	register("PATCH /api/v1/assessments/{assessment_id}/items/{item_id}", http.StatusOK, true, func(w http.ResponseWriter, r *http.Request, p *auth.Principal, id, itemID uuid.UUID) (any, error) {
+		var in service.UpdateAssessmentItemInput
+		if err := decodeJSONBody(w, r, defaultJSONBodyMaxBytes, &in); err != nil {
+			return nil, service.ErrInvalidInput
+		}
+		item, err := h.assessments.UpdateItem(r.Context(), p, id, itemID, in)
 		return map[string]any{"item": item}, err
 	})
 	register("GET /api/v1/assessments/{assessment_id}/items/{item_id}/revision", http.StatusOK, true, func(_ http.ResponseWriter, r *http.Request, p *auth.Principal, id, item uuid.UUID) (any, error) {

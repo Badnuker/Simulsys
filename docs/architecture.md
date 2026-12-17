@@ -70,8 +70,9 @@ flowchart LR
 
 ### 不可变性与读取叠加
 
-- **`Problem` → `Problem Revision`**：发布时固化题目正文、配置与测试数据集摘要，不可变。
-- **`Submission` → `Evaluation`（1:N）**：一份不可变提交可通过 `Rejudge` 产生多条独立 `Evaluation`，由 `active_evaluation_id` 指向当前生效的结果。
+- **`Problem` → `Problem Revision`**：发布时固化题目正文、配置与测试数据集摘要，不可变；原子题首次发布分配 `P1000+`，平台级容器 **`Problem Group`** 首次发布分配 `G1000+`（禁止嵌套）并在单事务内冻结各成员的不可变 `child_problem_revision_id`、顺序与分值权重（行内 `group_private` 子题随题组原子校验发布）。
+- **`Submission` → `Evaluation`（1:N）与题组插件无关扇出**：一份不可变提交可通过 `Rejudge` 产生多条独立 `Evaluation`，由 `active_evaluation_id` 指向当前生效的结果。对 `Problem Group` 提交，`Panel` 创建顶层 `Evaluation` 并插件无关地按冻结成员扇出子 `Evaluation` 与标准 `Work Unit`，任一子成员推进时事务性重算加权归一化总分并通过 SSE 推送渐进状态，支持单成员独立 `Rejudge` 与 `Review Record`。
+- **活动级确定性打乱**：在 `Assessment` / `Assessment Item` 级配置 `shuffle_items` 与 `shuffle_options`，拉取题项与回看报告时按 `(assessment_attempt_id, revision_id, member_id)` 确定性派生展示顺序，评测侧完全不感知显示顺序。
 - **`Grade Report` + `Review Record`**：自动评测产出的 `Grade Report` 落盘后不可原地改写；首次人工评阅与事后改分以追加式 `Review Record` 存储，读取时叠加生成生效视图。
 
 ### `Evaluation` 生命周期

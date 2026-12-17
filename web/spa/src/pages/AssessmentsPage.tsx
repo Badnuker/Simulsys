@@ -65,6 +65,8 @@ export function AssessmentsPage({ managementMode = false }: { managementMode?: b
   const [duringVisibility, setDuringVisibility] =
     useState<VisibilityPolicy>('score_and_verdict_only');
   const [afterVisibility, setAfterVisibility] = useState<VisibilityPolicy>('full_feedback');
+  const [shuffleItems, setShuffleItems] = useState(false);
+  const [shuffleOptions, setShuffleOptions] = useState(false);
 
   const loadAssessments = useCallback(async () => {
     setLoading(true);
@@ -144,6 +146,8 @@ export function AssessmentsPage({ managementMode = false }: { managementMode?: b
         scoring_aggregation: scoringAggregation,
         during_assessment: duringVisibility,
         after_assessment: afterVisibility,
+        shuffle_items: shuffleItems,
+        shuffle_options: shuffleOptions,
       });
       setItems((prev) => [{ ...res.assessment, my_roles: ['manager'] }, ...prev]);
       setShowCreate(false);
@@ -409,6 +413,26 @@ export function AssessmentsPage({ managementMode = false }: { managementMode?: b
                 <option value="case_summary">{t('assessments.visCaseSummary')}</option>
                 <option value="full_feedback">{t('assessments.visFull')}</option>
               </select>
+            </label>
+          </div>
+          <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', alignItems: 'center' }}>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '13px', cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={shuffleItems}
+                onChange={(e) => setShuffleItems(e.target.checked)}
+                data-testid="assessment-create-shuffle-items"
+              />
+              <span>{t('assessments.shuffleItemsLabel')}</span>
+            </label>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '13px', cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={shuffleOptions}
+                onChange={(e) => setShuffleOptions(e.target.checked)}
+                data-testid="assessment-create-shuffle-options"
+              />
+              <span>{t('assessments.shuffleOptionsLabel')}</span>
             </label>
           </div>
           <label>

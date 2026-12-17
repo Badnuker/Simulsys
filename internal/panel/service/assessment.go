@@ -46,6 +46,15 @@ type AddAssessmentItemInput struct {
 	PolicyOverrides json.RawMessage `json:"policy_overrides"`
 }
 
+type UpdateAssessmentInput struct {
+	ShuffleItems   *bool `json:"shuffle_items"`
+	ShuffleOptions *bool `json:"shuffle_options"`
+}
+
+type UpdateAssessmentItemInput struct {
+	PolicyOverrides json.RawMessage `json:"policy_overrides"`
+}
+
 type AssessmentView struct {
 	store.Assessment
 	MyRoles []string `json:"my_roles"`
@@ -458,6 +467,62 @@ func (s *AssessmentService) MyRolesAndAttempt(ctx context.Context, actor *auth.P
 	return roles, &attempt, nil
 }
 
+func (s *AssessmentService) Update(ctx context.Context, actor *auth.Principal, id uuid.UUID, in UpdateAssessmentInput) (updated store.Assessment, err error) {
+	err = assessmentError(store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		a, err := s.assessments.LockTx(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if err := s.manage(ctx, tx, actor, id, rbac.ScopeAssessmentsWrite); err != nil {
+			return err
+		}
+		shuffleItems := a.ShuffleItems
+		if in.ShuffleItems != nil {
+			shuffleItems = *in.ShuffleItems
+		}
+		shuffleOptions := a.ShuffleOptions
+		if in.ShuffleOptions != nil {
+			shuffleOptions = *in.ShuffleOptions
+		}
+		updated, err = s.assessments.UpdateShuffleTx(ctx, tx, id, shuffleItems, shuffleOptions, s.clk.Now().UTC())
+		return err
+	}))
+	return
+}
+
+func (s *AssessmentService) UpdateItem(ctx context.Context, actor *auth.Principal, id, itemID uuid.UUID, in UpdateAssessmentItemInput) (item store.AssessmentItem, err error) {
+	err = assessmentError(store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		a, err := s.assessments.LockTx(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if err := s.manage(ctx, tx, actor, id, rbac.ScopeAssessmentsWrite); err != nil {
+			return err
+		}
+		if len(in.PolicyOverrides) == 0 {
+			in.PolicyOverrides = json.RawMessage(`{}`)
+		}
+		if _, err := itemPolicy(a, in.PolicyOverrides); err != nil {
+			return err
+		}
+		item, err = s.assessments.UpdateItemPolicyOverridesTx(ctx, tx, id, itemID, in.PolicyOverrides)
+		return err
+	}))
+	return
+}
+
+func (s *AssessmentService) ResolveItemPolicy(ctx context.Context, assessmentID, itemID uuid.UUID) (store.AssessmentPolicy, error) {
+	a, err := s.assessments.Get(ctx, assessmentID)
+	if err != nil {
+		return store.AssessmentPolicy{}, assessmentError(err)
+	}
+	item, err := s.assessments.GetItem(ctx, nil, assessmentID, itemID)
+	if err != nil {
+		return store.AssessmentPolicy{}, assessmentError(err)
+	}
+	return itemPolicy(a, item.PolicyOverrides)
+}
+
 func (s *AssessmentService) ItemRevision(ctx context.Context, actor *auth.Principal, id, itemID uuid.UUID) (any, error) {
 	a, role, err := s.viewAccess(ctx, actor, id)
 	if err != nil {
@@ -475,8 +540,16 @@ func (s *AssessmentService) ItemRevision(ctx context.Context, actor *auth.Princi
 		return nil, assessmentError(err)
 	}
 	public, err := s.problems.projectRevisionForStudent(ctx, rev)
-	if err != nil || role == "" {
+	if err != nil {
 		return public, err
+	}
+	if role == "" {
+		if policy, pErr := itemPolicy(a, item.PolicyOverrides); pErr == nil && (policy.ShuffleItems || policy.ShuffleOptions) {
+			if attempt, aErr := s.assessments.GetAttempt(ctx, id, actor.User.ID); aErr == nil {
+				applyAssessmentShuffleToRevision(&public, attempt.ID, rev.ID, policy.ShuffleItems, policy.ShuffleOptions)
+			}
+		}
+		return public, nil
 	}
 	if rev.ProblemKind == store.ProblemKindGroup && len(public.GroupMembers) > 0 {
 		for i := range public.GroupMembers {

@@ -33,6 +33,51 @@ function roundPoints(val: number): number {
   return Math.round(val * 100) / 100;
 }
 
+function hashSeed(input: string): number {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h || 1;
+}
+
+function deterministicShufflePreview<T>(items: T[], seedStr: string): T[] {
+  const out = [...items];
+  if (out.length < 2) return out;
+  let state = hashSeed(seedStr);
+  for (let i = out.length - 1; i > 0; i--) {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    const j = state % (i + 1);
+    const tmp = out[i];
+    out[i] = out[j];
+    out[j] = tmp;
+  }
+  return out;
+}
+
+interface PreviewObjectiveOption {
+  option_id: string;
+  content_md: string;
+}
+
+function extractPreviewObjective(
+  member: EditableMember,
+): { kind: string; options: PreviewObjectiveOption[] } | null {
+  const cfg = (member.source_draft_config ?? member.source_public_config) as
+    | Record<string, unknown>
+    | undefined;
+  if (!cfg || typeof cfg.kind !== 'string') return null;
+  const rawOptions = Array.isArray(cfg.options) ? cfg.options : [];
+  const options: PreviewObjectiveOption[] = rawOptions
+    .filter((o): o is Record<string, unknown> => Boolean(o && typeof o === 'object'))
+    .map((o, idx) => ({
+      option_id: typeof o.option_id === 'string' ? o.option_id : `opt_${idx}`,
+      content_md: typeof o.content_md === 'string' ? o.content_md : '',
+    }));
+  return { kind: cfg.kind, options };
+}
+
 export function ProblemGroupWorkbench({
   detail,
   plugins,
@@ -78,6 +123,11 @@ export function ProblemGroupWorkbench({
   const [syncingTarget, setSyncingTarget] = useState<string | null>(null);
   const [batchImportOpen, setBatchImportOpen] = useState(false);
   const [batchImporting, setBatchImporting] = useState(false);
+
+  // Local student preview simulated shuffle state
+  const [simShuffleItems, setSimShuffleItems] = useState(false);
+  const [simShuffleOptions, setSimShuffleOptions] = useState(false);
+  const [previewSeed, setPreviewSeed] = useState(1);
 
   useEffect(() => {
     setTitle(detail.title || '');
@@ -141,6 +191,13 @@ export function ProblemGroupWorkbench({
     () => members.filter((m) => m.has_upstream_update),
     [members],
   );
+
+  const previewMembers = useMemo(() => {
+    if (!simShuffleItems || members.length < 2) {
+      return members;
+    }
+    return deterministicShufflePreview(members, `preview:items:${detail.id}:${previewSeed}`);
+  }, [members, simShuffleItems, detail.id, previewSeed]);
 
   function formatPluginLabel(pluginId: string): string {
     const qType = getQuestionTypeFromPluginId(pluginId);
@@ -1060,6 +1117,128 @@ export function ProblemGroupWorkbench({
                           }}
                         />
                       </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          {/* Local Student Preview Panel with Simulate Shuffle Toggles */}
+          <section className="card card-pad" data-testid="group-preview-panel">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '10px' }}>
+              <h3 style={{ margin: 0, fontSize: '14px', fontWeight: 700 }}>
+                {t('problemGroup.previewTitle')}
+              </h3>
+              {(simShuffleItems || simShuffleOptions) && (
+                <button
+                  type="button"
+                  className="btn btn-xs"
+                  onClick={() => setPreviewSeed((s) => s + 1)}
+                  data-testid="preview-reroll-shuffle-btn"
+                >
+                  {t('problemGroup.previewRerollBtn')}
+                </button>
+              )}
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '10px' }}>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12.5px', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={simShuffleItems}
+                  onChange={(e) => setSimShuffleItems(e.target.checked)}
+                  data-testid="preview-simulate-shuffle-items"
+                />
+                <span>{t('problemGroup.previewSimulateShuffleItems')}</span>
+              </label>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12.5px', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={simShuffleOptions}
+                  onChange={(e) => setSimShuffleOptions(e.target.checked)}
+                  data-testid="preview-simulate-shuffle-options"
+                />
+                <span>{t('problemGroup.previewSimulateShuffleOptions')}</span>
+              </label>
+            </div>
+            {statementMd.trim() && (
+              <div
+                data-testid="preview-shared-material"
+                style={{
+                  padding: '8px 10px',
+                  borderRadius: '6px',
+                  border: '1px solid var(--border)',
+                  background: 'var(--bg-muted, rgba(0,0,0,0.02))',
+                  marginBottom: '10px',
+                  fontSize: '12.5px',
+                }}
+              >
+                <div style={{ fontWeight: 600, fontSize: '11.5px', color: 'var(--text-muted)', marginBottom: '4px' }}>
+                  {t('problemGroup.previewSharedPinned')}
+                </div>
+                <SafeMarkdown content={statementMd} />
+              </div>
+            )}
+            {previewMembers.length === 0 ? (
+              <div style={{ fontSize: '12.5px', color: 'var(--text-muted)' }}>
+                {t('problemGroup.noBreakdown')}
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }} data-testid="preview-member-list">
+                {previewMembers.map((m, idx) => {
+                  const obj = extractPreviewObjective(m);
+                  const canShuffleOpts =
+                    simShuffleOptions &&
+                    obj != null &&
+                    (obj.kind === 'single_choice' || obj.kind === 'multi_choice') &&
+                    obj.options.length > 1;
+                  const displayOpts = obj
+                    ? canShuffleOpts
+                      ? deterministicShufflePreview(
+                          obj.options,
+                          `preview:opts:${detail.id}:${m.member_id}:${previewSeed}`,
+                        )
+                      : obj.options
+                    : [];
+                  return (
+                    <div
+                      key={m.localKey}
+                      data-testid={`preview-member-${m.member_id || idx}`}
+                      style={{
+                        padding: '8px 10px',
+                        borderRadius: '6px',
+                        border: '1px solid var(--border)',
+                        fontSize: '12.5px',
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: '6px', fontWeight: 600 }}>
+                        <span>
+                          #{idx + 1} {m.source_title}
+                        </span>
+                        <span className="mono" style={{ color: 'var(--text-muted)' }}>
+                          {m.points}
+                        </span>
+                      </div>
+                      {obj && (obj.kind === 'single_choice' || obj.kind === 'multi_choice') && displayOpts.length > 0 && (
+                        <ul
+                          style={{ margin: '6px 0 0', paddingLeft: '16px', display: 'flex', flexDirection: 'column', gap: '3px' }}
+                          data-testid={`preview-options-${m.member_id || idx}`}
+                        >
+                          {displayOpts.map((opt, oi) => (
+                            <li key={opt.option_id} data-testid={`preview-option-${opt.option_id}`}>
+                              <span className="mono" style={{ marginRight: '4px' }}>
+                                {String.fromCharCode(65 + oi)}.
+                              </span>
+                              <span>{opt.content_md}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                      {obj && obj.kind === 'true_false' && (
+                        <div style={{ marginTop: '4px', fontSize: '11.5px', color: 'var(--text-muted)' }}>
+                          {t('problemGroup.previewTrueFalseFixed')}
+                        </div>
+                      )}
                     </div>
                   );
                 })}
