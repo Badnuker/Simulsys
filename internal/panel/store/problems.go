@@ -187,6 +187,30 @@ func (s *ProblemStore) BumpDraftVersionTx(ctx context.Context, tx pgx.Tx, id uui
 	))
 }
 
+// PromoteGroupPrivateProblemTx converts a group_private Problem into a standalone library Problem.
+func (s *ProblemStore) PromoteGroupPrivateProblemTx(ctx context.Context, tx pgx.Tx, p Problem) (Problem, error) {
+	row := tx.QueryRow(ctx, `
+		UPDATE problems
+		SET slug = $2,
+		    title = $3,
+		    visibility = $4,
+		    visibility_scope = 'library',
+		    owner_group_id = NULL,
+		    draft_version = draft_version + 1,
+		    updated_at = $5
+		WHERE id = $1
+		RETURNING id, slug, title, statement_md, visibility, problem_kind, visibility_scope, owner_group_id,
+		          plugin_id, plugin_version, draft_config_json, draft_dataset_digest, draft_version, latest_revision_id,
+		          created_by, created_at, updated_at`,
+		p.ID, p.Slug, p.Title, p.Visibility, p.UpdatedAt,
+	)
+	updated, err := scanProblem(row)
+	if IsUniqueViolation(err) {
+		return Problem{}, ErrConflict
+	}
+	return updated, err
+}
+
 func (s *ProblemStore) DeleteProblemTx(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
 	_, err := tx.Exec(ctx, `DELETE FROM problems WHERE id = $1`, id)
 	return err

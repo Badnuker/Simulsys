@@ -151,6 +151,31 @@ func listGroupRevisionMembers(ctx context.Context, q interface {
 	return out, rows.Err()
 }
 
+// UpdateGroupDraftMemberPinnedRevisionTx updates pinned_source_revision_id for a single draft member inside tx.
+func (s *ProblemStore) UpdateGroupDraftMemberPinnedRevisionTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	groupProblemID uuid.UUID,
+	memberID string,
+	pinnedRevisionID *uuid.UUID,
+	now time.Time,
+) error {
+	tag, err := tx.Exec(ctx, `
+		UPDATE problem_group_draft_members
+		SET pinned_source_revision_id = $3,
+		    updated_at = $4
+		WHERE group_problem_id = $1 AND member_id = $2`,
+		groupProblemID, memberID, pinnedRevisionID, now,
+	)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // IsRevisionReferenced reports whether revisionID is referenced by any frozen Problem Group revision
 // or pinned by a Problem Group draft member, implementing service.RevisionReferenceChecker.
 func (s *ProblemStore) IsRevisionReferenced(ctx context.Context, tx pgx.Tx, revisionID uuid.UUID) (bool, error) {

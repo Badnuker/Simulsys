@@ -44,6 +44,9 @@ func (h *ProblemHandler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/v1/problems/{problem_id}/draft/discard", h.middleware.RequireAuth(http.HandlerFunc(h.handleDiscardDraft)))
 	mux.Handle("PUT /api/v1/problems/{problem_id}/group/members", h.middleware.RequireAuth(http.HandlerFunc(h.handleReplaceGroupMembers)))
 	mux.Handle("POST /api/v1/problems/{problem_id}/group/members", h.middleware.RequireAuth(http.HandlerFunc(h.handleAppendGroupMembers)))
+	mux.Handle("POST /api/v1/problems/{problem_id}/group/inline-members", h.middleware.RequireAuth(http.HandlerFunc(h.handleCreateInlineGroupMembers)))
+	mux.Handle("POST /api/v1/problems/{problem_id}/group/members/{member_id}/promote", h.middleware.RequireAuth(http.HandlerFunc(h.handlePromoteGroupMember)))
+	mux.Handle("POST /api/v1/problems/{problem_id}/group/members/sync", h.middleware.RequireAuth(http.HandlerFunc(h.handleSyncGroupMembers)))
 
 	mux.Handle("GET /api/v1/problems/{problem_id}/maintainers", h.middleware.RequireAuth(http.HandlerFunc(h.handleListMaintainers)))
 	mux.Handle("POST /api/v1/problems/{problem_id}/maintainers", h.middleware.RequireAuth(http.HandlerFunc(h.handleGrantMaintainer)))
@@ -701,4 +704,84 @@ func (h *ProblemHandler) handleAppendGroupMembers(w http.ResponseWriter, r *http
 		return
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{"problem": view})
+}
+
+func (h *ProblemHandler) handleCreateInlineGroupMembers(w http.ResponseWriter, r *http.Request) {
+	p, ok := auth.PrincipalFromContext(r.Context())
+	if !ok {
+		WriteError(w, r, http.StatusUnauthorized, CodeUnauthorized, "authentication required", nil)
+		return
+	}
+	probID, err := uuid.Parse(strings.TrimSpace(r.PathValue("problem_id")))
+	if err != nil {
+		WriteError(w, r, http.StatusBadRequest, CodeBadRequest, "invalid problem_id", nil)
+		return
+	}
+	var req service.CreateInlineGroupMembersInput
+	if err := decodeJSONBody(w, r, bulkJSONBodyMaxBytes, &req); err != nil {
+		WriteError(w, r, http.StatusBadRequest, CodeBadRequest, "invalid JSON body", nil)
+		return
+	}
+	ip := ExtractClientIP(r, h.trustedProxies)
+	res, err := h.problems.CreateInlineGroupMembers(r.Context(), p, probID, req, ip)
+	if err != nil {
+		writeServiceError(w, r, "problem", err)
+		return
+	}
+	WriteJSON(w, http.StatusCreated, res)
+}
+
+func (h *ProblemHandler) handlePromoteGroupMember(w http.ResponseWriter, r *http.Request) {
+	p, ok := auth.PrincipalFromContext(r.Context())
+	if !ok {
+		WriteError(w, r, http.StatusUnauthorized, CodeUnauthorized, "authentication required", nil)
+		return
+	}
+	probID, err := uuid.Parse(strings.TrimSpace(r.PathValue("problem_id")))
+	if err != nil {
+		WriteError(w, r, http.StatusBadRequest, CodeBadRequest, "invalid problem_id", nil)
+		return
+	}
+	memberID := strings.TrimSpace(r.PathValue("member_id"))
+	if memberID == "" {
+		WriteError(w, r, http.StatusBadRequest, CodeBadRequest, "invalid member_id", nil)
+		return
+	}
+	var req service.PromoteGroupMemberInput
+	if err := decodeJSONBody(w, r, defaultJSONBodyMaxBytes, &req); err != nil && !errors.Is(err, io.EOF) {
+		WriteError(w, r, http.StatusBadRequest, CodeBadRequest, "invalid JSON body", nil)
+		return
+	}
+	ip := ExtractClientIP(r, h.trustedProxies)
+	res, err := h.problems.PromoteGroupMember(r.Context(), p, probID, memberID, req, ip)
+	if err != nil {
+		writeServiceError(w, r, "problem", err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, res)
+}
+
+func (h *ProblemHandler) handleSyncGroupMembers(w http.ResponseWriter, r *http.Request) {
+	p, ok := auth.PrincipalFromContext(r.Context())
+	if !ok {
+		WriteError(w, r, http.StatusUnauthorized, CodeUnauthorized, "authentication required", nil)
+		return
+	}
+	probID, err := uuid.Parse(strings.TrimSpace(r.PathValue("problem_id")))
+	if err != nil {
+		WriteError(w, r, http.StatusBadRequest, CodeBadRequest, "invalid problem_id", nil)
+		return
+	}
+	var req service.SyncGroupMembersInput
+	if err := decodeJSONBody(w, r, defaultJSONBodyMaxBytes, &req); err != nil && !errors.Is(err, io.EOF) {
+		WriteError(w, r, http.StatusBadRequest, CodeBadRequest, "invalid JSON body", nil)
+		return
+	}
+	ip := ExtractClientIP(r, h.trustedProxies)
+	res, err := h.problems.SyncGroupMembers(r.Context(), p, probID, req, ip)
+	if err != nil {
+		writeServiceError(w, r, "problem", err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, res)
 }

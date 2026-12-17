@@ -206,7 +206,7 @@ func (s *SubmissionService) CreateFreePracticeSubmission(
 	if err != nil {
 		return CreateSubmissionResult{}, err
 	}
-	if !isAuthor && prob.Visibility != store.ProblemVisibilityPublic {
+	if !isAuthor && (prob.Visibility != store.ProblemVisibilityPublic || prob.VisibilityScope != store.ProblemVisibilityScopeLibrary) {
 		return CreateSubmissionResult{}, ErrForbidden
 	}
 

@@ -19,34 +19,37 @@ import (
 
 // Audit actions shared by control-plane services.
 const (
-	AuditActionUserDeactivated             = "user.deactivated"
-	AuditActionUserReactivated             = "user.reactivated"
-	AuditActionUserGlobalRoleChanged       = "user.global_role_changed"
-	AuditActionUserBatchImported           = "user.batch_imported"
-	AuditActionSettingsUpdated             = "settings.updated"
-	AuditActionNodeEnrollmentTokenCreated  = "node.enrollment_token_created"
-	AuditActionNodeEnrolled                = "node.enrolled"
-	AuditActionNodeDrainingSet             = "node.draining_set"
-	AuditActionNodeCredentialRevoked       = "node.credential_revoked"
-	AuditActionPluginRegistered            = "plugin.registered"
-	AuditActionPluginEnabled               = "plugin.enabled"
-	AuditActionPluginDisabled              = "plugin.disabled"
-	AuditActionPluginUninstalled           = "plugin.uninstalled"
-	AuditActionProblemMaintainerGranted    = "problem.maintainer_granted"
-	AuditActionProblemMaintainerRevoked    = "problem.maintainer_revoked"
-	AuditActionProblemRevisionPublished    = "problem.revision_published"
-	AuditActionProblemRevisionArchived     = "problem.revision_archived"
-	AuditActionProblemDatasetDownloaded    = "problem.dataset_downloaded"
-	AuditActionProblemDraftDeleted         = "problem.draft_deleted"
-	AuditActionProblemDraftReverted        = "problem.draft_reverted"
-	AuditActionProblemGroupCreated         = "problem_group.created"
-	AuditActionProblemGroupMembersUpdated  = "problem_group.members_updated"
-	AuditActionEvaluationCanceled          = "evaluation.canceled"
-	AuditActionReviewRecordCreated         = "review_record.created"
-	AuditActionEvaluationRejudgeRequested  = "evaluation.rejudge_requested"
-	AuditActionRejudgeBatchCreated         = "rejudge_batch.created"
-	AuditActionAssessmentMemberRoleGranted = "assessment.member_role_granted"
-	AuditActionAssessmentMemberRoleRevoked = "assessment.member_role_revoked"
+	AuditActionUserDeactivated                 = "user.deactivated"
+	AuditActionUserReactivated                 = "user.reactivated"
+	AuditActionUserGlobalRoleChanged           = "user.global_role_changed"
+	AuditActionUserBatchImported               = "user.batch_imported"
+	AuditActionSettingsUpdated                 = "settings.updated"
+	AuditActionNodeEnrollmentTokenCreated      = "node.enrollment_token_created"
+	AuditActionNodeEnrolled                    = "node.enrolled"
+	AuditActionNodeDrainingSet                 = "node.draining_set"
+	AuditActionNodeCredentialRevoked           = "node.credential_revoked"
+	AuditActionPluginRegistered                = "plugin.registered"
+	AuditActionPluginEnabled                   = "plugin.enabled"
+	AuditActionPluginDisabled                  = "plugin.disabled"
+	AuditActionPluginUninstalled               = "plugin.uninstalled"
+	AuditActionProblemMaintainerGranted        = "problem.maintainer_granted"
+	AuditActionProblemMaintainerRevoked        = "problem.maintainer_revoked"
+	AuditActionProblemRevisionPublished        = "problem.revision_published"
+	AuditActionProblemRevisionArchived         = "problem.revision_archived"
+	AuditActionProblemDatasetDownloaded        = "problem.dataset_downloaded"
+	AuditActionProblemDraftDeleted             = "problem.draft_deleted"
+	AuditActionProblemDraftReverted            = "problem.draft_reverted"
+	AuditActionProblemGroupCreated             = "problem_group.created"
+	AuditActionProblemGroupMembersUpdated      = "problem_group.members_updated"
+	AuditActionProblemGroupInlineMemberCreated = "problem_group.inline_member_created"
+	AuditActionProblemGroupMemberPromoted      = "problem_group.member_promoted"
+	AuditActionProblemGroupMembersSynced       = "problem_group.members_synced"
+	AuditActionEvaluationCanceled              = "evaluation.canceled"
+	AuditActionReviewRecordCreated             = "review_record.created"
+	AuditActionEvaluationRejudgeRequested      = "evaluation.rejudge_requested"
+	AuditActionRejudgeBatchCreated             = "rejudge_batch.created"
+	AuditActionAssessmentMemberRoleGranted     = "assessment.member_role_granted"
+	AuditActionAssessmentMemberRoleRevoked     = "assessment.member_role_revoked"
 )
 
 // AuditEntry describes a high-privilege control-plane or sensitive data-access event.
@@ -60,8 +63,7 @@ type AuditEntry struct {
 	IPAddress   string
 }
 
-// AuditService provides uniform strictly append-only audit logging and read/export queries
-
+// AuditService appends, queries and exports immutable audit records.
 type AuditService struct {
 	store *store.AuditStore
 	clk   clock.Clock

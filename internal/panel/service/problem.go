@@ -600,6 +600,9 @@ func (s *ProblemService) UpdateProblemDraft(ctx context.Context, actor *auth.Pri
 			if v != store.ProblemVisibilityPrivate && v != store.ProblemVisibilityPublic {
 				return fmt.Errorf("%w: visibility must be 'private' or 'public'", ErrInvalidInput)
 			}
+			if cur.VisibilityScope == store.ProblemVisibilityScopeGroupPrivate && v == store.ProblemVisibilityPublic {
+				return fmt.Errorf("%w: group_private inline problem cannot be made public before promotion", ErrInvalidInput)
+			}
 			cur.Visibility = v
 		}
 
@@ -1205,61 +1208,11 @@ func (s *ProblemService) PublishRevision(ctx context.Context, actor *auth.Princi
 		return PublishRevisionResult{}, err
 	}
 
-	var datasetDigest string
-	if snapshot.DraftDatasetDigest != nil {
-		datasetDigest = *snapshot.DraftDatasetDigest
-	}
-
-	// Step 2: Independent ValidateProblem over real NodeControlService gRPC (NEVER writes evaluations/work_units!).
-	valRes, err := s.nodeControl.ValidateProblem(ctx, controlplane.ValidateProblemInput{
-		PluginID:             snapshot.PluginID,
-		PluginVersion:        snapshot.PluginVersion,
-		RequiredCapabilities: manifest.EffectiveRequiredCapabilities(),
-		ProblemConfigJSON:    snapshot.DraftConfigJSON,
-		DatasetDigest:        datasetDigest,
-		Deadline:             in.Deadline,
-	})
+	valRes, err := s.validateProblemOnNode(ctx, snapshot, manifest, in.Deadline)
 	if err != nil {
-		switch {
-		case errors.Is(err, controlplane.ErrNoEligibleValidationNode),
-			errors.Is(err, controlplane.ErrValidationTimeout),
-			errors.Is(err, controlplane.ErrValidationNodeOffline):
-			return PublishRevisionResult{}, fmt.Errorf("%w: %v", ErrTransientInfra, err)
-		default:
-			return PublishRevisionResult{}, fmt.Errorf("%w: %v", ErrTransientInfra, err)
-		}
+		return PublishRevisionResult{}, err
 	}
-
 	resp := valRes.Response
-	if resp == nil {
-		return PublishRevisionResult{}, fmt.Errorf("%w: empty ValidateProblemResponse", ErrTransientInfra)
-	}
-	if resp.GetError() != nil {
-		switch resp.GetError().GetCode() {
-		case simulsysv1.PluginErrorCode_PLUGIN_ERROR_CODE_PROBLEM_CONFIG_INVALID:
-			return PublishRevisionResult{}, &ProblemConfigInvalidError{
-				Message:     nonEmpty(resp.GetError().GetMessage(), "problem configuration failed plugin validation"),
-				Diagnostics: protoDiagnosticsToViews(resp.GetDiagnostics()),
-				Details:     parseOptionalJSON(resp.GetError().GetDetailsJson()),
-			}
-		case simulsysv1.PluginErrorCode_PLUGIN_ERROR_CODE_TRANSIENT_INFRA_ERROR:
-			return PublishRevisionResult{}, fmt.Errorf("%w: %s", ErrTransientInfra, resp.GetError().GetMessage())
-		default:
-			if !resp.GetValid() {
-				return PublishRevisionResult{}, &ProblemConfigInvalidError{
-					Message:     nonEmpty(resp.GetError().GetMessage(), "problem configuration failed plugin validation"),
-					Diagnostics: protoDiagnosticsToViews(resp.GetDiagnostics()),
-					Details:     parseOptionalJSON(resp.GetError().GetDetailsJson()),
-				}
-			}
-		}
-	}
-	if !resp.GetValid() {
-		return PublishRevisionResult{}, &ProblemConfigInvalidError{
-			Message:     "problem configuration failed plugin validation",
-			Diagnostics: protoDiagnosticsToViews(resp.GetDiagnostics()),
-		}
-	}
 
 	// Step 3: Optimistic-lock Publish Transaction — rejects if draft_version changed during ValidateProblem!
 	defaultScoring := normalizeJSONObject(in.DefaultScoring)
@@ -1662,6 +1615,73 @@ func (s *ProblemService) authorizeProblemWrite(ctx context.Context, actor *auth.
 	return nil
 }
 
+func (s *ProblemService) validateProblemOnNode(
+	ctx context.Context,
+	snapshot store.Problem,
+	manifest PluginManifest,
+	deadline time.Duration,
+) (controlplane.ValidateProblemResult, error) {
+	if err := validateConfigAgainstManifest(manifest, snapshot.DraftConfigJSON); err != nil {
+		return controlplane.ValidateProblemResult{}, err
+	}
+	var datasetDigest string
+	if snapshot.DraftDatasetDigest != nil {
+		datasetDigest = *snapshot.DraftDatasetDigest
+	}
+
+	// Independent ValidateProblem over real NodeControlService gRPC (NEVER holds a DB tx!).
+	valRes, err := s.nodeControl.ValidateProblem(ctx, controlplane.ValidateProblemInput{
+		PluginID:             snapshot.PluginID,
+		PluginVersion:        snapshot.PluginVersion,
+		RequiredCapabilities: manifest.EffectiveRequiredCapabilities(),
+		ProblemConfigJSON:    snapshot.DraftConfigJSON,
+		DatasetDigest:        datasetDigest,
+		Deadline:             deadline,
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, controlplane.ErrNoEligibleValidationNode),
+			errors.Is(err, controlplane.ErrValidationTimeout),
+			errors.Is(err, controlplane.ErrValidationNodeOffline):
+			return controlplane.ValidateProblemResult{}, fmt.Errorf("%w: %v", ErrTransientInfra, err)
+		default:
+			return controlplane.ValidateProblemResult{}, fmt.Errorf("%w: %v", ErrTransientInfra, err)
+		}
+	}
+
+	resp := valRes.Response
+	if resp == nil {
+		return controlplane.ValidateProblemResult{}, fmt.Errorf("%w: empty ValidateProblemResponse", ErrTransientInfra)
+	}
+	if resp.GetError() != nil {
+		switch resp.GetError().GetCode() {
+		case simulsysv1.PluginErrorCode_PLUGIN_ERROR_CODE_PROBLEM_CONFIG_INVALID:
+			return controlplane.ValidateProblemResult{}, &ProblemConfigInvalidError{
+				Message:     nonEmpty(resp.GetError().GetMessage(), "problem configuration failed plugin validation"),
+				Diagnostics: protoDiagnosticsToViews(resp.GetDiagnostics()),
+				Details:     parseOptionalJSON(resp.GetError().GetDetailsJson()),
+			}
+		case simulsysv1.PluginErrorCode_PLUGIN_ERROR_CODE_TRANSIENT_INFRA_ERROR:
+			return controlplane.ValidateProblemResult{}, fmt.Errorf("%w: %s", ErrTransientInfra, resp.GetError().GetMessage())
+		default:
+			if !resp.GetValid() {
+				return controlplane.ValidateProblemResult{}, &ProblemConfigInvalidError{
+					Message:     nonEmpty(resp.GetError().GetMessage(), "problem configuration failed plugin validation"),
+					Diagnostics: protoDiagnosticsToViews(resp.GetDiagnostics()),
+					Details:     parseOptionalJSON(resp.GetError().GetDetailsJson()),
+				}
+			}
+		}
+	}
+	if !resp.GetValid() {
+		return controlplane.ValidateProblemResult{}, &ProblemConfigInvalidError{
+			Message:     "problem configuration failed plugin validation",
+			Diagnostics: protoDiagnosticsToViews(resp.GetDiagnostics()),
+		}
+	}
+	return valRes, nil
+}
+
 func (s *ProblemService) isAdminOrMaintainer(ctx context.Context, actor *auth.Principal, problemID uuid.UUID) (bool, error) {
 	if actor == nil {
 		return false, nil
@@ -1669,7 +1689,21 @@ func (s *ProblemService) isAdminOrMaintainer(ctx context.Context, actor *auth.Pr
 	if actor.User.GlobalRole == rbac.RoleAdmin {
 		return true, nil
 	}
-	return s.problems.IsMaintainer(ctx, problemID, actor.User.ID)
+	ok, err := s.problems.IsMaintainer(ctx, problemID, actor.User.ID)
+	if err != nil || ok {
+		return ok, err
+	}
+	prob, err := s.problems.GetProblem(ctx, problemID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	if prob.VisibilityScope == store.ProblemVisibilityScopeGroupPrivate && prob.OwnerGroupID != nil {
+		return s.problems.IsMaintainer(ctx, *prob.OwnerGroupID, actor.User.ID)
+	}
+	return false, nil
 }
 
 func validateConfigAgainstManifest(manifest PluginManifest, configJSON []byte) error {

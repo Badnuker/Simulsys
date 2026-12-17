@@ -108,6 +108,40 @@ func (m PluginManifest) ParsedUISlots() (UISlotsManifest, error) {
 	return parseAndValidateUISlots(m.UISlots)
 }
 
+// SupportsInlineGroupAuthoring declaratively determines whether a Problem Plugin is eligible for
+// inline authoring inside a Problem Group stream:
+//   - must be a first-party built-in plugin (no third-party plugin ID allowlist hardcoding),
+//   - must not declare a custom sandboxed problem_editor Plugin UI Slot,
+//   - must not require a Dataset Workspace (requires_dataset != true) or disable inline_authoring,
+//   - must use the lightweight native form editor (widget == "" or "form").
+func (m PluginManifest) SupportsInlineGroupAuthoring() bool {
+	if !strings.HasPrefix(strings.TrimSpace(m.PluginID), "builtin.") {
+		return false
+	}
+	slots, err := m.ParsedUISlots()
+	if err != nil || slots.ProblemEditor != nil {
+		return false
+	}
+	trimmed := bytes.TrimSpace(m.UISchema)
+	if len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+		var uiSchema map[string]map[string]any
+		if err := json.Unmarshal(trimmed, &uiSchema); err == nil {
+			if pe, ok := uiSchema[UISlotProblemEditor]; ok && pe != nil {
+				if reqDS, ok := pe["requires_dataset"].(bool); ok && reqDS {
+					return false
+				}
+				if inlineFlag, ok := pe["inline_authoring"].(bool); ok && !inlineFlag {
+					return false
+				}
+				if w, ok := pe["widget"].(string); ok && strings.TrimSpace(w) != "" && strings.TrimSpace(w) != "form" {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
 // EffectiveRequiredCapabilities returns the deduplicated union of base_capabilities and required_capabilities.
 func (m PluginManifest) EffectiveRequiredCapabilities() []string {
 	seen := make(map[string]struct{}, len(m.BaseCapabilities)+len(m.RequiredCapabilities))
@@ -129,16 +163,17 @@ func (m PluginManifest) EffectiveRequiredCapabilities() []string {
 
 // PluginView is the JSON view returned by Panel plugin endpoints.
 type PluginView struct {
-	ID               uuid.UUID       `json:"id"`
-	PluginID         string          `json:"plugin_id"`
-	Version          string          `json:"version"`
-	MajorVersion     int             `json:"major_version"`
-	PluginAPIVersion string          `json:"plugin_api_version"`
-	ExecutionMode    string          `json:"execution_mode"`
-	Enabled          bool            `json:"enabled"`
-	Manifest         json.RawMessage `json:"manifest"`
-	CreatedAt        time.Time       `json:"created_at"`
-	UpdatedAt        time.Time       `json:"updated_at"`
+	ID                           uuid.UUID       `json:"id"`
+	PluginID                     string          `json:"plugin_id"`
+	Version                      string          `json:"version"`
+	MajorVersion                 int             `json:"major_version"`
+	PluginAPIVersion             string          `json:"plugin_api_version"`
+	ExecutionMode                string          `json:"execution_mode"`
+	Enabled                      bool            `json:"enabled"`
+	SupportsInlineGroupAuthoring bool            `json:"supports_inline_group_authoring"`
+	Manifest                     json.RawMessage `json:"manifest"`
+	CreatedAt                    time.Time       `json:"created_at"`
+	UpdatedAt                    time.Time       `json:"updated_at"`
 }
 
 // PluginService manages Panel-side Plugin Manifest registration, enable/disable, uninstall,
@@ -486,16 +521,22 @@ func (s *PluginService) Uninstall(ctx context.Context, actor *auth.Principal, pl
 }
 
 func toPluginView(p store.Plugin) PluginView {
+	var manifest PluginManifest
+	_ = json.Unmarshal(p.ManifestJSON, &manifest)
+	if manifest.PluginID == "" {
+		manifest.PluginID = p.PluginID
+	}
 	return PluginView{
-		ID:               p.ID,
-		PluginID:         p.PluginID,
-		Version:          p.Version,
-		MajorVersion:     p.MajorVersion,
-		PluginAPIVersion: p.PluginAPIVersion,
-		ExecutionMode:    p.ExecutionMode,
-		Enabled:          p.Enabled,
-		Manifest:         json.RawMessage(p.ManifestJSON),
-		CreatedAt:        p.CreatedAt,
-		UpdatedAt:        p.UpdatedAt,
+		ID:                           p.ID,
+		PluginID:                     p.PluginID,
+		Version:                      p.Version,
+		MajorVersion:                 p.MajorVersion,
+		PluginAPIVersion:             p.PluginAPIVersion,
+		ExecutionMode:                p.ExecutionMode,
+		Enabled:                      p.Enabled,
+		SupportsInlineGroupAuthoring: manifest.SupportsInlineGroupAuthoring(),
+		Manifest:                     json.RawMessage(p.ManifestJSON),
+		CreatedAt:                    p.CreatedAt,
+		UpdatedAt:                    p.UpdatedAt,
 	}
 }

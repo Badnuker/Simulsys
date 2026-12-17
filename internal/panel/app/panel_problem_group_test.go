@@ -732,4 +732,15 @@ func TestPanel_ProblemGroup_AuditFailClosed(t *testing.T) {
 	if _, err := nilProbSvc.DiscardDraft(ctx, adminPrincipal, group.ID, nil, "127.0.0.1"); !errors.Is(err, auth.ErrAuditServiceUnavailable) {
 		t.Fatalf("expected ErrAuditServiceUnavailable on DiscardDraft(group), got %v", err)
 	}
+	if _, err := nilProbSvc.CreateInlineGroupMembers(ctx, adminPrincipal, group.ID, service.CreateInlineGroupMembersInput{
+		Items: []service.CreateInlineGroupMemberItem{{Title: "Inline", PluginID: "builtin.objective", PluginVersion: "1.0.0", Points: 5}},
+	}, "127.0.0.1"); !errors.Is(err, auth.ErrAuditServiceUnavailable) {
+		t.Fatalf("expected ErrAuditServiceUnavailable on CreateInlineGroupMembers, got %v", err)
+	}
+	if _, err := nilProbSvc.PromoteGroupMember(ctx, adminPrincipal, group.ID, "m1", service.PromoteGroupMemberInput{}, "127.0.0.1"); !errors.Is(err, auth.ErrAuditServiceUnavailable) {
+		t.Fatalf("expected ErrAuditServiceUnavailable on PromoteGroupMember, got %v", err)
+	}
+	if _, err := nilProbSvc.SyncGroupMembers(ctx, adminPrincipal, group.ID, service.SyncGroupMembersInput{}, "127.0.0.1"); !errors.Is(err, auth.ErrAuditServiceUnavailable) {
+		t.Fatalf("expected ErrAuditServiceUnavailable on SyncGroupMembers, got %v", err)
+	}
 }
