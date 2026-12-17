@@ -1,11 +1,13 @@
 package app_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	nodeconfig "simulsys/internal/node/config"
 	"simulsys/internal/shared/builtinmanifests"
@@ -488,6 +490,13 @@ func TestPanel_ProblemGroup_Promote_And_UpstreamSync_OptimisticLock(t *testing.T
 				LatestRevisionNo  int      `json:"latest_revision_no"`
 				HasUpstreamUpdate bool     `json:"has_upstream_update"`
 				UpstreamChanges   []string `json:"upstream_changes"`
+				UpstreamDiff      *struct {
+					PinnedTitle       string `json:"pinned_title"`
+					LatestTitle       string `json:"latest_title"`
+					PinnedStatementMD string `json:"pinned_statement_md"`
+					LatestStatementMD string `json:"latest_statement_md"`
+					ConfigChanged     bool   `json:"config_changed"`
+				} `json:"upstream_diff"`
 			} `json:"group_members"`
 		} `json:"problem"`
 	}
@@ -504,6 +513,14 @@ func TestPanel_ProblemGroup_Promote_And_UpstreamSync_OptimisticLock(t *testing.T
 		if !slices.Contains(m0.UpstreamChanges, wantDiff) {
 			t.Fatalf("expected upstream_changes to contain %q, got %v", wantDiff, m0.UpstreamChanges)
 		}
+	}
+	if m0.UpstreamDiff == nil ||
+		m0.UpstreamDiff.PinnedTitle != "Promote Me Q1" ||
+		m0.UpstreamDiff.LatestTitle != "Promote Me Q1 v2" ||
+		m0.UpstreamDiff.PinnedStatementMD != "Original stem v1" ||
+		m0.UpstreamDiff.LatestStatementMD != "Updated stem v2" ||
+		!m0.UpstreamDiff.ConfigChanged {
+		t.Fatalf("unexpected upstream_diff for m_promote: %+v", m0.UpstreamDiff)
 	}
 
 	// Stale draft_version on sync -> 409 Conflict.
@@ -567,5 +584,130 @@ func TestPanel_ProblemGroup_Promote_And_UpstreamSync_OptimisticLock(t *testing.T
 		if m.HasUpstreamUpdate || m.PinnedRevisionNo != 2 {
 			t.Fatalf("expected all members synced to v2, got %+v", m)
 		}
+	}
+}
+
+func TestPanel_ProblemGroup_PromoteConcurrentChildDraftConflict(t *testing.T) {
+	h := testkit.NewPanelHarness(t)
+	h.StartJudgeNode(t, func(cfg *nodeconfig.NodeConfig) {
+		cfg.NodeName = "pg-promote-race-node"
+		cfg.EnabledPlugins = []string{"builtin.objective"}
+	})
+	admin := h.Login(t, h.AdminUsername, h.AdminPassword)
+	registerBuiltinGroupPlugins(t, admin)
+
+	// Create Problem Group + inline objective member, then publish the group so the inline child
+	// already has a matching published revision (needsPub == false during subsequent promote).
+	gResp := admin.DoJSON(t, http.MethodPost, "/api/v1/problems", map[string]any{
+		"problem_kind": "group",
+		"title":        "Concurrent Promote Race Group",
+		"visibility":   "private",
+	})
+	var groupCreated struct {
+		Problem struct {
+			ID           string `json:"id"`
+			DraftVersion int64  `json:"draft_version"`
+		} `json:"problem"`
+	}
+	_ = json.NewDecoder(gResp.Body).Decode(&groupCreated)
+	gResp.Body.Close()
+	if gResp.StatusCode != http.StatusCreated {
+		t.Fatalf("create group failed: %d", gResp.StatusCode)
+	}
+
+	inlineResp := admin.DoJSON(t, http.MethodPost, "/api/v1/problems/"+groupCreated.Problem.ID+"/group/inline-members", map[string]any{
+		"expected_draft_version": groupCreated.Problem.DraftVersion,
+		"items": []map[string]any{
+			{
+				"member_id":      "m_race",
+				"title":          "Already Published Inline Q1",
+				"statement_md":   "Stem v1",
+				"plugin_id":      "builtin.objective",
+				"plugin_version": "1.0.0",
+				"draft_config":   sampleValidObjectiveSingleConfig(),
+				"points":         10,
+			},
+		},
+	})
+	var inlineBody struct {
+		Problem struct {
+			DraftVersion int64 `json:"draft_version"`
+			GroupMembers []struct {
+				MemberID        string `json:"member_id"`
+				SourceProblemID string `json:"source_problem_id"`
+			} `json:"group_members"`
+		} `json:"problem"`
+	}
+	_ = json.NewDecoder(inlineResp.Body).Decode(&inlineBody)
+	inlineResp.Body.Close()
+	if inlineResp.StatusCode != http.StatusCreated || len(inlineBody.Problem.GroupMembers) != 1 {
+		t.Fatalf("create inline member failed: %d", inlineResp.StatusCode)
+	}
+	childID := inlineBody.Problem.GroupMembers[0].SourceProblemID
+
+	pubResp := admin.DoJSON(t, http.MethodPost, "/api/v1/problems/"+groupCreated.Problem.ID+"/publish", map[string]any{
+		"expected_draft_version": inlineBody.Problem.DraftVersion,
+	})
+	pubResp.Body.Close()
+	if pubResp.StatusCode != http.StatusCreated {
+		t.Fatalf("publish group failed: %d", pubResp.StatusCode)
+	}
+
+	// Hold a FOR UPDATE lock on the already-published inline child in a separate transaction.
+	// PromoteGroupMember reads childSnapshot (MVCC, unblocked, needsPub == false), then blocks on
+	// GetProblemForUpdateTx(childID) inside its transaction until we commit a concurrent draft bump.
+	ctx := context.Background()
+	tx, err := h.DB.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin lock tx: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var lockedVersion int64
+	if err := tx.QueryRow(ctx, `SELECT draft_version FROM problems WHERE id = $1 FOR UPDATE`, childID).Scan(&lockedVersion); err != nil {
+		t.Fatalf("lock child row: %v", err)
+	}
+
+	type promoteOutcome struct {
+		status int
+		code   string
+	}
+	done := make(chan promoteOutcome, 1)
+	go func() {
+		resp := admin.DoJSON(t, http.MethodPost, "/api/v1/problems/"+groupCreated.Problem.ID+"/group/members/m_race/promote", map[string]any{
+			"visibility": "public",
+		})
+		var errBody struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&errBody)
+		resp.Body.Close()
+		done <- promoteOutcome{status: resp.StatusCode, code: errBody.Error.Code}
+	}()
+
+	// Wait until PromoteGroupMember has read the snapshot and is queued on the child row lock.
+	time.Sleep(150 * time.Millisecond)
+
+	if _, err := tx.Exec(ctx, `UPDATE problems SET title = 'Concurrent Unvalidated Edit', draft_version = draft_version + 1 WHERE id = $1`, childID); err != nil {
+		t.Fatalf("concurrent child update: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit concurrent child update: %v", err)
+	}
+
+	outcome := <-done
+	if outcome.status != http.StatusConflict || outcome.code != "DRAFT_VERSION_CONFLICT" {
+		t.Fatalf("expected 409 DRAFT_VERSION_CONFLICT on concurrent child edit, got %d (%q)", outcome.status, outcome.code)
+	}
+
+	// Verify child was NOT promoted.
+	var scope string
+	if err := h.DB.Pool.QueryRow(ctx, `SELECT visibility_scope FROM problems WHERE id = $1`, childID).Scan(&scope); err != nil {
+		t.Fatalf("query child scope: %v", err)
+	}
+	if scope != "group_private" {
+		t.Fatalf("expected child to remain group_private after conflict, got %q", scope)
 	}
 }

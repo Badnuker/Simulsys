@@ -21,6 +21,10 @@ import (
 	"simulsys/internal/shared/uuidv7"
 )
 
+// ErrAttemptRequired is returned when a student tries to view a shuffled Assessment item
+// before starting their personal AssessmentAttempt.
+var ErrAttemptRequired = errors.New("assessment attempt must be started before viewing shuffled item")
+
 type AssessmentService struct {
 	pool        *pgxpool.Pool
 	assessments *store.AssessmentStore
@@ -545,9 +549,14 @@ func (s *AssessmentService) ItemRevision(ctx context.Context, actor *auth.Princi
 	}
 	if role == "" {
 		if policy, pErr := itemPolicy(a, item.PolicyOverrides); pErr == nil && (policy.ShuffleItems || policy.ShuffleOptions) {
-			if attempt, aErr := s.assessments.GetAttempt(ctx, id, actor.User.ID); aErr == nil {
-				applyAssessmentShuffleToRevision(&public, attempt.ID, rev.ID, policy.ShuffleItems, policy.ShuffleOptions)
+			attempt, aErr := s.assessments.GetAttempt(ctx, id, actor.User.ID)
+			if aErr != nil {
+				if errors.Is(aErr, store.ErrNotFound) {
+					return nil, ErrAttemptRequired
+				}
+				return nil, assessmentError(aErr)
 			}
+			applyAssessmentShuffleToRevision(&public, attempt.ID, rev.ID, policy.ShuffleItems, policy.ShuffleOptions)
 		}
 		return public, nil
 	}

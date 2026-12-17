@@ -6,6 +6,7 @@ import { authoringApi } from '../../api/authoring';
 import { problemsApi } from '../../api/problems';
 import { LocaleProvider } from '../../contexts/LocaleContext';
 import { AuthoringProblemsPage } from '../../pages/AuthoringProblemsPage';
+import { ProblemsPage } from '../../pages/ProblemsPage';
 import type { PluginListItem, ProblemAuthoringDetail, ProblemSummary } from '../../types/api';
 import { ProblemGroupWorkbench } from './ProblemGroupWorkbench';
 
@@ -332,6 +333,13 @@ describe('ProblemGroupWorkbench & Library Integration', () => {
           latest_revision_no: 2,
           has_upstream_update: true,
           upstream_changes: ['title', 'statement'],
+          upstream_diff: {
+            pinned_title: 'A+B Coding',
+            latest_title: 'A+B Coding v2',
+            pinned_statement_md: 'Compute A + B.',
+            latest_statement_md: 'Compute A + B modulo 10^9+7.',
+            config_changed: true,
+          },
         },
       ],
     };
@@ -391,9 +399,16 @@ describe('ProblemGroupWorkbench & Library Integration', () => {
       );
     });
 
-    // Upstream update banner and single-member sync
+    // Upstream update banner, diff inspection panel, and single-member sync
     expect(screen.getByTestId('group-upstream-update-banner')).toBeInTheDocument();
     expect(screen.getByTestId('member-upstream-badge-1')).toHaveTextContent('v1 -> v2');
+    await user.click(screen.getByTestId('member-inspect-diff-1'));
+    const diffPanel = screen.getByTestId('member-upstream-diff-1');
+    expect(diffPanel).toHaveTextContent('A+B Coding');
+    expect(diffPanel).toHaveTextContent('A+B Coding v2');
+    expect(diffPanel).toHaveTextContent('Compute A + B.');
+    expect(diffPanel).toHaveTextContent('Compute A + B modulo 10^9+7.');
+    expect(screen.getByTestId('member-upstream-diff-config-1')).toBeInTheDocument();
     await user.click(screen.getByTestId('member-sync-btn-1'));
     await waitFor(() => {
       expect(authoringApi.syncGroupMembers).toHaveBeenCalledWith('group-1', {
@@ -410,6 +425,21 @@ describe('ProblemGroupWorkbench & Library Integration', () => {
         member_ids: undefined,
       });
     });
+  });
+
+  it('renders Problem Group member_count and plugin_breakdown badges on student ProblemsPage', async () => {
+    render(
+      <LocaleProvider>
+        <MemoryRouter initialEntries={['/problems']}>
+          <Routes>
+            <Route path="/problems" element={<ProblemsPage />} />
+          </Routes>
+        </MemoryRouter>
+      </LocaleProvider>,
+    );
+
+    expect(await screen.findByTestId('group-summary-p-other-group')).toBeInTheDocument();
+    expect(screen.getByTestId('group-breakdown-p-other-group-builtin.objective')).toHaveTextContent('1');
   });
 
   it('parses pasted objective text in Smart Batch Import modal, highlights issues for inline fix, and batch-creates inline items', async () => {

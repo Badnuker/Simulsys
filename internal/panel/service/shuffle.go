@@ -102,7 +102,7 @@ func applyAssessmentShuffleToRevision(pub *RevisionPublicView, attemptID, revisi
 
 // applyAssessmentShuffleToReport applies the exact same deterministic attempt-seeded shuffling
 // to a student's Grade Report view so post-submission report review matches solving order.
-func applyAssessmentShuffleToReport(report *gradereport.GradeReport, memberEvals []MemberEvaluationView, attemptID, revisionID uuid.UUID, shuffleItems, shuffleOptions bool) {
+func applyAssessmentShuffleToReport(report *gradereport.GradeReport, memberEvals []MemberEvaluationView, attemptID, revisionID uuid.UUID, memberID string, shuffleItems, shuffleOptions bool) {
 	if attemptID == uuid.Nil || (!shuffleItems && !shuffleOptions) {
 		return
 	}
@@ -125,7 +125,7 @@ func applyAssessmentShuffleToReport(report *gradereport.GradeReport, memberEvals
 	}
 	if shuffleOptions && report != nil && report.Metrics != nil {
 		if objMap, ok := report.Metrics["objective"].(map[string]any); ok {
-			shuffleObjectiveOptionsInMap(objMap, attemptID, revisionID, "")
+			shuffleObjectiveOptionsInMap(objMap, attemptID, revisionID, memberID)
 		}
 	}
 }

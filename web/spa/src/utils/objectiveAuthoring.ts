@@ -6,6 +6,10 @@ import type {
   ObjectiveReportMeta,
 } from '../types/api';
 
+export interface ObjectiveOptionAuthoring extends ObjectiveOption {
+  extra?: Record<string, unknown>;
+}
+
 export interface ObjectiveBlankAuthoring {
   blank_id: string;
   label?: string;
@@ -13,22 +17,25 @@ export interface ObjectiveBlankAuthoring {
   case_insensitive?: boolean;
   trim_whitespace?: boolean;
   accepted_answers: string[];
+  extra?: Record<string, unknown>;
+  preservedInvalid?: Record<string, unknown>;
 }
 
 export interface ObjectiveDraftConfig {
   kind?: ObjectiveKind;
   points?: number;
-  options?: ObjectiveOption[];
+  options?: ObjectiveOptionAuthoring[];
   partial_credit_mode?: ObjectivePartialCreditMode;
   blanks?: ObjectiveBlankAuthoring[];
   answer_key?: string | string[] | boolean;
   explanation_md?: string;
   show_explanation_in_practice?: boolean;
   extra?: Record<string, unknown>;
+  preservedInvalid?: Record<string, unknown>;
 }
 
 export interface ObjectiveKindCache {
-  options?: ObjectiveOption[];
+  options?: ObjectiveOptionAuthoring[];
   singleAnswer?: string;
   multiAnswer?: string[];
   partialCreditMode?: ObjectivePartialCreditMode;
@@ -47,6 +54,17 @@ const KNOWN_KEYS = new Set([
   'show_explanation_in_practice',
 ]);
 
+const KNOWN_OPTION_KEYS = new Set(['option_id', 'content_md']);
+
+const KNOWN_BLANK_KEYS = new Set([
+  'blank_id',
+  'label',
+  'weight',
+  'case_insensitive',
+  'trim_whitespace',
+  'accepted_answers',
+]);
+
 const VALID_KINDS = new Set<ObjectiveKind>([
   'single_choice',
   'multi_choice',
@@ -63,30 +81,57 @@ const VALID_PARTIAL_MODES = new Set<ObjectivePartialCreditMode>([
 /**
  * Parses a raw draft_config record into a typed ObjectiveDraftConfig without
  * fabricating missing required fields on blank `{}` drafts.
+ * Invalid values on known keys and unknown keys inside nested options[]/blanks[]
+ * are preserved losslessly for untouched round-trips.
  */
 export function readObjectiveConfig(raw: Record<string, unknown>): ObjectiveDraftConfig {
   const cfg: ObjectiveDraftConfig = {};
+  const preservedInvalid: Record<string, unknown> = {};
 
   if (typeof raw.kind === 'string' && VALID_KINDS.has(raw.kind as ObjectiveKind)) {
     cfg.kind = raw.kind as ObjectiveKind;
+  } else if ('kind' in raw && raw.kind !== undefined) {
+    preservedInvalid.kind = raw.kind;
   }
+
   if (typeof raw.points === 'number' && Number.isFinite(raw.points)) {
     cfg.points = raw.points;
+  } else if ('points' in raw && raw.points !== undefined) {
+    preservedInvalid.points = raw.points;
   }
+
   if (Array.isArray(raw.options)) {
     cfg.options = raw.options
       .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
-      .map((item) => ({
-        option_id: typeof item.option_id === 'string' ? item.option_id : '',
-        content_md: typeof item.content_md === 'string' ? item.content_md : '',
-      }));
+      .map((item) => {
+        const opt: ObjectiveOptionAuthoring = {
+          option_id: typeof item.option_id === 'string' ? item.option_id : '',
+          content_md: typeof item.content_md === 'string' ? item.content_md : '',
+        };
+        const optExtra: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(item)) {
+          if (!KNOWN_OPTION_KEYS.has(k)) {
+            optExtra[k] = v;
+          }
+        }
+        if (Object.keys(optExtra).length > 0) {
+          opt.extra = optExtra;
+        }
+        return opt;
+      });
+  } else if ('options' in raw && raw.options !== undefined) {
+    preservedInvalid.options = raw.options;
   }
+
   if (
     typeof raw.partial_credit_mode === 'string' &&
     VALID_PARTIAL_MODES.has(raw.partial_credit_mode as ObjectivePartialCreditMode)
   ) {
     cfg.partial_credit_mode = raw.partial_credit_mode as ObjectivePartialCreditMode;
+  } else if ('partial_credit_mode' in raw && raw.partial_credit_mode !== undefined) {
+    preservedInvalid.partial_credit_mode = raw.partial_credit_mode;
   }
+
   if (Array.isArray(raw.blanks)) {
     cfg.blanks = raw.blanks
       .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
@@ -97,19 +142,45 @@ export function readObjectiveConfig(raw: Record<string, unknown>): ObjectiveDraf
             ? item.accepted_answers.map((v) => String(v))
             : [],
         };
-        if (typeof item.label === 'string') blank.label = item.label;
+        const blankInvalid: Record<string, unknown> = {};
+        if (typeof item.label === 'string') {
+          blank.label = item.label;
+        } else if ('label' in item && item.label !== undefined) {
+          blankInvalid.label = item.label;
+        }
         if (typeof item.weight === 'number' && Number.isFinite(item.weight)) {
           blank.weight = item.weight;
+        } else if ('weight' in item && item.weight !== undefined) {
+          blankInvalid.weight = item.weight;
         }
         if (typeof item.case_insensitive === 'boolean') {
           blank.case_insensitive = item.case_insensitive;
+        } else if ('case_insensitive' in item && item.case_insensitive !== undefined) {
+          blankInvalid.case_insensitive = item.case_insensitive;
         }
         if (typeof item.trim_whitespace === 'boolean') {
           blank.trim_whitespace = item.trim_whitespace;
+        } else if ('trim_whitespace' in item && item.trim_whitespace !== undefined) {
+          blankInvalid.trim_whitespace = item.trim_whitespace;
+        }
+        const blankExtra: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(item)) {
+          if (!KNOWN_BLANK_KEYS.has(k)) {
+            blankExtra[k] = v;
+          }
+        }
+        if (Object.keys(blankExtra).length > 0) {
+          blank.extra = blankExtra;
+        }
+        if (Object.keys(blankInvalid).length > 0) {
+          blank.preservedInvalid = blankInvalid;
         }
         return blank;
       });
+  } else if ('blanks' in raw && raw.blanks !== undefined) {
+    preservedInvalid.blanks = raw.blanks;
   }
+
   if (
     typeof raw.answer_key === 'string' ||
     typeof raw.answer_key === 'boolean' ||
@@ -118,12 +189,20 @@ export function readObjectiveConfig(raw: Record<string, unknown>): ObjectiveDraf
     cfg.answer_key = Array.isArray(raw.answer_key)
       ? raw.answer_key.map((v) => String(v))
       : raw.answer_key;
+  } else if ('answer_key' in raw && raw.answer_key !== undefined) {
+    preservedInvalid.answer_key = raw.answer_key;
   }
+
   if (typeof raw.explanation_md === 'string') {
     cfg.explanation_md = raw.explanation_md;
+  } else if ('explanation_md' in raw && raw.explanation_md !== undefined) {
+    preservedInvalid.explanation_md = raw.explanation_md;
   }
+
   if (typeof raw.show_explanation_in_practice === 'boolean') {
     cfg.show_explanation_in_practice = raw.show_explanation_in_practice;
+  } else if ('show_explanation_in_practice' in raw && raw.show_explanation_in_practice !== undefined) {
+    preservedInvalid.show_explanation_in_practice = raw.show_explanation_in_practice;
   }
 
   const extra: Record<string, unknown> = {};
@@ -135,21 +214,28 @@ export function readObjectiveConfig(raw: Record<string, unknown>): ObjectiveDraf
   if (Object.keys(extra).length > 0) {
     cfg.extra = extra;
   }
+  if (Object.keys(preservedInvalid).length > 0) {
+    cfg.preservedInvalid = preservedInvalid;
+  }
 
   return cfg;
 }
 
 /**
  * Serializes ObjectiveDraftConfig back to a plain JSON object without fabricating
- * missing fields and while preserving any extra keys.
+ * missing fields and while preserving any extra keys and untouched invalid values.
  */
 export function serializeObjectiveConfig(cfg: ObjectiveDraftConfig): Record<string, unknown> {
-  const out: Record<string, unknown> = cfg.extra ? { ...cfg.extra } : {};
+  const out: Record<string, unknown> = {
+    ...(cfg.extra ?? {}),
+    ...(cfg.preservedInvalid ?? {}),
+  };
 
   if (cfg.kind !== undefined) out.kind = cfg.kind;
   if (typeof cfg.points === 'number' && Number.isFinite(cfg.points)) out.points = cfg.points;
   if (cfg.options !== undefined) {
     out.options = cfg.options.map((opt) => ({
+      ...(opt.extra ?? {}),
       option_id: opt.option_id,
       content_md: opt.content_md,
     }));
@@ -158,10 +244,12 @@ export function serializeObjectiveConfig(cfg: ObjectiveDraftConfig): Record<stri
   if (cfg.blanks !== undefined) {
     out.blanks = cfg.blanks.map((blank) => {
       const item: Record<string, unknown> = {
+        ...(blank.extra ?? {}),
+        ...(blank.preservedInvalid ?? {}),
         blank_id: blank.blank_id,
         accepted_answers: blank.accepted_answers,
       };
-      if (blank.label !== undefined && blank.label !== '') item.label = blank.label;
+      if (blank.label !== undefined) item.label = blank.label;
       if (typeof blank.weight === 'number' && Number.isFinite(blank.weight)) {
         item.weight = blank.weight;
       }

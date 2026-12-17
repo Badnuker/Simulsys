@@ -122,6 +122,14 @@ export interface GroupSummaryView {
   plugin_breakdown: GroupPluginCount[];
 }
 
+export interface GroupMemberUpstreamDiff {
+  pinned_title: string;
+  latest_title: string;
+  pinned_statement_md: string;
+  latest_statement_md: string;
+  config_changed: boolean;
+}
+
 export interface GroupDraftMemberView {
   member_id: string;
   ordinal: number;
@@ -145,6 +153,7 @@ export interface GroupDraftMemberView {
   latest_revision_title?: string;
   has_upstream_update: boolean;
   upstream_changes?: string[];
+  upstream_diff?: GroupMemberUpstreamDiff | null;
   needs_inline_publish?: boolean;
 }
 
@@ -231,8 +240,8 @@ export interface UIAnswerInputSchema {
 
 export interface UISchema {
   answer_input?: UIAnswerInputSchema;
-  problem_editor?: { widget?: string; [key: string]: unknown };
-  report_viewer?: { widget?: string; [key: string]: unknown };
+  problem_editor?: { widget?: string;[key: string]: unknown };
+  report_viewer?: { widget?: string;[key: string]: unknown };
   [key: string]: unknown;
 }
 

@@ -586,12 +586,166 @@ func (s *SubmissionService) applyObjectiveFeedbackVisibilityForRevision(
 	visibility rbac.VisibilityPolicy,
 	report *gradereport.GradeReport,
 ) error {
-	if report == nil || report.Metrics == nil {
+	if report == nil {
 		return nil
 	}
-	objMap, ok := report.Metrics["objective"].(map[string]any)
-	if !ok || objMap == nil {
-		return nil
+
+	var objMap map[string]any
+	if report.Metrics != nil {
+		if m, ok := report.Metrics["objective"].(map[string]any); ok && m != nil {
+			objMap = m
+		}
+	}
+
+	var rev store.ProblemRevision
+	revLoaded := false
+	loadRev := func() (store.ProblemRevision, error) {
+		if revLoaded {
+			return rev, nil
+		}
+		r, err := s.problems.GetRevision(ctx, revisionID)
+		if err != nil {
+			return store.ProblemRevision{}, err
+		}
+		rev = r
+		revLoaded = true
+		return rev, nil
+	}
+
+	type objectiveConfigForVisibility struct {
+		Kind                      string          `json:"kind"`
+		Points                    float64         `json:"points,omitempty"`
+		PartialCreditMode         string          `json:"partial_credit_mode,omitempty"`
+		AnswerKey                 json.RawMessage `json:"answer_key,omitempty"`
+		ExplanationMD             string          `json:"explanation_md,omitempty"`
+		ShowExplanationInPractice bool            `json:"show_explanation_in_practice,omitempty"`
+		Options                   []struct {
+			OptionID  string `json:"option_id"`
+			ContentMD string `json:"content_md"`
+		} `json:"options,omitempty"`
+		Blanks []struct {
+			BlankID         string   `json:"blank_id"`
+			Label           string   `json:"label,omitempty"`
+			Weight          float64  `json:"weight,omitempty"`
+			AcceptedAnswers []string `json:"accepted_answers"`
+		} `json:"blanks,omitempty"`
+	}
+
+	var (
+		cfg       objectiveConfigForVisibility
+		cfgParsed bool
+	)
+
+	if objMap == nil {
+		if !strings.EqualFold(strings.TrimSpace(report.Summary), "Unanswered") {
+			return nil
+		}
+		r, err := loadRev()
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return nil
+			}
+			return err
+		}
+		if r.PluginID != "builtin.objective" {
+			return nil
+		}
+		if err := json.Unmarshal(r.ProblemConfigJSON, &cfg); err != nil {
+			return nil
+		}
+		cfgParsed = true
+		switch cfg.Kind {
+		case "single_choice":
+			opts := make([]any, 0, len(cfg.Options))
+			for _, o := range cfg.Options {
+				opts = append(opts, map[string]any{
+					"option_id":  o.OptionID,
+					"content_md": o.ContentMD,
+				})
+			}
+			objMap = map[string]any{
+				"kind":       cfg.Kind,
+				"options":    opts,
+				"unanswered": true,
+				"student_answer": map[string]any{
+					"selected_option_id": nil,
+				},
+			}
+		case "multi_choice":
+			opts := make([]any, 0, len(cfg.Options))
+			for _, o := range cfg.Options {
+				opts = append(opts, map[string]any{
+					"option_id":  o.OptionID,
+					"content_md": o.ContentMD,
+				})
+			}
+			objMap = map[string]any{
+				"kind":                cfg.Kind,
+				"partial_credit_mode": cfg.PartialCreditMode,
+				"options":             opts,
+				"unanswered":          true,
+				"student_answer": map[string]any{
+					"selected_option_ids": []string{},
+				},
+			}
+		case "true_false":
+			objMap = map[string]any{
+				"kind":       cfg.Kind,
+				"unanswered": true,
+				"student_answer": map[string]any{
+					"boolean_answer": nil,
+				},
+			}
+		case "fill_blank":
+			totalWeight := 0.0
+			weights := make([]float64, len(cfg.Blanks))
+			for i, b := range cfg.Blanks {
+				w := b.Weight
+				if w <= 0 {
+					w = 1
+				}
+				weights[i] = w
+				totalWeight += w
+			}
+			totalPoints := cfg.Points
+			if report.RawMaxScore != nil && *report.RawMaxScore > 0 {
+				totalPoints = *report.RawMaxScore
+			}
+			blanks := make([]any, 0, len(cfg.Blanks))
+			for i, b := range cfg.Blanks {
+				label := b.Label
+				if strings.TrimSpace(label) == "" {
+					label = b.BlankID
+				}
+				maxScore := 0.0
+				if totalWeight > 0 && totalPoints > 0 {
+					maxScore = totalPoints * (weights[i] / totalWeight)
+				}
+				blanks = append(blanks, map[string]any{
+					"blank_id":       b.BlankID,
+					"label":          label,
+					"student_answer": "",
+					"verdict":        gradereport.VerdictWrongAnswer,
+					"score":          0.0,
+					"max_score":      maxScore,
+				})
+			}
+			objMap = map[string]any{
+				"kind":       cfg.Kind,
+				"blanks":     blanks,
+				"unanswered": true,
+				"student_answer": map[string]any{
+					"blank_answers": map[string]string{},
+					"answers":       map[string]string{},
+				},
+			}
+		default:
+			return nil
+		}
+		if report.Metrics == nil {
+			report.Metrics = map[string]any{}
+		}
+		report.Metrics["objective"] = objMap
 	}
 
 	// Default-deny: always strip sensitive keys first before deciding whether policy permits revealing them.
@@ -606,28 +760,19 @@ func (s *SubmissionService) applyObjectiveFeedbackVisibilityForRevision(
 		}
 	}
 
-	rev, err := s.problems.GetRevision(ctx, revisionID)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
+	if !cfgParsed {
+		r, err := loadRev()
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				objMap["feedback_revealed"] = false
+				return nil
+			}
+			return err
+		}
+		if err := json.Unmarshal(r.ProblemConfigJSON, &cfg); err != nil {
 			objMap["feedback_revealed"] = false
 			return nil
 		}
-		return err
-	}
-
-	var cfg struct {
-		Kind                      string          `json:"kind"`
-		AnswerKey                 json.RawMessage `json:"answer_key,omitempty"`
-		ExplanationMD             string          `json:"explanation_md,omitempty"`
-		ShowExplanationInPractice bool            `json:"show_explanation_in_practice,omitempty"`
-		Blanks                    []struct {
-			BlankID         string   `json:"blank_id"`
-			AcceptedAnswers []string `json:"accepted_answers"`
-		} `json:"blanks,omitempty"`
-	}
-	if err := json.Unmarshal(rev.ProblemConfigJSON, &cfg); err != nil {
-		objMap["feedback_revealed"] = false
-		return nil
 	}
 
 	allowFeedback := false
@@ -775,7 +920,11 @@ func (s *SubmissionService) GetEvaluation(ctx context.Context, actor *auth.Princ
 	}
 	if !role.IsStaffViewer() && sub.AssessmentID != nil && sub.AssessmentItemID != nil && sub.AssessmentAttemptID != nil && s.assessments != nil {
 		if policy, pErr := s.assessments.ResolveItemPolicy(ctx, *sub.AssessmentID, *sub.AssessmentItemID); pErr == nil && (policy.ShuffleItems || policy.ShuffleOptions) {
-			applyAssessmentShuffleToReport(view.Report, view.MemberEvaluations, *sub.AssessmentAttemptID, sub.ProblemRevisionID, policy.ShuffleItems, policy.ShuffleOptions)
+			memberID := ""
+			if ev.GroupMemberID != nil {
+				memberID = *ev.GroupMemberID
+			}
+			applyAssessmentShuffleToReport(view.Report, view.MemberEvaluations, *sub.AssessmentAttemptID, sub.ProblemRevisionID, memberID, policy.ShuffleItems, policy.ShuffleOptions)
 		}
 	}
 	if (ev.Status == gradereport.StatusPending || ev.Status == gradereport.StatusRunning) && s.execution.canceler != nil {

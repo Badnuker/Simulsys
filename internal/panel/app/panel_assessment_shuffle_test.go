@@ -1,6 +1,7 @@
 package app_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -289,6 +290,27 @@ func TestPanel_AssessmentShuffling_DeterministicOrderAndGradingConsistency(t *te
 		} `json:"revision"`
 	}
 
+	// Before starting an attempt, fetching a shuffled item MUST return 409 ATTEMPT_REQUIRED
+	// instead of leaking the unshuffled canonical order, while an explicitly unshuffled item still succeeds.
+	for _, shuffledItemID := range []string{itemShuffledGroup, itemShuffledSingle} {
+		preResp := e.stuA.DoJSON(t, http.MethodGet, fmt.Sprintf("/api/v1/assessments/%s/items/%s/revision", assessID, shuffledItemID), nil)
+		var preErr struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		_ = json.NewDecoder(preResp.Body).Decode(&preErr)
+		preResp.Body.Close()
+		if preResp.StatusCode != http.StatusConflict || preErr.Error.Code != "ATTEMPT_REQUIRED" {
+			t.Fatalf("expected 409 ATTEMPT_REQUIRED before attempt for shuffled item %s, got %d (%q)", shuffledItemID, preResp.StatusCode, preErr.Error.Code)
+		}
+	}
+	preUnshufResp := e.stuA.DoJSON(t, http.MethodGet, fmt.Sprintf("/api/v1/assessments/%s/items/%s/revision", assessID, itemUnshuffledGroup), nil)
+	preUnshufResp.Body.Close()
+	if preUnshufResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 before attempt for explicitly unshuffled item, got %d", preUnshufResp.StatusCode)
+	}
+
 	attemptIDs := make([]string, len(students))
 	studentGroupOrders := make([][]string, len(students))
 	studentGroupS1OptOrders := make([][]string, len(students))
@@ -441,8 +463,9 @@ func TestPanel_AssessmentShuffling_DeterministicOrderAndGradingConsistency(t *te
 	var groupEval struct {
 		Evaluation struct {
 			MemberEvaluations []struct {
-				MemberID string `json:"member_id"`
-				Report   struct {
+				EvaluationID string `json:"evaluation_id"`
+				MemberID     string `json:"member_id"`
+				Report       struct {
 					Metrics map[string]any `json:"metrics"`
 				} `json:"report"`
 			} `json:"member_evaluations"`
@@ -451,9 +474,11 @@ func TestPanel_AssessmentShuffling_DeterministicOrderAndGradingConsistency(t *te
 	decodeBody(t, e.stuA.DoJSON(t, http.MethodGet, "/api/v1/evaluations/"+groupEvalID, nil), &groupEval)
 	var reportMemberOrder []string
 	var reportS1Opts []string
+	var memS1ChildEvalID string
 	for _, m := range groupEval.Evaluation.MemberEvaluations {
 		reportMemberOrder = append(reportMemberOrder, m.MemberID)
 		if m.MemberID == "mem_s1" {
+			memS1ChildEvalID = m.EvaluationID
 			obj, _ := m.Report.Metrics["objective"].(map[string]any)
 			reportS1Opts = extractOptionIDs(obj)
 		}
@@ -463,6 +488,21 @@ func TestPanel_AssessmentShuffling_DeterministicOrderAndGradingConsistency(t *te
 	}
 	if !reflect.DeepEqual(reportS1Opts, studentGroupS1OptOrders[0]) {
 		t.Fatalf("grade report group option order %v does not match attempt item revision order %v", reportS1Opts, studentGroupS1OptOrders[0])
+	}
+
+	// Verify direct child GetEvaluation also uses the exact (attempt_id, revision_id, member_id) seed.
+	var directChildEval struct {
+		Evaluation struct {
+			Report struct {
+				Metrics map[string]any `json:"metrics"`
+			} `json:"report"`
+		} `json:"evaluation"`
+	}
+	decodeBody(t, e.stuA.DoJSON(t, http.MethodGet, "/api/v1/evaluations/"+memS1ChildEvalID, nil), &directChildEval)
+	directChildObj, _ := directChildEval.Evaluation.Report.Metrics["objective"].(map[string]any)
+	directChildOpts := extractOptionIDs(directChildObj)
+	if !reflect.DeepEqual(directChildOpts, studentGroupS1OptOrders[0]) {
+		t.Fatalf("direct child GetEvaluation option order %v does not match attempt item revision order %v", directChildOpts, studentGroupS1OptOrders[0])
 	}
 
 	var singleEval struct {

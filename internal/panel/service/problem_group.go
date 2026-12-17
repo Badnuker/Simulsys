@@ -36,31 +36,42 @@ type GroupSummaryView struct {
 	PluginBreakdown []GroupPluginCount `json:"plugin_breakdown"`
 }
 
+// GroupMemberUpstreamDiff provides a concise pinned-vs-latest comparison for a library member
+// that has an upstream revision update available.
+type GroupMemberUpstreamDiff struct {
+	PinnedTitle       string `json:"pinned_title"`
+	LatestTitle       string `json:"latest_title"`
+	PinnedStatementMD string `json:"pinned_statement_md"`
+	LatestStatementMD string `json:"latest_statement_md"`
+	ConfigChanged     bool   `json:"config_changed"`
+}
+
 // GroupDraftMemberView exposes a mutable draft member with hydrated source metadata and upstream revision info.
 type GroupDraftMemberView struct {
-	MemberID               string          `json:"member_id"`
-	Ordinal                int             `json:"ordinal"`
-	Points                 float64         `json:"points"`
-	SourceProblemID        uuid.UUID       `json:"source_problem_id"`
-	SourceSlug             *string         `json:"source_slug,omitempty"`
-	SourceTitle            string          `json:"source_title"`
-	SourceStatementMD      string          `json:"source_statement_md,omitempty"`
-	SourceDraftConfig      json.RawMessage `json:"source_draft_config,omitempty"`
-	SourcePublicConfig     json.RawMessage `json:"source_public_config,omitempty"`
-	SourceDraftVersion     int64           `json:"source_draft_version,omitempty"`
-	SourceVisibility       string          `json:"source_visibility"`
-	SourceVisibilityScope  string          `json:"source_visibility_scope"`
-	SourcePluginID         string          `json:"source_plugin_id"`
-	SourcePluginVersion    string          `json:"source_plugin_version"`
-	PinnedSourceRevisionID *uuid.UUID      `json:"pinned_source_revision_id,omitempty"`
-	PinnedRevisionNo       int             `json:"pinned_revision_no"`
-	PinnedRevisionTitle    string          `json:"pinned_revision_title,omitempty"`
-	LatestSourceRevisionID *uuid.UUID      `json:"latest_source_revision_id,omitempty"`
-	LatestRevisionNo       *int            `json:"latest_revision_no,omitempty"`
-	LatestRevisionTitle    string          `json:"latest_revision_title,omitempty"`
-	HasUpstreamUpdate      bool            `json:"has_upstream_update"`
-	UpstreamChanges        []string        `json:"upstream_changes,omitempty"`
-	NeedsInlinePublish     bool            `json:"needs_inline_publish"`
+	MemberID               string                   `json:"member_id"`
+	Ordinal                int                      `json:"ordinal"`
+	Points                 float64                  `json:"points"`
+	SourceProblemID        uuid.UUID                `json:"source_problem_id"`
+	SourceSlug             *string                  `json:"source_slug,omitempty"`
+	SourceTitle            string                   `json:"source_title"`
+	SourceStatementMD      string                   `json:"source_statement_md,omitempty"`
+	SourceDraftConfig      json.RawMessage          `json:"source_draft_config,omitempty"`
+	SourcePublicConfig     json.RawMessage          `json:"source_public_config,omitempty"`
+	SourceDraftVersion     int64                    `json:"source_draft_version,omitempty"`
+	SourceVisibility       string                   `json:"source_visibility"`
+	SourceVisibilityScope  string                   `json:"source_visibility_scope"`
+	SourcePluginID         string                   `json:"source_plugin_id"`
+	SourcePluginVersion    string                   `json:"source_plugin_version"`
+	PinnedSourceRevisionID *uuid.UUID               `json:"pinned_source_revision_id,omitempty"`
+	PinnedRevisionNo       int                      `json:"pinned_revision_no"`
+	PinnedRevisionTitle    string                   `json:"pinned_revision_title,omitempty"`
+	LatestSourceRevisionID *uuid.UUID               `json:"latest_source_revision_id,omitempty"`
+	LatestRevisionNo       *int                     `json:"latest_revision_no,omitempty"`
+	LatestRevisionTitle    string                   `json:"latest_revision_title,omitempty"`
+	HasUpstreamUpdate      bool                     `json:"has_upstream_update"`
+	UpstreamChanges        []string                 `json:"upstream_changes,omitempty"`
+	UpstreamDiff           *GroupMemberUpstreamDiff `json:"upstream_diff,omitempty"`
+	NeedsInlinePublish     bool                     `json:"needs_inline_publish"`
 }
 
 // GroupRevisionMemberAuthorView exposes a frozen member snapshot inside a published Problem Group Revision to authors.
@@ -1095,12 +1106,12 @@ func (s *ProblemService) PromoteGroupMember(
 		if !isOwnedGroupPrivate(childLocked, groupID) {
 			return fmt.Errorf("%w: member %s is already promoted", ErrConflict, memberID)
 		}
+		if childLocked.DraftVersion != childSnapshot.DraftVersion {
+			return ErrDraftVersionConflict
+		}
 
 		latestRevID := childLocked.LatestRevisionID
 		if needsPub {
-			if childLocked.DraftVersion != childSnapshot.DraftVersion {
-				return ErrDraftVersionConflict
-			}
 			nextRevNo, err := s.problems.NextRevisionNoTx(ctx, tx, childLocked.ID)
 			if err != nil {
 				return err
@@ -1441,6 +1452,7 @@ func (s *ProblemService) loadGroupDraftMembersView(ctx context.Context, groupID 
 			latestTitle   string
 			hasUpdate     bool
 			upstreamDiffs []string
+			upstreamDiff  *GroupMemberUpstreamDiff
 		)
 		if m.PinnedSourceRevisionID != nil {
 			if rev, err := s.problems.GetRevision(ctx, *m.PinnedSourceRevisionID); err == nil {
@@ -1473,8 +1485,16 @@ func (s *ProblemService) loadGroupDraftMembersView(ctx context.Context, groupID 
 				if pinnedRev.StatementMD != latestRev.StatementMD {
 					upstreamDiffs = append(upstreamDiffs, "statement")
 				}
-				if !jsonBytesEqual(pinnedRev.ProblemConfigJSON, latestRev.ProblemConfigJSON) {
+				configChanged := !jsonBytesEqual(pinnedRev.ProblemConfigJSON, latestRev.ProblemConfigJSON)
+				if configChanged {
 					upstreamDiffs = append(upstreamDiffs, "config")
+				}
+				upstreamDiff = &GroupMemberUpstreamDiff{
+					PinnedTitle:       pinnedRev.Title,
+					LatestTitle:       latestRev.Title,
+					PinnedStatementMD: pinnedRev.StatementMD,
+					LatestStatementMD: latestRev.StatementMD,
+					ConfigChanged:     configChanged,
 				}
 			}
 		}
@@ -1500,6 +1520,7 @@ func (s *ProblemService) loadGroupDraftMembersView(ctx context.Context, groupID 
 			LatestRevisionTitle:    latestTitle,
 			HasUpstreamUpdate:      hasUpdate,
 			UpstreamChanges:        upstreamDiffs,
+			UpstreamDiff:           upstreamDiff,
 			NeedsInlinePublish:     needsInlinePub,
 		}
 		if isInline {

@@ -225,6 +225,11 @@ export function ObjectiveGradeCard({
                 </div>
               );
             })}
+            {selectedBool === null && (
+              <div style={{ gridColumn: '1 / -1', fontSize: '13px', color: 'var(--text-soft)' }}>
+                {t('report.objectiveYourAnswer')}: {t('report.objectiveNoAnswer')}
+              </div>
+            )}
           </div>
         )}
 

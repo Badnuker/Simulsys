@@ -118,6 +118,7 @@ export function ProblemGroupWorkbench({
 
   // Inline authoring, promote, sync, and smart batch import states
   const [expandedInlineMemberId, setExpandedInlineMemberId] = useState<string | null>(null);
+  const [expandedDiffMemberId, setExpandedDiffMemberId] = useState<string | null>(null);
   const [inlineCreatingPlugin, setInlineCreatingPlugin] = useState<string | null>(null);
   const [promotingMemberId, setPromotingMemberId] = useState<string | null>(null);
   const [syncingTarget, setSyncingTarget] = useState<string | null>(null);
@@ -978,6 +979,22 @@ export function ProblemGroupWorkbench({
                         </>
                       ) : (
                         <>
+                          {m.has_upstream_update && m.upstream_diff && (
+                            <button
+                              type="button"
+                              className="btn btn-xs"
+                              onClick={() =>
+                                setExpandedDiffMemberId((cur) =>
+                                  cur === m.member_id ? null : m.member_id,
+                                )
+                              }
+                              data-testid={`member-inspect-diff-${idx}`}
+                            >
+                              {expandedDiffMemberId === m.member_id
+                                ? t('problemGroup.hideChangesBtn')
+                                : t('problemGroup.inspectChangesBtn')}
+                            </button>
+                          )}
                           {m.has_upstream_update && (
                             <button
                               type="button"
@@ -1034,6 +1051,132 @@ export function ProblemGroupWorkbench({
                           onSaved={onReload}
                           onClose={() => setExpandedInlineMemberId(null)}
                         />
+                      )}
+                    {m.has_upstream_update &&
+                      m.upstream_diff &&
+                      expandedDiffMemberId === m.member_id && (
+                        <div
+                          data-testid={`member-upstream-diff-${idx}`}
+                          style={{
+                            flexBasis: '100%',
+                            marginTop: '8px',
+                            padding: '12px',
+                            borderRadius: '8px',
+                            border: '1px solid var(--border)',
+                            background: 'var(--bg-muted, rgba(0,0,0,0.02))',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '10px',
+                          }}
+                        >
+                          <div
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              gap: '8px',
+                              flexWrap: 'wrap',
+                            }}
+                          >
+                            <strong style={{ fontSize: '13px' }}>
+                              {t('problemGroup.upstreamDiffTitle')}
+                            </strong>
+                            <span
+                              className={`badge ${m.upstream_diff.config_changed ? 'badge-warn' : ''}`}
+                              data-testid={`member-upstream-diff-config-${idx}`}
+                            >
+                              {m.upstream_diff.config_changed
+                                ? t('problemGroup.upstreamDiffConfigChanged')
+                                : t('problemGroup.upstreamDiffNoConfigChange')}
+                            </span>
+                          </div>
+                          <div
+                            style={{
+                              display: 'grid',
+                              gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+                              gap: '10px',
+                            }}
+                          >
+                            <div
+                              style={{
+                                padding: '10px',
+                                borderRadius: '6px',
+                                border: '1px solid var(--border)',
+                                background: 'var(--bg-card)',
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: '6px',
+                              }}
+                            >
+                              <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-muted)' }}>
+                                {t('problemGroup.upstreamDiffPinned', {
+                                  rev: String(m.pinned_revision_no || 1),
+                                })}
+                              </div>
+                              <div style={{ fontSize: '12.5px' }}>
+                                <span style={{ color: 'var(--text-muted)' }}>
+                                  {t('problemGroup.upstreamDiffTitleLabel')}:{' '}
+                                </span>
+                                <strong>{m.upstream_diff.pinned_title}</strong>
+                              </div>
+                              <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                                {t('problemGroup.upstreamDiffStatementLabel')}:
+                              </div>
+                              <pre
+                                className="mono"
+                                style={{
+                                  margin: 0,
+                                  fontSize: '12px',
+                                  whiteSpace: 'pre-wrap',
+                                  wordBreak: 'break-word',
+                                  maxHeight: '180px',
+                                  overflowY: 'auto',
+                                }}
+                              >
+                                {m.upstream_diff.pinned_statement_md || '—'}
+                              </pre>
+                            </div>
+                            <div
+                              style={{
+                                padding: '10px',
+                                borderRadius: '6px',
+                                border: '1px solid var(--accent)',
+                                background: 'var(--bg-card)',
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: '6px',
+                              }}
+                            >
+                              <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--accent)' }}>
+                                {t('problemGroup.upstreamDiffLatest', {
+                                  rev: String(m.latest_revision_no ?? ''),
+                                })}
+                              </div>
+                              <div style={{ fontSize: '12.5px' }}>
+                                <span style={{ color: 'var(--text-muted)' }}>
+                                  {t('problemGroup.upstreamDiffTitleLabel')}:{' '}
+                                </span>
+                                <strong>{m.upstream_diff.latest_title}</strong>
+                              </div>
+                              <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                                {t('problemGroup.upstreamDiffStatementLabel')}:
+                              </div>
+                              <pre
+                                className="mono"
+                                style={{
+                                  margin: 0,
+                                  fontSize: '12px',
+                                  whiteSpace: 'pre-wrap',
+                                  wordBreak: 'break-word',
+                                  maxHeight: '180px',
+                                  overflowY: 'auto',
+                                }}
+                              >
+                                {m.upstream_diff.latest_statement_md || '—'}
+                              </pre>
+                            </div>
+                          </div>
+                        </div>
                       )}
                   </div>
                 ))}

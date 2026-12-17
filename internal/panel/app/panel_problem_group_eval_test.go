@@ -259,6 +259,41 @@ func TestPanel_ProblemGroup_PureObjective_WeightedScore_Unanswered_AndVisibility
 	if m3.MemberID != "m3" || m3.EarnedPoints == nil || *m3.EarnedPoints != 0 || m3.Summary != "Unanswered" {
 		t.Fatalf("expected m3 unanswered 0 pts, got %+v", m3)
 	}
+	// Verify unanswered objective member (m3) synthesizes structured metrics.objective and obeys visibility policy.
+	if m3.Report == nil || m3.Report.Metrics == nil {
+		t.Fatalf("expected synthesized objective metrics on unanswered m3 report, got %+v", m3.Report)
+	}
+	m3Obj, _ := m3.Report.Metrics["objective"].(map[string]any)
+	if m3Obj["kind"] != "true_false" || m3Obj["unanswered"] != true ||
+		m3Obj["feedback_revealed"] != true || m3Obj["reference_answer"] != true ||
+		m3Obj["explanation_md"] != "M3 explanation" {
+		t.Fatalf("unexpected synthesized objective metrics on unanswered m3: %+v", m3Obj)
+	}
+
+	// Submit in Free Practice leaving m2 (show_explanation_in_practice=false) unanswered -> must synthesize options & hide secrets.
+	var fpCreated2 service.CreateSubmissionResult
+	responseJSON(t, student.DoJSON(t, http.MethodPost, "/api/v1/problems/"+groupID+"/submissions", map[string]any{
+		"answer_payload": map[string]any{
+			"schema_version": "1",
+			"content": map[string]any{
+				"m1": map[string]any{"selected_option_id": "opt_a"},
+			},
+		},
+	}), http.StatusCreated, &fpCreated2)
+	ev2 := waitForGroupEvalStatus(t, student, fpCreated2.Evaluation.ID.String(), 15*time.Second, gradereport.StatusCompleted)
+	m2Unans := ev2.MemberEvaluations[1]
+	if m2Unans.Report == nil || m2Unans.Report.Metrics == nil {
+		t.Fatalf("expected synthesized objective metrics on unanswered m2, got %+v", m2Unans.Report)
+	}
+	m2UnansObj, _ := m2Unans.Report.Metrics["objective"].(map[string]any)
+	if m2UnansObj["kind"] != "multi_choice" || m2UnansObj["unanswered"] != true ||
+		m2UnansObj["feedback_revealed"] != false || m2UnansObj["reference_answer"] != nil ||
+		m2UnansObj["explanation_md"] != nil {
+		t.Fatalf("expected unanswered m2 to synthesize multi_choice and hide secrets, got %+v", m2UnansObj)
+	}
+	if opts, ok := m2UnansObj["options"].([]any); !ok || len(opts) != 3 {
+		t.Fatalf("expected 3 synthesized options on unanswered m2, got %+v", m2UnansObj["options"])
+	}
 
 	// 4. Mount into Assessment with during_assessment="none", after_assessment="full_feedback", max_points=50.
 	now := h.Clock.Now().UTC()

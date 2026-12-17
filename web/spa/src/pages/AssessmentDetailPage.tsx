@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { assessmentsApi } from '../api/assessments';
+import { ApiError } from '../api/client';
 import { problemsApi } from '../api/problems';
 import { submissionsApi } from '../api/submissions';
 import { AnswerInputSlot } from '../components/plugin/AnswerInputSlot';
@@ -98,6 +99,7 @@ export function AssessmentDetailPage() {
   const [selectedItemId, setSelectedItemId] = useState<string>('');
   const [solveSubPage, setSolveSubPage] = useState<SolveSubPage>('solve');
   const [itemRevision, setItemRevision] = useState<ProblemRevisionPublic | null>(null);
+  const [attemptRequiredForItem, setAttemptRequiredForItem] = useState(false);
   const [descriptor, setDescriptor] = useState<PluginUIDescriptor | null>(null);
   const [memberDescriptors, setMemberDescriptors] = useState<Record<string, PluginUIDescriptor | null>>({});
   const [groupAnswers, setGroupAnswers] = useState<Record<string, Record<string, unknown>>>({});
@@ -181,11 +183,13 @@ export function AssessmentDetailPage() {
     if (!assessmentId || !selectedItemId) {
       setItemRevision(null);
       setDescriptor(null);
+      setAttemptRequiredForItem(false);
       return;
     }
     let active = true;
     async function loadItem() {
       try {
+        setAttemptRequiredForItem(false);
         const revRes = await assessmentsApi.getItemRevision(assessmentId, selectedItemId);
         if (!active) return;
         const rev = revRes.revision;
@@ -264,6 +268,13 @@ export function AssessmentDetailPage() {
         setSolveSubPage('solve');
       } catch (err) {
         if (!active) return;
+        if (err instanceof ApiError && err.code === 'ATTEMPT_REQUIRED') {
+          setItemRevision(null);
+          setDescriptor(null);
+          setAttemptRequiredForItem(true);
+          setError(null);
+          return;
+        }
         setError(err instanceof Error ? err.message : t('common.unknownError'));
       }
     }
@@ -706,6 +717,33 @@ export function AssessmentDetailPage() {
                   </button>
                 ))}
               </div>
+
+              {attemptRequiredForItem && !itemRevision && (
+                <div
+                  className="card card-pad"
+                  data-testid="attempt-required-prompt"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '12px',
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <span style={{ fontSize: '14px', color: 'var(--text-muted)' }}>
+                    {t('assessments.attemptRequiredToViewShuffled')}
+                  </span>
+                  {user?.global_role === 'student' && !myAttempt && !isClosed && (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      onClick={() => void handleStartAttempt()}
+                    >
+                      {t('assessments.startAttempt')}
+                    </button>
+                  )}
+                </div>
+              )}
 
               {itemRevision && (() => {
                 const workspaceLayout =

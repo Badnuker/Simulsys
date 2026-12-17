@@ -483,7 +483,9 @@ test.describe('Problem Group, 4-Kind Objective, Assessment Shuffling & Security 
       await page.goto(`${stack.baseUrl}/assessments/${assessmentId}`, {
         waitUntil: 'domcontentloaded',
       });
-      await expect(page.getByTestId('group-solver-heterogeneous')).toBeVisible();
+      // Pre-attempt shuffle protection: shuffled item waits cleanly for attempt start without leaking canonical order.
+      await expect(page.getByTestId('attempt-required-prompt')).toBeVisible();
+      await expect(page.getByTestId('group-solver-heterogeneous')).toHaveCount(0);
       const startAttPromise = page.waitForResponse(
         (r) => r.url().includes('/attempts') && r.request().method() === 'POST',
       );
@@ -534,7 +536,8 @@ test.describe('Problem Group, 4-Kind Objective, Assessment Shuffling & Security 
     await page.goto(`${stack.baseUrl}/assessments/${assessmentId}`, {
       waitUntil: 'domcontentloaded',
     });
-    await expect(page.getByTestId('group-solver-heterogeneous')).toBeVisible();
+    await expect(page.getByTestId('attempt-required-prompt')).toBeVisible();
+    await expect(page.getByTestId('group-solver-heterogeneous')).toHaveCount(0);
     const stu1AttPromise = page.waitForResponse(
       (r) => r.url().includes('/attempts') && r.request().method() === 'POST',
     );

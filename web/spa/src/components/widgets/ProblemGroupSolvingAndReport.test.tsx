@@ -331,4 +331,77 @@ describe('ProblemGroupGradeReport via GradeReportWidget', () => {
     expect(iframe).not.toBeNull();
     expect(iframe?.getAttribute('sandbox')).toBe('allow-scripts');
   });
+
+  it('renders full ObjectiveGradeCard for unanswered objective members with synthesized metrics', () => {
+    const evalView: EvaluationView = {
+      id: 'eval-unans',
+      submission_id: 'sub-unans',
+      eval_seq: 1,
+      trigger_kind: 'initial',
+      status: 'Completed',
+      verdict: 'WrongAnswer',
+      auto_normalized_score: 0,
+      effective_normalized_score: 0,
+      summary: '0/10',
+      created_at: '2026-06-01T10:00:00Z',
+      updated_at: '2026-06-01T10:00:01Z',
+      member_evaluations: [
+        {
+          member_id: 'm1',
+          ordinal: 1,
+          points: 10,
+          child_problem_id: 'p1',
+          child_problem_revision_id: 'r1',
+          title: 'Skipped Single Choice',
+          plugin_id: 'builtin.objective',
+          plugin_version: '1.0.0',
+          evaluation_id: 'eval-m1',
+          status: 'Completed',
+          verdict: 'WrongAnswer',
+          auto_normalized_score: 0,
+          effective_normalized_score: 0,
+          earned_points: 0,
+          summary: 'Unanswered',
+          updated_at: '2026-06-01T10:00:01Z',
+          report: {
+            verdict: 'WrongAnswer',
+            normalized_score: 0,
+            raw_score: 0,
+            raw_max_score: 10,
+            summary: 'Unanswered',
+            metrics: {
+              objective: {
+                kind: 'single_choice',
+                unanswered: true,
+                options: [
+                  { option_id: 'opt_a', content_md: 'Alpha' },
+                  { option_id: 'opt_b', content_md: 'Beta' },
+                ],
+                student_answer: { selected_option_id: null },
+                reference_answer: 'opt_b',
+                explanation_md: 'Beta is correct.',
+                feedback_revealed: true,
+              },
+            },
+          },
+        },
+      ],
+    };
+
+    renderWithLocale(
+      <GradeReportWidget
+        evaluation={evalView}
+        submissionId="sub-unans"
+        memberDescriptors={{
+          [descriptorKey('builtin.objective', '1.0.0')]: objectiveDescriptor,
+        }}
+      />,
+    );
+
+    expect(screen.getByTestId('group-report-pure-objective')).toBeInTheDocument();
+    expect(screen.getByTestId('objective-grade-card')).toBeInTheDocument();
+    expect(screen.getByTestId('objective-report-option-opt_a')).toBeInTheDocument();
+    expect(screen.getByTestId('objective-ref-option-opt_b')).toBeInTheDocument();
+    expect(screen.getByTestId('objective-report-explanation')).toHaveTextContent('Beta is correct.');
+  });
 });

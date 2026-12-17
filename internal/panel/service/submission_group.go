@@ -56,6 +56,133 @@ type preparedGroupMember struct {
 	memberPayloadRaw []byte
 }
 
+type groupChildEvaluationInput struct {
+	SubmissionID            uuid.UUID
+	ParentEvaluationID      uuid.UUID
+	MemberID                string
+	ChildProblemRevisionID  uuid.UUID
+	Points                  float64
+	EvalSeq                 int
+	TriggerKind             string
+	ForceOverrideReviewed   bool
+	RejudgeBatchID          *uuid.UUID
+	RejudgeReason           *string
+	Answered                bool
+	MemberAnswerPayloadJSON []byte
+	ExecutionMode           string
+	Priority                string
+	Now                     time.Time
+}
+
+// createGroupChildEvaluationTx creates a single plugin-agnostic child Evaluation for a Problem Group
+// member. Unanswered members are completed immediately with 0 points and an "Unanswered" report;
+// answered members are queued with an initial Work Unit matching the child plugin's execution mode.
+func (s *SubmissionService) createGroupChildEvaluationTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	in groupChildEvaluationInput,
+) (store.Evaluation, *uuid.UUID, error) {
+	childID := uuidv7.NewAt(in.Now)
+	memberID := in.MemberID
+	childRevID := in.ChildProblemRevisionID
+	pts := in.Points
+	parentID := in.ParentEvaluationID
+
+	if !in.Answered {
+		zero := 0.0
+		verdict := gradereport.VerdictWrongAnswer
+		childEval := store.Evaluation{
+			ID:                       childID,
+			SubmissionID:             in.SubmissionID,
+			ParentEvaluationID:       &parentID,
+			GroupMemberID:            &memberID,
+			ProblemRevisionID:        &childRevID,
+			MemberPoints:             &pts,
+			EvalSeq:                  in.EvalSeq,
+			TriggerKind:              in.TriggerKind,
+			ForceOverrideReviewed:    in.ForceOverrideReviewed,
+			RejudgeBatchID:           in.RejudgeBatchID,
+			RejudgeReason:            in.RejudgeReason,
+			Status:                   gradereport.StatusCompleted,
+			Verdict:                  &verdict,
+			AutoNormalizedScore:      &zero,
+			EffectiveNormalizedScore: &zero,
+			Summary:                  "Unanswered",
+			StartedAt:                &in.Now,
+			FinishedAt:               &in.Now,
+			CreatedAt:                in.Now,
+			UpdatedAt:                in.Now,
+		}
+		if err := s.evaluations.CreateTx(ctx, tx, childEval); err != nil {
+			return store.Evaluation{}, nil, err
+		}
+		rawScore := 0.0
+		rawMax := pts
+		repJSON, err := json.Marshal(gradereport.GradeReport{
+			Verdict:         &verdict,
+			NormalizedScore: &zero,
+			RawScore:        &rawScore,
+			RawMaxScore:     &rawMax,
+			Summary:         "Unanswered",
+		})
+		if err != nil {
+			return store.Evaluation{}, nil, err
+		}
+		if err := s.evaluations.InsertReportOnceTx(ctx, tx, store.EvaluationReport{
+			EvaluationID: childID,
+			ReportJSON:   repJSON,
+			CreatedAt:    in.Now,
+		}); err != nil {
+			return store.Evaluation{}, nil, err
+		}
+		return childEval, nil, nil
+	}
+
+	childEval := store.Evaluation{
+		ID:                      childID,
+		SubmissionID:            in.SubmissionID,
+		ParentEvaluationID:      &parentID,
+		GroupMemberID:           &memberID,
+		ProblemRevisionID:       &childRevID,
+		MemberPoints:            &pts,
+		MemberAnswerPayloadJSON: in.MemberAnswerPayloadJSON,
+		EvalSeq:                 in.EvalSeq,
+		TriggerKind:             in.TriggerKind,
+		ForceOverrideReviewed:   in.ForceOverrideReviewed,
+		RejudgeBatchID:          in.RejudgeBatchID,
+		RejudgeReason:           in.RejudgeReason,
+		Status:                  gradereport.StatusPending,
+		CreatedAt:               in.Now,
+		UpdatedAt:               in.Now,
+	}
+	if err := s.evaluations.CreateTx(ctx, tx, childEval); err != nil {
+		return store.Evaluation{}, nil, err
+	}
+
+	workID := uuidv7.NewAt(in.Now)
+	stageID, unitID, kind := "single_shot", "single_shot", store.WorkUnitKindSingleShot
+	if in.ExecutionMode == store.ExecutionModeStagedDAG {
+		stageID, unitID, kind = stageddag.PlanStageID, stageddag.PlanUnitID, store.WorkUnitKindPlan
+	}
+	if err := s.workUnits.CreateTx(ctx, tx, store.WorkUnit{
+		ID:              workID,
+		EvaluationID:    childID,
+		StageID:         stageID,
+		UnitID:          unitID,
+		Kind:            kind,
+		ExecutionClass:  store.ExecutionClassLightweight,
+		Priority:        in.Priority,
+		Status:          store.WorkUnitStatusQueued,
+		MaxAttempts:     3,
+		UnitPayloadJSON: []byte(`{}`),
+		CreatedAt:       in.Now,
+		UpdatedAt:       in.Now,
+	}); err != nil {
+		return store.Evaluation{}, nil, err
+	}
+	return childEval, &workID, nil
+}
+
 // createGroupSubmissionTx validates a unified Problem Group Submission (content indexed by member_id),
 // creates the top-level Submission and parent Evaluation, and fans out 100% plugin-agnostic child
 // Evaluations + initial Work Units for each frozen Problem Group Member.
@@ -206,99 +333,29 @@ func (s *SubmissionService) createGroupSubmissionTx(
 	workIDs := make([]uuid.UUID, 0, len(prepared))
 	hasUnanswered := false
 	for _, item := range prepared {
-		memberID := item.member.MemberID
-		childRevID := item.member.ChildProblemRevisionID
-		pts := item.member.Points
-		childID := uuidv7.NewAt(now)
-
 		if !item.answered {
 			hasUnanswered = true
-			zero := 0.0
-			verdict := gradereport.VerdictWrongAnswer
-			childEval := store.Evaluation{
-				ID:                       childID,
-				SubmissionID:             sub.ID,
-				ParentEvaluationID:       &parentEval.ID,
-				GroupMemberID:            &memberID,
-				ProblemRevisionID:        &childRevID,
-				MemberPoints:             &pts,
-				EvalSeq:                  1,
-				TriggerKind:              store.EvalTriggerInitial,
-				Status:                   gradereport.StatusCompleted,
-				Verdict:                  &verdict,
-				AutoNormalizedScore:      &zero,
-				EffectiveNormalizedScore: &zero,
-				Summary:                  "Unanswered",
-				StartedAt:                &now,
-				FinishedAt:               &now,
-				CreatedAt:                now,
-				UpdatedAt:                now,
-			}
-			if err := s.evaluations.CreateTx(ctx, tx, childEval); err != nil {
-				return result, nil, err
-			}
-			rawScore := 0.0
-			rawMax := pts
-			repJSON, err := json.Marshal(gradereport.GradeReport{
-				Verdict:         &verdict,
-				NormalizedScore: &zero,
-				RawScore:        &rawScore,
-				RawMaxScore:     &rawMax,
-				Summary:         "Unanswered",
-			})
-			if err != nil {
-				return result, nil, err
-			}
-			if err := s.evaluations.InsertReportOnceTx(ctx, tx, store.EvaluationReport{
-				EvaluationID: childID,
-				ReportJSON:   repJSON,
-				CreatedAt:    now,
-			}); err != nil {
-				return result, nil, err
-			}
-			continue
 		}
-
-		childEval := store.Evaluation{
-			ID:                      childID,
+		_, workID, err := s.createGroupChildEvaluationTx(ctx, tx, groupChildEvaluationInput{
 			SubmissionID:            sub.ID,
-			ParentEvaluationID:      &parentEval.ID,
-			GroupMemberID:           &memberID,
-			ProblemRevisionID:       &childRevID,
-			MemberPoints:            &pts,
-			MemberAnswerPayloadJSON: item.memberPayloadRaw,
+			ParentEvaluationID:      parentEval.ID,
+			MemberID:                item.member.MemberID,
+			ChildProblemRevisionID:  item.member.ChildProblemRevisionID,
+			Points:                  item.member.Points,
 			EvalSeq:                 1,
 			TriggerKind:             store.EvalTriggerInitial,
-			Status:                  gradereport.StatusPending,
-			CreatedAt:               now,
-			UpdatedAt:               now,
-		}
-		if err := s.evaluations.CreateTx(ctx, tx, childEval); err != nil {
+			Answered:                item.answered,
+			MemberAnswerPayloadJSON: item.memberPayloadRaw,
+			ExecutionMode:           item.executionMode,
+			Priority:                priority,
+			Now:                     now,
+		})
+		if err != nil {
 			return result, nil, err
 		}
-
-		workID := uuidv7.NewAt(now)
-		stageID, unitID, kind := "single_shot", "single_shot", store.WorkUnitKindSingleShot
-		if item.executionMode == store.ExecutionModeStagedDAG {
-			stageID, unitID, kind = stageddag.PlanStageID, stageddag.PlanUnitID, store.WorkUnitKindPlan
+		if workID != nil {
+			workIDs = append(workIDs, *workID)
 		}
-		if err := s.workUnits.CreateTx(ctx, tx, store.WorkUnit{
-			ID:              workID,
-			EvaluationID:    childID,
-			StageID:         stageID,
-			UnitID:          unitID,
-			Kind:            kind,
-			ExecutionClass:  store.ExecutionClassLightweight,
-			Priority:        priority,
-			Status:          store.WorkUnitStatusQueued,
-			MaxAttempts:     3,
-			UnitPayloadJSON: []byte(`{}`),
-			CreatedAt:       now,
-			UpdatedAt:       now,
-		}); err != nil {
-			return result, nil, err
-		}
-		workIDs = append(workIDs, workID)
 	}
 
 	if hasUnanswered && s.execution.lifecycle != nil {
@@ -506,99 +563,28 @@ func (s *SubmissionService) rejudgeGroupMemberTx(
 		}
 	}
 
-	childID := uuidv7.NewAt(now)
-	nextSeq := latestChild.EvalSeq + 1
-	pts := *latestChild.MemberPoints
-	childRevID := *latestChild.ProblemRevisionID
-
-	if len(bytes.TrimSpace(latestChild.MemberAnswerPayloadJSON)) == 0 {
-		zero := 0.0
-		verdict := gradereport.VerdictWrongAnswer
-		childEval = store.Evaluation{
-			ID:                       childID,
-			SubmissionID:             sub.ID,
-			ParentEvaluationID:       &parent.ID,
-			GroupMemberID:            &memberID,
-			ProblemRevisionID:        &childRevID,
-			MemberPoints:             &pts,
-			EvalSeq:                  nextSeq,
-			TriggerKind:              store.EvalTriggerSingleRejudge,
-			ForceOverrideReviewed:    force,
-			RejudgeReason:            reason,
-			Status:                   gradereport.StatusCompleted,
-			Verdict:                  &verdict,
-			AutoNormalizedScore:      &zero,
-			EffectiveNormalizedScore: &zero,
-			Summary:                  "Unanswered",
-			StartedAt:                &now,
-			FinishedAt:               &now,
-			CreatedAt:                now,
-			UpdatedAt:                now,
-		}
-		if err := s.evaluations.CreateTx(ctx, tx, childEval); err != nil {
-			return uuid.Nil, store.Evaluation{}, nil, err
-		}
-		rawScore := 0.0
-		rawMax := pts
-		repJSON, err := json.Marshal(gradereport.GradeReport{
-			Verdict:         &verdict,
-			NormalizedScore: &zero,
-			RawScore:        &rawScore,
-			RawMaxScore:     &rawMax,
-			Summary:         "Unanswered",
-		})
-		if err != nil {
-			return uuid.Nil, store.Evaluation{}, nil, err
-		}
-		if err := s.evaluations.InsertReportOnceTx(ctx, tx, store.EvaluationReport{
-			EvaluationID: childID,
-			ReportJSON:   repJSON,
-			CreatedAt:    now,
-		}); err != nil {
-			return uuid.Nil, store.Evaluation{}, nil, err
-		}
-	} else {
-		childEval = store.Evaluation{
-			ID:                      childID,
-			SubmissionID:            sub.ID,
-			ParentEvaluationID:      &parent.ID,
-			GroupMemberID:           &memberID,
-			ProblemRevisionID:       &childRevID,
-			MemberPoints:            &pts,
-			MemberAnswerPayloadJSON: latestChild.MemberAnswerPayloadJSON,
-			EvalSeq:                 nextSeq,
-			TriggerKind:             store.EvalTriggerSingleRejudge,
-			ForceOverrideReviewed:   force,
-			RejudgeReason:           reason,
-			Status:                  gradereport.StatusPending,
-			CreatedAt:               now,
-			UpdatedAt:               now,
-		}
-		if err := s.evaluations.CreateTx(ctx, tx, childEval); err != nil {
-			return uuid.Nil, store.Evaluation{}, nil, err
-		}
-		workID := uuidv7.NewAt(now)
-		stageID, unitID, kind := "single_shot", "single_shot", store.WorkUnitKindSingleShot
-		if pluginRec.ExecutionMode == store.ExecutionModeStagedDAG {
-			stageID, unitID, kind = stageddag.PlanStageID, stageddag.PlanUnitID, store.WorkUnitKindPlan
-		}
-		if err := s.workUnits.CreateTx(ctx, tx, store.WorkUnit{
-			ID:              workID,
-			EvaluationID:    childID,
-			StageID:         stageID,
-			UnitID:          unitID,
-			Kind:            kind,
-			ExecutionClass:  store.ExecutionClassLightweight,
-			Priority:        store.WorkUnitPrioritySingleRejudge,
-			Status:          store.WorkUnitStatusQueued,
-			MaxAttempts:     3,
-			UnitPayloadJSON: []byte(`{}`),
-			CreatedAt:       now,
-			UpdatedAt:       now,
-		}); err != nil {
-			return uuid.Nil, store.Evaluation{}, nil, err
-		}
-		workIDs = append(workIDs, workID)
+	var workID *uuid.UUID
+	childEval, workID, err = s.createGroupChildEvaluationTx(ctx, tx, groupChildEvaluationInput{
+		SubmissionID:            sub.ID,
+		ParentEvaluationID:      parent.ID,
+		MemberID:                memberID,
+		ChildProblemRevisionID:  *latestChild.ProblemRevisionID,
+		Points:                  *latestChild.MemberPoints,
+		EvalSeq:                 latestChild.EvalSeq + 1,
+		TriggerKind:             store.EvalTriggerSingleRejudge,
+		ForceOverrideReviewed:   force,
+		RejudgeReason:           reason,
+		Answered:                len(bytes.TrimSpace(latestChild.MemberAnswerPayloadJSON)) > 0,
+		MemberAnswerPayloadJSON: latestChild.MemberAnswerPayloadJSON,
+		ExecutionMode:           pluginRec.ExecutionMode,
+		Priority:                store.WorkUnitPrioritySingleRejudge,
+		Now:                     now,
+	})
+	if err != nil {
+		return uuid.Nil, store.Evaluation{}, nil, err
+	}
+	if workID != nil {
+		workIDs = append(workIDs, *workID)
 	}
 
 	if s.execution.lifecycle != nil {
@@ -713,103 +699,32 @@ func (s *SubmissionService) rejudgeGroupFullTx(
 	workIDs := make([]uuid.UUID, 0, len(prepared))
 	hasUnanswered := false
 	for _, item := range prepared {
-		memberID := item.member.MemberID
-		childRevID := item.member.ChildProblemRevisionID
-		pts := item.member.Points
-		childID := uuidv7.NewAt(now)
 		if !item.answered {
 			hasUnanswered = true
-			zero := 0.0
-			verdict := gradereport.VerdictWrongAnswer
-			childEval := store.Evaluation{
-				ID:                       childID,
-				SubmissionID:             sub.ID,
-				ParentEvaluationID:       &parentEval.ID,
-				GroupMemberID:            &memberID,
-				ProblemRevisionID:        &childRevID,
-				MemberPoints:             &pts,
-				EvalSeq:                  1,
-				TriggerKind:              triggerKind,
-				ForceOverrideReviewed:    force,
-				RejudgeBatchID:           batchID,
-				RejudgeReason:            reason,
-				Status:                   gradereport.StatusCompleted,
-				Verdict:                  &verdict,
-				AutoNormalizedScore:      &zero,
-				EffectiveNormalizedScore: &zero,
-				Summary:                  "Unanswered",
-				StartedAt:                &now,
-				FinishedAt:               &now,
-				CreatedAt:                now,
-				UpdatedAt:                now,
-			}
-			if err := s.evaluations.CreateTx(ctx, tx, childEval); err != nil {
-				return store.Evaluation{}, nil, err
-			}
-			rawScore := 0.0
-			rawMax := pts
-			repJSON, err := json.Marshal(gradereport.GradeReport{
-				Verdict:         &verdict,
-				NormalizedScore: &zero,
-				RawScore:        &rawScore,
-				RawMaxScore:     &rawMax,
-				Summary:         "Unanswered",
-			})
-			if err != nil {
-				return store.Evaluation{}, nil, err
-			}
-			if err := s.evaluations.InsertReportOnceTx(ctx, tx, store.EvaluationReport{
-				EvaluationID: childID,
-				ReportJSON:   repJSON,
-				CreatedAt:    now,
-			}); err != nil {
-				return store.Evaluation{}, nil, err
-			}
-			continue
 		}
-
-		childEval := store.Evaluation{
-			ID:                      childID,
+		_, workID, err := s.createGroupChildEvaluationTx(ctx, tx, groupChildEvaluationInput{
 			SubmissionID:            sub.ID,
-			ParentEvaluationID:      &parentEval.ID,
-			GroupMemberID:           &memberID,
-			ProblemRevisionID:       &childRevID,
-			MemberPoints:            &pts,
-			MemberAnswerPayloadJSON: item.memberPayloadRaw,
+			ParentEvaluationID:      parentEval.ID,
+			MemberID:                item.member.MemberID,
+			ChildProblemRevisionID:  item.member.ChildProblemRevisionID,
+			Points:                  item.member.Points,
 			EvalSeq:                 1,
 			TriggerKind:             triggerKind,
 			ForceOverrideReviewed:   force,
 			RejudgeBatchID:          batchID,
 			RejudgeReason:           reason,
-			Status:                  gradereport.StatusPending,
-			CreatedAt:               now,
-			UpdatedAt:               now,
-		}
-		if err := s.evaluations.CreateTx(ctx, tx, childEval); err != nil {
+			Answered:                item.answered,
+			MemberAnswerPayloadJSON: item.memberPayloadRaw,
+			ExecutionMode:           item.executionMode,
+			Priority:                priority,
+			Now:                     now,
+		})
+		if err != nil {
 			return store.Evaluation{}, nil, err
 		}
-		workID := uuidv7.NewAt(now)
-		stageID, unitID, kind := "single_shot", "single_shot", store.WorkUnitKindSingleShot
-		if item.executionMode == store.ExecutionModeStagedDAG {
-			stageID, unitID, kind = stageddag.PlanStageID, stageddag.PlanUnitID, store.WorkUnitKindPlan
+		if workID != nil {
+			workIDs = append(workIDs, *workID)
 		}
-		if err := s.workUnits.CreateTx(ctx, tx, store.WorkUnit{
-			ID:              workID,
-			EvaluationID:    childID,
-			StageID:         stageID,
-			UnitID:          unitID,
-			Kind:            kind,
-			ExecutionClass:  store.ExecutionClassLightweight,
-			Priority:        priority,
-			Status:          store.WorkUnitStatusQueued,
-			MaxAttempts:     3,
-			UnitPayloadJSON: []byte(`{}`),
-			CreatedAt:       now,
-			UpdatedAt:       now,
-		}); err != nil {
-			return store.Evaluation{}, nil, err
-		}
-		workIDs = append(workIDs, workID)
 	}
 
 	if hasUnanswered && s.execution.lifecycle != nil {

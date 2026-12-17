@@ -39,6 +39,84 @@ describe('objectiveAuthoring', () => {
     expect(serializeObjectiveConfig(parsed)).toEqual(raw);
   });
 
+  it('preserves invalid values on known keys across read -> edit -> serialize when untouched', () => {
+    const raw: Record<string, unknown> = {
+      kind: 'essay_future_kind',
+      points: Number.NaN,
+      partial_credit_mode: 'unknown_mode',
+      answer_key: { unexpected: 42 },
+      explanation_md: 'Original explanation',
+    };
+
+    const parsed = readObjectiveConfig(raw);
+    expect(parsed.kind).toBeUndefined();
+    expect(parsed.points).toBeUndefined();
+    expect(parsed.partial_credit_mode).toBeUndefined();
+    expect(parsed.answer_key).toBeUndefined();
+
+    // Edit an unrelated field (explanation_md) and serialize back
+    const edited = { ...parsed, explanation_md: 'Updated explanation' };
+    const serialized = serializeObjectiveConfig(edited);
+    expect(serialized.kind).toBe('essay_future_kind');
+    expect(Number.isNaN(serialized.points)).toBe(true);
+    expect(serialized.partial_credit_mode).toBe('unknown_mode');
+    expect(serialized.answer_key).toEqual({ unexpected: 42 });
+    expect(serialized.explanation_md).toBe('Updated explanation');
+
+    // Explicitly setting a valid value replaces the preserved invalid value
+    const fixed = serializeObjectiveConfig({ ...edited, kind: 'single_choice', points: 5 });
+    expect(fixed.kind).toBe('single_choice');
+    expect(fixed.points).toBe(5);
+    expect(fixed.partial_credit_mode).toBe('unknown_mode');
+  });
+
+  it('preserves unknown fields inside options[] and blanks[] and empty-string blank.label on round-trip', () => {
+    const rawChoice: Record<string, unknown> = {
+      kind: 'single_choice',
+      points: 2,
+      options: [
+        { option_id: 'opt_a', content_md: 'Alpha', custom_hint: 'keep-me', rank: 1 },
+        { option_id: 'opt_b', content_md: 'Beta' },
+      ],
+      answer_key: 'opt_a',
+    };
+    const parsedChoice = readObjectiveConfig(rawChoice);
+    const editedChoice = {
+      ...parsedChoice,
+      options: parsedChoice.options?.map((o) =>
+        o.option_id === 'opt_a' ? { ...o, content_md: 'Alpha Edited' } : o,
+      ),
+    };
+    expect(serializeObjectiveConfig(editedChoice)).toEqual({
+      kind: 'single_choice',
+      points: 2,
+      options: [
+        { option_id: 'opt_a', content_md: 'Alpha Edited', custom_hint: 'keep-me', rank: 1 },
+        { option_id: 'opt_b', content_md: 'Beta' },
+      ],
+      answer_key: 'opt_a',
+    });
+
+    const rawBlanks: Record<string, unknown> = {
+      kind: 'fill_blank',
+      points: 3,
+      blanks: [
+        {
+          blank_id: 'b1',
+          label: '',
+          weight: 1,
+          case_insensitive: true,
+          trim_whitespace: true,
+          accepted_answers: ['42'],
+          custom_blank_meta: { tag: 'math' },
+        },
+      ],
+    };
+    const parsedBlanks = readObjectiveConfig(rawBlanks);
+    expect(parsedBlanks.blanks?.[0].label).toBe('');
+    expect(serializeObjectiveConfig(parsedBlanks)).toEqual(rawBlanks);
+  });
+
   it('switches between single_choice and multi_choice while preserving options, explanation, and converting answer_key', () => {
     const initial = {
       kind: 'single_choice',

@@ -211,9 +211,21 @@ export function ProblemsPage() {
                           <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap', alignItems: 'center' }}>
                             <span className="badge badge-accent">{t('problemGroup.typeBadge')}</span>
                             {p.group_summary && (
-                              <span className="badge">
-                                {t('problemGroup.memberCountSummary', { count: String(p.group_summary.member_count) })}
-                              </span>
+                              <>
+                                <span className="badge" data-testid={`group-summary-${p.id}`}>
+                                  {t('problemGroup.memberCountSummary', { count: String(p.group_summary.member_count) })}
+                                </span>
+                                {(p.group_summary.plugin_breakdown ?? []).map((b) => (
+                                  <span
+                                    key={b.plugin_id}
+                                    className="badge"
+                                    style={{ fontSize: '11px' }}
+                                    data-testid={`group-breakdown-${p.id}-${b.plugin_id}`}
+                                  >
+                                    {b.count} {resolvePluginPresentation(b.plugin_id, undefined, t).label}
+                                  </span>
+                                ))}
+                              </>
                             )}
                           </div>
                         ) : (
