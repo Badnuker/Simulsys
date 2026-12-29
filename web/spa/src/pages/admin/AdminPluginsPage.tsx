@@ -1,9 +1,14 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { adminApi } from '../../api/admin';
 import { ApiError } from '../../api/client';
+import { ResourceRow } from '../../components/common/ResourceRow';
+import { Dialog, DialogClose, Sheet } from '../../components/ui/Dialog';
+import { PersistentError } from '../../components/ui/Feedback';
 import { useLocale } from '../../contexts/LocaleContext';
 import type { AdminPluginView, UISlotsConfig } from '../../types/api';
 import { formatBytes } from '../../utils/format';
+import { useAdminActions } from './AdminActions';
+import { useAdminQuery } from './useAdminQuery';
 
 function summarizeUISlots(slots: UISlotsConfig | undefined): Array<{ name: string; mode: string; needsWasm: boolean }> {
   if (!slots) {
@@ -22,386 +27,196 @@ function summarizeUISlots(slots: UISlotsConfig | undefined): Array<{ name: strin
   return out;
 }
 
+type Registration = 'archive' | 'manifest';
+
 export function AdminPluginsPage() {
   const { t } = useLocale();
-  const [plugins, setPlugins] = useState<AdminPluginView[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const { confirm, notify, feedback } = useAdminActions();
+  const { data, loading, error, refresh } = useAdminQuery(adminApi.listPlugins);
+  const [registration, setRegistration] = useState<Registration | null>(null);
+  const [detail, setDetail] = useState<AdminPluginView | null>(null);
+  const refreshButton = useRef<HTMLButtonElement>(null);
 
-  // Archive upload state
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
-  const [uploadEnabled, setUploadEnabled] = useState(true);
-  const [uploading, setUploading] = useState(false);
-  const [uploadError, setUploadError] = useState<string | null>(null);
-
-  // JSON manifest fallback state
-  const [showJsonFallback, setShowJsonFallback] = useState(false);
-  const [manifestJson, setManifestJson] = useState('');
-  const [jsonEnabled, setJsonEnabled] = useState(true);
-  const [registeringJson, setRegisteringJson] = useState(false);
-  const [jsonError, setJsonError] = useState<string | null>(null);
-
-  // Row action state
-  const [busyKey, setBusyKey] = useState<string | null>(null);
-  const [confirmUninstallKey, setConfirmUninstallKey] = useState<string | null>(null);
-
-  const loadPlugins = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await adminApi.listPlugins(false);
-      setPlugins(res.plugins ?? []);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('common.unknownError'));
-    } finally {
-      setLoading(false);
-    }
-  }, [t]);
-
-  useEffect(() => {
-    void loadPlugins();
-  }, [loadPlugins]);
-
-  async function handleUploadPackage(e: FormEvent) {
-    e.preventDefault();
-    if (!selectedFile) {
-      return;
-    }
-    setUploading(true);
-    setUploadError(null);
-    setSuccessMsg(null);
-    try {
-      const res = await adminApi.uploadPluginPackage(selectedFile, uploadEnabled);
-      setSuccessMsg(
-        t('admin.plugins.uploadSuccess', {
-          pluginId: res.plugin.plugin_id,
-          version: res.plugin.version,
-          count: res.asset_count,
-          size: formatBytes(res.total_asset_bytes),
-        }),
-      );
-      setSelectedFile(null);
-      await loadPlugins();
-    } catch (err) {
-      if (err instanceof ApiError) {
-        setUploadError(`${t('admin.plugins.uploadSecurityErrorPrefix')}[${err.code}] ${err.message}`);
-      } else {
-        setUploadError(
-          `${t('admin.plugins.uploadSecurityErrorPrefix')}${err instanceof Error ? err.message : t('common.unknownError')}`,
-        );
-      }
-    } finally {
-      setUploading(false);
-    }
+  function update(plugin: AdminPluginView, uninstall: boolean) {
+    if (loading) return;
+    const { plugin_id: pluginId, version, enabled } = plugin;
+    const label = uninstall ? t('admin.plugins.uninstallButton')
+      : enabled ? t('admin.plugins.disableButton') : t('admin.plugins.enableButton');
+    const key = pluginId + '@' + version;
+    confirm({
+      title: label + ' · ' + key,
+      description: uninstall ? t('admin.plugins.uninstallWarning') : t('admin.plugins.toggleWarning'),
+      confirmLabel: uninstall ? t('admin.plugins.confirmUninstall') : label,
+      returnFocus: uninstall ? refreshButton : undefined,
+      async run() {
+        if (uninstall) await adminApi.uninstallPlugin(pluginId, version);
+        else await adminApi.setPluginEnabled(pluginId, version, !enabled);
+        refresh();
+        return uninstall ? t('admin.plugins.uninstallSuccess', { pluginId, version })
+          : t('admin.plugins.updated', { plugin: key });
+      },
+    });
   }
 
-  async function handleRegisterJson(e: FormEvent) {
-    e.preventDefault();
-    setJsonError(null);
-    setSuccessMsg(null);
-    let parsed: Record<string, unknown>;
-    try {
-      parsed = JSON.parse(manifestJson) as Record<string, unknown>;
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        throw new Error('not object');
-      }
-    } catch {
-      setJsonError(t('admin.plugins.jsonParseError'));
-      return;
-    }
-    setRegisteringJson(true);
-    try {
-      const res = await adminApi.registerPluginManifest(parsed, jsonEnabled);
-      setSuccessMsg(
-        t('admin.plugins.uploadSuccess', {
-          pluginId: res.plugin.plugin_id,
-          version: res.plugin.version,
-          count: 0,
-          size: '0 B',
-        }),
-      );
-      setManifestJson('');
-      await loadPlugins();
-    } catch (err) {
-      setJsonError(err instanceof Error ? err.message : t('common.unknownError'));
-    } finally {
-      setRegisteringJson(false);
-    }
-  }
-
-  async function handleToggleEnabled(plugin: AdminPluginView) {
-    const key = `${plugin.plugin_id}@${plugin.version}`;
-    setBusyKey(key);
-    setError(null);
-    setSuccessMsg(null);
-    try {
-      await adminApi.setPluginEnabled(plugin.plugin_id, plugin.version, !plugin.enabled);
-      await loadPlugins();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('common.unknownError'));
-    } finally {
-      setBusyKey(null);
-    }
-  }
-
-  async function handleUninstall(plugin: AdminPluginView) {
-    const key = `${plugin.plugin_id}@${plugin.version}`;
-    setBusyKey(key);
-    setError(null);
-    setSuccessMsg(null);
-    try {
-      await adminApi.uninstallPlugin(plugin.plugin_id, plugin.version);
-      setConfirmUninstallKey(null);
-      setSuccessMsg(
-        t('admin.plugins.uninstallSuccess', {
-          pluginId: plugin.plugin_id,
-          version: plugin.version,
-        }),
-      );
-      await loadPlugins();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('common.unknownError'));
-    } finally {
-      setBusyKey(null);
-    }
-  }
-
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }} data-testid="admin-plugins-section">
-      {successMsg && (
-        <div className="alert alert-ok" role="status">
-          {successMsg}
-        </div>
-      )}
-      {error && (
-        <div className="alert alert-err" role="alert">
-          {error}
-        </div>
-      )}
-
-      {/* Upload Plugin Package (.tar.gz / .zip) */}
-      <section className="card">
-        <div className="card-head">
-          <strong>{t('admin.plugins.uploadTitle')}</strong>
-          <button
-            type="button"
-            className="btn btn-xs"
-            onClick={() => setShowJsonFallback((prev) => !prev)}
-          >
-            {t('admin.plugins.jsonFallbackToggle')}
-          </button>
-        </div>
-        <form className="card-pad" onSubmit={handleUploadPackage} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-          <p style={{ margin: 0, fontSize: '13.5px', color: 'var(--text-muted)' }}>
-            {t('admin.plugins.uploadHint')}
-          </p>
-          {uploadError && (
-            <div className="alert alert-err" role="alert" data-testid="plugin-upload-error">
-              {uploadError}
-            </div>
-          )}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontSize: '13.5px' }}>
-              <span>{t('admin.plugins.chooseFile')}</span>
-              <input
-                type="file"
-                accept=".tar.gz,.tgz,.zip"
-                onChange={(e) => setSelectedFile(e.target.files?.[0] ?? null)}
-                data-testid="plugin-package-input"
-              />
-            </label>
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '13.5px' }}>
-              <input
-                type="checkbox"
-                checked={uploadEnabled}
-                onChange={(e) => setUploadEnabled(e.target.checked)}
-              />
-              <span>{t('admin.plugins.enableAfterUpload')}</span>
-            </label>
-            <button
-              type="submit"
-              className="btn btn-sm btn-primary"
-              disabled={!selectedFile || uploading}
-            >
-              {uploading ? t('admin.plugins.uploading') : t('admin.plugins.uploadButton')}
-            </button>
-          </div>
-        </form>
-
-        {showJsonFallback && (
-          <form
-            onSubmit={handleRegisterJson}
-            style={{
-              padding: '16px 20px',
-              borderTop: '1px solid var(--border)',
-              background: 'var(--surface-subtle)',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '10px',
-            }}
-          >
-            <label htmlFor="plugin-manifest-json" style={{ fontSize: '13.5px', fontWeight: 600 }}>
-              {t('admin.plugins.jsonManifestLabel')}
-            </label>
-            {jsonError && (
-              <div className="alert alert-err" role="alert">
-                {jsonError}
-              </div>
-            )}
-            <textarea
-              id="plugin-manifest-json"
-              className="input mono"
-              rows={6}
-              value={manifestJson}
-              onChange={(e) => setManifestJson(e.target.value)}
-              placeholder={t('admin.plugins.jsonManifestPlaceholder')}
-            />
-            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '13.5px' }}>
-                <input
-                  type="checkbox"
-                  checked={jsonEnabled}
-                  onChange={(e) => setJsonEnabled(e.target.checked)}
-                />
-                <span>{t('admin.plugins.enableAfterUpload')}</span>
-              </label>
-              <button
-                type="submit"
-                className="btn btn-sm btn-primary"
-                disabled={!manifestJson.trim() || registeringJson}
-              >
-                {registeringJson
-                  ? t('admin.plugins.registeringJson')
-                  : t('admin.plugins.registerJsonButton')}
-              </button>
-            </div>
-          </form>
-        )}
-      </section>
-
-      {/* Registered Plugins Table */}
-      <section className="card">
-        <div className="card-head">
-          <strong>{t('admin.plugins.listTitle')}</strong>
-          <button type="button" className="btn btn-xs" onClick={() => void loadPlugins()}>
-            {t('admin.plugins.refresh')}
-          </button>
-        </div>
-        {loading ? (
-          <div className="card-pad" style={{ color: 'var(--text-muted)' }}>
-            {t('common.loading')}
-          </div>
-        ) : plugins.length === 0 ? (
-          <div className="card-pad" style={{ color: 'var(--text-soft)' }}>
-            {t('admin.plugins.empty')}
-          </div>
-        ) : (
-          <div style={{ overflowX: 'auto' }}>
-            <table className="tbl">
-              <thead>
-                <tr>
-                  <th>{t('admin.plugins.colPluginVersion')}</th>
-                  <th>{t('admin.plugins.colMode')}</th>
-                  <th>{t('admin.plugins.colApiVersion')}</th>
-                  <th>{t('admin.plugins.colStatus')}</th>
-                  <th>{t('admin.plugins.colUISlots')}</th>
-                  <th>{t('admin.plugins.colActions')}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {plugins.map((pl) => {
-                  const key = `${pl.plugin_id}@${pl.version}`;
-                  const slots = summarizeUISlots(pl.manifest?.ui_slots);
-                  const isBusy = busyKey === key;
-                  return (
-                    <tr key={key}>
-                      <td>
-                        <div className="mono" style={{ fontWeight: 600 }}>
-                          {pl.plugin_id}@{pl.version}
-                        </div>
-                        {pl.manifest?.display_name && (
-                          <div style={{ fontSize: '12.5px', color: 'var(--text-soft)' }}>
-                            {pl.manifest.display_name}
-                          </div>
-                        )}
-                      </td>
-                      <td>
-                        <span className="badge mono">{pl.execution_mode}</span>
-                      </td>
-                      <td className="mono">{pl.plugin_api_version}</td>
-                      <td>
-                        <span className={`badge ${pl.enabled ? 'badge-ok' : ''}`}>
-                          {pl.enabled ? t('common.active') : t('common.inactive')}
-                        </span>
-                      </td>
-                      <td>
-                        {slots.length === 0 ? (
-                          <span style={{ color: 'var(--text-soft)', fontSize: '13px' }}>
-                            {t('admin.plugins.noSlots')}
-                          </span>
-                        ) : (
-                          <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
-                            {slots.map((s) => (
-                              <span key={s.name} className="badge badge-accent mono">
-                                {s.name}:{s.mode}
-                                {s.needsWasm ? ` (${t('admin.plugins.wasmBadge')})` : ''}
-                              </span>
-                            ))}
-                          </div>
-                        )}
-                      </td>
-                      <td>
-                        <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
-                          <button
-                            type="button"
-                            className="btn btn-xs"
-                            disabled={isBusy}
-                            onClick={() => void handleToggleEnabled(pl)}
-                          >
-                            {pl.enabled
-                              ? t('admin.plugins.disableButton')
-                              : t('admin.plugins.enableButton')}
-                          </button>
-                          {confirmUninstallKey === key ? (
-                            <>
-                              <button
-                                type="button"
-                                className="btn btn-xs btn-danger"
-                                disabled={isBusy}
-                                onClick={() => void handleUninstall(pl)}
-                              >
-                                {t('admin.plugins.confirmUninstall')}
-                              </button>
-                              <button
-                                type="button"
-                                className="btn btn-xs"
-                                disabled={isBusy}
-                                onClick={() => setConfirmUninstallKey(null)}
-                              >
-                                {t('common.cancel')}
-                              </button>
-                            </>
-                          ) : (
-                            <button
-                              type="button"
-                              className="btn btn-xs btn-danger"
-                              disabled={isBusy}
-                              onClick={() => setConfirmUninstallKey(key)}
-                            >
-                              {t('admin.plugins.uninstallButton')}
-                            </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
+  return <section className="card" data-testid="admin-plugins-section" aria-busy={loading}>
+    {feedback}
+    <div className="card-head">
+      <button className="btn btn-xs" ref={refreshButton} onClick={refresh}>{t('admin.plugins.refresh')}</button>
+      <div className="admin-controls">
+        <button className="btn btn-sm" onClick={() => setRegistration('manifest')}>{t('admin.plugins.jsonFallbackToggle')}</button>
+        <button className="btn btn-sm btn-primary" onClick={() => setRegistration('archive')}>{t('admin.plugins.uploadTitle')}</button>
+      </div>
     </div>
-  );
+    {registration && <RegisterPlugin mode={registration} onClose={() => setRegistration(null)} onSuccess={message => {
+      setRegistration(null);
+      notify(message);
+      refresh();
+    }} />}
+    {detail && <Sheet open title={detail.plugin_id + '@' + detail.version} onClose={() => setDetail(null)}>
+      <strong>{t('admin.plugins.jsonManifestLabel')}</strong>
+      <pre className="admin-json mono">{JSON.stringify(detail.manifest, null, 2)}</pre>
+      <DialogClose className="btn">{t('common.dismiss')}</DialogClose>
+    </Sheet>}
+    <PersistentError message={error} onRetry={refresh} />
+    {loading && !data && <div className="card-pad">{t('common.loading')}</div>}
+    {data && (!data.plugins?.length ? <div className="card-pad admin-muted">{t('admin.plugins.empty')}</div> : (
+      <div className="admin-scroll">
+      <table className="tbl">
+        <thead>
+          <tr>
+            <th>{t('admin.plugins.colPluginVersion')}</th>
+            <th>{t('admin.plugins.colMode')}</th>
+            <th>{t('admin.plugins.colApiVersion')}</th>
+            <th>{t('admin.plugins.colStatus')}</th>
+            <th>{t('admin.plugins.colUISlots')}</th>
+            <th>{t('admin.plugins.colActions')}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {data.plugins.map((pl) => {
+            const key = `${pl.plugin_id}@${pl.version}`;
+            const slots = summarizeUISlots(pl.manifest?.ui_slots);
+            return (
+              <ResourceRow key={key}>
+                <td>
+                  <button className="mono admin-detail" data-row-link onClick={event => {
+                    event.currentTarget.focus({ preventScroll: true });
+                    setDetail(pl);
+                  }}>{key}</button>
+                  {pl.manifest?.display_name && <div className="admin-muted">{pl.manifest.display_name}</div>}
+                </td>
+                <td>
+                  <span className="badge mono">{pl.execution_mode}</span>
+                </td>
+                <td className="mono">{pl.plugin_api_version}</td>
+                <td>
+                  <span className={`badge ${pl.enabled ? 'badge-ok' : ''}`}>
+                    {pl.enabled ? t('common.active') : t('common.inactive')}
+                  </span>
+                </td>
+                <td>
+                  {slots.length === 0 ? (
+                    <span style={{ color: 'var(--text-soft)', fontSize: '13px' }}>
+                      {t('admin.plugins.noSlots')}
+                    </span>
+                  ) : (
+                    <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
+                      {slots.map((s) => (
+                        <span key={s.name} className="badge badge-accent mono">
+                          {s.name}:{s.mode}
+                          {s.needsWasm ? ` (${t('admin.plugins.wasmBadge')})` : ''}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </td>
+                <td>
+                  <div className="admin-controls">
+                    <button className="btn btn-xs" aria-disabled={loading} onClick={() => update(pl, false)}>
+                      {pl.enabled ? t('admin.plugins.disableButton') : t('admin.plugins.enableButton')}
+                    </button>
+                    <button className="btn btn-xs" aria-disabled={loading} onClick={() => update(pl, true)}>
+                      {t('admin.plugins.uninstallButton')}
+                    </button>
+                  </div>
+                </td>
+              </ResourceRow>
+            );
+          })}</tbody>
+        </table>
+      </div>
+    ))}
+  </section>;
+}
+
+function RegisterPlugin({ mode, onClose, onSuccess }: {
+  mode: Registration;
+  onClose: () => void;
+  onSuccess: (message: string) => void;
+}) {
+  const { t } = useLocale();
+  const archive = mode === 'archive';
+  const [file, setFile] = useState<File | null>(null);
+  const [text, setText] = useState('');
+  const [enabled, setEnabled] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      if (file) {
+        const result = await adminApi.uploadPluginPackage(file, enabled);
+        onSuccess(t('admin.plugins.uploadSuccess', {
+          pluginId: result.plugin.plugin_id, version: result.plugin.version,
+          count: result.asset_count, size: formatBytes(result.total_asset_bytes),
+        }));
+      } else {
+        const manifest = JSON.parse(text);
+        if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
+          setError(t('admin.plugins.jsonParseError'));
+          return;
+        }
+        const { plugin } = await adminApi.registerPluginManifest(manifest, enabled);
+        onSuccess(t('admin.plugins.registered', { plugin: plugin.plugin_id + '@' + plugin.version }));
+      }
+    } catch (err) {
+      const message = err instanceof ApiError ? '[' + err.code + '] ' + err.message
+        : err instanceof SyntaxError ? t('admin.plugins.jsonParseError')
+        : err instanceof Error ? err.message : t('common.unknownError');
+      setError(archive ? t('admin.plugins.uploadSecurityErrorPrefix') + message : message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const title = archive ? t('admin.plugins.uploadTitle') : t('admin.plugins.registerJsonButton');
+  return <Dialog open title={title} dirty={!!file || !!text || !enabled} busy={busy} onClose={onClose}>
+    <form className="admin-form" onSubmit={submit}>
+      {archive ? <label>{t('admin.plugins.chooseFile')} · {t('admin.plugins.uploadHint')}
+        <input type="file" accept=".tar.gz,.tgz,.zip" data-testid="plugin-package-input" disabled={busy}
+          aria-describedby={error ? 'registration-error' : undefined}
+          onChange={e => { setFile(e.target.files?.[0] ?? null); setError(null); }} />
+      </label> : <label>{t('admin.plugins.jsonManifestLabel')}
+        <textarea className="input mono" value={text} rows={10} disabled={busy} spellCheck={false}
+          aria-describedby={error ? 'registration-error' : undefined}
+          placeholder={t('admin.plugins.jsonManifestPlaceholder')}
+          onChange={e => { setText(e.target.value); setError(null); }} />
+      </label>}
+      <label>
+        <input type="checkbox" checked={enabled} disabled={busy} onChange={e => setEnabled(e.target.checked)} />
+        {t('admin.plugins.enableAfterUpload')}
+      </label>
+      <PersistentError id="registration-error" message={error} />
+      <div className="ui-actions">
+        <DialogClose className="btn" disabled={busy}>{t('common.cancel')}</DialogClose>
+        <button type="submit" className="btn btn-primary" disabled={busy || (archive ? !file : !text.trim())}>
+          {archive ? busy ? t('admin.plugins.uploading') : t('admin.plugins.uploadButton')
+            : busy ? t('admin.plugins.registeringJson') : t('admin.plugins.registerJsonButton')}
+        </button>
+      </div>
+    </form>
+  </Dialog>;
 }

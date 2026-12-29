@@ -588,15 +588,16 @@ table.tbl tbody tr:hover td {
 
 /* Admin Operations & Governance */
 .admin-kpi-grid {
+  margin: 0;
+  padding: 12px 14px;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(4, 1fr) repeat(2, 1.55fr);
+  gap: 10px;
 }
-
-.admin-queue-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(270px, 1fr));
-  gap: 14px;
+.admin-kpi-grid dt, .admin-kpi-grid small { color: var(--text-muted); font-size: 12px; font-weight: 400; }
+.admin-kpi-grid dd { margin: 2px 0 0; font-size: 17px; font-weight: 600; font-variant-numeric: tabular-nums; }
+@media (max-width: 960px) {
+  .admin-kpi-grid { grid-template-columns: repeat(3, 1fr); }
 }
 
 .admin-red-flag-stack {

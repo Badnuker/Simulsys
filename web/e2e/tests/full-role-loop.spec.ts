@@ -336,6 +336,7 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
       'grader1,grader1@simulsys.local,TA Carol,GradPass123!,student',
     ].join('\n');
 
+    await page.getByTestId('open-user-import').click();
     await page.getByTestId('batch-import-textarea').fill(csvPayload);
     await page.locator('form button[type="submit"]').click();
     await expect(page.locator('table')).toContainText('instructor1');

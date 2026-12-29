@@ -1,0 +1,56 @@
+.admin-page, .admin-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+.admin-toolbar, .admin-controls {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.admin-toolbar { justify-content: space-between; }
+.admin-controls .input, .admin-page td select.input {
+  padding: 5px 9px;
+  width: auto;
+  font-size: 13px;
+}
+.admin-scroll { overflow-x: auto; }
+.admin-page [aria-disabled="true"] { opacity: .6; cursor: wait; }
+.admin-detail {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--text);
+  cursor: pointer;
+  font: inherit;
+  font-weight: 600;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.admin-detail:hover, .admin-detail:focus-visible { text-decoration: underline; text-underline-offset: 3px; }
+.admin-page .va-subtabs { margin-bottom: 0; }
+.admin-json {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+}
+.admin-page .card-head { flex-wrap: wrap; gap: 8px; padding: 10px 14px; }
+.admin-page table.tbl { font-size: 13px; }
+.admin-page table.tbl :is(th, td) { padding: 8px 12px; }
+.admin-page .mono { font-size: 12px; }
+.admin-page .badge { white-space: nowrap; }
+.admin-page .card-pad { padding: 14px; }
+.admin-page .admin-meta-grid:has(input) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.admin-page .admin-meta-grid input { min-width: 0; }
+@media (max-width: 840px) {
+  .admin-page .admin-meta-grid:has(input) { grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); }
+}
+.admin-muted { font-size: 13px; color: var(--text-muted); }
+.admin-form input[type="file"] { max-width: 100%; }
+.admin-form label { display: grid; gap: 6px; font-size: 13px; }
+.admin-form label:has(input[type="checkbox"]) { display: flex; align-items: center; }

@@ -77,6 +77,7 @@ test('avatar actions, guarded edits and personal tokens across desktop themes', 
 test('changing a password handles rejection and cancellation before ending the session', async ({ page, stack }) => {
   await loginViaUI(page, stack.baseUrl, stack.adminUser, stack.adminPass);
   await page.goto(`${stack.baseUrl}/admin/users`);
+  await page.getByTestId('open-user-import').click();
   await page.getByTestId('batch-import-textarea').fill([
     'username,email,display_name,password,global_role',
     'account_student,account_student@simulsys.local,Student,FirstPass123!,student',

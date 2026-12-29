@@ -48,6 +48,7 @@ test.describe('Problem Group, 4-Kind Objective, Assessment Shuffling & Security 
       'stu_pg4,stu_pg4@simulsys.local,Stu Four,StudPass123!,student',
     ].join('\n');
 
+    await page.getByTestId('open-user-import').click();
     await page.getByTestId('batch-import-textarea').fill(csvPayload);
     await page.locator('form button[type="submit"]').click();
     await expect(page.locator('table')).toContainText('inst_pg');

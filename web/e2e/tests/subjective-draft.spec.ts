@@ -3,6 +3,7 @@ import { expect, loginViaUI, logoutViaUI, test } from '../support/stack';
 test('an instructor can resume incomplete work, resolve publishing issues and freeze the reviewed draft', async ({ page, stack }) => {
   await loginViaUI(page, stack.baseUrl, stack.adminUser, stack.adminPass);
   await page.goto(`${stack.baseUrl}/admin/users`);
+  await page.getByTestId('open-user-import').click();
   await page.getByTestId('batch-import-textarea').fill([
     'username,email,display_name,password,global_role',
     'draft_author,draft_author@simulsys.local,Author,InstPass123!,instructor',

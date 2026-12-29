@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -7,6 +7,7 @@ import { AppRoutes } from '../../App';
 import { AuthProvider } from '../../contexts/AuthContext';
 import { LocaleProvider } from '../../contexts/LocaleContext';
 import { ThemeProvider } from '../../contexts/ThemeContext';
+import { deferredResponse } from '../../test/deferred-response';
 import type { JudgeNodeView, OpsStatusSummary } from '../../types/api';
 
 const CJK_RE = /[\u4e00-\u9fff\u3400-\u4dbf]/;
@@ -161,6 +162,180 @@ describe('Admin Ops Dashboard, Governance & Troubleshooting Workbench', () => {
     clearCsrfToken();
   });
 
+  it('confirms the exact role change, restores focus on cancel and keeps a failed change retryable', async () => {
+    const user = userEvent.setup();
+    const member = { ...ADMIN_ME.user, id: '2', username: 'alice', global_role: 'student' };
+    const refreshed = deferredResponse();
+    let attempts = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      if (input === '/api/v1/auth/me') return jsonRes(ADMIN_ME);
+      if (input === '/api/v1/admin/settings') return jsonRes({ self_registration_enabled: false });
+      if (input === '/api/v1/admin/users') return attempts > 1 ? refreshed.response : jsonRes({ users: [member] });
+      if (input === '/api/v1/admin/users/2' && init?.method === 'PATCH') {
+        if (++attempts === 1) return jsonRes({ error: { message: 'role conflict' } }, 409);
+        Object.assign(member, JSON.parse(String(init.body)));
+        return jsonRes({ user: member });
+      }
+      return jsonRes({}, 404);
+    });
+    renderAdminRoute('/admin/users');
+    const role = await screen.findByRole('combobox', { name: /alice/ });
+    await user.selectOptions(role, 'admin');
+    const confirmation = screen.getByRole('alertdialog');
+    expect(confirmation).toHaveTextContent('alice');
+    expect(confirmation).toHaveTextContent('管理员');
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(role).toHaveFocus());
+    expect(role).toHaveValue('student');
+    expect(attempts).toBe(0);
+    await user.selectOptions(role, 'admin');
+    const dialog = within(screen.getByRole('alertdialog'));
+    await user.click(dialog.getByRole('button', { name: '确认变更' }));
+    expect(await dialog.findByRole('alert')).toHaveTextContent('role conflict');
+    await user.click(dialog.getByRole('button', { name: '确认变更' }));
+    await waitFor(() => expect(role).toHaveFocus());
+    refreshed.json({ users: [member] });
+    await waitFor(() => expect(role).toHaveValue('admin'));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('alice');
+  });
+  it('protects an import draft and keeps it editable after server rejection', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      if (input === '/api/v1/auth/me') return jsonRes(ADMIN_ME);
+      if (input === '/api/v1/admin/users') return jsonRes({ users: [] });
+      if (input === '/api/v1/admin/users/import') return jsonRes({ error: { message: 'duplicate user' } }, 400);
+      return jsonRes({}, 404);
+    });
+    renderAdminRoute('/admin/users');
+    await user.click(await screen.findByRole('button', { name: '批量导入用户名单' }));
+    const form = within(screen.getByRole('dialog'));
+    const input = form.getByRole('textbox');
+    await user.type(input, 'alice');
+    await user.keyboard('{Escape}');
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '取消' }));
+    await user.click(form.getByRole('button', { name: '执行批量导入' }));
+    expect(await form.findByRole('alert')).toHaveTextContent('duplicate user');
+    expect(input).toHaveValue('alice');
+    await user.type(input, '1');
+    expect(input).toHaveValue('alice1');
+  });
+
+  it('retains the paused snapshot on refresh failure, without presenting stale data as healthy', async () => {
+    const user = userEvent.setup();
+    let status = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      if (input === '/api/v1/auth/me') return jsonRes(ADMIN_ME);
+      if (input === '/api/v1/admin/nodes') return jsonRes({ nodes: [SAMPLE_NODE] });
+      if (input === '/api/v1/admin/ops/status') {
+        if (++status === 2) return jsonRes({ error: { message: 'timeout' } }, 503);
+        return jsonRes(status === 1 ? HEALTHY_OPS : ALL_FIVE_RED_FLAGS_OPS);
+      }
+      return jsonRes({}, 404);
+    });
+    renderAdminRoute('/admin/ops');
+    await screen.findByTestId('ops-healthy-banner');
+    await user.click(screen.getByTestId('ops-pause-toggle'));
+    await user.click(screen.getByTestId('ops-manual-refresh'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('timeout');
+    expect(screen.queryByTestId('ops-healthy-banner')).not.toBeInTheDocument();
+    expect(screen.getByText(SAMPLE_NODE.name)).toBeVisible();
+    await user.click(screen.getByRole('button', { name: '重试' }));
+    expect(await screen.findByTestId('red-flag-unmatchable')).toHaveTextContent('7');
+    expect(screen.getByTestId('ops-polling-status')).toHaveTextContent('自动轮询已暂停');
+  });
+
+  it('retries the same audit query and returns to its action after inspecting event metadata', async () => {
+    const user = userEvent.setup();
+    let failed = false;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      if (input === '/api/v1/auth/me') return jsonRes(ADMIN_ME);
+      if (String(input).startsWith('/api/v1/admin/audit-logs?')) {
+        if (!String(input).includes('action=node.test')) return jsonRes({ audit_logs: [] });
+        if (!failed) {
+          failed = true;
+          return jsonRes({ error: { message: 'audit unavailable' } }, 503);
+        }
+        return jsonRes({ audit_logs: [{ id: 'event-1', actor_type: 'user', action: 'node.test',
+          target_type: 'node', target_id: 'node-1', metadata: { state: 'offline' }, created_at: '2026-12-08T02:00:00Z' }] });
+      }
+      return jsonRes({}, 404);
+    });
+    renderAdminRoute('/admin/audit');
+    const filter = await screen.findByRole('textbox', { name: '操作类型' });
+    await user.type(filter, 'node.test{Enter}');
+    expect(await screen.findByRole('alert')).toHaveTextContent('audit unavailable');
+    await user.click(screen.getByRole('button', { name: '重试' }));
+    const action = await screen.findByRole('button', { name: 'node.test' });
+    action.focus();
+    await user.keyboard('{Enter}');
+    expect(screen.getByRole('dialog')).toHaveTextContent('offline');
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(action).toHaveFocus());
+    expect(filter).toHaveValue('node.test');
+  });
+
+  it('keeps a late timeline from replacing the selected evaluation and restores focus when closed', async () => {
+    const user = userEvent.setup();
+    const delayed = deferredResponse();
+    const result = (id: string) => ({ evaluation_id: id, work_units: [{
+      work_unit_id: 'wu-' + id, stage_id: 'stage', unit_id: id, status: 'Failed',
+      diagnostic_summary: { error_category: 'error-' + id },
+    }] });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      if (input === '/api/v1/auth/me') return jsonRes(ADMIN_ME);
+      if (String(input).startsWith('/api/v1/submissions?')) return jsonRes({ submissions: [] });
+      if (input === '/api/v1/admin/evaluations/first/work-units') return delayed.response;
+      if (input === '/api/v1/admin/evaluations/second/work-units') return jsonRes(result('second'));
+      return jsonRes({}, 404);
+    });
+    renderAdminRoute('/admin/diagnostics');
+    const search = await screen.findByRole('textbox');
+    await user.type(search, 'first{Enter}');
+    await user.clear(search);
+    await user.type(search, 'second{Enter}');
+    await screen.findByText('error-second');
+    await act(async () => delayed.json(result('first')));
+    expect(screen.getByTestId('work-unit-timeline-panel')).toHaveTextContent('error-second');
+    await user.keyboard('{Escape}');
+    expect(screen.queryByTestId('work-unit-timeline-panel')).not.toBeInTheDocument();
+    expect(search).toHaveFocus();
+    expect(search).toHaveValue('second');
+  });
+
+  it('keeps plugin actions independent of manifest inspection and retries only the confirmed version', async () => {
+    const user = userEvent.setup();
+    let attempts = 0;
+    const plugin = (version: string) => ({ plugin_id: 'judge', version, enabled: true,
+      manifest: { display_name: 'Compiler ' + version, description: 'Local runtime' } });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      if (input === '/api/v1/auth/me') return jsonRes(ADMIN_ME);
+      if (input === '/api/v1/plugins') return jsonRes({ plugins: attempts > 1 ? [plugin('1')] : [plugin('1'), plugin('2')] });
+      if (input === '/api/v1/admin/plugins/judge/2' && init?.method === 'DELETE') {
+        if (++attempts === 1) return jsonRes({ error: { message: 'version in use' } }, 409);
+        return jsonRes({ status: 'ok' });
+      }
+      return jsonRes({}, 404);
+    });
+    renderAdminRoute('/admin/plugins');
+    await user.click(await screen.findByText('Compiler 2'));
+    expect(screen.getByRole('dialog')).toHaveTextContent('Local runtime');
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'judge@2' })).toHaveFocus());
+    const remove = within(screen.getByRole('row', { name: /judge@2/ })).getByRole('button', { name: '卸载' });
+    await user.click(remove);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('judge@2');
+    expect(attempts).toBe(0);
+    const confirm = screen.getByRole('button', { name: '确认卸载' });
+    await user.click(confirm);
+    expect(await screen.findByRole('alert')).toHaveTextContent('version in use');
+    await user.click(confirm);
+    await waitFor(() => expect(screen.queryByText('Compiler 2')).not.toBeInTheDocument());
+    expect(screen.getByText('Compiler 1')).toBeVisible();
+    expect(screen.getByRole('status')).toHaveTextContent('judge@2');
+  });
+
   it('renders healthy state when 0 red flags are active and hides all 5 red flag banners', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input.toString();
@@ -179,7 +354,7 @@ describe('Admin Ops Dashboard, Governance & Troubleshooting Workbench', () => {
     expect(screen.queryByTestId('red-flag-sidecar-or-offline')).not.toBeInTheDocument();
     expect(screen.queryByTestId('red-flag-storage-or-gc')).not.toBeInTheDocument();
 
-    // All 3 Execution Class cards are rendered
+    // All three execution classes remain visible.
     expect(screen.getByTestId('queue-card-lightweight')).toBeInTheDocument();
     expect(screen.getByTestId('queue-card-isolated_single')).toBeInTheDocument();
     expect(screen.getByTestId('queue-card-heavy_parallel')).toBeInTheDocument();
@@ -227,6 +402,7 @@ describe('Admin Ops Dashboard, Governance & Troubleshooting Workbench', () => {
 
   it('expands failed evaluations to render Work Unit attempt timeline, redacted logs, and 14d TTL overflow artifact preview', async () => {
     const user = userEvent.setup();
+    let previews = 0;
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url === '/api/v1/auth/me') return jsonRes(ADMIN_ME);
@@ -302,6 +478,7 @@ describe('Admin Ops Dashboard, Governance & Troubleshooting Workbench', () => {
         });
       }
       if (url === '/data/v1/submissions/sub-fail-100/artifacts/abcdef0123456789') {
+        if (++previews === 1) return new Response('', { status: 503, statusText: 'offline' });
         return new Response('{"full_trace":"sanitized-overflow-log-line"}', {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
@@ -312,10 +489,9 @@ describe('Admin Ops Dashboard, Governance & Troubleshooting Workbench', () => {
 
     renderAdminRoute('/admin/diagnostics');
 
-    const expandBtn = await screen.findByTestId('expand-eval-eval-fail-200');
-    await user.click(expandBtn);
-
-    const timelinePanel = await screen.findByTestId('work-unit-timeline-panel');
+    await user.click(await screen.findByText('sub-fail-100'));
+    await screen.findByText('SIDECAR_UNAVAILABLE');
+    const timelinePanel = screen.getByTestId('work-unit-timeline-panel');
     expect(timelinePanel).toHaveTextContent('stage-judge / unit-case-04');
     expect(timelinePanel).toHaveTextContent('lease-abc-789');
     expect(timelinePanel).toHaveTextContent('node-lab-01');
@@ -327,12 +503,15 @@ describe('Admin Ops Dashboard, Governance & Troubleshooting Workbench', () => {
     const overflowBox = screen.getByTestId('wu-overflow-artifact');
     expect(overflowBox).toHaveTextContent('diagnostic-overflow.json');
     await user.click(screen.getByRole('button', { name: '在线查看' }));
+    expect(await within(overflowBox).findByRole('alert')).toHaveTextContent('offline');
+    expect(timelinePanel).toHaveTextContent('lease-abc-789');
+    await user.click(within(overflowBox).getByRole('button', { name: '重试' }));
     await screen.findByText(/sanitized-overflow-log-line/);
 
     // Switch to en-US and verify zero CJK characters remain in diagnostics workbench
     await user.click(screen.getByTestId('locale-toggle'));
     const diagPage = screen.getByTestId('admin-diagnostics-page');
-    expect(diagPage).toHaveTextContent('SystemError Troubleshooting Workbench');
+    expect(diagPage).toHaveTextContent('Diagnostics');
     expect(CJK_RE.test(diagPage.textContent || '')).toBe(false);
 
     expect(
@@ -380,9 +559,20 @@ describe('Admin Ops Dashboard, Governance & Troubleshooting Workbench', () => {
 
     await screen.findByText('judge-lab-01');
     await user.click(screen.getByRole('button', { name: '签发准入令牌' }));
-    await screen.findByText('sim_enr_one_time_secret_15m');
+    const issuance = within(screen.getByRole('dialog'));
+    await user.click(issuance.getByRole('button', { name: '签发准入令牌' }));
+    await issuance.findByText('sim_enr_one_time_secret_15m');
+    await user.click(issuance.getByRole('button', { name: '关闭' }));
+    expect(screen.queryByText('sim_enr_one_time_secret_15m')).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: '切换排空' }));
+    const drain = screen.getByRole('button', { name: '开始排空' });
+    await user.click(drain);
+    expect(screen.getByRole('alertdialog')).toHaveTextContent(SAMPLE_NODE.name);
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(drain).toHaveFocus());
+    expect(fetchSpy.mock.calls.some(([url]) => String(url).endsWith('/drain'))).toBe(false);
+    await user.click(drain);
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '开始排空' }));
     await waitFor(() => {
       expect(
         fetchSpy.mock.calls.some(
@@ -393,13 +583,17 @@ describe('Admin Ops Dashboard, Governance & Troubleshooting Workbench', () => {
 
     // Switch to Plugins tab and verify security rejection feedback
     await user.click(screen.getByTestId('admin-tab-plugins'));
+    await user.click(await screen.findByRole('button', { name: '上传题型插件包' }));
     const fileInput = await screen.findByTestId('plugin-package-input');
     const badArchive = new File(['bad'], 'evil.tar.gz', { type: 'application/gzip' });
     await user.upload(fileInput, badArchive);
     await user.click(screen.getByRole('button', { name: '上传并注册插件包' }));
 
-    const errBanner = await screen.findByTestId('plugin-upload-error');
+    const errBanner = await within(screen.getByRole('dialog')).findByRole('alert');
     expect(errBanner).toHaveTextContent('VALIDATION_ERROR');
     expect(errBanner).toHaveTextContent('archive contains forbidden path traversal entry');
+    await user.keyboard('{Escape}');
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '取消' }));
+    expect(fileInput).toHaveProperty('files.0', badArchive);
   });
 });
