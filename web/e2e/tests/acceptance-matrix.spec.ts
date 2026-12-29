@@ -1,0 +1,892 @@
+import { randomUUID } from 'node:crypto';
+import type { APIRequestContext, Browser, BrowserContext, Locator, Page } from '@playwright/test';
+import {
+  buildTarArchive,
+  expect,
+  loginViaUI,
+  test,
+  type StackInfo,
+} from '../support/stack';
+import { createNetworkGate } from '../support/network-gate';
+
+interface ApiActor {
+  context: BrowserContext;
+  request: APIRequestContext;
+  headers: Record<string, string>;
+}
+
+interface UiActor {
+  context: BrowserContext;
+  page: Page;
+}
+
+const PASSWORD = 'MatrixPass123!';
+
+function unique(prefix: string): string {
+  return `${prefix}_${randomUUID().slice(0, 8)}`;
+}
+
+async function csrfHeadersFromPage(page: Page, baseUrl: string): Promise<Record<string, string>> {
+  const csrf = (await page.context().cookies(baseUrl)).find((cookie) => cookie.name === 'simulsys_csrf');
+  if (!csrf) throw new Error('simulsys_csrf cookie not found after login');
+  return { 'X-CSRF-Token': csrf.value };
+}
+
+async function apiLogin(
+  browser: Browser,
+  stack: StackInfo,
+  username: string,
+  password: string,
+): Promise<ApiActor> {
+  const context = await browser.newContext({ baseURL: stack.baseUrl });
+  const response = await context.request.post('/api/v1/auth/login', { data: { username, password } });
+  expect(response.status()).toBe(200);
+  const body = await response.json() as { csrf_token: string };
+  return { context, request: context.request, headers: { 'X-CSRF-Token': body.csrf_token } };
+}
+
+async function uiLogin(
+  browser: Browser,
+  stack: StackInfo,
+  username: string,
+  password: string,
+): Promise<UiActor> {
+  const context = await browser.newContext({ baseURL: stack.baseUrl });
+  const page = await context.newPage();
+  await loginViaUI(page, stack.baseUrl, username, password);
+  return { context, page };
+}
+
+async function importUsers(
+  admin: ApiActor,
+  stack: StackInfo,
+  users: Array<{ username: string; global_role: 'student' | 'instructor' }>,
+): Promise<Record<string, string>> {
+  const response = await admin.request.post('/api/v1/admin/users/import', {
+    headers: admin.headers,
+    data: {
+      users: users.map((user) => ({
+        ...user,
+        password: PASSWORD,
+        display_name: user.username,
+        email: `${user.username}@simulsys.local`,
+      })),
+    },
+  });
+  const text = await response.text();
+  expect(response.status(), text).toBe(201);
+  const body = JSON.parse(text) as { users: Array<{ id: string; username: string }> };
+  return Object.fromEntries(body.users.map((user) => [user.username, user.id]));
+}
+
+async function createProblem(actor: ApiActor, data: Record<string, unknown>): Promise<string> {
+  const response = await actor.request.post('/api/v1/problems', { headers: actor.headers, data });
+  const text = await response.text();
+  expect(response.status(), text).toBe(201);
+  const body = JSON.parse(text) as { problem: { id: string } };
+  return body.problem.id;
+}
+
+async function publishProblem(actor: ApiActor, problemId: string): Promise<string> {
+  let response = await actor.request.post(`/api/v1/problems/${problemId}/publish`, {
+    headers: actor.headers,
+  });
+  let text = await response.text();
+  if (response.status() === 503) {
+    await expect.poll(async () => {
+      response = await actor.request.post(`/api/v1/problems/${problemId}/publish`, {
+        headers: actor.headers,
+      });
+      text = await response.text();
+      return response.status();
+    }, { timeout: 60_000, intervals: [100, 250, 500, 1000] }).toBe(201);
+  }
+  expect(response.status(), text).toBe(201);
+  const body = JSON.parse(text) as { revision: { id: string } };
+  return body.revision.id;
+}
+
+interface ObjectiveKindCase {
+  kind: 'single_choice' | 'multi_choice' | 'true_false' | 'fill_blank';
+  statement: string;
+  config: Record<string, unknown>;
+}
+
+const objectiveKindCases: readonly ObjectiveKindCase[] = [
+  {
+    kind: 'single_choice',
+    statement: 'Pick the second option.',
+    config: {
+      kind: 'single_choice',
+      points: 10,
+      options: [
+        { option_id: 'opt_a', content_md: 'First' },
+        { option_id: 'opt_b', content_md: 'Second' },
+        { option_id: 'opt_c', content_md: 'Third' },
+      ],
+      answer_key: 'opt_b',
+    },
+  },
+  {
+    kind: 'multi_choice',
+    statement: 'Select both prime numbers.',
+    config: {
+      kind: 'multi_choice',
+      points: 10,
+      options: [
+        { option_id: 'opt_a', content_md: '2' },
+        { option_id: 'opt_b', content_md: '3' },
+        { option_id: 'opt_c', content_md: '4' },
+      ],
+      answer_key: ['opt_a', 'opt_b'],
+    },
+  },
+  {
+    kind: 'true_false',
+    statement: 'The sky is blue during a clear day.',
+    config: { kind: 'true_false', points: 10, answer_key: true },
+  },
+  {
+    kind: 'fill_blank',
+    statement: 'The sum 2 + 2 equals {{b1}}.',
+    config: {
+      kind: 'fill_blank',
+      points: 10,
+      blanks: [{ blank_id: 'b1', label: 'Sum', accepted_answers: ['4'] }],
+    },
+  },
+];
+
+async function answerObjective(page: Page, kind: ObjectiveKindCase['kind']): Promise<void> {
+  if (kind === 'single_choice') {
+    await page.getByTestId('objective-option-opt_b').getByRole('radio').check();
+  } else if (kind === 'multi_choice') {
+    await page.getByTestId('objective-option-opt_a').getByRole('checkbox').check();
+    await page.getByTestId('objective-option-opt_b').getByRole('checkbox').check();
+  } else if (kind === 'true_false') {
+    await page.getByTestId('objective-tf-true').getByRole('radio').check();
+  } else {
+    await page.getByTestId('objective-blank-b1').getByRole('textbox').fill('4');
+  }
+}
+
+function objectiveAnswerLocators(page: Page, kind: ObjectiveKindCase['kind']): Locator[] {
+  if (kind === 'single_choice') {
+    return [page.getByTestId('objective-option-opt_b').getByRole('radio')];
+  }
+  if (kind === 'multi_choice') {
+    return [
+      page.getByTestId('objective-option-opt_a').getByRole('checkbox'),
+      page.getByTestId('objective-option-opt_b').getByRole('checkbox'),
+    ];
+  }
+  if (kind === 'true_false') {
+    return [page.getByTestId('objective-tf-true').getByRole('radio')];
+  }
+  return [page.getByTestId('objective-blank-b1').getByRole('textbox')];
+}
+
+async function expectObjectiveAnswered(page: Page, kind: ObjectiveKindCase['kind']): Promise<void> {
+  if (kind === 'fill_blank') {
+    await expect(page.getByTestId('objective-blank-b1').getByRole('textbox')).toHaveValue('4');
+    return;
+  }
+  for (const locator of objectiveAnswerLocators(page, kind)) {
+    await expect(locator).toBeChecked();
+  }
+}
+
+async function expectObjectiveCleared(page: Page, kind: ObjectiveKindCase['kind']): Promise<void> {
+  if (kind === 'fill_blank') {
+    await expect(page.getByTestId('objective-blank-b1').getByRole('textbox')).toHaveValue('');
+    return;
+  }
+  for (const locator of objectiveAnswerLocators(page, kind)) {
+    await expect(locator).not.toBeChecked();
+  }
+}
+
+async function createAssessment(
+  actor: ApiActor,
+  title: string,
+  extra: Record<string, unknown> = {},
+): Promise<string> {
+  const now = Date.now();
+  const response = await actor.request.post('/api/v1/assessments', {
+    headers: actor.headers,
+    data: {
+      title,
+      access_mode: 'public',
+      starts_at: new Date(now - 60_000).toISOString(),
+      ends_at: new Date(now + 3_600_000).toISOString(),
+      duration_seconds: 3600,
+      late_policy: 'reject',
+      cooldown_seconds: 0,
+      scoring_aggregation: 'best_score',
+      during_assessment: 'full_feedback',
+      after_assessment: 'full_feedback',
+      ...extra,
+    },
+  });
+  const text = await response.text();
+  expect(response.status(), text).toBe(201);
+  const body = JSON.parse(text) as { assessment: { id: string } };
+  return body.assessment.id;
+}
+
+async function addAssessmentItem(
+  actor: ApiActor,
+  assessmentId: string,
+  problemId: string,
+  maxPoints = 100,
+): Promise<string> {
+  const response = await actor.request.post(`/api/v1/assessments/${assessmentId}/items`, {
+    headers: actor.headers,
+    data: { problem_id: problemId, ordinal: 1, max_points: maxPoints },
+  });
+  const text = await response.text();
+  expect(response.status(), text).toBe(201);
+  const body = JSON.parse(text) as { item: { id: string } };
+  return body.item.id;
+}
+
+test.describe('Lifecycle and role access matrix', () => {
+  test('draft -> collaborator publication -> replacement -> archive keeps access, pins, and report rights honest', async ({ browser, stack }) => {
+    const suffix = randomUUID().slice(0, 8);
+    const creatorName = `mx_creator_${suffix}`;
+    const collaboratorName = `mx_collab_${suffix}`;
+    const studentName = `mx_student_${suffix}`;
+    const outsiderName = `mx_outsider_${suffix}`;
+    const admin = await apiLogin(browser, stack, stack.adminUser, stack.adminPass);
+    const contexts: BrowserContext[] = [admin.context];
+    try {
+      const userIds = await importUsers(admin, stack, [
+        { username: creatorName, global_role: 'instructor' },
+        { username: collaboratorName, global_role: 'instructor' },
+        { username: studentName, global_role: 'student' },
+        { username: outsiderName, global_role: 'instructor' },
+      ]);
+      const creator = await apiLogin(browser, stack, creatorName, PASSWORD);
+      const collaborator = await apiLogin(browser, stack, collaboratorName, PASSWORD);
+      const student = await apiLogin(browser, stack, studentName, PASSWORD);
+      const outsider = await apiLogin(browser, stack, outsiderName, PASSWORD);
+      contexts.push(creator.context, collaborator.context, student.context, outsider.context);
+
+      const title = `Lifecycle ${suffix}`;
+      const problemId = await createProblem(creator, {
+        title,
+        statement_md: 'Original private prompt.',
+        visibility: 'private',
+        plugin_id: 'builtin.objective',
+        plugin_version: '1.0.0',
+        draft_config: {
+          kind: 'single_choice',
+          points: 10,
+          options: [
+            { option_id: 'opt_a', content_md: 'Alpha' },
+            { option_id: 'opt_b', content_md: 'Beta' },
+          ],
+          answer_key: 'opt_b',
+          explanation_md: 'SECRET_ORIGINAL_EXPLANATION',
+        },
+      });
+
+      const problemUrl = `${stack.baseUrl}/api/v1/problems/${problemId}`;
+      expect((await student.request.get(problemUrl)).status()).toBe(403);
+      expect((await student.request.get(`${problemUrl}?view=solve`)).status()).toBe(403);
+      expect((await outsider.request.get(problemUrl)).status()).toBe(403);
+      expect((await collaborator.request.get(problemUrl)).status()).toBe(403);
+
+      const unpublishedSolve = await creator.request.get(`${problemUrl}?view=solve`);
+      expect(unpublishedSolve.status()).toBe(404);
+      const unpublishedBody = await unpublishedSolve.json() as { error: { code: string } };
+      expect(unpublishedBody.error.code).toBe('NO_PUBLISHED_REVISION');
+      const creatorDraft = await creator.request.get(problemUrl);
+      expect(creatorDraft.status()).toBe(200);
+      const creatorDraftBody = await creatorDraft.json() as {
+        problem: { draft_config: { answer_key: string } };
+      };
+      expect(creatorDraftBody.problem.draft_config.answer_key).toBe('opt_b');
+
+      const grant = await creator.request.post(`${problemUrl}/maintainers`, {
+        headers: creator.headers,
+        data: { user_id: userIds[collaboratorName] },
+      });
+      expect(grant.status(), await grant.text()).toBe(201);
+      expect((await collaborator.request.get(problemUrl)).status()).toBe(200);
+
+      const edited = await collaborator.request.patch(problemUrl, {
+        headers: collaborator.headers,
+        data: { title: `${title} v1`, statement_md: 'Collaborated prompt.', visibility: 'public' },
+      });
+      expect(edited.status(), await edited.text()).toBe(200);
+      const rev1 = await publishProblem(collaborator, problemId);
+
+      const solve1 = await student.request.get(`${problemUrl}?view=solve`);
+      expect(solve1.status()).toBe(200);
+      const solve1Text = await solve1.text();
+      expect(solve1Text).not.toMatch(
+        /answer_key|explanation_md|draft_config|SECRET_ORIGINAL_EXPLANATION/,
+      );
+      const solve1Body = JSON.parse(solve1Text) as {
+        problem: { latest_revision_id: string; latest_revision: { id: string; public_problem_config: { kind: string } } };
+      };
+      expect(solve1Body.problem.latest_revision.id).toBe(rev1);
+      expect(solve1Body.problem.latest_revision.public_problem_config.kind).toBe('single_choice');
+
+      const outsiderPatch = await outsider.request.patch(problemUrl, {
+        headers: outsider.headers,
+        data: { title: 'Hijacked' },
+      });
+      expect(outsiderPatch.status()).toBe(403);
+
+      const submitted = await student.request.post(`${problemUrl}/submissions`, {
+        headers: student.headers,
+        data: {
+          problem_revision_id: rev1,
+          answer_payload: { schema_version: '1', content: { selected_option_id: 'opt_b' } },
+        },
+      });
+      const submittedText = await submitted.text();
+      expect(submitted.status(), submittedText).toBe(201);
+      const submissionBody = JSON.parse(submittedText) as {
+        submission: { id: string; problem_revision_id: string };
+        evaluation: { id: string };
+      };
+      expect(submissionBody.submission.problem_revision_id).toBe(rev1);
+      await expect.poll(async () => {
+        const response = await student.request.get(
+          `${stack.baseUrl}/api/v1/evaluations/${submissionBody.evaluation.id}`,
+        );
+        expect(response.status()).toBe(200);
+        const body = await response.json() as { evaluation: { status: string } };
+        return body.evaluation.status;
+      }, { timeout: 30_000 }).toBe('Completed');
+
+      const replacement = await creator.request.patch(problemUrl, {
+        headers: creator.headers,
+        data: {
+          title: `${title} v2`,
+          statement_md: 'Replacement prompt.',
+          draft_config: {
+            kind: 'single_choice',
+            points: 10,
+            options: [
+              { option_id: 'opt_a', content_md: 'New Alpha' },
+              { option_id: 'opt_b', content_md: 'New Beta' },
+            ],
+            answer_key: 'opt_a',
+            explanation_md: 'SECRET_REPLACEMENT_EXPLANATION',
+          },
+        },
+      });
+      expect(replacement.status(), await replacement.text()).toBe(200);
+      const rev2 = await publishProblem(creator, problemId);
+      expect(rev2).not.toBe(rev1);
+
+      const solve2 = await student.request.get(`${problemUrl}?view=solve`);
+      const solve2Text = await solve2.text();
+      expect(solve2.status()).toBe(200);
+      expect(solve2Text).not.toMatch(/SECRET_|answer_key|draft_config/);
+      const solve2Body = JSON.parse(solve2Text) as {
+        problem: { latest_revision_id: string; latest_revision: { title: string; statement_md: string } };
+      };
+      expect(solve2Body.problem.latest_revision_id).toBe(rev2);
+      expect(solve2Body.problem.latest_revision.title).toBe(`${title} v2`);
+      expect(solve2Body.problem.latest_revision.statement_md).toBe('Replacement prompt.');
+
+      const pinnedSubmission = await student.request.get(
+        `${stack.baseUrl}/api/v1/submissions/${submissionBody.submission.id}`,
+      );
+      expect(pinnedSubmission.status()).toBe(200);
+      const pinnedBody = await pinnedSubmission.json() as {
+        submission: { problem_revision_id: string; answer_payload: { content: { selected_option_id: string } } };
+      };
+      expect(pinnedBody.submission.problem_revision_id).toBe(rev1);
+      expect(pinnedBody.submission.answer_payload.content.selected_option_id).toBe('opt_b');
+
+      expect((await collaborator.request.post(
+        `${problemUrl}/revisions/${rev1}/archive`,
+        { headers: collaborator.headers },
+      )).status()).toBe(200);
+
+      expect((await student.request.get(`${problemUrl}/revisions/${rev1}?view=solve`)).status()).toBe(404);
+      expect((await student.request.get(`${problemUrl}/revisions/${rev1}`)).status()).toBe(404);
+      expect((await student.request.get(
+        `${stack.baseUrl}/api/v1/submissions/${submissionBody.submission.id}`,
+      )).status()).toBe(200);
+      const evaluations = await student.request.get(
+        `${stack.baseUrl}/api/v1/submissions/${submissionBody.submission.id}/evaluations`,
+      );
+      expect(evaluations.status()).toBe(200);
+      const evaluationsBody = await evaluations.json() as { evaluations: Array<{ id: string }> };
+      expect(evaluationsBody.evaluations)
+        .toEqual(expect.arrayContaining([expect.objectContaining({ id: submissionBody.evaluation.id })]));
+
+      const solveAfterArchive = await student.request.get(`${problemUrl}?view=solve`);
+      expect(solveAfterArchive.status()).toBe(200);
+      const solveAfterArchiveBody = await solveAfterArchive.json() as {
+        problem: { latest_revision_id: string };
+      };
+      expect(solveAfterArchiveBody.problem.latest_revision_id).toBe(rev2);
+    } finally {
+      for (const context of contexts) await context.close();
+    }
+  });
+});
+
+test.describe('Objective practice matrix', () => {
+  for (const testCase of objectiveKindCases) {
+    test(`${testCase.kind}: reload restores, explicit clear survives reload, and resubmission grades`, async ({ browser, stack }) => {
+      const suffix = randomUUID().slice(0, 8);
+      const studentName = `mx_obj_${suffix}`;
+      const admin = await apiLogin(browser, stack, stack.adminUser, stack.adminPass);
+      await importUsers(admin, stack, [{ username: studentName, global_role: 'student' }]);
+      const student = await uiLogin(browser, stack, studentName, PASSWORD);
+      const contexts: BrowserContext[] = [admin.context, student.context];
+      try {
+        const problemId = await createProblem(admin, {
+          title: `Objective ${testCase.kind} ${suffix}`,
+          statement_md: testCase.statement,
+          visibility: 'public',
+          plugin_id: 'builtin.objective',
+          plugin_version: '1.0.0',
+          draft_config: testCase.config,
+        });
+        await publishProblem(admin, problemId);
+
+        await student.page.goto(`${stack.baseUrl}/problems/${problemId}`, { waitUntil: 'domcontentloaded' });
+        await expect(student.page.getByTestId('solve-layout-inline-sheet')).toBeVisible();
+        await answerObjective(student.page, testCase.kind);
+        await expectObjectiveAnswered(student.page, testCase.kind);
+
+        await student.page.reload({ waitUntil: 'domcontentloaded' });
+        await expect(student.page.getByTestId('widget-objective-item')).toBeVisible();
+        await expectObjectiveAnswered(student.page, testCase.kind);
+
+        await student.page.getByTestId('clear-answer').click();
+        await expectObjectiveCleared(student.page, testCase.kind);
+        await student.page.reload({ waitUntil: 'domcontentloaded' });
+        await expect(student.page.getByTestId('widget-objective-item')).toBeVisible();
+        await expectObjectiveCleared(student.page, testCase.kind);
+
+        await answerObjective(student.page, testCase.kind);
+        await expect(student.page.getByTestId('submit-answer-button')).toBeEnabled();
+        await student.page.getByTestId('submit-answer-button').click();
+        await expect(student.page.getByTestId('subpage-report')).toBeVisible();
+        await expect(student.page.getByTestId('report-status-value')).toContainText(/Completed|已完成/, {
+          timeout: 30_000,
+        });
+        await expect(student.page.getByTestId('report-verdict-value')).toContainText(/Accepted|通过/);
+      } finally {
+        for (const context of contexts) await context.close();
+      }
+    });
+  }
+});
+
+test.describe('Assessment entry type matrix', () => {
+  for (const kind of ['code', 'plugin'] as const) {
+    test(`${kind}: student starts an attempt, submits inside the assessment, and sees the report`, async ({ browser, stack }) => {
+      const suffix = randomUUID().slice(0, 8);
+      const studentName = `mx_assess_${suffix}`;
+      const admin = await apiLogin(browser, stack, stack.adminUser, stack.adminPass);
+      await importUsers(admin, stack, [{ username: studentName, global_role: 'student' }]);
+      const student = await uiLogin(browser, stack, studentName, PASSWORD);
+      const contexts: BrowserContext[] = [admin.context, student.context];
+      try {
+        let problemId: string;
+        if (kind === 'code') {
+          problemId = await createProblem(admin, {
+            title: `Assessment code ${suffix}`,
+            statement_md: 'Print the single input token.',
+            visibility: 'public',
+            plugin_id: 'plugin.oi_coding',
+            plugin_version: '1.0.0',
+            draft_config: {
+              judge_mode: 'standard',
+              allowed_languages: ['cpp'],
+              time_limit_ms: 1000,
+              memory_limit_mb: 256,
+              cases: [{ id: '1', input: 'cases/1.in', output: 'cases/1.out', points: 100 }],
+            },
+          });
+          const upload = await admin.request.post(
+            `${stack.baseUrl}/api/v1/problems/${problemId}/dataset?expected_draft_version=1`,
+            {
+              headers: { ...admin.headers, 'Content-Type': 'application/x-tar' },
+              data: buildTarArchive({
+                'dataset.json': '{"cases":[{"points":100}]}',
+                'cases/1.in': 'hello\n',
+                'cases/1.out': 'hello\n',
+              }),
+            },
+          );
+          expect(upload.status(), await upload.text()).toBe(201);
+        } else {
+          problemId = await createProblem(admin, {
+            title: `Assessment plugin ${suffix}`,
+            statement_md: 'Answer through the sandboxed plugin slot.',
+            visibility: 'public',
+            plugin_id: 'plugin.reference_slots',
+            plugin_version: '1.0.0',
+            draft_config: { prompt_note: 'Assessment plugin answer', max_points: 100 },
+          });
+        }
+        await publishProblem(admin, problemId);
+        const assessmentId = await createAssessment(admin, `Assessment ${kind} ${suffix}`);
+        await addAssessmentItem(admin, assessmentId, problemId);
+
+        await student.page.goto(`${stack.baseUrl}/assessments/${assessmentId}`, {
+          waitUntil: 'domcontentloaded',
+        });
+        const startResponse = student.page.waitForResponse(
+          (response) => response.url().includes('/attempts') && response.request().method() === 'POST',
+        );
+        await student.page.getByTestId('start-attempt-btn').click();
+        expect((await startResponse).status()).toBe(201);
+        await expect(student.page.getByTestId('solve-layout-split')).toBeVisible();
+
+        if (kind === 'code') {
+          await student.page.getByTestId('code-editor-language-select').selectOption('cpp');
+          const editor = student.page.getByTestId('codemirror-container').locator('.cm-content');
+          await editor.click();
+          await editor.fill('int main() { return 0; }');
+        } else {
+          const frame = student.page.frameLocator('[data-testid="plugin-slot-iframe-answer_input"]');
+          await frame.getByTestId('ref-answer-textarea').fill('Answered inside the assessment.');
+          // Wait for the debounced sandbox change to reach the host before submitting.
+          await expect.poll(() => student.page.evaluate(() =>
+            Object.values(localStorage).some((value) => value.includes('Answered inside the assessment.')),
+          )).toBe(true);
+        }
+
+        await expect(student.page.getByTestId('assessment-submit-btn')).toBeEnabled();
+        await student.page.getByTestId('assessment-submit-btn').click();
+        await expect(student.page.getByTestId('subpage-report')).toBeVisible();
+        await expect(student.page.getByTestId('report-status-value')).toContainText(/Completed|已完成/, {
+          timeout: 30_000,
+        });
+        await expect(student.page.getByTestId('report-verdict-value')).toContainText(/Accepted|通过/);
+      } finally {
+        for (const context of contexts) await context.close();
+      }
+    });
+  }
+});
+
+test.describe('Network condition matrix', () => {
+  test('late history arrival preserves an in-flight edit and explicit clears survive reload', async ({ browser, stack }) => {
+    const suffix = randomUUID().slice(0, 8);
+    const studentName = `mx_late_${suffix}`;
+    const admin = await apiLogin(browser, stack, stack.adminUser, stack.adminPass);
+    await importUsers(admin, stack, [{ username: studentName, global_role: 'student' }]);
+    const student = await uiLogin(browser, stack, studentName, PASSWORD);
+    const contexts: BrowserContext[] = [admin.context, student.context];
+    try {
+      const problemId = await createProblem(admin, {
+        title: `Network late history ${suffix}`,
+        statement_md: 'Explain why the late history must not overwrite an edit.',
+        visibility: 'public',
+        plugin_id: 'builtin.short_answer',
+        plugin_version: '1.0.0',
+        draft_config: { min_words: 1, max_words: 500, allow_attachments: false },
+      });
+      const revisionId = await publishProblem(admin, problemId);
+      const headers = await csrfHeadersFromPage(student.page, stack.baseUrl);
+      const prior = await student.page.request.post(
+        `${stack.baseUrl}/api/v1/problems/${problemId}/submissions`,
+        {
+          headers,
+          data: {
+            problem_revision_id: revisionId,
+            answer_payload: { schema_version: '1', content: { text: 'Prior server answer' } },
+          },
+        },
+      );
+      expect(prior.status(), await prior.text()).toBe(201);
+
+      const gate = await createNetworkGate(
+        student.page,
+        (url) => url.pathname === '/api/v1/submissions',
+      );
+      try {
+        await student.page.goto(`${stack.baseUrl}/problems/${problemId}`, {
+          waitUntil: 'domcontentloaded',
+        });
+        const editor = student.page.getByTestId('markdown-editor-textarea');
+        await expect(editor).toBeVisible();
+        await gate.waitForRequest(0);
+        await editor.fill('Edited while history is pending');
+        await gate.release(0);
+        await gate.dispose();
+        await expect(editor).toHaveValue('Edited while history is pending');
+        await expect(student.page.getByTestId('submit-answer-button')).toBeEnabled();
+
+        await student.page.getByTestId('clear-answer').click();
+        await student.page.reload({ waitUntil: 'domcontentloaded' });
+        await expect(student.page.getByTestId('markdown-editor-textarea')).toHaveValue('');
+        await expect(student.page.getByTestId('submit-answer-button')).toBeEnabled();
+        await student.page.getByTestId('markdown-editor-textarea').fill('Final answer after clear');
+        await student.page.getByTestId('submit-answer-button').click();
+        await expect(student.page.getByTestId('subpage-report')).toBeVisible();
+        await expect(student.page.getByTestId('report-status-value')).toContainText(
+          /AwaitingReview|待人工评阅|待评阅/,
+          { timeout: 30_000 },
+        );
+      } finally {
+        await gate.dispose();
+      }
+    } finally {
+      for (const context of contexts) await context.close();
+    }
+  });
+
+  for (const failure of ['abort', 'http-503'] as const) {
+    test(`assessment submission ${failure}: failure keeps the answer and retry succeeds`, async ({ browser, stack }) => {
+      const suffix = randomUUID().slice(0, 8);
+      const studentName = `mx_retry_${suffix}`;
+      const admin = await apiLogin(browser, stack, stack.adminUser, stack.adminPass);
+      await importUsers(admin, stack, [{ username: studentName, global_role: 'student' }]);
+      const student = await uiLogin(browser, stack, studentName, PASSWORD);
+      const contexts: BrowserContext[] = [admin.context, student.context];
+      try {
+        const problemId = await createProblem(admin, {
+          title: `Network retry ${failure} ${suffix}`,
+          statement_md: 'Pick Beta.',
+          visibility: 'public',
+          plugin_id: 'builtin.objective',
+          plugin_version: '1.0.0',
+          draft_config: {
+            kind: 'single_choice',
+            points: 10,
+            options: [
+              { option_id: 'opt_a', content_md: 'Alpha' },
+              { option_id: 'opt_b', content_md: 'Beta' },
+            ],
+            answer_key: 'opt_b',
+          },
+        });
+        await publishProblem(admin, problemId);
+        const assessmentId = await createAssessment(admin, `Retry ${failure} ${suffix}`);
+        const itemId = await addAssessmentItem(admin, assessmentId, problemId);
+
+        await student.page.goto(`${stack.baseUrl}/assessments/${assessmentId}`, {
+          waitUntil: 'domcontentloaded',
+        });
+        const startResponse = student.page.waitForResponse(
+          (response) => response.url().includes('/attempts') && response.request().method() === 'POST',
+        );
+        await student.page.getByTestId('start-attempt-btn').click();
+        expect((await startResponse).status()).toBe(201);
+        await expect(student.page.getByTestId('solve-layout-inline-sheet')).toBeVisible();
+        await student.page.getByTestId('objective-option-opt_b').getByRole('radio').check();
+        await expect(student.page.getByTestId('assessment-answer-sheet-progress')).toContainText('1 / 1');
+
+        const gate = await createNetworkGate(
+          student.page,
+          (url) => url.pathname === `/api/v1/assessments/${assessmentId}/items/${itemId}/submissions`,
+          { times: 1 },
+        );
+        try {
+          await student.page.getByTestId('assessment-submit-btn').click();
+          await gate.waitForRequest(0);
+          if (failure === 'abort') {
+            await gate.abort(0, 'failed');
+            await expect(student.page.getByRole('alert').filter({ hasText: /Failed to fetch/ })).toBeVisible();
+          } else {
+            await gate.fulfill(0, {
+              status: 503,
+              json: { error: { code: 'TRANSIENT_INFRA_ERROR', message: 'Try again' } },
+            });
+            await expect(student.page.getByRole('alert').filter({ hasText: /Try again/ })).toBeVisible();
+          }
+          await gate.dispose();
+          await expect(student.page.getByTestId('objective-option-opt_b').getByRole('radio')).toBeChecked();
+          await expect(student.page.getByTestId('assessment-answer-sheet-progress')).toContainText('1 / 1');
+
+          const retryResponse = student.page.waitForResponse(
+            (response) => response.url().includes('/submissions') && response.request().method() === 'POST',
+          );
+          await student.page.getByTestId('assessment-submit-btn').click();
+          expect((await retryResponse).status()).toBe(201);
+          await expect(student.page.getByTestId('subpage-report')).toBeVisible();
+          await expect(student.page.getByTestId('report-status-value')).toContainText(/Completed|已完成/, {
+            timeout: 30_000,
+          });
+          await expect(student.page.getByTestId('report-verdict-value')).toContainText(/Accepted|通过/);
+        } finally {
+          await gate.dispose();
+        }
+      } finally {
+        for (const context of contexts) await context.close();
+      }
+    });
+  }
+
+  test('canceling a held navigation aborts the old paper request and a later entry loads cleanly', async ({ browser, stack }) => {
+    const suffix = randomUUID().slice(0, 8);
+    const studentName = `mx_cancel_${suffix}`;
+    const admin = await apiLogin(browser, stack, stack.adminUser, stack.adminPass);
+    await importUsers(admin, stack, [{ username: studentName, global_role: 'student' }]);
+    const student = await uiLogin(browser, stack, studentName, PASSWORD);
+    const contexts: BrowserContext[] = [admin.context, student.context];
+    try {
+      const title = `Network cancel ${suffix}`;
+      const problemId = await createProblem(admin, {
+        title,
+        statement_md: 'Canceled navigation should not keep this paper pending.',
+        visibility: 'public',
+        plugin_id: 'builtin.objective',
+        plugin_version: '1.0.0',
+        draft_config: {
+          kind: 'true_false',
+          points: 10,
+          answer_key: true,
+        },
+      });
+      await publishProblem(admin, problemId);
+
+      await student.page.goto(`${stack.baseUrl}/problems`, { waitUntil: 'domcontentloaded' });
+      const link = student.page.getByTestId('problems-table').getByRole('link', { name: title, exact: true });
+      await expect(link).toBeVisible();
+      const gate = await createNetworkGate(
+        student.page,
+        (url) => url.pathname === `/api/v1/problems/${problemId}` && url.searchParams.get('view') === 'solve',
+      );
+      try {
+        await link.click();
+        const held = await gate.waitForRequest(0);
+        await student.page.locator('aside nav a[href="/problems"]').click();
+        await gate.waitForCancellation(0);
+        expect(held.cancelled).toBe(true);
+        await expect(student.page.getByTestId('problems-table')).toBeVisible();
+        await expect(student.page.getByTestId('problem-detail-page')).toHaveCount(0);
+        await gate.dispose();
+
+        await link.click();
+        await expect(student.page.getByTestId('problem-detail-page')).toBeVisible();
+        await expect(student.page.getByTestId('objective-tf-true')).toBeVisible();
+      } finally {
+        await gate.dispose();
+      }
+    } finally {
+      for (const context of contexts) await context.close();
+    }
+  });
+
+  test('assessment group renders only after two out-of-order descriptor responses both complete and then grades', async ({ browser, stack }) => {
+    const suffix = randomUUID().slice(0, 8);
+    const studentName = `mx_order_${suffix}`;
+    const admin = await apiLogin(browser, stack, stack.adminUser, stack.adminPass);
+    await importUsers(admin, stack, [{ username: studentName, global_role: 'student' }]);
+    const student = await uiLogin(browser, stack, studentName, PASSWORD);
+    const contexts: BrowserContext[] = [admin.context, student.context];
+    try {
+      const pluginProblemId = await createProblem(admin, {
+        title: `Out of order plugin ${suffix}`,
+        statement_md: 'Plugin group member.',
+        visibility: 'public',
+        plugin_id: 'plugin.reference_slots',
+        plugin_version: '1.0.0',
+        draft_config: { prompt_note: 'Plugin member answer', max_points: 60 },
+      });
+      await publishProblem(admin, pluginProblemId);
+
+      const groupId = await createProblem(admin, {
+        title: `Out of order group ${suffix}`,
+        statement_md: 'Shared group passage.',
+        visibility: 'public',
+        problem_kind: 'group',
+      });
+      const inline = await admin.request.post(
+        `${stack.baseUrl}/api/v1/problems/${groupId}/group/inline-members`,
+        {
+          headers: admin.headers,
+          data: {
+            expected_draft_version: 1,
+            items: [{
+              member_id: 'obj',
+              title: 'Objective member',
+              statement_md: 'Pick Beta.',
+              plugin_id: 'builtin.objective',
+              plugin_version: '1.0.0',
+              points: 40,
+              draft_config: {
+                kind: 'single_choice',
+                options: [
+                  { option_id: 'opt_a', content_md: 'Alpha' },
+                  { option_id: 'opt_b', content_md: 'Beta' },
+                ],
+                answer_key: 'opt_b',
+              },
+            }],
+          },
+        },
+      );
+      expect(inline.status(), await inline.text()).toBe(201);
+      const inlineBody = await inline.json() as { problem: { draft_version: number } };
+      const append = await admin.request.post(
+        `${stack.baseUrl}/api/v1/problems/${groupId}/group/members`,
+        {
+          headers: admin.headers,
+          data: {
+            expected_draft_version: inlineBody.problem.draft_version,
+            members: [{ member_id: 'slot', source_problem_id: pluginProblemId, points: 60 }],
+          },
+        },
+      );
+      expect(append.status(), await append.text()).toBe(200);
+      await publishProblem(admin, groupId);
+
+      const assessmentId = await createAssessment(admin, `Out of order ${suffix}`);
+      await addAssessmentItem(admin, assessmentId, groupId);
+      const studentHeaders = await csrfHeadersFromPage(student.page, stack.baseUrl);
+      const attempt = await student.page.request.post(
+        `${stack.baseUrl}/api/v1/assessments/${assessmentId}/attempts`,
+        { headers: studentHeaders },
+      );
+      expect(attempt.status(), await attempt.text()).toBe(201);
+
+      const gate = await createNetworkGate(
+        student.page,
+        (url) => url.pathname.startsWith('/api/v1/plugins/') && url.pathname.endsWith('/ui-descriptor'),
+      );
+      try {
+        await student.page.goto(`${stack.baseUrl}/assessments/${assessmentId}`, {
+          waitUntil: 'domcontentloaded',
+        });
+        await gate.waitForRequest(1);
+        const secondUrl = gate.requests[1].url;
+        const secondResponse = student.page.waitForResponse((response) => response.url() === secondUrl);
+        await gate.release(1);
+        await secondResponse;
+        await expect(student.page.getByTestId('group-solver-heterogeneous')).toHaveCount(0);
+        await expect(student.page.getByText(/正在加载|Loading/).first()).toBeVisible();
+
+        await gate.release(0);
+        await gate.dispose();
+        const solver = student.page.getByTestId('group-solver-heterogeneous');
+        await expect(solver).toBeVisible();
+        const objectiveSection = student.page.getByTestId('group-member-section-obj');
+        await objectiveSection.getByTestId('objective-option-opt_b').getByRole('radio').check();
+        const slotSection = student.page.getByTestId('group-member-section-slot');
+        await slotSection.getByTestId('toggle-member-slot').click();
+        const pluginFrame = slotSection.frameLocator('[data-testid="plugin-slot-iframe-answer_input"]');
+        await pluginFrame.getByTestId('ref-answer-textarea').fill('Answer after out-of-order descriptors.');
+        await expect(student.page.getByTestId('group-answer-sheet-progress')).toContainText('2 / 2');
+        await student.page.getByTestId('group-submit-btn').click();
+        await expect(student.page.getByTestId('subpage-report')).toBeVisible();
+        await expect(student.page.getByTestId('report-status-value')).toContainText(/Completed|已完成/, {
+          timeout: 30_000,
+        });
+        await expect(student.page.getByTestId('report-verdict-value')).toContainText(/Accepted|通过/);
+        await expect(student.page.getByTestId('group-report-total-points')).toContainText('100 / 100');
+      } finally {
+        await gate.dispose();
+      }
+    } finally {
+      for (const context of contexts) await context.close();
+    }
+  });
+});
