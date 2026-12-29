@@ -213,7 +213,7 @@ Simulsys 不区分“作业系统”和“考试系统”，而是用统一的 *
 
 ## 5. 人工评阅与事后改分（`Review Record`）
 
-无论主观题首次批改还是客观题事后调分，均通过 `POST /api/v1/evaluations/{evaluation_id}/reviews` 追加不可变的 **`Review Record`**。仅对当前生效的 `Evaluation` 评阅才会同步刷新成绩册。
+无论主观题首次批改还是客观题事后调分，均通过 `POST /api/v1/evaluations/{evaluation_id}/reviews` 追加不可变的 **`Review Record`** 并刷新成绩册。只可评阅当前生效的评测运行；题组可直接指定成员的评测运行。重测切换版本后对旧运行提交评分，或 `expected_review_seq` 与当前评阅序号不符，均返回冲突，不追加记录。
 
 在评阅工作台的「作答附件」中，点击图片缩略图或 PDF 按钮全屏预览。图片可缩放和旋转；PDF 可逐页阅读。用「上一个附件」「下一个附件」或左右方向键切换可预览文件。按 Esc 或点击「关闭预览」回到原位置，未提交的分数和评语会保留。
 

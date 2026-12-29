@@ -101,7 +101,7 @@ func (s *SubmissionService) CreateReview(ctx context.Context, actor *auth.Princi
 			if err != nil {
 				return err
 			}
-			ev, err = s.evaluations.GetForUpdateTx(ctx, tx, evaluationID)
+			ev, err = s.evaluations.GetLatestChildForUpdateTx(ctx, tx, *meta.ParentEvaluationID, *meta.GroupMemberID)
 			if err != nil {
 				return err
 			}
@@ -143,19 +143,17 @@ func (s *SubmissionService) CreateReview(ctx context.Context, actor *auth.Princi
 		if !role.CanCreateReview(self, input.WaiveLatePenalty) {
 			return ErrForbidden
 		}
-		if ev.ParentEvaluationID != nil {
-			if sub.ActiveEvaluationID == nil || *sub.ActiveEvaluationID != *ev.ParentEvaluationID {
+		// An old tab must not append to a superseded run, even if the new
+		// member evaluation happens to have the same review sequence.
+		top := evaluationID
+		if meta.ParentEvaluationID != nil {
+			if ev.ID != evaluationID {
 				return ErrConflict
 			}
-			if meta.ParentEvaluationID != nil {
-				latest, err := s.evaluations.GetLatestChildForUpdateTx(ctx, tx, *ev.ParentEvaluationID, *ev.GroupMemberID)
-				if err != nil {
-					return err
-				}
-				if latest.ID != ev.ID {
-					return ErrConflict
-				}
-			}
+			top = *meta.ParentEvaluationID
+		}
+		if sub.ActiveEvaluationID == nil || top != *sub.ActiveEvaluationID {
+			return ErrConflict
 		}
 		if ev.Verdict != nil && *ev.Verdict == gradereport.VerdictSelfCheck {
 			return ErrConflict

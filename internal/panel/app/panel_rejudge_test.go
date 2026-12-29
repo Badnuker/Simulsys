@@ -224,6 +224,10 @@ func TestPanel_RejudgeSubjectiveForceAndCancelAwaiting(t *testing.T) {
 		t.Fatalf("forced preflight did not produce fresh unreviewed Rubric: %+v", awaiting)
 	}
 	assertActiveRejudge(t, e.inst1, sub, redo.ID, "AwaitingReview", false, false, nil, nil)
+	// A draft from the prior run must not append to history, even with the correct old sequence.
+	responseJSON(t, e.inst1.DoJSON(t, http.MethodPost, reviewsPath, map[string]any{
+		"kind": "score_override", "expected_review_seq": record.ReviewSeq, "normalized_score": 1,
+	}), http.StatusConflict, nil)
 	rejudgeScore(t, e.inst1, path, sub, 0, nil)
 	responseJSON(t, e.inst1.DoJSON(t, http.MethodPost, evalRoute+redo.ID.String()+"/cancel", nil), http.StatusOK, nil)
 	assertActiveRejudge(t, e.inst1, sub, redo.ID, "Canceled", false, false, nil, nil)
