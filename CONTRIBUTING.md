@@ -81,6 +81,8 @@ pnpm --filter @simulsys/e2e test:e2e
 
 推送到 `main` 只触发 `Main` 工作流，不重跑测试。它核对本仓库同一 SHA 在 `integration/**` 上最近一次 `CI` 推送运行是否成功。仅有 PR 检查或生成了新 SHA 的合并、压缩、变基都不能替代该记录。这个检查在推送后执行，不会阻止主干更新；后续发布任务须依赖 `verify-candidate` 成功。
 
+主干验证通过后，`Main` 自动删除本次核验选中的远端候选分支。若主干或候选分支已移动或不存在，则跳过清理；删除时若候选分支又有新提交，Git 会拒绝删除。其他候选分支和本地分支不受影响。
+
 登录 GitHub CLI 后，在 PowerShell 7.3+ 中用 [watch-ci.ps1](scripts/watch-ci.ps1) 跟踪一次推送。脚本需要 Node.js 汇总失败日志。每次推送前重新记录起点；即使候选和主干 SHA 相同，也要分别验证两个分支。
 
 ```powershell

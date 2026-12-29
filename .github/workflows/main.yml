@@ -10,8 +10,11 @@ permissions:
 jobs:
   verify-candidate:
     runs-on: ubuntu-latest
+    outputs:
+      candidate: ${{ steps.verify.outputs.candidate }}
     steps:
       - name: Require successful candidate CI for this exact commit
+        id: verify
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -31,5 +34,32 @@ jobs:
                 if . == null then error("No candidate CI push for \($sha)")
                 elif .status != "completed" or .conclusion != "success" then
                   error("Latest candidate CI did not succeed: \(.html_url)")
-                else "Verified candidate: \(.html_url)" end
-              end'
+                else "verified_run=\(.html_url)", "candidate=\(.head_branch)" end
+              end' | tee -a "$GITHUB_OUTPUT"
+
+  cleanup-candidate:
+    needs: verify-candidate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github/workflows
+      - name: Delete only the verified candidate if both tips still match
+        shell: bash
+        env:
+          CANDIDATE: ${{ needs.verify-candidate.outputs.candidate }}
+        run: |
+          [[ "$CANDIDATE" == integration/?* ]]
+          ref="refs/heads/$CANDIDATE"
+          git check-ref-format "$ref"
+          tips=$(git ls-remote --heads origin refs/heads/main "$ref")
+          for branch in refs/heads/main "$ref"; do
+            if ! grep -Fxq "$GITHUB_SHA"$'\t'"$branch" <<< "$tips"; then
+              echo "Skipping cleanup: $branch moved or no longer exists."
+              exit 0
+            fi
+          done
+          # Reject a concurrent push between ls-remote and deletion.
+          git push --force-with-lease="$ref:$GITHUB_SHA" origin ":$ref"
