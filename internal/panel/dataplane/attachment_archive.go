@@ -2,12 +2,15 @@ package dataplane
 
 import (
 	"archive/zip"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"unicode"
 
+	"simulsys/internal/panel/blobstore"
 	"simulsys/internal/panel/httpapi"
 )
 
@@ -58,7 +61,7 @@ func (h *Handler) handleAttachmentArchive(w http.ResponseWriter, r *http.Request
 		}
 		entry, err := archive.CreateHeader(&zip.FileHeader{Name: fmt.Sprintf("%02d-%s", i+1, name), Method: zip.Store})
 		if err == nil {
-			_, err = io.CopyN(entry, reader, obj.SizeBytes)
+			err = copyVerifiedBlob(entry, reader, obj.SizeBytes, file.SHA256)
 		}
 		reader.Close()
 		if err != nil {
@@ -68,4 +71,21 @@ func (h *Handler) handleAttachmentArchive(w http.ResponseWriter, r *http.Request
 	if err := archive.Close(); err != nil {
 		panic(http.ErrAbortHandler)
 	}
+}
+
+// Verify the full object before allowing the caller to finish the HTTP response.
+// Read at most one extra byte so appended data also fails the size check.
+func copyVerifiedBlob(dst io.Writer, src io.Reader, size int64, digest string) error {
+	hash := sha256.New()
+	n, err := io.Copy(io.MultiWriter(dst, hash), io.LimitReader(src, size+1))
+	if err != nil {
+		return err
+	}
+	if n != size {
+		return blobstore.ErrSizeMismatch
+	}
+	if hex.EncodeToString(hash.Sum(nil)) != digest {
+		return blobstore.ErrDigestMismatch
+	}
+	return nil
 }

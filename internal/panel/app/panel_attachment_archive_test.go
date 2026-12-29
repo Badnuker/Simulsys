@@ -3,8 +3,10 @@ package app_test
 import (
 	"archive/zip"
 	"bytes"
+	"errors"
 	"io"
 	"net/http"
+	"os"
 	"testing"
 
 	nodeconfig "simulsys/internal/node/config"
@@ -94,5 +96,39 @@ func TestSubjectiveAttachments_Archive(t *testing.T) {
 		if err != nil || string(got) != want {
 			t.Fatalf("%s: got %q, want %q (%v)", f.Name, got, want, err)
 		}
+	}
+	assertCorruptDownloadAborted(t, e, e.stuTA, both, second["sha256"].(string))
+}
+
+func assertCorruptDownloadAborted(t *testing.T, e *assessEnv, actor *testkit.CookieClient, path, digest string) {
+	t.Helper()
+	file, err := e.h.Panel.BlobService().LocalFS().BlobPath(digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data[len(data)-1] ^= 1
+	// Published blobs are read-only. Allow corruption only in this isolated fixture.
+	if err := os.Chmod(file, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodGet, e.h.BaseURL()+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.AddCookie(actor.SessionCookie)
+	resp, err := http.DefaultClient.Do(req)
+	if err == nil {
+		defer resp.Body.Close()
+		_, err = io.Copy(io.Discard, resp.Body)
+	}
+	if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("expected aborted transfer for corrupt blob, got %v", err)
 	}
 }

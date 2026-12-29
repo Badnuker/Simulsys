@@ -135,7 +135,7 @@ func (h problemImageHandler) download(w http.ResponseWriter, r *http.Request) {
 		httpapi.WriteError(w, r, http.StatusForbidden, httpapi.CodeForbidden, "image not accessible", nil)
 		return
 	}
-	rc, _, _, err := h.blobs.OpenBlob(r.Context(), digest)
+	rc, obj, _, err := h.blobs.OpenBlob(r.Context(), digest)
 	if err != nil {
 		httpapi.WriteError(w, r, http.StatusNotFound, httpapi.CodeNotFound, "image unavailable", nil)
 		return
@@ -149,5 +149,7 @@ func (h problemImageHandler) download(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
-	_, _ = io.Copy(w, reader)
+	if err := copyVerifiedBlob(w, reader, obj.SizeBytes, digest); err != nil {
+		panic(http.ErrAbortHandler)
+	}
 }

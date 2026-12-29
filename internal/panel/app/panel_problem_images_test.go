@@ -89,6 +89,7 @@ func TestProblemImagesDraftOwnershipAndUndo(t *testing.T) {
 	responseJSON(t, e.admin.DoJSON(t, http.MethodPost, "/api/v1/admin/blobs/gc", nil), http.StatusOK, nil)
 	readPicture(t, e.inst2, path+sha, img)
 	readPicture(t, e.inst2, path+unused, nil)
+	assertCorruptDownloadAborted(t, e, e.inst2, path+sha, sha)
 }
 
 func TestProblemImagesPrivateGroupMember(t *testing.T) {
