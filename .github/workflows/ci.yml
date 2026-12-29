@@ -163,7 +163,7 @@ jobs:
 
       - name: Check latency diagnostics and test log summaries
         run: |
-          node --test scripts/tests/summarize-test-logs.test.mjs
+          node --test scripts/tests/summarize-test-logs.test.mjs scripts/tests/watch-ci.test.mjs
           pwsh -NoProfile -File scripts/diagnose-latency.test.ps1
 
       - name: Check unused web source files

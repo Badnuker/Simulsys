@@ -78,6 +78,23 @@ pnpm --filter @simulsys/e2e test:e2e
 
 推送到 `integration/**` 会触发与 `main` 相同的 CI。发布前将通过本地完整门禁的候选提交推到集成分支，确认该提交的全部工作流成功后再更新主干。若候选提交改动或主干基准发生变化，重新验证。失败的候选在集成分支修复，不先推主干试跑。
 
+登录 GitHub CLI 后，在 PowerShell 7.3+ 中用 [watch-ci.ps1](scripts/watch-ci.ps1) 跟踪一次推送。脚本需要 Node.js 汇总失败日志。每次推送前重新记录起点；即使候选和主干 SHA 相同，也要分别验证两个分支。
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$branch = git branch --show-current
+if ($LASTEXITCODE -ne 0 -or $branch -cnotmatch '^(main|integration/.+)$') { throw '请选择候选分支或主干' }
+$sha = git rev-parse --verify 'HEAD^{commit}'
+if ($LASTEXITCODE -ne 0 -or $sha -cnotmatch '^[a-f0-9]{40}$') { throw '无法确定提交' }
+$since = [DateTimeOffset]::UtcNow.ToString('o')
+git push origin "${sha}:refs/heads/$branch"
+if ($LASTEXITCODE -ne 0) { throw '推送失败' }
+pwsh -NoProfile -File scripts/watch-ci.ps1 -Commit $sha -Branch $branch -Since $since
+if ($LASTEXITCODE -ne 0) { throw 'CI 未通过，停止发布' }
+```
+
+脚本等待工作流登记，要求本仓库的 `CI` 推送工作流存在且所有匹配工作流均成功。分支移动、取消、超时或查询不完整都不能作为通过依据。
+
 ### 原子提交
 
 一次提交只解决一个可独立说明的问题。先提交依赖，再提交调用方；实现、回归测试、必要的文档和生成产物随行为一起提交。每个中间版本都应能构建和验证，撤销时不牵连无关行为。可以独立撤销的功能、修复、性能优化和工具变更应分开提交，最后统一推送。
