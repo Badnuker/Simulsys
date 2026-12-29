@@ -61,23 +61,44 @@ jobs:
           python -m pip install -e "./sdk/python[dev]"
           pytest sdk/python/tests
 
-      - name: Vet and architecture guardrails
-        run: |
-          go vet ./...
-          go test -count=1 ./internal/archguard
+      - name: Vet all packages
+        run: go vet ./...
 
       - name: Build all binaries and packages
         run: go build ./...
 
-      - name: Run full integration and race test suite (including real Python external plugin E2E)
+      - name: Run integration and race tests and build the Tier 1 image in parallel
+        shell: bash
         env:
           TEST_DATABASE_URL: postgres://simulsys:simulsys@127.0.0.1:5432/simulsys_test?sslmode=disable
           SIMULSYS_STRICT_PYTHON: "1"
-        run: go test -race -count=1 ./...
-
-      - name: Build and start real Tier 1 criyle/go-judge sidecar (private cgroupns, -no-fallback)
         run: |
-          docker build -t simulsys-go-judge-ci:latest ./docker/go-judge
+          # Compile the slow package once, including its real sidecar tests for the next step.
+          go test -race -c -o "$RUNNER_TEMP/panel.test" ./internal/panel/app
+          other=$(go list ./... | grep -Fxv 'simulsys/internal/panel/app')
+          mapfile -t packages <<< "$other"
+          go test -race -count=1 "${packages[@]}" &
+          rest=$!
+          docker build -t simulsys-go-judge-ci:latest ./docker/go-judge &
+          image=$!
+
+          # Complementary filters keep new tests in exactly one shard. Each test owns its DB.
+          cd internal/panel/app
+          shard='^TestPanel_[A-R]'
+          "$RUNNER_TEMP/panel.test" -test.timeout=10m -test.run="$shard" &
+          first=$!
+          "$RUNNER_TEMP/panel.test" -test.timeout=10m -test.skip="$shard" &
+          second=$!
+
+          # A bare wait would hide failures from background processes.
+          status=0
+          for pid in "$rest" "$image" "$first" "$second"; do
+            wait "$pid" || status=1
+          done
+          exit "$status"
+
+      - name: Start real Tier 1 criyle/go-judge sidecar (private cgroupns, -no-fallback)
+        run: |
           # Always use --cgroupns=private with minimal caps; NEVER --privileged or --cgroupns=host.
           docker run -d \
             --name simulsys-go-judge-ci \
@@ -120,7 +141,8 @@ jobs:
           SIMULSYS_GO_JUDGE_ADDR: 127.0.0.1:5051
           SIMULSYS_GO_JUDGE_CONTAINER: simulsys-go-judge-ci
           SIMULSYS_STRICT_GO_JUDGE: "1"
-        run: go test -race -v -count=1 -timeout 240s -run TestPanel_RealGoJudge_E2E ./internal/panel/app
+        working-directory: internal/panel/app
+        run: '"$RUNNER_TEMP/panel.test" -test.v -test.timeout=240s -test.run=TestPanel_RealGoJudge_E2E'
 
       - name: Cleanup real go-judge sidecar
         if: always()

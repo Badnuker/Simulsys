@@ -36,7 +36,7 @@ go build ./...
 go test -race -count=1 ./...
 ```
 
-完整竞态测试与 CI 均使用 Go 默认的每包 10 分钟超时。`-short` 跳过 PostgreSQL 集成测试。开发 Python SDK 时另运行 `python -m pytest sdk/python/tests`。Web 与浏览器测试使用以下命令，最后一项需要测试数据库：
+完整竞态测试默认每包超时 10 分钟。CI 将 `internal/panel/app` 分成两组并行运行，每组限时 10 分钟；真实沙箱用例另在边车就绪后运行，限时 240 秒。`-short` 跳过 PostgreSQL 集成测试。开发 Python SDK 时另运行 `python -m pytest sdk/python/tests`。Web 与浏览器测试使用以下命令，最后一项需要测试数据库：
 
 ```sh
 pnpm -r build
