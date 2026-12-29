@@ -39,6 +39,9 @@ export const zhCN = {
     countdownPlaceholder: '无进行中计时',
     countdownTitle: '测评活动倒计时预留位',
   },
+  solvePage: {
+    objectiveStemRequired: '发布客观题前请填写题干。题干为空时仍可保存草稿。',
+  },
   roles: {
     admin: '管理员',
     instructor: '教师',

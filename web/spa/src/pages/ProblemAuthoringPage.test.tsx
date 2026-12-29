@@ -331,6 +331,24 @@ describe('objective authoring workbench integration', () => {
     updated_at: '',
   };
 
+  it('allows an unfinished objective stem in a saved draft, but not at publication', async () => {
+    vi.mocked(authoringApi.getProblem).mockResolvedValue({ problem: objectiveProblem });
+    vi.mocked(authoringApi.updateDraft).mockResolvedValue({ problem: { ...objectiveProblem, draft_version: 2 } });
+    render(<LocaleProvider><MemoryRouter initialEntries={['/authoring/problems/p-obj-1']}><Routes>
+      <Route path="/authoring/problems/:problemId" element={<ProblemAuthoringPage />} />
+    </Routes></MemoryRouter></LocaleProvider>);
+    const stem = await screen.findByTestId('objective-stem-input');
+    fireEvent.change(stem, { target: { value: '   ' } });
+    expect(screen.getByTestId('objective-stem-required')).toHaveTextContent('填写题干');
+    expect(screen.getByTestId('publish-revision-btn')).toBeDisabled();
+    fireEvent.keyDown(window, { key: 's', ctrlKey: true });
+    await waitFor(() => expect(authoringApi.updateDraft).toHaveBeenCalledWith('p-obj-1',
+      expect.objectContaining({ statement_md: '   ' })));
+    fireEvent.change(stem, { target: { value: 'Which language runs in browsers?' } });
+    expect(screen.queryByTestId('objective-stem-required')).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId('publish-revision-btn')).toBeEnabled());
+  });
+
   it('hides Dataset Workspace, supports Ctrl+S save, and restores local draft recovery', async () => {
     vi.mocked(problemsApi.list).mockResolvedValue({ problems: [objectiveProblem] });
     vi.mocked(authoringApi.getProblem).mockResolvedValue({ problem: objectiveProblem });

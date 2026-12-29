@@ -281,6 +281,7 @@ export function ProblemAuthoringPage() {
   }, [plugins, pluginKey]);
   const isCodingWorkbench = isCodingPlugin(pluginKey.split('@')[0]);
   const isObjectiveWorkbench = isObjectivePlugin(pluginKey.split('@')[0]);
+  const missingObjectiveStem = isObjectiveWorkbench && !statementMd.trim();
 
   const problemConfigSchema = activePlugin?.manifest?.problem_config_schema;
   const problemEditorSlotSpec = activePlugin?.manifest?.ui_slots?.problem_editor;
@@ -554,7 +555,7 @@ export function ProblemAuthoringPage() {
   }, []);
 
   async function handlePublish() {
-    if (!detail || publishing || uploadingDataset || jsonError || isCodingWorkbench && !dataset) return;
+    if (!detail || missingObjectiveStem || publishing || uploadingDataset || jsonError || isCodingWorkbench && !dataset) return;
     if (clientSchemaErrors.length > 0) {
       setError(t('authoring.schemaErrorsTitle'));
       return;
@@ -565,7 +566,7 @@ export function ProblemAuthoringPage() {
   }
 
   async function handleConfirmPublish() {
-    if (!detail || publishing || saving || uploadingDataset || jsonError || isCodingWorkbench && !dataset) return;
+    if (!detail || missingObjectiveStem || publishing || saving || uploadingDataset || jsonError || isCodingWorkbench && !dataset) return;
     // Don't close dialog yet - keep it open during operation
 
     // Step 1: Save the draft first
@@ -891,7 +892,7 @@ export function ProblemAuthoringPage() {
                 className="btn btn-sm btn-primary"
                 data-testid="publish-revision-btn"
                 onClick={() => void handlePublish()}
-                disabled={saving || publishing || uploadingDataset || Boolean(jsonError) || isCodingWorkbench && !dataset}
+                disabled={missingObjectiveStem || saving || publishing || uploadingDataset || Boolean(jsonError) || isCodingWorkbench && !dataset}
               >
                 {publishing ? t('authoring.publishing') : t('authoring.publish')}
               </button>
@@ -900,6 +901,11 @@ export function ProblemAuthoringPage() {
         </div>
       </div>
 
+      {detail && missingObjectiveStem && (
+        <div className="alert alert-warn" role="status" data-testid="objective-stem-required">
+          {t('solvePage.objectiveStemRequired')}
+        </div>
+      )}
       {error && (
         <div className="alert alert-err" role="alert">
           {error}

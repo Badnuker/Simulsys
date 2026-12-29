@@ -41,6 +41,9 @@ export const enUS: TranslationDictionary = {
     countdownPlaceholder: 'No active timer',
     countdownTitle: 'Assessment countdown timer slot',
   },
+  solvePage: {
+    objectiveStemRequired: 'Enter a question stem before publishing. You can still save the draft without one.',
+  },
   roles: {
     admin: 'Admin',
     instructor: 'Instructor',
