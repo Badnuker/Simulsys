@@ -14,6 +14,7 @@ import { useLocale } from '../contexts/LocaleContext';
 import { useEvaluationLiveStream } from '../hooks/useEvaluationLiveStream';
 import type {
   AssessmentAttempt,
+  AssessmentDetailResponse,
   AssessmentItem,
   AssessmentItemScore,
   AssessmentMember,
@@ -52,6 +53,7 @@ export function AssessmentDetailPage() {
 
   const [assessment, setAssessment] = useState<AssessmentSummary | null>(null);
   const [items, setItems] = useState<AssessmentItem[]>([]);
+  const [workload, setWorkload] = useState<AssessmentDetailResponse['review_workload']>();
   const [myRoles, setMyRoles] = useState<AssessmentRole[]>([]);
   const [myAttempt, setMyAttempt] = useState<AssessmentAttempt | null>(null);
   const [loading, setLoading] = useState(true);
@@ -101,6 +103,7 @@ export function AssessmentDetailPage() {
       setEditShuffleItems(Boolean(res.assessment.shuffle_items));
       setEditShuffleOptions(Boolean(res.assessment.shuffle_options));
       setItems(res.items ?? []);
+      setWorkload(res.review_workload);
       setMyRoles(res.my_roles ?? []);
       setMyAttempt(res.my_attempt ?? null);
       setSelectedItemId((id) => res.items?.some((item) => item.id === id) ? id : res.items?.[0]?.id ?? '');
@@ -310,6 +313,7 @@ export function AssessmentDetailPage() {
     setError(null);
     try {
       await assessmentsApi.grantMember(assessmentId, grantUserId.trim(), grantRole);
+      if (grantRole !== 'participant') await loadAssessment();
       setGrantUserId('');
       const res = await assessmentsApi.listMembers(assessmentId);
       setMembers(res.members ?? []);
@@ -323,6 +327,7 @@ export function AssessmentDetailPage() {
     setError(null);
     try {
       await assessmentsApi.revokeMember(assessmentId, userId, role);
+      if (role !== 'participant') await loadAssessment();
       const res = await assessmentsApi.listMembers(assessmentId);
       setMembers(res.members ?? []);
     } catch (err) {
@@ -837,6 +842,16 @@ export function AssessmentDetailPage() {
             </>
           )}
         </div>
+      )}
+
+      {isManager && workload && (tab === 'manage' || tab === 'members') && (
+        <section className={`alert ${workload.reviewers ? '' : 'alert-warn'}`}>
+          <strong>{t('assessments.reviewWorkload', { ...workload, points: Number(workload.points.toFixed(2)) })}</strong>
+          <div>{t(workload.reviewers ? 'assessments.reviewStaffed' : 'assessments.reviewUnstaffed')}</div>
+          {tab === 'manage' && <button className="btn btn-sm" type="button" onClick={() => setTab('members')}>
+            {t('assessments.assignReviewers')}
+          </button>}
+        </section>
       )}
 
       {/* Tab 2: Manage Items */}

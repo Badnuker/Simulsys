@@ -96,6 +96,44 @@ func uploadSubjectiveAttachment(t *testing.T, e *assessEnv, user *testkit.Cookie
 	return map[string]any{"name": "notes.txt", "sha256": result.SHA, "size_bytes": result.Size, "kind": "blob", "reference_id": result.Ref}
 }
 
+func TestSubjectiveReview_StaffingAndFrozenWeight(t *testing.T) {
+	e := newAssessEnv(t, false)
+	registerSubjective(t, e)
+	e.h.StartJudgeNode(t, func(cfg *nodeconfig.NodeConfig) {
+		cfg.EnabledPlugins = []string{"builtin.subjective", "builtin.objective"}
+	})
+	problem := createSubjectiveProblem(t, e, subjectiveConfig)
+	revision := e.publish(t, e.inst2, problem)
+	objective, autoRev, _ := createAndPublishAtomicProblem(t, e.inst2, "Choice", "public", "builtin.objective", map[string]any{
+		"kind": "true_false", "points": 10, "answer_key": true,
+	})
+	group, _ := createAndPublishProblemGroup(t, e.inst2, "Practice test", "Solve both", "public", []map[string]any{
+		{"member_id": "manual", "points": 60, "source_problem_id": problem, "pinned_source_revision_id": revision},
+		{"member_id": "auto", "points": 40, "source_problem_id": objective, "pinned_source_revision_id": autoRev},
+	})
+	id := e.createAssessment(t, e.inst1, nil)
+	path := "/api/v1/assessments/" + id
+	e.mountItem(t, e.inst1, id, problem, 5, nil)
+	responseJSON(t, e.admin.DoJSON(t, http.MethodPatch, "/api/v1/admin/users/"+e.ids["inst1"], map[string]any{"is_active": false}), http.StatusOK, nil)
+	// An administrator can manage this assessment, but no active member is responsible for review.
+	responseJSON(t, e.admin.DoJSON(t, http.MethodPost, path+"/items", map[string]any{"problem_id": group, "max_points": 25}), http.StatusConflict, nil)
+	responseJSON(t, e.admin.DoJSON(t, http.MethodPost, path+"/members", map[string]any{"user_id": e.ids["stuta"], "role": "grader"}), http.StatusCreated, nil)
+	e.mountItem(t, e.admin, id, group, 25, nil)
+	var detail struct {
+		Workload struct {
+			Count     int     `json:"count"`
+			Points    float64 `json:"points"`
+			Reviewers int     `json:"reviewers"`
+		} `json:"review_workload"`
+	}
+	responseJSON(t, e.admin.DoJSON(t, http.MethodGet, path, nil), http.StatusOK, &detail)
+	if w := detail.Workload; w.Count != 2 || w.Points != 20 || w.Reviewers != 1 {
+		t.Fatalf("want one grader for 5 + 60%% of 25, got %+v", w)
+	}
+	responseJSON(t, e.admin.DoJSON(t, http.MethodDelete, path+"/members/"+e.ids["stuta"]+"?role=grader", nil), http.StatusConflict, nil)
+	responseJSON(t, e.stuTA.DoJSON(t, http.MethodPatch, "/api/v1/problems/"+problem, map[string]any{"title": "another title"}), http.StatusForbidden, nil)
+}
+
 func TestSubjectiveReview_HolisticFrozenScaleAndFeedback(t *testing.T) {
 	e := newAssessEnv(t, false)
 	registerSubjective(t, e)

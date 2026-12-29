@@ -872,6 +872,7 @@ export interface ListAssessmentsResponse {
 }
 
 export interface AssessmentDetailResponse {
+  review_workload?: { count: number; points: number; reviewers: number };
   assessment: AssessmentSummary;
   items: AssessmentItem[];
   my_roles?: AssessmentRole[];

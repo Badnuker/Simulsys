@@ -257,9 +257,25 @@ func (s *AssessmentService) SetMember(ctx context.Context, actor *auth.Principal
 		if err != nil || !changed {
 			return err
 		}
+		if !grant && role != store.AssessmentRoleParticipant {
+			if err := s.requireReviewers(ctx, tx, id); err != nil {
+				return err
+			}
+		}
 		actorID, actorType := auth.ActorFromPrincipal(actor)
 		return s.audit.RecordTx(ctx, tx, auth.AuditEntry{ActorUserID: actorID, ActorType: actorType, Action: action, TargetType: "assessment", TargetID: id.String(), IPAddress: ip, Metadata: map[string]any{"user_id": user, "role": role}})
 	}))
+}
+
+func (s *AssessmentService) requireReviewers(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
+	w, err := s.assessments.ReviewWorkload(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	if w.Count > 0 && w.Reviewers == 0 {
+		return fmt.Errorf("%w: manual review requires an active assessment manager or grader", ErrConflict)
+	}
+	return nil
 }
 
 func (s *AssessmentService) AddItem(ctx context.Context, actor *auth.Principal, id uuid.UUID, in AddAssessmentItemInput) (item store.AssessmentItem, err error) {
@@ -286,7 +302,10 @@ func (s *AssessmentService) AddItem(ctx context.Context, actor *auth.Principal, 
 		}
 		now := s.clk.Now().UTC()
 		item = store.AssessmentItem{ID: uuidv7.NewAt(now), AssessmentID: id, ProblemID: problem.ID, PinnedRevisionID: rev.ID, Ordinal: in.Ordinal, MaxPoints: in.MaxPoints, PolicyOverrides: in.PolicyOverrides, CreatedAt: now}
-		return s.assessments.CreateItemTx(ctx, tx, &item)
+		if err := s.assessments.CreateItemTx(ctx, tx, &item); err != nil {
+			return err
+		}
+		return s.requireReviewers(ctx, tx, id)
 	}))
 	return
 }
@@ -393,16 +412,35 @@ func (s *AssessmentService) viewAccess(ctx context.Context, actor *auth.Principa
 	return a, "", nil
 }
 
-func (s *AssessmentService) Get(ctx context.Context, actor *auth.Principal, id uuid.UUID) (store.Assessment, []store.AssessmentItem, error) {
+type AssessmentDetail struct {
+	Assessment     store.Assessment         `json:"assessment"`
+	Items          []store.AssessmentItem   `json:"items"`
+	MyRoles        []string                 `json:"my_roles"`
+	MyAttempt      *store.AssessmentAttempt `json:"my_attempt"`
+	ReviewWorkload *store.ReviewWorkload    `json:"review_workload,omitempty"`
+}
+
+func (s *AssessmentService) Get(ctx context.Context, actor *auth.Principal, id uuid.UUID) (AssessmentDetail, error) {
 	a, role, err := s.viewAccess(ctx, actor, id)
 	if err != nil {
-		return a, nil, err
+		return AssessmentDetail{}, err
 	}
-	if role == "" && s.clk.Now().Before(a.StartsAt) {
-		return a, []store.AssessmentItem{}, nil
+	detail := AssessmentDetail{Assessment: a, Items: []store.AssessmentItem{}}
+	if role != "" || !s.clk.Now().Before(a.StartsAt) {
+		detail.Items, err = s.assessments.Items(ctx, id)
+		if err != nil {
+			return AssessmentDetail{}, err
+		}
 	}
-	items, err := s.assessments.Items(ctx, id)
-	return a, items, err
+	if role == store.AssessmentRoleManager {
+		workload, err := s.assessments.ReviewWorkload(ctx, nil, id)
+		if err != nil {
+			return AssessmentDetail{}, err
+		}
+		detail.ReviewWorkload = &workload
+	}
+	detail.MyRoles, detail.MyAttempt, err = s.MyRolesAndAttempt(ctx, actor, id)
+	return detail, err
 }
 
 func (s *AssessmentService) List(ctx context.Context, actor *auth.Principal, in ListAssessmentsInput) ([]AssessmentView, *uuid.UUID, error) {

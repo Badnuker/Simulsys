@@ -660,6 +660,11 @@ test('subjective authoring: holistic marks scale from five to twenty-five withou
     contexts.push(instructor.context);
     const assessmentId = await createAssessment(instructor, unique('Biology'));
     await addAssessmentItem(instructor, assessmentId, problem.id, 25);
+    await page.goto(`/assessments/${assessmentId}`);
+    await page.getByRole('button', { name: /题目与策略|Manage Items/ }).click();
+    await expect(page.getByText(/主观题 1 道，共 25 分；可评阅人员 1 人|Subjective problems: 1 \(25 points\). Available reviewers: 1/)).toBeVisible();
+    await page.getByRole('button', { name: /安排评阅人|Assign reviewers/ }).click();
+    await expect(page.getByText(/测评管理者也可评阅|Assessment managers can review/)).toBeVisible();
     const learner = await uiLogin(browser, stack, student, PASSWORD);
     contexts.push(learner.context);
     const exam = learner.page;

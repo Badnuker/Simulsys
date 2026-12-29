@@ -71,12 +71,7 @@ func (h *AssessmentHandler) RegisterRoutes(mux *http.ServeMux) {
 		return map[string]any{"assessments": list, "next_cursor": next}, err
 	})
 	register("GET /api/v1/assessments/{assessment_id}", http.StatusOK, false, func(_ http.ResponseWriter, r *http.Request, p *auth.Principal, id, _ uuid.UUID) (any, error) {
-		a, items, err := h.assessments.Get(r.Context(), p, id)
-		if err != nil {
-			return nil, err
-		}
-		roles, attempt, err := h.assessments.MyRolesAndAttempt(r.Context(), p, id)
-		return map[string]any{"assessment": a, "items": items, "my_roles": roles, "my_attempt": attempt}, err
+		return h.assessments.Get(r.Context(), p, id)
 	})
 	register("PATCH /api/v1/assessments/{assessment_id}", http.StatusOK, false, func(w http.ResponseWriter, r *http.Request, p *auth.Principal, id, _ uuid.UUID) (any, error) {
 		var in service.UpdateAssessmentInput

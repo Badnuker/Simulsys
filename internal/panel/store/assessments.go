@@ -202,6 +202,38 @@ func (s *AssessmentStore) ManagerCountTx(ctx context.Context, tx pgx.Tx, id uuid
 	return count, err
 }
 
+type ReviewWorkload struct {
+	Count     int     `json:"count"`
+	Points    float64 `json:"points"`
+	Reviewers int     `json:"reviewers"`
+}
+
+// ReviewWorkload uses the pinned revision, counting each manually graded member
+// separately and scaling its weight to the Assessment Item's actual points.
+func (s *AssessmentStore) ReviewWorkload(ctx context.Context, tx pgx.Tx, id uuid.UUID) (ReviewWorkload, error) {
+	const query = `WITH parts AS (
+		SELECT i.max_points, COALESCE(m.points / sum(m.points) OVER (PARTITION BY i.id), 1) AS weight,
+		       r.problem_config_json #>> '{manual_grading,mode}' AS grading_mode
+		FROM assessment_items i
+		LEFT JOIN problem_group_revision_members m ON m.group_revision_id = i.pinned_revision_id
+		JOIN problem_revisions r ON r.id = COALESCE(m.child_problem_revision_id, i.pinned_revision_id)
+		WHERE i.assessment_id = $1
+	)
+	SELECT count(*), COALESCE(sum(max_points * weight), 0),
+	       (SELECT count(DISTINCT m.user_id) FROM assessment_members m JOIN users u ON u.id = m.user_id
+	        WHERE m.assessment_id = $1 AND m.role IN ('manager','grader') AND u.is_active)
+	FROM parts WHERE grading_mode IN ('holistic','analytic')`
+	var w ReviewWorkload
+	var row pgx.Row
+	if tx != nil {
+		row = tx.QueryRow(ctx, query, id)
+	} else {
+		row = s.pool.QueryRow(ctx, query, id)
+	}
+	err := row.Scan(&w.Count, &w.Points, &w.Reviewers)
+	return w, err
+}
+
 const assessmentItemColumns = `id,assessment_id,problem_id,pinned_revision_id,ordinal,max_points,policy_overrides_json,created_at`
 
 func (s *AssessmentStore) CreateItemTx(ctx context.Context, tx pgx.Tx, item *AssessmentItem) error {
