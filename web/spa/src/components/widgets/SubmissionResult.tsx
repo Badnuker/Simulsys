@@ -39,10 +39,27 @@ export function points(value: number) {
   return Number(value.toFixed(2));
 }
 
+type Score = Pick<SubmissionView, 'effective_verdict' | 'effective_normalized_score' | 'effective_points' | 'scored_portion'>;
+
+export function SubmissionScore({ submission, maximum, compact }: { submission: Score; maximum?: number; compact?: boolean }) {
+  const { t } = useLocale();
+  const portion = submission.scored_portion;
+  if (portion) return <>
+    <div>{t('groupReport.scored')} {points(portion.earned)} / {points(portion.maximum)} {t('problems.pointsUnit')}</div>
+    <small>{t('groupReport.selfCheck')} {points(portion.self_check)} {t('problems.pointsUnit')}</small>
+  </>;
+  if (submission.effective_verdict === 'SelfCheck') return t('selfCheck.unscored');
+  const earned = submission.effective_points;
+  if (compact && earned != null && maximum != null) return `${points(earned)} / ${points(maximum)}`;
+  return <>
+    <span className="mono">{formatNormalizedScore(submission.effective_normalized_score)}</span>
+    {!compact && earned != null && <div>{points(earned)}{maximum != null && ' / ' + maximum} {t('problems.pointsUnit')}</div>}
+  </>;
+}
+
 export function SubmissionResultCells({ submission: sub, maximum }: { submission: SubmissionView; maximum?: number }) {
   const { t } = useLocale();
   const hidden = !sub.effective_verdict && sub.effective_status === 'Completed';
-  const portion = sub.scored_portion;
   return <>
     <td>
       <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
@@ -59,14 +76,6 @@ export function SubmissionResultCells({ submission: sub, maximum }: { submission
         </span>
       ) : hidden ? t('submissions.hiddenValue') : '—'}
     </td>
-    <td>
-      {portion ? <>
-        <div>{t('groupReport.scored')} {points(portion.earned)} / {points(portion.maximum)} {t('problems.pointsUnit')}</div>
-        <small>{t('groupReport.selfCheck')} {points(portion.self_check)} {t('problems.pointsUnit')}</small>
-      </> : sub.effective_verdict === 'SelfCheck' ? t('selfCheck.unscored') : hidden ? t('submissions.hiddenValue') : <>
-        <span className="mono">{formatNormalizedScore(sub.effective_normalized_score)}</span>
-        {sub.effective_points != null && <div>{points(sub.effective_points)}{maximum != null && ' / ' + maximum} {t('problems.pointsUnit')}</div>}
-      </>}
-    </td>
+    <td>{hidden ? t('submissions.hiddenValue') : <SubmissionScore submission={sub} maximum={maximum} />}</td>
   </>;
 }

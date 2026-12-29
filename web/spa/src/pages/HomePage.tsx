@@ -5,9 +5,9 @@ import { ResourceRow } from '../components/common/ResourceRow';
 import { ClockIcon } from '../components/icons/Icons';
 import { PersistentError } from '../components/ui/Feedback';
 import { reportUrl } from '../components/widgets/EvaluationHistory';
-import { points } from '../components/widgets/SubmissionResult';
+import { SubmissionScore } from '../components/widgets/SubmissionResult';
 import { formatRemainingDuration } from '../contexts/CountdownContext';
-import { formatDateTime, formatNormalizedScore, shortId, verdictBadgeClass } from '../utils/format';
+import { formatDateTime, shortId, verdictBadgeClass } from '../utils/format';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { useLocale } from '../contexts/LocaleContext';
@@ -98,7 +98,6 @@ function AssessmentRows({ tasks, refresh }: { tasks: PendingAssessment[]; refres
 function FeedbackRows({ feedback }: { feedback: Feedback[] }) {
   const { t, locale } = useLocale();
   return <tbody>{feedback.map(result => {
-    const portion = result.scored_portion;
     const verdict = result.effective_verdict;
     return <ResourceRow key={result.id}>
       <td>
@@ -110,14 +109,7 @@ function FeedbackRows({ feedback }: { feedback: Feedback[] }) {
         {result.has_review_record && <span className="badge badge-purple">{t('submissions.reviewedBadge')}</span>}
         {result.rejudge_in_progress && <span className="badge badge-warn">{t('submissions.rejudgingBadge')}</span>}
       </td>
-      <td className="home-score">
-        {portion ? <>{t('groupReport.scored')} {points(portion.earned)} / {points(portion.maximum)}
-          <small>{t('groupReport.selfCheck')} {points(portion.self_check)} {t('problems.pointsUnit')}</small></>
-          : verdict === 'SelfCheck' ? t('selfCheck.unscored')
-            : result.effective_points != null && result.max_points != null
-              ? points(result.effective_points) + ' / ' + points(result.max_points)
-              : formatNormalizedScore(result.effective_normalized_score)}
-      </td>
+      <td className="home-score"><SubmissionScore compact submission={result} maximum={result.max_points} /></td>
     </ResourceRow>;
   })}</tbody>;
 }
