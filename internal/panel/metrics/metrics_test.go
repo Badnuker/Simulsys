@@ -33,15 +33,15 @@ func TestPanelRegistry_IsolatedAndLowCardinality(t *testing.T) {
 		NodeMetrics: func() []NodeMetricSample {
 			return []NodeMetricSample{
 				{
-					NodeID:               "node-1",
-					Online:               true,
-					State:                "active",
-					LightweightAvail:     6,
-					LightweightUsed:      2,
-					IsolatedSingleAvail:  1,
-					IsolatedSingleUsed:   0,
-					HeavyParallelAvail:   2,
-					HeavyParallelUsed:    0,
+					NodeID:              "node-1",
+					Online:              true,
+					State:               "active",
+					LightweightAvail:    6,
+					LightweightUsed:     2,
+					IsolatedSingleAvail: 1,
+					IsolatedSingleUsed:  0,
+					HeavyParallelAvail:  2,
+					HeavyParallelUsed:   0,
 				},
 			}
 		},
@@ -65,6 +65,7 @@ func TestPanelRegistry_IsolatedAndLowCardinality(t *testing.T) {
 	reg.RecordEvaluation("plugin.oi_coding", "Accepted", 3200*time.Millisecond)
 	reg.IncBlobGCRun("ok")
 	reg.IncBlobGCRun("error")
+	reg.ObserveHTTPRequest("/api/v1/problems/{problem_id}", "GET", 25*time.Millisecond)
 
 	// Verify isolation: nothing leaked into prometheus.DefaultGatherer.
 	defaultFams, err := prometheus.DefaultGatherer.Gather()
@@ -101,6 +102,7 @@ func TestPanelRegistry_IsolatedAndLowCardinality(t *testing.T) {
 		"simulsys_node_online",
 		"simulsys_pending_unmatchable_evaluations",
 		"simulsys_blob_gc_runs_total",
+		"simulsys_http_request_duration_seconds",
 		"simulsys_db_pool_acquired_conns",
 		"simulsys_db_pool_idle_conns",
 		"simulsys_db_pool_total_conns",

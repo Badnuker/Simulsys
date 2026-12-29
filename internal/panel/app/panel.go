@@ -347,8 +347,9 @@ func (p *Panel) Start(ctx context.Context) error {
 		_ = lock.Release(shutCtx)
 	}
 
-	// 2. Open PostgreSQL connection pool.
-	pool, err := store.OpenPool(ctx, p.cfg.DatabaseURL)
+	// 2. Open PostgreSQL connection pool with request-scoped pgx timing tracer.
+	pgxTracer := panelmetrics.NewPGXTracer()
+	pool, err := store.OpenPoolWithTracer(ctx, p.cfg.DatabaseURL, pgxTracer)
 	if err != nil {
 		cleanupOnError()
 		return err
@@ -681,6 +682,10 @@ func (p *Panel) Start(ctx context.Context) error {
 		}
 	})
 	p.nodeControl.SetStorageSpaceProvider(p.cfg.StorageDir, p.cfg.MinFreeStorageBytes, config.DefaultMinFreeStoragePercent, p.freeDiskFn)
+	p.router.SetRequestTiming(&httpapi.RequestTiming{
+		Logger:  p.logger,
+		Observe: p.metricsReg.ObserveHTTPRequest,
+	})
 	p.opsHandler.SetMetricsHandler(p.metricsReg.Handler(), p.cfg.OpsBearerToken)
 	p.opsServer = &http.Server{
 		Handler:           p.opsHandler,

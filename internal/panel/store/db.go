@@ -38,9 +38,18 @@ func IsUniqueViolation(err error) bool {
 
 // OpenPool opens a pgxpool.Pool and verifies connectivity.
 func OpenPool(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
+	return OpenPoolWithTracer(ctx, dsn, nil)
+}
+
+// OpenPoolWithTracer opens a pgxpool.Pool with an optional pgx QueryTracer installed on every connection.
+// When tracer also implements pgxpool.AcquireTracer, pool acquisition timing is traced as well.
+func OpenPoolWithTracer(ctx context.Context, dsn string, tracer pgx.QueryTracer) (*pgxpool.Pool, error) {
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		return nil, fmt.Errorf("parse database url: %w", err)
+	}
+	if tracer != nil {
+		cfg.ConnConfig.Tracer = tracer
 	}
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {

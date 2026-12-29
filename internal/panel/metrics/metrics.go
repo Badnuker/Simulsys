@@ -86,10 +86,11 @@ type Collectors struct {
 type Registry struct {
 	reg *prometheus.Registry
 
-	queueWaitSeconds          *prometheus.HistogramVec
-	evaluationsTotal          *prometheus.CounterVec
-	evaluationDurationSeconds *prometheus.HistogramVec
-	blobGCRunsTotal           *prometheus.CounterVec
+	queueWaitSeconds           *prometheus.HistogramVec
+	evaluationsTotal           *prometheus.CounterVec
+	evaluationDurationSeconds  *prometheus.HistogramVec
+	blobGCRunsTotal            *prometheus.CounterVec
+	httpRequestDurationSeconds *prometheus.HistogramVec
 }
 
 // NewRegistry creates an isolated prometheus.Registry for Panel without touching prometheus.DefaultRegisterer.
@@ -116,6 +117,11 @@ func NewRegistry(c Collectors) *Registry {
 			Name: "simulsys_blob_gc_runs_total",
 			Help: "Total BlobStore Mark-and-Sweep GC executions grouped by outcome.",
 		}, []string{"outcome"}),
+		httpRequestDurationSeconds: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "simulsys_http_request_duration_seconds",
+			Help:    "Panel business/data plane HTTP request duration grouped by normalized route template and bounded method.",
+			Buckets: []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60},
+		}, []string{"route", "method"}),
 	}
 
 	reg.MustRegister(
@@ -123,6 +129,7 @@ func NewRegistry(c Collectors) *Registry {
 		r.evaluationsTotal,
 		r.evaluationDurationSeconds,
 		r.blobGCRunsTotal,
+		r.httpRequestDurationSeconds,
 		&panelPullCollector{collectors: c},
 	)
 	return r
@@ -169,6 +176,20 @@ func (r *Registry) IncBlobGCRun(outcome string) {
 		outcome = "unknown"
 	}
 	r.blobGCRunsTotal.WithLabelValues(outcome).Inc()
+}
+
+// ObserveHTTPRequest records a business/data plane HTTP request duration for a finite route label
+// and bounded HTTP method. Raw paths, query strings, and other unbounded values must never be passed.
+func (r *Registry) ObserveHTTPRequest(route, method string, duration time.Duration) {
+	if r == nil {
+		return
+	}
+	route = normalizeRouteLabel(route)
+	method = NormalizeHTTPMethod(method)
+	if duration < 0 {
+		duration = 0
+	}
+	r.httpRequestDurationSeconds.WithLabelValues(route, method).Observe(duration.Seconds())
 }
 
 // Handler returns the Prometheus HTTP scrape handler bound exclusively to this isolated registry.

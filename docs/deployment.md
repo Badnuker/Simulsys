@@ -191,6 +191,10 @@ curl -s -X POST http://127.0.0.1:2077/api/v1/admin/nodes/enrollment-tokens \
 
 两个二进制统一通过 Go `log/slog` 将结构化日志输出至标准输出（`stdout`），可通过 `SIMULSYS_LOG_LEVEL`（`debug`/`info`/`warn`/`error`，默认 `info`）与 `SIMULSYS_LOG_FORMAT`（`json` 默认 | `text`）配置，可直接由 `systemd` / `journald` 或容器日志驱动采集轮转。
 
+#### 定位页面加载延迟
+
+全流量分位数使用面板 `/metrics` 直方图，而不是慢请求样本。例如在 Prometheus 查询 `histogram_quantile(0.95, sum by (le, route, method) (rate(simulsys_http_request_duration_seconds_bucket[5m])))`；将 `0.95` 换成 `0.50` 或 `0.99` 可查看 P50、P99，单位为秒。长连接路由应单独分析。
+
 #### 外置插件启动失败
 
 在测评节点结构化日志中查看 `startup_stage`、`elapsed_ms`、`exit_reason` 和可用时的 `exit_code`，区分进程启动、清单握手、传输验证、清单比对和健康探测。分享诊断时只提供必要的脱敏字段，不附完整日志或凭证。
