@@ -14,6 +14,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/moby/patternmatcher"
+	"github.com/moby/patternmatcher/ignorefile"
 )
 
 func repoRoot(t *testing.T) string {
@@ -686,8 +689,32 @@ func TestDeploy_ComposeSecurityInvariants(t *testing.T) {
 	}
 }
 
-// TestDeploy_DockerfilesCopyImportedTopLevelDirs enforces that docker/panel/Dockerfile and
-// docker/judge-node/Dockerfile COPY every repo top-level directory imported by their Go binaries.
+// Dockerfile-specific ignore files take precedence over the root .dockerignore.
+func dockerContext(t *testing.T, root, dockerfile string) (*patternmatcher.PatternMatcher, string) {
+	t.Helper()
+	name := dockerfile + ".dockerignore"
+	f, err := os.Open(filepath.Join(root, name))
+	if os.IsNotExist(err) {
+		name = ".dockerignore"
+		f, err = os.Open(filepath.Join(root, name))
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	patterns, err := ignorefile.ReadAll(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	matcher, err := patternmatcher.New(patterns)
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	return matcher, name
+}
+
+// Check files, not just their parents: sdk/go can be re-included inside an
+// ignored sdk directory, or an individual Go or embedded file excluded later.
 func TestDeploy_DockerfilesCopyImportedTopLevelDirs(t *testing.T) {
 	root := repoRoot(t)
 	cases := []struct {
@@ -699,9 +726,12 @@ func TestDeploy_DockerfilesCopyImportedTopLevelDirs(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		args := append([]string{"list", "-buildvcs=false", "-f", `{{join .Deps "\n"}}`}, tc.targets...)
+		matcher, ignoreName := dockerContext(t, root, tc.dockerfile)
+		const sources = `{{if and .Module .Module.Main}}{{range .GoFiles}}{{$.ImportPath}}/{{.}}{{"\n"}}{{end}}{{range .EmbedFiles}}{{$.ImportPath}}/{{.}}{{"\n"}}{{end}}{{end}}`
+		args := append([]string{"list", "-buildvcs=false", "-deps", "-f", sources}, tc.targets...)
 		cmd := exec.Command("go", args...)
 		cmd.Dir = root
+		cmd.Env = append(os.Environ(), "GOOS=linux", "CGO_ENABLED=0")
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout = &stdout
 		cmd.Stderr = &stderr
@@ -710,12 +740,23 @@ func TestDeploy_DockerfilesCopyImportedTopLevelDirs(t *testing.T) {
 		}
 
 		topDirs := make(map[string]struct{})
-		for _, dep := range strings.Fields(stdout.String()) {
-			rest, ok := strings.CutPrefix(dep, "simulsys/")
-			if !ok || rest == "" {
+		for line := range strings.SplitSeq(stdout.String(), "\n") {
+			file := strings.TrimPrefix(filepath.ToSlash(line), "simulsys/")
+			if file == "" {
 				continue
 			}
-			top, _, _ := strings.Cut(rest, "/")
+			// The web-builder stage generates the SPA; only its placeholder comes from the context.
+			if strings.HasPrefix(file, "internal/panel/webui/dist/") && file != "internal/panel/webui/dist/placeholder.txt" {
+				continue
+			}
+			ignored, err := matcher.MatchesOrParentMatches(file)
+			if err != nil {
+				t.Fatalf("%s: %v", ignoreName, err)
+			}
+			if ignored {
+				t.Errorf("%s excludes %s required by %s", ignoreName, file, tc.dockerfile)
+			}
+			top, _, _ := strings.Cut(file, "/")
 			topDirs[top] = struct{}{}
 		}
 
