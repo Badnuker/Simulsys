@@ -6,6 +6,7 @@ import { GradeReportWidget } from '../components/widgets/GradeReportWidget';
 import { ProblemGroupSolver } from '../components/widgets/ProblemGroupSolver';
 import { SafeMarkdown } from '../components/widgets/SafeMarkdown';
 import { SelfCheckComparison } from '../components/widgets/SelfCheckComparison';
+import { ProblemImageSource, problemImageSource } from '../contexts/ProblemImages';
 import { useOptionalAuth } from '../contexts/AuthContext';
 import { useLocale } from '../contexts/LocaleContext';
 import { useEvaluationLiveStream } from '../hooks/useEvaluationLiveStream';
@@ -276,7 +277,8 @@ function ProblemDetail({ problemId, user }: { problemId: string; user: User | nu
 
       {subPage === 'solve' && historyStatus === 'failed' && <div className="alert alert-warn" role="alert">{t('solvePage.historyFailed')}</div>}
       {subPage === 'solve' && workspace && revision && (
-        revision.problem_kind === 'group' ? (
+        <ProblemImageSource.Provider value={problemImageSource(revision.problem_id, revision.id)}>
+        {revision.problem_kind === 'group' ? (
           <ProblemGroupSolver key={revision.id} {...workspace.groupProps} onSubmitGroup={workspace.canSubmit ? handleSubmit : undefined} />
         ) : !workspace.ready ? (
           <SolveUnavailable workspace={workspace} submitTestId="submit-answer-button" />
@@ -289,7 +291,8 @@ function ProblemDetail({ problemId, user }: { problemId: string; user: User | nu
             onSubmit={handleSubmit}
             onOpenReport={() => syncSubPage('report', latestSubmission)}
           />
-        )
+        )}
+        </ProblemImageSource.Provider>
       )}
 
       {/* Subpage 2: Full-Width Grade Report */}
@@ -346,7 +349,7 @@ function ProblemDetail({ problemId, user }: { problemId: string; user: User | nu
             />
           )}
           {report && liveEvaluation?.report?.self_check && (
-            <SelfCheckComparison submission={report.submission} report={liveEvaluation.report} />
+            <SelfCheckComparison submission={report.submission} report={liveEvaluation.report} evaluationId={liveEvaluation.id} />
           )}
         </div>
       )}

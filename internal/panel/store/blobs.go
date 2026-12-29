@@ -22,6 +22,8 @@ const (
 const (
 	BlobOwnerDatasetManifest      = "dataset_manifest"
 	BlobOwnerDraftDataset         = "draft_dataset"
+	BlobOwnerDraftImage           = "draft_image"
+	BlobOwnerRevisionImage        = "revision_image"
 	BlobOwnerSubmissionAttachment = "submission_attachment"
 	BlobOwnerIntermediateArtifact = "intermediate_artifact"
 	BlobOwnerReportAttachment     = "report_attachment"

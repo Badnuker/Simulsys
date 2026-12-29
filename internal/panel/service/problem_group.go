@@ -587,6 +587,9 @@ func (s *ProblemService) CreateInlineGroupMembers(
 			if err := s.problems.CreateProblemTx(ctx, tx, childProb); err != nil {
 				return err
 			}
+			if err := s.syncDraftImages(ctx, tx, childProb); err != nil {
+				return err
+			}
 			if err := s.problems.AddMaintainerTx(ctx, tx, store.ProblemMaintainer{
 				ProblemID: childProb.ID,
 				UserID:    actor.User.ID,
@@ -818,7 +821,7 @@ func (s *ProblemService) publishProblemGroup(
 				PublishedBy:        actor.User.ID,
 				CreatedAt:          now,
 			}
-			if err := s.problems.CreateRevisionTx(ctx, tx, childRev); err != nil {
+			if err := s.createRevisionWithImages(ctx, tx, childRev, v.manifest); err != nil {
 				return err
 			}
 			if err := s.problems.SetLatestRevisionTx(ctx, tx, childID, &childRev.ID, now); err != nil {
@@ -1134,7 +1137,7 @@ func (s *ProblemService) PromoteGroupMember(
 				PublishedBy:        actor.User.ID,
 				CreatedAt:          now,
 			}
-			if err := s.problems.CreateRevisionTx(ctx, tx, childRev); err != nil {
+			if err := s.createRevisionWithImages(ctx, tx, childRev, childManifest); err != nil {
 				return err
 			}
 			if err := s.problems.SetLatestRevisionTx(ctx, tx, childLocked.ID, &childRev.ID, now); err != nil {

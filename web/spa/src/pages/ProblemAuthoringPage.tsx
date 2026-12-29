@@ -10,6 +10,7 @@ import {
 import { ProblemGroupWorkbench } from '../components/authoring/ProblemGroupWorkbench';
 import { ObjectiveProblemWorkbench } from '../components/authoring/ObjectiveProblemWorkbench';
 import { SubjectiveWorkbench } from '../components/authoring/SubjectiveWorkbench';
+import { DraftImages } from '../components/authoring/DraftImages';
 import { QuickAddDatasetFileForm } from '../components/authoring/QuickAddDatasetFileForm';
 import { StudentVisibilityPanel } from '../components/authoring/StudentVisibilityPanel';
 import { PluginSlotFrame } from '../components/plugin/PluginSlotFrame';
@@ -1345,7 +1346,8 @@ function AuthoringSession() {
       )}
 
       {!loading && detail && isSubjectiveWorkbench && (
-        <SubjectiveWorkbench key={detail.id} title={title} statementMd={statementMd} config={configObj} issues={issues}
+        <DraftImages key={detail.id} id={detail.id} statement={statementMd} config={configObj}>
+        <SubjectiveWorkbench title={title} statementMd={statementMd} config={configObj} issues={issues}
           platform={platform}
           visible={studentPreview.projected} onTitleChange={setTitle} onStatementChange={setStatementMd}
           onConfigChange={handleFormConfigChange} properties={
@@ -1361,6 +1363,7 @@ function AuthoringSession() {
               </label>
             </div>
           } />
+        </DraftImages>
       )}
       {!loading && detail && !isCodingWorkbench && !isObjectiveWorkbench && !isSubjectiveWorkbench && (
         <div className="va-grid-3" data-testid="authoring-workbench-3col">

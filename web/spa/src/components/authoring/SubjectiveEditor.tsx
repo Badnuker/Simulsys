@@ -8,6 +8,7 @@ import type { AttachmentLimits } from '../../utils/answerFiles';
 import type { SubjectiveDraft } from '../../utils/subjectiveAuthoring';
 import { AnswerFileSettings } from './AnswerFileSettings';
 import { MarkdownField } from './MarkdownField';
+import { PrivateImages } from './DraftImages';
 
 const tabs = [
   ['content', 'authoring.subjective.content'],
@@ -126,6 +127,7 @@ export function SubjectiveEditor({
             onChange={answer_template_md => onConfigChange({ ...config, answer_template_md })} />
         </div>}
       </div>
+      <PrivateImages.Provider value>
       <div role="tabpanel" className="subjective-scroll" hidden={tab !== 'grading'}>
         <MarkdownField label={t('authoring.subjective.reference')} field="reference" describedBy={`${id}-reference`}
           reveal={target?.issue.field === 'reference' ? target : undefined} value={grading?.reference_answer_md ?? ''}
@@ -144,6 +146,7 @@ export function SubjectiveEditor({
         <MarkdownField compact label={t('authoring.subjective.notes')} value={grading?.grading_notes_md ?? ''}
           onChange={grading_notes_md => setGrading({ grading_notes_md })} />
       </div>
+      </PrivateImages.Provider>
     </section>
   );
 }

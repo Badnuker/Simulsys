@@ -1,6 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { useLocale } from '../../contexts/LocaleContext';
 import { SafeMarkdown } from '../widgets/SafeMarkdown';
+import { useDraftImages } from './DraftImages';
 
 const formats = [
   ['authoring.subjective.bold', '**', '**'],
@@ -23,12 +24,14 @@ interface MarkdownFieldProps {
   invalid?: boolean;
   describedBy?: string;
   reveal?: object;
+  testId?: string;
 }
 
-export function MarkdownField({ label, value, onChange, compact, field, invalid, describedBy, reveal }: MarkdownFieldProps) {
+export function MarkdownField({ label, value, onChange, compact, field, invalid, describedBy, reveal, testId }: MarkdownFieldProps) {
   const { t } = useLocale();
   const id = useId();
   const input = useRef<HTMLTextAreaElement>(null);
+  const images = useDraftImages(input, value, onChange);
   const [tools, setTools] = useState(!compact);
   const [expanded, setExpanded] = useState(false);
   const [preview, setPreview] = useState(false);
@@ -68,15 +71,28 @@ export function MarkdownField({ label, value, onChange, compact, field, invalid,
         </button>
       </div>
       {tools && !preview && <div className="subjective-row">
+        {images.tools}
         {formats.map(([format, prefix, suffix]) => (
           <button key={format} className="btn btn-xs" type="button" onClick={() => insert(prefix, suffix)}>
             {t(format)}
           </button>
         ))}
       </div>}
-      <textarea className="input mono" id={id} ref={input} value={value} hidden={preview}
+      {images.error}
+      <textarea className="input mono" id={id} ref={input} value={value} hidden={preview} data-testid={testId}
         data-subjective-field={field} aria-invalid={invalid} aria-describedby={describedBy}
-        rows={compact ? 4 : 10} onChange={event => onChange(event.target.value)} />
+        rows={compact ? 4 : 10} onChange={event => images.change(event.target.value)}
+        onPaste={event => {
+          if (!event.clipboardData.files.length) return;
+          event.preventDefault();
+          void images.upload(event.clipboardData.files);
+        }}
+        onDragOver={event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }}
+        onDrop={event => {
+          if (!event.dataTransfer.files.length) return;
+          event.preventDefault();
+          void images.upload(event.dataTransfer.files);
+        }} />
       {preview && <SafeMarkdown content={value} />}
     </div>
   );

@@ -88,7 +88,7 @@ type StoredBlobResult struct {
 // Returns nil for permanent/long-term retention classes.
 func DefaultExpiresAt(ownerType string, now time.Time) *time.Time {
 	switch ownerType {
-	case store.BlobOwnerDraftDataset:
+	case store.BlobOwnerDraftDataset, store.BlobOwnerDraftImage:
 		t := now.UTC().Add(DefaultDraftDatasetTTL)
 		return &t
 	case store.BlobOwnerDiagnosticOverflow:

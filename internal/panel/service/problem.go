@@ -398,6 +398,9 @@ func (s *ProblemService) CreateProblem(ctx context.Context, actor *auth.Principa
 		if err := s.problems.CreateProblemTx(ctx, tx, prob); err != nil {
 			return err
 		}
+		if err := s.syncDraftImages(ctx, tx, prob); err != nil {
+			return err
+		}
 		grantedBy := actor.User.ID
 		if err := s.problems.AddMaintainerTx(ctx, tx, store.ProblemMaintainer{
 			ProblemID: prob.ID,
@@ -707,6 +710,9 @@ func (s *ProblemService) UpdateProblemDraft(ctx context.Context, actor *auth.Pri
 			return err
 		}
 
+		if err := s.syncDraftImages(ctx, tx, cur); err != nil {
+			return err
+		}
 		cur.UpdatedAt = now
 		updated, err = s.problems.UpdateProblemDraftTx(ctx, tx, cur)
 		return err
@@ -748,6 +754,9 @@ func (s *ProblemService) DiscardDraft(ctx context.Context, actor *auth.Principal
 			if _, err := s.blobSvc.DeleteReferencesByOwnerTx(ctx, tx, store.BlobOwnerDraftDataset, problemID.String()); err != nil {
 				return err
 			}
+			if err := s.problems.DeleteDraftImagesTx(ctx, tx, problemID); err != nil {
+				return err
+			}
 			if err := s.problems.DeleteProblemTx(ctx, tx, problemID); err != nil {
 				return err
 			}
@@ -762,6 +771,9 @@ func (s *ProblemService) DiscardDraft(ctx context.Context, actor *auth.Principal
 			cur.StatementMD = rev.StatementMD
 			cur.Visibility = rev.Visibility
 			cur.DraftConfigJSON = rev.ProblemConfigJSON
+			if err := s.syncDraftImages(ctx, tx, cur); err != nil {
+				return err
+			}
 			cur.DraftDatasetDigest = rev.DatasetDigest
 			if err := s.validateBoundDatasetTx(ctx, tx, cur); err != nil {
 				return err
@@ -1302,7 +1314,7 @@ func (s *ProblemService) PublishRevision(ctx context.Context, actor *auth.Princi
 			PublishedBy:        actor.User.ID,
 			CreatedAt:          now,
 		}
-		if err := s.problems.CreateRevisionTx(ctx, tx, rev); err != nil {
+		if err := s.createRevisionWithImages(ctx, tx, rev, manifest); err != nil {
 			return err
 		}
 		if err := s.problems.SnapshotDatasetDirectoriesTx(ctx, tx, problemID, rev.ID); err != nil {
@@ -1537,6 +1549,9 @@ func (s *ProblemService) DeleteRevision(ctx context.Context, actor *auth.Princip
 			if err := s.problems.SetLatestRevisionTx(ctx, tx, problemID, prevID, now); err != nil {
 				return err
 			}
+		}
+		if _, err := s.blobSvc.DeleteReferencesByOwnerTx(ctx, tx, store.BlobOwnerRevisionImage, revisionID.String()); err != nil {
+			return err
 		}
 		if err := s.problems.DeleteRevisionTx(ctx, tx, problemID, revisionID); err != nil {
 			if store.IsForeignKeyViolation(err) {

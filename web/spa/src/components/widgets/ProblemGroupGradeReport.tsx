@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react';
+import { useContext, useMemo, useState } from 'react';
+import { ProblemImageSource } from '../../contexts/ProblemImages';
 import { assessmentsApi } from '../../api/assessments';
 import { useLocale } from '../../contexts/LocaleContext';
 import type { TranslationKey } from '../../i18n';
@@ -73,6 +74,7 @@ export function ProblemGroupGradeReport({
   const [reviewKind, setReviewKind] = useState<ReviewKind>('score_override');
   const [scoreDraft, setScoreDraft] = useState(() => startReviewScore());
   const grading = reviewingMember?.manual_grading;
+  const groupImages = useContext(ProblemImageSource);
   const result = useMemo(() => reviewScore(grading, reviewKind, scoreDraft), [grading, reviewKind, scoreDraft]);
   const [reviewComment, setReviewComment] = useState('');
   const [reviewInternalNote, setReviewInternalNote] = useState('');
@@ -361,7 +363,7 @@ export function ProblemGroupGradeReport({
                       {m.report?.summary || m.summary}
                     </div>
                   )}
-                  {m.report && <ReviewFeedback report={m.report} />}
+                  {m.report && <ReviewFeedback report={m.report} evaluationId={m.evaluation_id} />}
                   {m.report?.score_items && m.report.score_items.length > 0 && (
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
                       {m.report.score_items.map((si) => (
@@ -407,10 +409,12 @@ export function ProblemGroupGradeReport({
               {reviewingMember.title} ({reviewingMember.points} {t('problems.pointsUnit')})
             </div>
             <strong>{t(reviewKind === 'initial_review' ? 'review.kindInitial' : 'review.kindOverride')}</strong>
-            {grading?.reference_answer_md && <SafeMarkdown content={grading.reference_answer_md} />}
-            {grading?.grading_notes_md && <SafeMarkdown content={grading.grading_notes_md} />}
-            <ReviewScoreFields grading={grading} kind={reviewKind} points={reviewingMember.points}
-              draft={scoreDraft} onChange={setScoreDraft} result={result} />
+            <ProblemImageSource.Provider value={groupImages && `${groupImages}?member_id=${encodeURIComponent(reviewingMember.member_id)}`}>
+              {grading?.reference_answer_md && <SafeMarkdown content={grading.reference_answer_md} />}
+              {grading?.grading_notes_md && <SafeMarkdown content={grading.grading_notes_md} />}
+              <ReviewScoreFields grading={grading} kind={reviewKind} points={reviewingMember.points}
+                draft={scoreDraft} onChange={setScoreDraft} result={result} />
+            </ProblemImageSource.Provider>
             <label>
               <div style={{ fontSize: '12.5px', fontWeight: 600, marginBottom: '4px' }}>
                 {t('review.commentLabel')}

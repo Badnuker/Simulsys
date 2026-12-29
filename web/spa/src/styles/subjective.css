@@ -56,6 +56,7 @@ body:has(.subjective-workspace[data-full="true"], .subjective-markdown[data-expa
 .rubric-editor, .rubric-item { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .rubric-item [draggable] { cursor: grab; }
 .rubric-points { width: 8rem; }
+.md-prose img[src^="/data/v1/"] { max-width: 100%; height: auto; }
 .subjective-markdown textarea { resize: vertical; min-height: 7rem; line-height: 1.65; }
 .subjective-markdown[data-expanded="true"] textarea { flex: 1; }
 .subjective-split {

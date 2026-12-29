@@ -6,6 +6,7 @@ import { AnswerInputSlot } from '../components/plugin/AnswerInputSlot';
 import { GradeReportWidget } from '../components/widgets/GradeReportWidget';
 import { ProblemGroupSolver } from '../components/widgets/ProblemGroupSolver';
 import { SafeMarkdown } from '../components/widgets/SafeMarkdown';
+import { assessmentImageSource, ProblemImageSource } from '../contexts/ProblemImages';
 import { useAuth } from '../contexts/AuthContext';
 import { useCountdown } from '../contexts/CountdownContext';
 import { useLocale } from '../contexts/LocaleContext';
@@ -610,7 +611,8 @@ export function AssessmentDetailPage() {
                     {workspace.historyStatus === 'pending' && <span role="status">{t('solvePage.restoring')}</span>}
                     {workspace.historyStatus === 'failed' && <div className="alert alert-warn" role="alert">{t('solvePage.historyFailed')}</div>}
                     {solveSubPage === 'solve' && (
-                      itemRevision.problem_kind === 'group' ? (
+                      <ProblemImageSource.Provider value={assessmentImageSource(assessmentId, selectedItemId)}>
+                      {itemRevision.problem_kind === 'group' ? (
                         <ProblemGroupSolver
                           {...workspace.groupProps}
                           onSubmitGroup={canSubmit ? handleSubmit : undefined}
@@ -721,7 +723,8 @@ export function AssessmentDetailPage() {
                             </div>
                           </section>
                         </div>
-                      )
+                      )}
+                      </ProblemImageSource.Provider>
                     )}
 
                     {solveSubPage === 'report' && (
@@ -737,6 +740,7 @@ export function AssessmentDetailPage() {
                         </div>
                         {liveEval && activeSubId ? (
                           <div className="card card-pad">
+                            <ProblemImageSource.Provider value={assessmentImageSource(assessmentId, selectedItemId)}>
                             <GradeReportWidget
                               evaluation={liveEval}
                               submissionId={activeSubId}
@@ -747,6 +751,7 @@ export function AssessmentDetailPage() {
                               canReviewMembers={isGrader}
                               onRefresh={() => void refreshEval()}
                             />
+                            </ProblemImageSource.Provider>
                           </div>
                         ) : (
                           <div className="card card-pad" style={{ color: 'var(--text-soft)' }}>

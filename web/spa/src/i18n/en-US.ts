@@ -430,6 +430,11 @@ export const enUS: TranslationDictionary = {
     typeObjectiveDesc: 'Supports single choice, multiple choice, true/false, and multi-blank fill-in-the-blank',
     typeSubjective: 'Subjective Problems',
     typeSubjectiveDesc: 'Start with a stem, online answers and a 10-point holistic scale',
+    images: {
+      insert: 'Insert image', reuse: 'Reuse image', private: '(teacher area)',
+      disclose: 'This image is from a reference answer or grading notes. Students will see it while answering. Share this image?',
+      failed: 'Image upload failed. Check the connection and file size. Use a PNG, JPEG or GIF up to 40 megapixels.',
+    },
     subjective: {
       content: 'Problem content',
       answer: 'Answer settings',
@@ -1288,7 +1293,6 @@ export const enUS: TranslationDictionary = {
     inlineCloseEditor: 'Close Editor',
     inlineTitlePlaceholder: 'Inline item title (auto-derived from stem if empty)',
     inlineStemPlaceholder: 'Enter question stem in Markdown and LaTeX...',
-    inlineReferenceSolutionPlaceholder: 'Reference answer (optional)',
     inlineSaveBtn: 'Save Inline Item',
     promoteToBankBtn: 'Promote to Bank',
     promotedNotice: 'Promoted to standalone library problem: {code}.',

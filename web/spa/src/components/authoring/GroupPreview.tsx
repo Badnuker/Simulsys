@@ -7,6 +7,7 @@ import { FillBlankStaticStem, getUnreferencedBlanks } from '../widgets/FillBlank
 import { displayScore, ObjectiveGradeCard } from '../widgets/ObjectiveGradeCard';
 import { ProblemGroupSolver } from '../widgets/ProblemGroupSolver';
 import { SafeMarkdown } from '../widgets/SafeMarkdown';
+import { memberImageSource } from '../../contexts/ProblemImages';
 import { answerIdentity, type GroupPreview } from './useGroupPreview';
 
 function ShuffleControls({ preview }: { preview: GroupPreview }) {
@@ -79,7 +80,7 @@ export function QuickGroupPreview({ statementMd, preview }: PreviewProps) {
                       </span>
                     ))}
                   </>
-                ) : m.statement_md && <SafeMarkdown content={m.statement_md} />}
+                ) : m.statement_md && <SafeMarkdown content={m.statement_md} problemImages={memberImageSource(m)} />}
                 {obj?.options && (
                   <ol style={{ listStyle: 'none', padding: 0, margin: '6px 0 0' }} data-testid={`preview-options-${selector}`}>
                     {obj.options.map((opt, i) => (

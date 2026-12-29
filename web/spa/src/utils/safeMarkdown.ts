@@ -1,6 +1,7 @@
 import DOMPurify from 'dompurify';
 import katex from 'katex';
 import { Marked, type Token } from 'marked';
+import { imageURL } from '../contexts/ProblemImages';
 
 const blankPattern = /\{\{([\w-]+)\}\}/g;
 const blankStart = new RegExp(`^${blankPattern.source}`);
@@ -109,6 +110,7 @@ export function replaceMarkdownBlanks(source: string, replacement: string, onlyI
 }
 
 export interface RenderSafeMarkdownOptions {
+  problemImages?: string;
   /**
    * When provided, occurrences of `{{blank_id}}` outside code and math spans whose
    * `blank_id` is in this set are rendered as `<span class="fb-inline-slot" data-blank-id="..."></span>`.
@@ -140,11 +142,32 @@ function renderBlankSlots({ blankIds, staticBlankOrder }: RenderSafeMarkdownOpti
   };
 }
 
+const problemImage = /^problem-image:([0-9a-f]{64})$/;
+
+export function problemPictures(source: string) {
+  const pictures = new Map<string, string>();
+  if (source.includes('problem-image:')) {
+    markdown.walkTokens(markdown.lexer(source), token => {
+      if (token.type !== 'image') return;
+      const match = problemImage.exec(token.href);
+      if (match) pictures.set(match[1], token.text);
+    });
+  }
+  return pictures;
+}
+
 export function renderSafeMarkdown(source: string, options?: RenderSafeMarkdownOptions): string {
   if (!source) return '';
+  const blanks = options && source.includes('{{') ? renderBlankSlots(options) : undefined;
+  const images = source.includes('problem-image:') && options?.problemImages;
   const html = markdown.parse(source, {
     async: false,
-    walkTokens: options && source.includes('{{') ? renderBlankSlots(options) : undefined,
+    walkTokens: images ? token => {
+      blanks?.(token);
+      if (token.type !== 'image') return;
+      const match = problemImage.exec(token.href);
+      if (match) token.href = imageURL(images, match[1]);
+    } : blanks,
   });
   return DOMPurify.sanitize(html, {
     USE_PROFILES: { html: true, mathMl: true, svg: true },

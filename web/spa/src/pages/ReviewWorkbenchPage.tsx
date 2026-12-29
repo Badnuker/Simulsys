@@ -5,6 +5,7 @@ import { submissionsApi } from '../api/submissions';
 import { problemsApi } from '../api/problems';
 import { GradeReportWidget } from '../components/widgets/GradeReportWidget';
 import { SafeMarkdown } from '../components/widgets/SafeMarkdown';
+import { assessmentImageSource, ProblemImageSource } from '../contexts/ProblemImages';
 import { useAuth } from '../contexts/AuthContext';
 import { useLocale } from '../contexts/LocaleContext';
 import type {
@@ -227,6 +228,9 @@ export function ReviewWorkbenchPage() {
         : null,
     [isGroupSubmission, memberEvaluations, selectedMemberId],
   );
+  const reviewImages = selectedSub?.assessment_item_id
+    ? assessmentImageSource(selectedAssessmentId, selectedSub.assessment_item_id, selectedMemberEval?.member_id)
+    : undefined;
   const visibleReviewHistory = useMemo(
     () =>
       isGroupSubmission && selectedMemberEval
@@ -490,7 +494,7 @@ export function ReviewWorkbenchPage() {
                           }}
                         >
                           {answerConfig?.answer_mode && <>
-                            {answerConfig.answer_instructions_md && <SafeMarkdown content={answerConfig.answer_instructions_md} />}
+                            {answerConfig.answer_instructions_md && <SafeMarkdown content={answerConfig.answer_instructions_md} problemImages={reviewImages} />}
                             <p>{t(`groupSolving.${check.state}`)} · {t('widgets.wordCount')}: {check.words}
                               {check.issue && <strong> · {t(check.issue)}</strong>}
                               {check.fileIssue && <strong> · {t(check.fileIssue)}</strong>}
@@ -538,7 +542,7 @@ export function ReviewWorkbenchPage() {
                         background: 'var(--surface-subtle)',
                       }}
                     >
-                      <SafeMarkdown content={referenceAnswer} />
+                      <SafeMarkdown content={referenceAnswer} problemImages={reviewImages} />
                     </div>
                   ) : (
                     <div style={{ fontSize: '13px', color: 'var(--text-soft)' }}>
@@ -549,7 +553,7 @@ export function ReviewWorkbenchPage() {
 
                 {grading?.grading_notes_md && <section>
                   <strong>{t('authoring.subjective.gradingNotes')}</strong>
-                  <SafeMarkdown content={grading.grading_notes_md} />
+                  <SafeMarkdown content={grading.grading_notes_md} problemImages={reviewImages} />
                 </section>}
 
                 {isGroupSubmission && selectedMemberEval && (
@@ -641,8 +645,10 @@ export function ReviewWorkbenchPage() {
                 )}
 
                 <strong>{t(kind === 'initial_review' ? 'review.kindInitial' : 'review.kindOverride')}</strong>
-                <ReviewScoreFields grading={grading} kind={kind} points={points} disabled={isSelfSubmission}
-                  draft={scoreDraft} onChange={setScoreDraft} result={result} />
+                <ProblemImageSource.Provider value={reviewImages}>
+                  <ReviewScoreFields grading={grading} kind={kind} points={points} disabled={isSelfSubmission}
+                    draft={scoreDraft} onChange={setScoreDraft} result={result} />
+                </ProblemImageSource.Provider>
 
                 <label>
                   <div style={{ fontSize: '12.5px', fontWeight: 600, marginBottom: '4px' }}>

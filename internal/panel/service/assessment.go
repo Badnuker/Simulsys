@@ -572,10 +572,12 @@ func (s *AssessmentService) ItemRevision(ctx context.Context, actor *auth.Princi
 			public.GroupMembers[i].ProblemConfig = json.RawMessage(childRev.ProblemConfigJSON)
 		}
 	}
-	return struct {
-		RevisionPublicView
-		ReviewConfig json.RawMessage `json:"problem_config"`
-	}{public, rev.ProblemConfigJSON}, nil
+	return itemReviewView{public, rev.ProblemConfigJSON}, nil
+}
+
+type itemReviewView struct {
+	RevisionPublicView
+	ReviewConfig json.RawMessage `json:"problem_config"`
 }
 
 func (s *AssessmentService) AuthorizeSubmission(ctx context.Context, actor *auth.Principal, sub store.Submission) (rbac.SubmissionRole, error) {

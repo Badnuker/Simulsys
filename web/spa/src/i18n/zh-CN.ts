@@ -420,6 +420,11 @@ export const zhCN = {
     typeObjectiveDesc: '支持单选、多选、判断与多空填空等客观题型',
     typeSubjective: '主观题',
     typeSubjectiveDesc: '只需填写题干，默认在线作答、10 分整体评分',
+    images: {
+      insert: '插入图片', reuse: '复用图片', private: '（教师区）',
+      disclose: '这张图片来自参考答案或给分说明。插入此处后，考生作答时就能查看。确定公开这张图片吗？',
+      failed: '图片上传失败。请检查网络和文件大小，使用不超过 4000 万像素的 PNG、JPEG 或 GIF。',
+    },
     subjective: {
       content: '题目内容',
       answer: '作答设置',
@@ -1278,7 +1283,6 @@ export const zhCN = {
     inlineCloseEditor: '收起编辑',
     inlineTitlePlaceholder: '输入行内子题标题（留空将自动从题干推导）',
     inlineStemPlaceholder: '在此输入题干内容（支持 Markdown 与 LaTeX）...',
-    inlineReferenceSolutionPlaceholder: '参考答案（选填）',
     inlineSaveBtn: '保存行内子题',
     promoteToBankBtn: '沉淀到题库',
     promotedNotice: '已成功沉淀为独立题库题目：{code}。',

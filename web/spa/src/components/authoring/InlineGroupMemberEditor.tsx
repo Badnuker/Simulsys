@@ -3,6 +3,8 @@ import { useLocale } from '../../contexts/LocaleContext';
 import type { GroupDraftMemberView, ObjectiveKind } from '../../types/api';
 import { getQuestionTypeFromPluginId } from '../../utils/codingAuthoring';
 import type { SubjectiveDraft } from '../../utils/subjectiveAuthoring';
+import { DraftImages, PrivateImages } from './DraftImages';
+import { MarkdownField } from './MarkdownField';
 import {
   buildDefaultChoiceOptions,
   extractBlankIdsFromMarkdown,
@@ -135,7 +137,7 @@ export function InlineGroupMemberEditor({
         )}
       </div>
 
-      <textarea
+      {qType !== 'subjective' && <textarea
         className="input mono"
         rows={3}
         placeholder={t('problemGroup.inlineStemPlaceholder')}
@@ -143,7 +145,7 @@ export function InlineGroupMemberEditor({
         ref={stemRef}
         onChange={(e) => changeStem(e.target.value)}
         data-testid={`inline-editor-stem-${member.member_id}`}
-      />
+      />}
 
       {qType === 'objective' && objCfg && (
         <>
@@ -308,18 +310,15 @@ export function InlineGroupMemberEditor({
       )}
 
       {qType === 'subjective' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-          <textarea
-            className="input"
-            rows={2}
-            placeholder={t('problemGroup.inlineReferenceSolutionPlaceholder')}
-            value={grading?.reference_answer_md ?? ''}
-            onChange={(e) =>
-              onChange({ ...current, config: { ...draftConfig, manual_grading: { ...grading, reference_answer_md: e.target.value } } })
-            }
-            data-testid={`inline-editor-ref-${member.member_id}`}
-          />
-        </div>
+        <DraftImages id={member.source_problem_id} statement={statementMd} config={draftConfig}>
+          <MarkdownField label={t('authoring.subjective.stem')} value={statementMd} onChange={changeStem}
+            testId={`inline-editor-stem-${member.member_id}`} />
+          <PrivateImages.Provider value>
+            <MarkdownField label={t('authoring.subjective.reference')} value={grading?.reference_answer_md ?? ''}
+              onChange={reference_answer_md => onChange({ ...current, config: { ...draftConfig, manual_grading: { ...grading, reference_answer_md } } })}
+              testId={`inline-editor-ref-${member.member_id}`} />
+          </PrivateImages.Provider>
+        </DraftImages>
       )}
 
       <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>

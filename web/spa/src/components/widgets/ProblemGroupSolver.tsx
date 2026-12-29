@@ -1,4 +1,5 @@
-import { useId, useMemo, useState, type ReactNode } from 'react';
+import { useContext, useId, useMemo, useState, type ReactNode } from 'react';
+import { memberImageSource, ProblemImageSource } from '../../contexts/ProblemImages';
 import type { AttachmentUploadContext } from '../../api/submissions';
 import { useLocale } from '../../contexts/LocaleContext';
 import type { AnswerAttachment, GroupRevisionMemberPublicView, PluginUIDescriptor } from '../../types/api';
@@ -63,6 +64,7 @@ export function ProblemGroupSolver({
 }: ProblemGroupSolverProps) {
   const { t } = useLocale();
   const instance = useId();
+  const groupImages = useContext(ProblemImageSource);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [clears, setClears] = useState<Record<string, number>>({});
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -174,6 +176,7 @@ export function ProblemGroupSolver({
                     )}
                   </div>
                 </header>
+                <ProblemImageSource.Provider value={memberImageSource(member, groupImages)}>
                 <div className="group-question-body">
                   {showTitle && <h3>{member.title}</h3>}
                   {issue ? (
@@ -203,6 +206,7 @@ export function ProblemGroupSolver({
                       onAttachmentsChange={onAttachmentsChange} readOnly={locked} uploadContext={uploadContext} />
                   )}
                 </div>
+                </ProblemImageSource.Provider>
               </section>
             );
           })}

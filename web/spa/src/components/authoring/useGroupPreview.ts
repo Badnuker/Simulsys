@@ -260,7 +260,7 @@ export function useGroupPreview(
         ordinal: index + 1,
         points: m.points,
         child_problem_id: m.source_problem_id,
-        child_problem_revision_id: pin ?? '',
+        child_problem_revision_id: inline ? '' : pin ?? '',
         child_revision_no: m.pinned_revision_no,
         title,
         statement_md: statement,

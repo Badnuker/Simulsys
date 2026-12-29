@@ -103,6 +103,8 @@ CREATE TABLE blob_references (
     owner_type  TEXT NOT NULL CHECK (owner_type IN (
         'dataset_manifest',
         'draft_dataset',
+        'draft_image',
+        'revision_image',
         'submission_attachment',
         'intermediate_artifact',
         'report_attachment',

@@ -240,7 +240,7 @@ export function GradeReportWidget({
             </div>
           )}
 
-          {report && !report.self_check && <ReviewFeedback report={report} />}
+          {report && !report.self_check && <ReviewFeedback report={report} evaluationId={evaluation.id} />}
           {(report?.summary || evaluation.summary) && (
             <div
               style={{
