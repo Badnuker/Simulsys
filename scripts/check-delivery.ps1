@@ -131,7 +131,13 @@ Invoke-DeliveryStep -Name "scripts/check.ps1 (full)" -LogPath $checkLog -Command
 }
 
 Invoke-DeliveryStep -Name "pnpm --filter @simulsys/e2e test:e2e" -LogPath $e2eLog -Command {
-    & pnpm --filter "@simulsys/e2e" test:e2e
+    $previousDelivery = $env:SIMULSYS_DELIVERY
+    try {
+        $env:SIMULSYS_DELIVERY = '1'
+        & pnpm --filter "@simulsys/e2e" test:e2e
+    } finally {
+        $env:SIMULSYS_DELIVERY = $previousDelivery
+    }
 }
 
 Write-Host "==> Delivery checks passed."

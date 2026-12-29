@@ -68,6 +68,8 @@ pnpm --filter @simulsys/e2e test:e2e
 
 完整交付使用 `pwsh -File scripts/check-delivery.ps1 -GoParallelism 2`，依次构建前端、运行完整 `check.ps1`、运行全套 Playwright。任一步失败即停止。脱敏后的日志位于 `dist/check-delivery/`，可用 `node scripts/summarize-test-logs.mjs dist/check-delivery/check.log` 单独提取失败信息。Compose 冒烟另行运行。
 
+交付脚本和 CI 的 Playwright 允许一次诊断性重试，但首次失败、重试通过的用例仍会阻止交付。可从 `test-results/` 查看失败截图和 trace；修复后用 `pnpm --filter @simulsys/e2e exec playwright test <用例文件> --retries=0` 验证。日常本地运行默认不重试。
+
 ## 修改协议
 
 保持 [v1 协议](proto/simulsys/v1/) 向后兼容。安装 Buf、`protoc-gen-go` 和 `protoc-gen-go-grpc` 后运行 `buf lint` 和 `buf generate`。Python 生成器使用 [Buf 远程插件](buf.gen.yaml)，需要网络连接。将 `.proto` 与 `gen/`、`sdk/python/src/simulsys/` 中的生成结果一起提交，不要手改生成文件。
