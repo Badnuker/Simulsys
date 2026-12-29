@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { AppShell } from './components/layout/AppShell';
+import { LatencyRouteObserver } from './components/layout/LatencyRouteObserver';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { CountdownProvider } from './contexts/CountdownContext';
 import { LocaleProvider, useLocale } from './contexts/LocaleContext';
@@ -252,6 +253,7 @@ export function AppRoutes() {
 export function App() {
   return (
     <BrowserRouter>
+      <LatencyRouteObserver />
       <ThemeProvider>
         <LocaleProvider>
           <AuthProvider>

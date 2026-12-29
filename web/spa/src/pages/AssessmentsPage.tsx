@@ -11,6 +11,7 @@ import type {
   VisibilityPolicy,
 } from '../types/api';
 import { formatDateTime } from '../utils/format';
+import { markNavigationFailed, markNavigationInteractive } from '../utils/latencyDiagnostics';
 
 function toLocalDateTimeInput(d: Date): string {
   const pad = (n: number) => String(n).padStart(2, '0');
@@ -85,6 +86,13 @@ export function AssessmentsPage({ managementMode = false }: { managementMode?: b
   useEffect(() => {
     void loadAssessments();
   }, [loadAssessments]);
+
+  useEffect(() => {
+    if (!loading && !error) markNavigationInteractive();
+  }, [loading, error]);
+  useEffect(() => {
+    if (error) markNavigationFailed();
+  }, [error]);
 
   async function handleLoadMore() {
     if (!nextCursor || loadingMore) return;

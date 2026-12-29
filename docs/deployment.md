@@ -193,6 +193,7 @@ curl -s -X POST http://127.0.0.1:2077/api/v1/admin/nodes/enrollment-tokens \
 
 #### 定位页面加载延迟
 
+1. 在发生卡顿的浏览器标签页中打开开发者工具。刷新前执行 `copy(JSON.stringify(window.simulsysLatency()))`（Chromium 控制台），将剪贴板内容保存为 `latency.json`。最近 250 条导航和 API 记录仅保存在本页内存，不自动上传。`interactive_ms` 是进入页面到列表或作答区可交互的时间；`paper_cached` 表示是否先显示了已确认版本的缓存。
 全流量分位数使用面板 `/metrics` 直方图，而不是慢请求样本。例如在 Prometheus 查询 `histogram_quantile(0.95, sum by (le, route, method) (rate(simulsys_http_request_duration_seconds_bucket[5m])))`；将 `0.95` 换成 `0.50` 或 `0.99` 可查看 P50、P99，单位为秒。长连接路由应单独分析。
 
 #### 外置插件启动失败

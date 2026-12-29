@@ -18,6 +18,7 @@ import { clearAnswerDraft, openAnswerDraft, saveAnswerDraft, type AnswerDraft, t
 import { isAnswerReady } from '../utils/answerReadiness';
 import { buildGroupSubmissionContent, buildInitialMemberAnswer, descriptorKey, mergePreservedGroupAnswers } from '../utils/groupSolving';
 import { validateAgainstJsonSchema, type SchemaValidationError } from '../utils/jsonSchemaValidator';
+import { notePaperSource } from '../utils/latencyDiagnostics';
 
 interface SolveTarget extends DraftScope {
   recent?: RefObject<RecentPractice | null> | null;
@@ -151,7 +152,8 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
     setSubmitting(false);
     setSubmitError(null);
     setValidationErrors([]);
-    function show(paper: Paper) {
+    function show(paper: Paper, cached = false) {
+      notePaperSource(cached);
       if (active.current?.revisionId !== paper.revision.id) {
         const { key, edits } = openAnswerDraft(current, paper.revision);
         active.current = { revisionId: paper.revision.id, key, edits: edits ?? {} };
@@ -167,7 +169,7 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
       const cached = last && last.userId === userId && last.paper.revision.problem_id === problemId &&
         last.confirmedUntil > performance.now() ? last.paper : null;
       if (last) last.confirmedUntil = 0;
-      if (cached) show(cached);
+      if (cached) show(cached, true);
 
       // Recheck access, current revision and enabled UI versions on every entry. The
       // paper may already be editable, but submission waits for this read and history.

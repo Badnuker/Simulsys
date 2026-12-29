@@ -32,7 +32,7 @@ docker compose up -d --build --wait
 
 - [从源码启动并完成第一次评测](docs/getting-started.md)
 - [出题、组织考试和评阅](docs/user-guide.md)
-- [部署、配置与备份](docs/deployment.md)
+- [部署、配置与备份](docs/deployment.md) · [定位页面加载延迟](docs/deployment.md#定位页面加载延迟)
 - [系统架构](docs/architecture.md) · [贡献指南](CONTRIBUTING.md) · [全部文档](docs/README.md)
 
 ## 许可证

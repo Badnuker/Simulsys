@@ -8,6 +8,7 @@ import {
   resolvePluginPresentation,
 } from '../utils/pluginPresentation';
 import type { RecentPractice } from './useSolveWorkspace';
+import { markNavigationFailed, markNavigationInteractive } from '../utils/latencyDiagnostics';
 
 export function ProblemsPage() {
   const { t } = useLocale();
@@ -53,6 +54,14 @@ export function ProblemsPage() {
     () => buildPluginFilterTabs([], problems, t),
     [problems, t],
   );
+
+  const listReady = browsing && !loading && !error;
+  useEffect(() => {
+    if (listReady) markNavigationInteractive();
+  }, [listReady]);
+  useEffect(() => {
+    if (browsing && error) markNavigationFailed();
+  }, [browsing, error]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();

@@ -26,6 +26,7 @@ import {
 } from '../utils/format';
 import type { SchemaValidationError } from '../utils/jsonSchemaValidator';
 import { computeObjectiveAnswerProgress, hasNonEmptyAnswerContent } from '../utils/objectiveProgress';
+import { markNavigationFailed, markNavigationInteractive } from '../utils/latencyDiagnostics';
 import { SolveUnavailable, useSolveWorkspace, type RecentPractice, type SolveWorkspace } from './useSolveWorkspace';
 import { useSubmissionReport } from './useSubmissionReport';
 
@@ -129,6 +130,14 @@ function ProblemDetail({ problemId, user }: { problemId: string; user: User | nu
   const liveEvaluation = stream.evaluation?.id === streamId &&
     stream.evaluation.submission_id === (report?.submission ?? tracking)?.id
     ? stream.evaluation : report?.evaluation ?? null;
+  const solveInteractive = subPage === 'solve' && !!workspace &&
+    (workspace.revision.problem_kind === 'group' || workspace.ready);
+  useEffect(() => {
+    if (solveInteractive) markNavigationInteractive();
+  }, [solveInteractive]);
+  useEffect(() => {
+    if (loadError) markNavigationFailed();
+  }, [loadError]);
 
   if (subPage === 'solve' && !workspace && !loadError) {
     return (

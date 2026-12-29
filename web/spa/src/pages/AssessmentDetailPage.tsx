@@ -30,6 +30,7 @@ import {
 } from '../utils/format';
 import { computeObjectiveAnswerProgress, hasNonEmptyAnswerContent } from '../utils/objectiveProgress';
 import { SolveUnavailable, useSolveWorkspace } from './useSolveWorkspace';
+import { markNavigationFailed, markNavigationInteractive } from '../utils/latencyDiagnostics';
 
 type DetailTab = 'solve' | 'manage' | 'members' | 'gradebook';
 type SolveSubPage = 'solve' | 'report' | 'submissions';
@@ -168,6 +169,14 @@ export function AssessmentDetailPage() {
   } : null, [assessmentId, selectedItemId, problemId, revisionId, myAttempt?.id, user?.id]);
   const { workspace, loadError: itemError, reload, submissions: itemSubmissions } = useSolveWorkspace(target, isReadOnly);
   const visibleError = error ?? (workspace?.revision.problem_kind === 'group' ? null : workspace?.submitError);
+  const solveInteractive = !loading && tab === 'solve' && solveSubPage === 'solve' && !!workspace &&
+    (workspace.revision.problem_kind === 'group' || workspace.ready);
+  useEffect(() => {
+    if (solveInteractive) markNavigationInteractive();
+  }, [solveInteractive]);
+  useEffect(() => {
+    if (error || (itemError && itemError.code !== 'ATTEMPT_REQUIRED')) markNavigationFailed();
+  }, [error, itemError]);
 
   async function handleStartAttempt() {
     if (!assessmentId) return;
