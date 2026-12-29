@@ -1,7 +1,7 @@
 import { useMemo, useRef, type ReactNode } from 'react';
 import { useLocale } from '../../contexts/LocaleContext';
 import type { ManualGrading } from '../../types/api';
-import { reviewScore, startReviewScore, type ReviewScoreDraft } from '../../utils/reviewValidation';
+import { reviewScore, startReviewScore, type ReviewScoreDraft, type ReviewScoreResult } from '../../utils/reviewValidation';
 import { ReviewGuidance, ReviewScoreFields, ReviewScoreSummary } from '../widgets/ReviewScoreFields';
 
 interface MockReviewDraft {
@@ -15,6 +15,8 @@ export type MockReviews = Partial<Record<NonNullable<ManualGrading['mode']>, Moc
 
 interface Props {
   grading: ManualGrading;
+  result?: ReviewScoreResult;
+  points?: number;
   children: ReactNode;
   revision: number;
   value?: MockReviewDraft;
@@ -22,12 +24,12 @@ interface Props {
   onReset: () => void;
 }
 
-export function MockReview({ grading, children, revision, value, onChange, onReset }: Props) {
+export function MockReview({ grading, children, revision, value, onChange, onReset, points, result: checked }: Props) {
   const { t } = useLocale();
   const fields = useRef<HTMLDivElement>(null);
   const count = grading.mode === 'analytic' ? grading.rubric?.length ?? 0 : 1;
   const draft = value ?? { score: startReviewScore(), comment: '', reviewedRevision: revision };
-  const result = useMemo(() => reviewScore(grading, 'initial_review', draft.score), [grading, draft.score]);
+  const result = useMemo(() => checked ?? reviewScore(grading, 'initial_review', draft.score), [checked, grading, draft.score]);
   return <>
     <div className="subjective-row">
       <small className="subjective-title">{t('authoring.subjective.mockHint')}</small>
@@ -50,7 +52,7 @@ export function MockReview({ grading, children, revision, value, onChange, onRes
       </div>
       <div className="subjective-row" aria-live="polite">
         {grading.mode === 'analytic' && <span>{t('authoring.subjective.coverage', { graded: count - result.issues.size, count })}</span>}
-        <ReviewScoreSummary grading={grading} result={result}
+        <ReviewScoreSummary grading={grading} result={result} points={points}
           locate={() => fields.current?.querySelector<HTMLInputElement>('[data-review-issue]')?.focus()} />
       </div>
     </>}

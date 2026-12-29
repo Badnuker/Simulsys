@@ -115,8 +115,14 @@ function GroupEditor({
     syncingTarget !== null || batchImporting;
   const saveBusy = inlineSaveBlocked || savingMembers.size > 0;
   const [mode, setMode] = useState<PreviewMode>('edit');
-  const [trial, setTrial] = useState<TrySession>(() => ({ responses: new Map(), flagged: [] }));
+  const [trial, setTrial] = useState<TrySession>(() => ({ responses: new Map(), trials: new Map(), flagged: [] }));
   const editingScroll = useRef<number | null>(null);
+  const [trialTarget, setTrialTarget] = useState<string>();
+  function openTrial(id?: string) {
+    editingScroll.current = window.scrollY;
+    setTrialTarget(id);
+    setMode('solve');
+  }
   const editing = mode === 'edit';
 
   useLayoutEffect(() => {
@@ -205,7 +211,7 @@ function GroupEditor({
   }, [members, inlineDrafts]);
   const preview = useGroupPreview(detail.id, previewMembers, plugins, mode);
   const files = preview.questions.some(q => isSubjectivePlugin(q.plugin_id) && allowsFiles(q.public_problem_config ?? {}));
-  const platform = useFileLimits(files);
+  const platform = useFileLimits(files || (!editing && preview.questions.some(q => isSubjectivePlugin(q.plugin_id))));
   const issues = useMemo(() => {
     const checks = new Map<string, SubjectiveIssue[]>();
     for (const member of previewMembers) {
@@ -669,13 +675,13 @@ function GroupEditor({
           title={title.trim() || detail.title}
           statementMd={statementMd}
           preview={preview}
+          platform={platform}
           grading={mode === 'grade'}
           onGrade={(grade) => setMode(grade ? 'grade' : 'solve')}
-          saved={trial}
-          onClose={(session) => {
-            setTrial(session);
-            setMode('edit');
-          }}
+          session={trial}
+          setSession={setTrial}
+          initialMember={trialTarget}
+          onClose={() => setMode('edit')}
         />
       </div>
     );
@@ -733,10 +739,7 @@ function GroupEditor({
               className="btn btn-sm"
               data-testid="group-try-open"
               disabled={!members.length || saving || publishing}
-              onClick={() => {
-                editingScroll.current = window.scrollY;
-                setMode('solve');
-              }}
+              onClick={() => openTrial()}
             >
               {t('groupTry.open')}
             </button>
@@ -1119,6 +1122,8 @@ function GroupEditor({
                         onChange={(e) => updateMemberPoints(idx, e.target.value)}
                         data-testid={`member-points-input-${idx}`}
                       />
+                      <button type="button" className="btn btn-xs" disabled={saving || publishing}
+                        onClick={() => openTrial(m.localKey)}>{t('groupTry.tryMember')}</button>
                       {m.source_visibility_scope === 'group_private' ? (
                         <>
                           <button

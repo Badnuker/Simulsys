@@ -204,10 +204,15 @@ func (s *ProblemService) createRevisionWithImages(ctx context.Context, tx pgx.Tx
 	return nil
 }
 
-func (s *ProblemService) CanReadRevisionImage(ctx context.Context, actor *auth.Principal, id, revID uuid.UUID, member, digest string) (bool, error) {
-	view, err := s.GetRevision(ctx, actor, id, revID, true)
+func (s *ProblemService) CanReadRevisionImage(ctx context.Context, actor *auth.Principal, id, revID uuid.UUID, member, digest string, authorView bool) (bool, error) {
+	// Mock review requests the pinned source directly. Maintaining a group
+	// never grants access to private grading images of its library members.
+	view, err := s.GetRevision(ctx, actor, id, revID, !authorView || member != "")
 	if err != nil {
 		return false, err
+	}
+	if rev, ok := view.(RevisionAuthorView); ok {
+		return s.problems.HasRevisionImage(ctx, rev.ID, digest, true)
 	}
 	return s.readViewImage(ctx, view, member, digest)
 }

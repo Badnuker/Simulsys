@@ -361,7 +361,7 @@ describe('ProblemGroupWorkbench & Library Integration', () => {
     expect(Object.entries(localStorage)).toEqual(storage);
   });
 
-  it('scores only authorized objective items at assigned points, including false, proportional credit and partial blanks', async () => {
+  it('combines authorized objective credit and a manually reviewed partial answer at the assigned weights', async () => {
     const user = userEvent.setup();
     const subjective = {
       ...MOCK_PLUGINS[0], plugin_id: 'builtin.subjective',
@@ -415,15 +415,21 @@ describe('ProblemGroupWorkbench & Library Integration', () => {
     await user.type(within(screen.getByTestId('objective-blank-left')).getByRole('textbox'), 'hidden answer');
     await user.type(screen.getByTestId('markdown-editor-textarea'), 'My essay');
     expect(screen.getByTestId('markdown-word-count')).toHaveTextContent('5–25');
-    expect(document.querySelector('input[type=file]:enabled')).toBeNull();
+    expect(screen.getByTestId('attachment-file-input')).toBeInTheDocument();
     expect(screen.getByTestId('group-try-view')).not.toHaveTextContent(/secret answer|Private notes|Private rationale|Unrelated draft/);
     await user.click(screen.getByTestId('group-try-grade'));
     expect(await screen.findByTestId('group-try-score')).toHaveTextContent('50 / 60');
-    expect(screen.getByTestId('group-try-skipped')).toHaveTextContent(/2.*40/);
+    expect(screen.getByTestId('group-try-pending')).toHaveTextContent(/1.*20/);
+    expect(screen.getByTestId('group-try-skipped')).toHaveTextContent(/1.*20/);
     expect(screen.getAllByTestId('objective-grade-card')).toHaveLength(4);
     expect(screen.getByTestId('objective-report-blank-right')).toHaveTextContent('secret answer');
     expect(screen.getByTestId('objective-report-explanation')).toHaveTextContent('Private rationale');
-    expect(screen.getByTestId('group-try-view')).not.toHaveTextContent(/Private notes|Unrelated draft/);
+    const essay = within(screen.getByTestId('group-member-section-essay'));
+    expect(essay.getByText('Private notes')).toBeVisible();
+    expect(screen.getByTestId('group-try-view')).not.toHaveTextContent('Unrelated draft');
+    fireEvent.change(essay.getByRole('spinbutton'), { target: { value: '8' } });
+    expect(screen.getByTestId('group-try-score')).toHaveTextContent('66 / 80');
+    expect(screen.queryByTestId('group-try-pending')).toBeNull();
     expect(problemsApi.getRevision).toHaveBeenCalledWith('source-locked', 'pinned');
     await user.click(screen.getByTestId('group-try-solve'));
     expect(screen.getByTestId('markdown-editor-textarea')).toHaveValue('My essay');

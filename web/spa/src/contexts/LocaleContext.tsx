@@ -3,7 +3,7 @@ import { DEFAULT_LOCALE, translate, type Locale, type TranslationKey } from '../
 
 const LOCALE_STORAGE_KEY = 'simulsys.locale';
 
-interface LocaleContextValue {
+export interface LocaleContextValue {
   locale: Locale;
   setLocale: (next: Locale) => void;
   toggleLocale: () => void;

@@ -47,6 +47,7 @@ function slotRevision(id: string, projected?: Record<string, unknown>) {
 function servePreview(revision?: (path: string) => Response | Promise<Response>) {
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
     const path = String(url);
+    if (path === '/data/v1/uploads/attachment-limits') return Response.json({ count: 2, file_bytes: 10, total_bytes: 12 });
     if (path.startsWith('/api/v1/plugins/')) {
       const id = path.split('/')[4];
       return Response.json({
@@ -54,7 +55,9 @@ function servePreview(revision?: (path: string) => Response | Promise<Response>)
         execution_mode: 'single_shot', answer_payload_schema: { type: 'object' },
         ...(id === simulator.plugin_id
           ? { ui_slots: { answer_input: { entry: 'answer.html', mode: 'replace' } } }
-          : { ui_schema: { answer_input: { widget: 'form', layout: 'objective_item' } } }),
+          : { ui_schema: { answer_input: id === 'builtin.subjective'
+            ? { widget: 'markdown_editor', attachments_widget: 'attachment_uploader' }
+            : { widget: 'form', layout: 'objective_item' } } }),
       });
     }
     if (revision && path.startsWith('/api/v1/problems/')) return revision(path);
@@ -190,6 +193,40 @@ describe('Problem Group student and grading previews', () => {
     expect(await screen.findByText(/Could not load the pinned problem revision/)).toBeInTheDocument();
     expect(screen.queryByTestId('toggle-member-slot')).not.toBeInTheDocument();
     expect(screen.queryByTestId('plugin-slot-iframe-answer_input')).not.toBeInTheDocument();
+  });
+
+  it('shares only platform quotas between copies of a pinned essay and never borrows private draft rules', async () => {
+    const user = userEvent.setup();
+    const source = member('first', { manual_grading: { mode: 'holistic', max_points: 10, grading_notes_md: 'Other draft' } }, {
+      source_plugin_id: 'builtin.subjective', source_visibility_scope: 'library', pinned_source_revision_id: 'pinned',
+      source_public_config: { answer_mode: 'file', max_attachments: 2 },
+    });
+    servePreview(() => Response.json({ revision: {
+      id: 'pinned', problem_id: source.source_problem_id, plugin_id: source.source_plugin_id,
+      plugin_version: source.source_plugin_version, statement_md: 'Stem first', public_problem_config: source.source_public_config,
+    } }));
+    renderGroup([source, { ...source, localKey: 'second', member_id: 'second' }]);
+    await user.click(screen.getByTestId('group-try-open'));
+    const first = within(screen.getByTestId('group-member-section-first'));
+    const second = within(screen.getByTestId('group-member-section-second'));
+    const input = await first.findByTestId('attachment-file-input');
+    await user.upload(input, new File(['12345678'], 'one.pdf'));
+    const other = second.getByTestId('attachment-file-input');
+    await user.upload(other, new File(['12345'], 'over.pdf'));
+    expect(second.getByRole('alert')).toHaveTextContent(/4 B|group file limit/i);
+    expect(screen.getByTestId('group-answer-sheet-progress')).toHaveTextContent('1 / 2');
+    await user.upload(other, new File(['1234'], 'two.pdf'));
+    expect(screen.getByTestId('group-answer-sheet-progress')).toHaveTextContent('2 / 2');
+    await user.upload(input, new File(['1'], 'extra.pdf'));
+    expect(first.getByRole('alert')).toHaveTextContent(/count|group file limit/i);
+    await user.click(first.getByRole('button', { name: 'Reset this question' }));
+    expect(second.getByTestId('uploaded-attachment-0')).toHaveTextContent('two.pdf');
+    await user.upload(other, new File(['12345678'], 'fits.pdf'));
+    expect(second.getByTestId('uploaded-attachment-1')).toHaveTextContent('fits.pdf');
+    await user.click(screen.getByTestId('group-try-grade'));
+    expect(await second.findByText(/cannot view the grading rules/i)).toBeVisible();
+    expect(screen.getByTestId('group-try-view')).not.toHaveTextContent('Other draft');
+    expect(screen.queryByTestId('group-try-score')).toBeNull();
   });
 
   it('does not use an unrelated draft to grade a deferred, then unauthorized objective revision', async () => {

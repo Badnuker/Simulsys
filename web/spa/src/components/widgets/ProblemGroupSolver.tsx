@@ -1,9 +1,10 @@
-import { useContext, useId, useMemo, useState, type ReactNode } from 'react';
+import { useContext, useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 import { memberImageSource, ProblemImageSource } from '../../contexts/ProblemImages';
 import type { AttachmentUploadContext } from '../../api/submissions';
 import { useLocale } from '../../contexts/LocaleContext';
 import type { AnswerAttachment, GroupRevisionMemberPublicView, PluginUIDescriptor } from '../../types/api';
 import { useFileLimits } from '../../utils/answerFiles';
+import type { AnswerCheck } from '../../utils/subjectiveAnswer';
 import { formatBytes } from '../../utils/format';
 import { isAnswerReady } from '../../utils/answerReadiness';
 import {
@@ -47,6 +48,9 @@ export interface ProblemGroupSolverProps {
   preview?: boolean;
   resetKey?: number;
   previewIssues?: Record<string, string>;
+  previewAnswers?: ReadonlyMap<string, { check: AnswerCheck; content: ReactNode }>;
+  previewTarget?: { id: string; review: boolean };
+  onResetMember?: (memberId: string) => void;
   renderMemberFeedback?: (memberId: string) => ReactNode;
 }
 
@@ -64,7 +68,8 @@ export function ProblemGroupSolver({
   onMemberAnswerChange, onToggleFlag, onRetryMember, canRetryMember, files, onAttachmentsChange,
   onSubmitGroup, submitting = false, readOnly = false, draftSavedLocally, submitError,
   practice = false, invalidAnswer,
-  uploadContext, footerMeta, preview = false, resetKey = 0, previewIssues, renderMemberFeedback,
+  uploadContext, footerMeta, preview = false, resetKey = 0, previewIssues, previewAnswers, renderMemberFeedback,
+  previewTarget, onResetMember,
 }: ProblemGroupSolverProps) {
   const { t } = useLocale();
   const instance = useId();
@@ -95,13 +100,15 @@ export function ProblemGroupSolver({
   const limits = useFileLimits(!preview && !!uploadContext && questions.some(q => q.descriptor?.ui_schema?.answer_input?.attachments_widget === 'attachment_uploader'));
   const flagged = useMemo(() => new Set(flaggedMembers), [flaggedMembers]);
   const rows = questions.map((q) => {
-    const progress = q.issue ? null : memberAnswerProgress(q.member, answersByMember[q.id], q.descriptor, !!files?.[q.id]?.length);
+    const trial = previewAnswers?.get(q.id);
+    const progress = q.issue ? null : trial ? { text: trial.check, answered: trial.check.state === 'pending' ? 0 : 1, total: 1 }
+      : memberAnswerProgress(q.member, answersByMember[q.id], q.descriptor, !!files?.[q.id]?.length);
     const state = progress?.text?.state ?? (!progress ? 'failed' : !progress.answered ? 'pending'
       : progress.answered < progress.total ? 'partial' : 'completed');
     const status = progress?.text?.issue ? [t(`groupSolving.${state}`), t(progress.text.issue), progress.text.fileIssue && t(progress.text.fileIssue)].filter(Boolean).join(' · ')
-      : progress && state === 'partial' ? `${t('groupSolving.partial')} ${progress.answered} / ${progress.total}`
+      : progress && !progress.text && state === 'partial' ? `${t('groupSolving.partial')} ${progress.answered} / ${progress.total}`
         : t(`groupSolving.${state}`);
-    return { ...q, state, status, text: progress?.text, flagged: flagged.has(q.id) };
+    return { ...q, trial, state, status, text: progress?.text, flagged: flagged.has(q.id) };
   });
   const unfinished = rows.filter((row) => row.state !== 'completed');
   const completed = rows.length - unfinished.length;
@@ -112,6 +119,17 @@ export function ProblemGroupSolver({
     if (heavy) setExpanded((prev) => ({ ...prev, [id]: true }));
     document.getElementById(`${instance}-${id}`)?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
   }
+
+  useEffect(() => {
+    if (!previewTarget) return;
+    const { id, review } = previewTarget;
+    const section = document.getElementById(`${instance}-${id}`);
+    if (!section) return;
+    if (!review) setExpanded(prev => ({ ...prev, [id]: true }));
+    const field = review && section.querySelector<HTMLElement>('[data-review-issue], [role="alert"] button');
+    (field || section).focus({ preventScroll: true });
+    (field || section).scrollIntoView?.({ block: field ? 'center' : 'start' });
+  }, [previewTarget, instance]);
 
   function submit(confirmed: boolean) {
     if (blocked || preview || !onSubmitGroup) return;
@@ -142,12 +160,13 @@ export function ProblemGroupSolver({
       )}
       <div className={`group-layout${pure ? '' : ' mixed'}`}>
         <div className="card group-questions" aria-label={title}>
-          {rows.map(({ member, id, descriptor, label, issue, number, heavy, showTitle, state, status, flagged }) => {
+          {rows.map(({ member, id, descriptor, label, issue, number, heavy, showTitle, state, status, flagged, trial }) => {
             const open = !heavy || !!expanded[id];
             const feedback = !issue && open ? renderMemberFeedback?.(id) : null;
             const config = member.public_problem_config;
             return (
               <section className="group-question" key={id} id={`${instance}-${id}`}
+                tabIndex={preview ? -1 : undefined}
                 data-testid={`${pure ? 'group-member-card' : 'group-member-section'}-${id}`}>
                 <header className="group-question-head">
                   <span className="group-question-no">{number}.</span>
@@ -155,7 +174,13 @@ export function ProblemGroupSolver({
                   <span className="group-weight">{member.points} {t('problems.pointsUnit')}</span>
                   {state === 'partial' && <span className="badge badge-warn" data-testid={`group-member-progress-${id}`}>{status}</span>}
                   <div className="group-actions">
-                    {!issue && feedback == null && !readOnly && (state !== 'pending' || uploading[id]) && (
+                    {onResetMember && (trial || readOnly) && (
+                      <button type="button" className="btn btn-xs" onClick={() => {
+                        setClears(prev => ({ ...prev, [id]: (prev[id] ?? 0) + 1 }));
+                        onResetMember(id);
+                      }}>{t('groupTry.resetMember')}</button>
+                    )}
+                    {!issue && !trial && feedback == null && !readOnly && (state !== 'pending' || uploading[id]) && (
                       <button type="button" className="btn btn-xs" data-testid={`clear-member-${id}`} disabled={locked}
                         onClick={() => {
                           setClears((prev) => ({ ...prev, [id]: (prev[id] ?? 0) + 1 }));
@@ -195,7 +220,7 @@ export function ProblemGroupSolver({
                     </div>
                   ) : !open ? (
                     <p className="group-muted" data-testid={`member-collapsed-hint-${id}`}>{t('groupSolving.lazyWorkspaceHint')}</p>
-                  ) : feedback != null ? (
+                  ) : trial ? <div key={clears[id] ?? 0}>{trial.content}</div> : feedback != null ? (
                     <>
                       {isObjectivePublicConfig(config) && config.kind === 'fill_blank'
                         ? <FillBlankStaticStem statementMd={member.statement_md} blanks={config.blanks ?? []} />

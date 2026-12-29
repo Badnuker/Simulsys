@@ -47,7 +47,7 @@ export function useInlineImageUpload({ editor, text, context, trial, attachments
     setError(undefined);
     return () => pending.current?.();
   }, [attachments, context?.assessmentId, context?.itemId, context?.memberId, context?.problemId, context?.revisionId,
-    trial?.edited, trial?.files, trial?.images, trial?.platform]);
+    trial?.edited, trial?.files, trial?.images, trial?.platform?.file_bytes, trial?.platform?.total_bytes]);
 
   async function insert(files: FileList) {
     if ((!context && !trial) || pending.current || !files.length) return;

@@ -139,6 +139,8 @@ func TestProblemImagesPrivateGroupMember(t *testing.T) {
 	readPicture(t, e.stuA, prefix+digest2+"?member_id=first", nil)
 	readPicture(t, e.stuA, prefix+sha, nil)
 	readPicture(t, e.stuA, prefix+secret+"?member_id=first", nil)
+	readPicture(t, e.stuA, prefix+secret+"?member_id=first&view=author", nil)
+	readPicture(t, e.admin, prefix+secret+"?member_id=first&view=author", nil)
 }
 
 func TestProblemImagesScoringLevels(t *testing.T) {
@@ -186,6 +188,10 @@ func TestProblemImagesFrozenVisibility(t *testing.T) {
 	readPicture(t, e.stuA, prefix+shared, diagram)
 	readPicture(t, e.stuA, prefix+answer, nil)
 	readPicture(t, e.stuA, prefix+notes, nil)
+	readPicture(t, e.inst2, prefix+notes, nil)
+	readPicture(t, e.inst2, prefix+notes+"?view=author", rubric)
+	readPicture(t, e.inst1, prefix+notes+"?view=author", nil)
+	readPicture(t, e.stuA, prefix+answer+"?view=author", nil)
 	aid := e.createAssessment(t, e.inst1, map[string]any{"during_assessment": "full_feedback"})
 	item := e.mountItem(t, e.inst1, aid, id, 10, nil)
 	limit := e.mountItem(t, e.inst1, aid, id, 10, map[string]any{"policy_overrides": map[string]any{"during_assessment": "score_and_verdict_only"}})

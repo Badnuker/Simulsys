@@ -1,4 +1,4 @@
-import { useLocale } from '../../contexts/LocaleContext';
+import { useLocale, type LocaleContextValue } from '../../contexts/LocaleContext';
 import type { SubjectivePublicConfig } from '../../types/api';
 import { allowsFiles, effectiveLimits, requirementLabels, type AttachmentLimits } from '../../utils/answerFiles';
 import { answerModeLabels } from '../../utils/subjectiveAuthoring';
@@ -20,25 +20,45 @@ export interface TrialAnswer {
   images?: ReadonlyMap<string, File>;
 }
 
+export interface ActiveTrialFiles {
+  files: File[];
+  images?: ReadonlyMap<string, File>;
+  imageBytes: number;
+}
+
+export interface CheckedTrialFiles {
+  files: File[];
+  images?: ReadonlyMap<string, File>;
+  limits?: AttachmentLimits | null;
+  issues: (string | undefined)[];
+  overBudget: boolean;
+  invalid: boolean;
+}
+
 interface Props {
   statement: string;
   config: Partial<SubjectivePublicConfig>;
   platform?: AttachmentLimits | null;
   value: TrialAnswer;
+  checkedFiles?: CheckedTrialFiles;
   onChange: (next: TrialAnswer) => void;
 }
 
 const empty: File[] = [];
 
-type TrialProps = Pick<Props, 'config' | 'platform' | 'value'>;
+type TrialProps = Pick<Props, 'config' | 'platform' | 'value' | 'checkedFiles'>;
 
-function useTrialFiles({ config, platform, value }: TrialProps) {
-  const { t } = useLocale();
+export function activeTrialFiles(config: Partial<SubjectivePublicConfig>, value: TrialAnswer): ActiveTrialFiles {
   const mode = config.answer_mode;
   const files = allowsFiles(config) ? value.files ?? empty : empty;
   const images = mode !== 'file' && config.allow_inline_images !== false ? value.images : undefined;
   let imageBytes = 0;
   if (images) for (const image of images.values()) imageBytes += image.size;
+  return { files, images, imageBytes };
+}
+
+export function checkTrialFiles({ config, platform, value }: TrialProps, t: LocaleContextValue['t'],
+  { files, images, imageBytes } = activeTrialFiles(config, value)): CheckedTrialFiles {
   // Inline images share the platform byte budget, not the question's file quota.
   const limits = platform && effectiveLimits(config, platform);
   if (platform && limits) limits.total_bytes = Math.min(limits.total_bytes, Math.max(0, platform.total_bytes - imageBytes));
@@ -49,18 +69,20 @@ function useTrialFiles({ config, platform, value }: TrialProps) {
     if (limits) return attachmentIssue(file, index + 1, total, limits, accept, t);
   });
   const invalid = files.length > 0 && (!limits || issues.some(Boolean));
-  const disabledImages = mode !== 'file' && config.allow_inline_images === false && !!value.images?.size;
-  return { files, images, limits, issues, invalid: invalid || disabledImages };
+  const disabledImages = config.answer_mode !== 'file' && config.allow_inline_images === false && !!value.images?.size;
+  const overBudget = !!images?.size && !!platform && imageBytes > platform.total_bytes;
+  return { files, images, limits, issues, overBudget, invalid: invalid || disabledImages || overBudget };
 }
 
-export function TrialResponse({ config, platform, value }: TrialProps) {
+export function TrialResponse({ config, platform, value, checkedFiles }: TrialProps) {
   const { t } = useLocale();
-  const { files, images, issues, invalid } = useTrialFiles({ config, platform, value });
+  const { files, images, issues, invalid, overBudget } = checkedFiles ?? checkTrialFiles({ config, platform, value }, t);
   const text = config.answer_mode === 'file' ? '' : value.text ?? config.answer_template_md ?? '';
   const { state, issue, fileIssue } = checkSubjectiveAnswer(config, text, !!files.length, images);
   return <section className="card card-pad rubric-editor">
     <strong>{t('review.studentAnswerTitle')} · {t(`groupSolving.${invalid ? 'partial' : state}`)}</strong>
     {issue && <small className="subjective-warning">{t(issue)}{fileIssue && ` · ${t(fileIssue)}`}</small>}
+    {overBudget && <small className="subjective-error">{t('answerControl.imageLimit')}</small>}
     {text && <AnswerMarkdown text={text} config={config} local={images} />}
     {files.map((file, index) => <div className="subjective-row" key={`${file.name}-${index}`}>
       <span>{file.name} · {formatBytes(file.size)} · {file.type || 'application/octet-stream'}</span>
@@ -70,10 +92,10 @@ export function TrialResponse({ config, platform, value }: TrialProps) {
   </section>;
 }
 
-export function SubjectiveTrial({ statement, config, platform, value, onChange }: Props) {
+export function SubjectiveTrial({ statement, config, platform, value, checkedFiles, onChange }: Props) {
   const { t } = useLocale();
   const mode = config.answer_mode;
-  const { files, images, limits, issues, invalid } = useTrialFiles({ config, platform, value });
+  const { files, images, limits, issues, invalid, overBudget } = checkedFiles ?? checkTrialFiles({ config, platform, value }, t);
   function change(text: string, local = value.images) {
     onChange({ ...value, text, images: activeTrialImages(text, local) });
   }
@@ -91,6 +113,7 @@ export function SubjectiveTrial({ statement, config, platform, value, onChange }
       {config.answer_instructions_md && <SafeMarkdown content={config.answer_instructions_md} />}
       <span aria-live="polite">{!files.length ? t('answerFiles.missing') : t(invalid ? 'groupSolving.partial' : 'groupSolving.completed')}</span>
     </>}
+    {overBudget && <small className="subjective-error">{t('answerControl.imageLimit')}</small>}
     {mode && mode !== 'file' && <MarkdownEditorWidget config={config}
       trial={{ files, invalid, images, platform, change, edited: value.text !== undefined }}
       value={value.text ?? config.answer_template_md ?? ''}

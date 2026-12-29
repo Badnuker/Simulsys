@@ -105,7 +105,8 @@ func (h problemImageHandler) download(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var allowed bool
-	member := r.URL.Query().Get("member_id")
+	query := r.URL.Query()
+	member := query.Get("member_id")
 	switch {
 	case r.PathValue("assessment_id") != "":
 		id, aErr := uuid.Parse(r.PathValue("assessment_id"))
@@ -124,7 +125,7 @@ func (h problemImageHandler) download(w http.ResponseWriter, r *http.Request) {
 			if raw := r.PathValue("revision_id"); raw != "" {
 				rev, rErr := uuid.Parse(raw)
 				if rErr == nil {
-					allowed, err = h.problems.CanReadRevisionImage(r.Context(), actor, id, rev, member, digest)
+					allowed, err = h.problems.CanReadRevisionImage(r.Context(), actor, id, rev, member, digest, query.Get("view") == "author")
 				}
 			} else {
 				allowed, err = h.problems.CanReadDraftImage(r.Context(), actor, id, digest)

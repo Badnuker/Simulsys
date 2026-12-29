@@ -5,6 +5,7 @@ import type { TranslationKey } from '../../i18n';
 import type {
   GroupDraftMemberView,
   GroupRevisionMemberPublicView,
+  ManualGrading,
   ObjectivePublicConfig,
   PluginListItem,
   PluginUIDescriptor,
@@ -16,6 +17,7 @@ import { objectiveAnswerIdentity, readObjectiveConfig } from '../../utils/object
 import { isObjectivePublicConfig } from '../../utils/objectiveProgress';
 import { isObjectivePlugin, isSubjectivePlugin } from '../../utils/pluginPresentation';
 import { projectStudentVisible } from '../../utils/studentVisibility';
+import type { SubjectiveDraft } from '../../utils/subjectiveAuthoring';
 
 export interface EditableMember extends GroupDraftMemberView {
   localKey: string;
@@ -40,6 +42,7 @@ export interface GroupPreview {
   descriptors: Record<string, PluginUIDescriptor | null>;
   issues: Record<string, string>;
   references: Map<string, Config>;
+  manual: Map<string, ManualGrading>;
   gradeIssues: Map<string, TranslationKey>;
   loading: boolean;
   shuffle: Shuffle;
@@ -134,6 +137,16 @@ function usePreviewResources<T>() {
   return [results, load] as const;
 }
 
+async function readPinned(m: EditableMember, id: string, solve: boolean) {
+  const { revision } = solve
+    ? await problemsApi.getRevision(m.source_problem_id, id, 'solve')
+    : await problemsApi.getRevision(m.source_problem_id, id);
+  if (revision.id !== id || revision.problem_id !== m.source_problem_id || revision.problem_kind === 'group' ||
+    revision.plugin_id !== m.source_plugin_id || revision.plugin_version !== m.source_plugin_version ||
+    typeof revision.statement_md !== 'string' || (solve && !revision.public_problem_config)) return null;
+  return revision;
+}
+
 export function useGroupPreview(
   groupId: string,
   members: EditableMember[],
@@ -143,23 +156,13 @@ export function useGroupPreview(
   const { t } = useLocale();
   const [shuffle, setShuffle] = useState({ items: false, options: false, seed: 1 });
   const [revisions, loadRevision] = usePreviewResources<ProblemRevisionPublic>();
+  const [reviewRules, loadRules] = usePreviewResources<ProblemRevisionPublic>();
   const [descriptors, loadDescriptor] = usePreviewResources<PluginUIDescriptor>();
 
   const loadSource = useCallback((m: EditableMember, retry = false) => {
     const id = m.pinned_source_revision_id;
     if (!id || m.source_visibility_scope === 'group_private') return;
-    loadRevision(id, async () => {
-      const objective = isObjectivePlugin(m.source_plugin_id);
-      const { revision } = objective
-        ? await problemsApi.getRevision(m.source_problem_id, id)
-        : await problemsApi.getRevision(m.source_problem_id, id, 'solve');
-      if (revision.id !== id || revision.problem_id !== m.source_problem_id || revision.problem_kind === 'group' ||
-        revision.plugin_id !== m.source_plugin_id || revision.plugin_version !== m.source_plugin_version ||
-        typeof revision.statement_md !== 'string') return null;
-      // Only the server can authorize and project a library config for a plugin slot.
-      if (!objective && !revision.public_problem_config) return null;
-      return revision;
-    }, retry);
+    loadRevision(id, () => readPinned(m, id, !isObjectivePlugin(m.source_plugin_id)), retry);
   }, [loadRevision]);
 
   const loadPlugin = useCallback((m: EditableMember, retry = false) => {
@@ -187,15 +190,23 @@ export function useGroupPreview(
   useEffect(() => {
     for (const m of required.values()) loadSource(m);
     if (mode !== 'edit') {
-      for (const m of members) loadPlugin(m);
+      for (const m of members) {
+        loadPlugin(m);
+        // Never pass a library author's private grading rules to the answer surface.
+        const pin = m.pinned_source_revision_id;
+        if (mode === 'grade' && pin && m.source_visibility_scope !== 'group_private' && isSubjectivePlugin(m.source_plugin_id)) {
+          loadRules(pin, () => readPinned(m, pin, false));
+        }
+      }
     }
-  }, [members, mode, required, loadSource, loadPlugin]);
+  }, [members, mode, required, loadSource, loadPlugin, loadRules]);
 
   const preview = useMemo(() => {
     const issues: Record<string, string> = Object.create(null);
     const retryable = new Set<string>();
     const gradeIssues = new Map<string, TranslationKey>();
     const references = new Map<string, Config>();
+    const manual = new Map<string, ManualGrading>();
     const ordered = shuffle.items ? shufflePreview(members, `preview:items:${groupId}:${shuffle.seed}`) : members;
     let loading = false;
     const questions = ordered.map((m, index): GroupRevisionMemberPublicView => {
@@ -212,6 +223,16 @@ export function useGroupPreview(
       if (inline && raw && isSubjectivePlugin(m.source_plugin_id)) {
         const manifest = plugins.find((pl) => pl.plugin_id === m.source_plugin_id && pl.version === m.source_plugin_version)?.manifest;
         config = projectStudentVisible(manifest?.problem_config_schema, raw).projected;
+      }
+      if (mode === 'grade' && isSubjectivePlugin(m.source_plugin_id)) {
+        const author = !inline && pin ? reviewRules[pin] : undefined;
+        const draft: SubjectiveDraft | undefined = inline ? raw : author?.problem_config;
+        if (draft?.manual_grading?.mode) manual.set(id, draft.manual_grading);
+        else if (inline) gradeIssues.set(id, 'authoring.subjective.invalidRules');
+        else if (pin && author === undefined) {
+          loading = true;
+          gradeIssues.set(id, 'common.loading');
+        } else gradeIssues.set(id, author === null ? 'groupTry.loadRules' : 'groupTry.noRules');
       }
       // Validate the original rows before the draft parser filters malformed entries.
       const inputConfig = config ?? (objective ? raw : undefined);
@@ -270,14 +291,16 @@ export function useGroupPreview(
       };
     });
     const quickIds = ordered.map((m, i) => m.member_id || i);
-    return { questions, quickIds, issues, references, gradeIssues, loading, retryable };
-  }, [members, plugins, revisions, descriptors, required, shuffle, groupId, mode, t]);
+    return { questions, quickIds, issues, references, manual, gradeIssues, loading, retryable };
+  }, [members, plugins, revisions, reviewRules, descriptors, required, shuffle, groupId, mode, t]);
 
   function retry(id: string) {
     const source = members.find((m) => m.localKey === id);
     if (!source) return;
     const plugin = descriptorKey(source.source_plugin_id, source.source_plugin_version);
     if (source.pinned_source_revision_id && revisions[source.pinned_source_revision_id] === null) loadSource(source, true);
+    const pin = source.pinned_source_revision_id;
+    if (pin && reviewRules[pin] === null) loadRules(pin, () => readPinned(source, pin, false), true);
     if (descriptors[plugin] === null) loadPlugin(source, true);
   }
 
@@ -290,6 +313,6 @@ export function answerIdentity(member: GroupRevisionMemberPublicView): string {
   const obj = member.plugin_id === 'builtin.objective' && isObjectivePublicConfig(config) ? config : undefined;
   return JSON.stringify([
     member.child_problem_id, member.child_problem_revision_id, member.plugin_id, member.plugin_version,
-    obj ? objectiveAnswerIdentity(member.statement_md, obj) : member.statement_md,
+    obj ? objectiveAnswerIdentity(member.statement_md, obj) : isSubjectivePlugin(member.plugin_id) ? null : member.statement_md,
   ]);
 }
