@@ -3,10 +3,15 @@ param(
     [switch]$Short,
     [switch]$ProtoCheck,
     [switch]$StrictPython,
-    [switch]$StrictWeb
+    [switch]$StrictWeb,
+    [int]$GoParallelism = 0
 )
 
 $ErrorActionPreference = "Stop"
+if ($PSBoundParameters.ContainsKey("GoParallelism") -and $GoParallelism -lt 1) {
+    [Console]::Error.WriteLine("-GoParallelism must be a positive integer.")
+    exit 1
+}
 $RepoRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
 Push-Location $RepoRoot
 
@@ -147,6 +152,8 @@ function Invoke-PythonSDKTests {
 $prevStrictPython = $env:SIMULSYS_STRICT_PYTHON
 $prevPythonBin = $env:SIMULSYS_PYTHON_BIN
 $prevGoCache = $env:GOCACHE
+$hadGoFlags = Test-Path Env:GOFLAGS
+$prevGoFlags = $env:GOFLAGS
 
 function Ensure-WritableGoCache {
     param([string]$Root)
@@ -173,6 +180,16 @@ function Ensure-WritableGoCache {
 }
 
 try {
+    if ($PSBoundParameters.ContainsKey("GoParallelism")) {
+        $parallelFlag = "-p=$GoParallelism"
+        if ($hadGoFlags -and -not [string]::IsNullOrWhiteSpace($env:GOFLAGS)) {
+            $env:GOFLAGS = "$($env:GOFLAGS.Trim()) $parallelFlag"
+        } else {
+            $env:GOFLAGS = $parallelFlag
+        }
+        Write-Host "==> Using Go parallelism $GoParallelism (GOFLAGS: $parallelFlag)"
+    }
+
     Ensure-WritableGoCache -Root $RepoRoot
 
     Write-Host "==> go vet ./..."
@@ -279,5 +296,10 @@ try {
     $env:SIMULSYS_STRICT_PYTHON = $prevStrictPython
     $env:SIMULSYS_PYTHON_BIN = $prevPythonBin
     $env:GOCACHE = $prevGoCache
+    if ($hadGoFlags) {
+        $env:GOFLAGS = $prevGoFlags
+    } else {
+        Remove-Item Env:GOFLAGS -ErrorAction SilentlyContinue
+    }
     Pop-Location
 }

@@ -52,7 +52,9 @@ pnpm --filter @simulsys/e2e test:e2e
 .\scripts\install-hooks.ps1      # 可选：安装或覆盖本地 pre-commit 钩子
 ```
 
-默认和 `-Short` 模式会在依赖就绪时运行 Python 与 Web 检查；加 `-StrictPython -StrictWeb` 可要求依赖齐备。Playwright 和 Compose 测试仍需单独运行。
+`check.ps1` 默认和 `-Short` 模式会在依赖就绪时运行 Python 与 Web 检查；加 `-StrictPython -StrictWeb` 可要求依赖齐备。加 `-GoParallelism 2` 限制 Go 包并行度，不改变测试超时。
+
+完整交付使用 `pwsh -File scripts/check-delivery.ps1 -GoParallelism 2`，依次构建前端、运行完整 `check.ps1`、运行全套 Playwright。任一步失败即停止。脱敏后的日志位于 `dist/check-delivery/`，可用 `node scripts/summarize-test-logs.mjs dist/check-delivery/check.log` 单独提取失败信息。Compose 冒烟另行运行。
 
 ## 修改协议
 
