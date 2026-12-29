@@ -294,6 +294,7 @@ export const enUS: TranslationDictionary = {
   },
   report: {
     title: 'Grade Report',
+    unavailable: 'Grade report not found or access denied.',
     noEvaluationSelected:
       'No evaluation selected yet. Submit an answer or select one from Submissions.',
     liveStreamConnected: 'Live SSE Connected',

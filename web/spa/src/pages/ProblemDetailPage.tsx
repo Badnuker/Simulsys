@@ -1,27 +1,21 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { AnswerInputSlot } from '../components/plugin/AnswerInputSlot';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
-import { ApiError } from '../api/client';
-import { problemsApi } from '../api/problems';
 import { submissionsApi } from '../api/submissions';
-import { extractAllowedLanguages } from '../components/widgets/AnswerInputRenderer';
+import { AnswerInputSlot } from '../components/plugin/AnswerInputSlot';
 import { GradeReportWidget } from '../components/widgets/GradeReportWidget';
 import { ProblemGroupSolver } from '../components/widgets/ProblemGroupSolver';
-import { hasInlineFillBlanks } from '../components/widgets/FillBlankInlineStem';
 import { SafeMarkdown } from '../components/widgets/SafeMarkdown';
 import { useOptionalAuth } from '../contexts/AuthContext';
 import { useLocale } from '../contexts/LocaleContext';
 import { useEvaluationLiveStream } from '../hooks/useEvaluationLiveStream';
 import type { TranslationKey } from '../i18n';
 import type {
-  AnswerAttachment,
   EvaluationView,
   OICodingPublicConfig,
   ObjectivePublicConfig,
-  PluginUIDescriptor,
-  ProblemSummary,
   ShortAnswerPublicConfig,
   SubmissionView,
+  User,
 } from '../types/api';
 import {
   formatDateTime,
@@ -30,26 +24,10 @@ import {
   shortId,
   verdictBadgeClass,
 } from '../utils/format';
-import {
-  validateAgainstJsonSchema,
-  type SchemaValidationError,
-} from '../utils/jsonSchemaValidator';
-import {
-  buildFreePracticeDraftKey,
-  clearLocalAnswerDraft,
-  loadLocalAnswerDraft,
-  saveLocalAnswerDraft,
-} from '../utils/objectiveDraftStorage';
-import { computeObjectiveAnswerProgress, hasNonEmptyAnswerContent, isObjectivePublicConfig } from '../utils/objectiveProgress';
-import {
-  buildFreePracticeGroupDraftKey,
-  buildGroupSubmissionContent,
-  clearGroupDraftState,
-  descriptorKey,
-  loadGroupDraftState,
-  mergePreservedGroupAnswers,
-  saveGroupDraftState,
-} from '../utils/groupSolving';
+import type { SchemaValidationError } from '../utils/jsonSchemaValidator';
+import { computeObjectiveAnswerProgress, hasNonEmptyAnswerContent } from '../utils/objectiveProgress';
+import { SolveUnavailable, useSolveWorkspace, type SolveWorkspace } from './useSolveWorkspace';
+import { useSubmissionReport } from './useSubmissionReport';
 
 type StudentSubPage = 'solve' | 'report' | 'submissions';
 
@@ -60,393 +38,92 @@ function parseSubPage(raw: string | null): StudentSubPage {
   return 'solve';
 }
 
-function buildInitialAnswerContent(
-  descriptor: PluginUIDescriptor | null,
-  publicConfig: Record<string, unknown> | undefined,
-): Record<string, unknown> {
-  const widget = descriptor?.ui_schema?.answer_input?.widget;
-  if (widget === 'code_editor') {
-    const langField = descriptor?.ui_schema?.answer_input?.language_field || 'language';
-    const codeField = descriptor?.ui_schema?.answer_input?.code_field || 'source_code';
-    const allowed = extractAllowedLanguages(descriptor?.ui_schema, publicConfig);
-    return {
-      [langField]: allowed[0] || '',
-      [codeField]: '',
-    };
-  }
-  if (widget === 'markdown_editor') {
-    return { text: '' };
-  }
-  return {};
-}
-
 export function ProblemDetailPage() {
   const { problemId = '' } = useParams();
-  const [searchParams, setSearchParams] = useSearchParams();
   const user = useOptionalAuth()?.user ?? null;
+  return <ProblemDetail key={`${problemId}:${user?.id}`} problemId={problemId} user={user} />;
+}
+
+function ProblemDetail({ problemId, user }: { problemId: string; user: User | null }) {
+  const [searchParams, setSearchParams] = useSearchParams();
   const { locale, t } = useLocale();
+  const subPage = parseSubPage(searchParams.get('tab'));
+  const target = useMemo(() => ({ problemId, userId: user?.id }), [problemId, user?.id]);
+  const { workspace, loadError, reload, submissions, setSubmissions, nextCursor, setNextCursor } = useSolveWorkspace(target);
 
-  const [subPage, setSubPage] = useState<StudentSubPage>(() =>
-    parseSubPage(searchParams.get('tab')),
-  );
-  const [problem, setProblem] = useState<ProblemSummary | null>(null);
-  const [descriptor, setDescriptor] = useState<PluginUIDescriptor | null>(null);
-  const [memberDescriptors, setMemberDescriptors] = useState<Record<string, PluginUIDescriptor | null>>({});
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
-
-  const [answerContent, setAnswerContent] = useState<Record<string, unknown>>({});
-  const [groupAnswers, setGroupAnswers] = useState<Record<string, Record<string, unknown>>>({});
-  const [flaggedMembers, setFlaggedMembers] = useState<string[]>([]);
-  const [groupDraftSaved, setGroupDraftSaved] = useState(false);
-  const [attachments, setAttachments] = useState<AnswerAttachment[]>([]);
-  const [validationErrors, setValidationErrors] = useState<SchemaValidationError[]>([]);
-  const [submitError, setSubmitError] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-
-  const [submissions, setSubmissions] = useState<SubmissionView[]>([]);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [loadingMore, setLoadingMore] = useState(false);
-
-  const [selectedSubmissionId, setSelectedSubmissionId] = useState<string | null>(() =>
-    searchParams.get('submissionId'),
-  );
-  const [selectedEvaluationId, setSelectedEvaluationId] = useState<string | null>(() =>
-    searchParams.get('evaluationId'),
-  );
-  const [initialEvaluation, setInitialEvaluation] = useState<EvaluationView | null>(null);
-
-  const syncSubPage = useCallback(
-    (next: StudentSubPage, nextSubId?: string | null, nextEvalId?: string | null) => {
-      setSubPage(next);
-      const params = new URLSearchParams(searchParams);
-      params.set('tab', next);
-      if (nextSubId !== undefined) {
-        if (nextSubId) params.set('submissionId', nextSubId);
-        else params.delete('submissionId');
-      }
-      if (nextEvalId !== undefined) {
-        if (nextEvalId) params.set('evaluationId', nextEvalId);
-        else params.delete('evaluationId');
-      }
-      setSearchParams(params, { replace: true });
-    },
-    [searchParams, setSearchParams],
-  );
-
-  // Sync URL query param changes (e.g., navigation from My Submissions).
+  const [after, setAfter] = useState<string | null>(null);
+  const [pageFailed, setPageFailed] = useState(false);
+  const historyStatus = workspace?.historyStatus ?? 'pending';
   useEffect(() => {
-    const tabParam = searchParams.get('tab');
-    if (tabParam) {
-      setSubPage(parseSubPage(tabParam));
+    if (!after) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    setPageFailed(false);
+    void submissionsApi.list({ problem_id: problemId, after: after ?? undefined, limit: 20 }, signal)
+      .then((res) => {
+        if (signal.aborted) return;
+        const rows = res.submissions ?? [];
+        setSubmissions((prev) => after ? [...prev, ...rows] : rows);
+        setNextCursor(res.next_cursor ?? null);
+      }, () => {
+        if (signal.aborted) return;
+        setPageFailed(true);
+      }).finally(() => {
+        if (!signal.aborted) setAfter(null);
+      });
+    return () => controller.abort();
+  }, [problemId, after, setSubmissions, setNextCursor]);
+
+  const [opened, setOpened] = useState<{ submission: SubmissionView; evaluation?: EvaluationView } | null>(null);
+  function syncSubPage(next: StudentSubPage, submission?: SubmissionView | null, evaluation?: EvaluationView) {
+    if (next === subPage && submission === undefined) return;
+    const params = new URLSearchParams(searchParams);
+    params.set('tab', next);
+    if (submission !== undefined) {
+      const evaluationId = evaluation?.id ?? submission?.active_evaluation_id;
+      if (submission) params.set('submissionId', submission.id);
+      else params.delete('submissionId');
+      if (evaluationId) params.set('evaluationId', evaluationId);
+      else params.delete('evaluationId');
     }
-    const subParam = searchParams.get('submissionId');
-    const evalParam = searchParams.get('evaluationId');
-    if (subParam) setSelectedSubmissionId(subParam);
-    if (evalParam) setSelectedEvaluationId(evalParam);
-  }, [searchParams]);
+    setOpened(submission ? { submission, evaluation } : null);
+    setSearchParams(params, { replace: true });
+  }
 
-  // Load problem, plugin UI descriptor, and problem-scoped submission history.
-  useEffect(() => {
-    if (!problemId) return;
-    let active = true;
-
-    async function load() {
-      setLoading(true);
-      setLoadError(null);
-      setValidationErrors([]);
-      setSubmitError(null);
-      try {
-        const probRes = await problemsApi.get(problemId);
-        if (!active) return;
-        const prob = probRes.problem;
-        setProblem(prob);
-
-        const revision = prob.latest_revision;
-        const isGroup = revision?.problem_kind === 'group' || prob.problem_kind === 'group';
-        const pluginId = revision?.plugin_id || prob.plugin_id;
-        const pluginVersion = revision?.plugin_version || prob.plugin_version;
-        const pubConfig = (revision?.public_problem_config ?? revision?.problem_config) as
-          | Record<string, unknown>
-          | undefined;
-
-        const subsPromise = submissionsApi.list({ problem_id: problemId, limit: 20 }).catch(() => ({
-          submissions: [],
-          next_cursor: null,
-        }));
-
-        if (isGroup && revision?.group_members) {
-          const uniquePairs = new Map<string, { pluginId: string; pluginVersion: string }>();
-          for (const m of revision.group_members) {
-            uniquePairs.set(descriptorKey(m.plugin_id, m.plugin_version), {
-              pluginId: m.plugin_id,
-              pluginVersion: m.plugin_version,
-            });
-          }
-          const [descEntries, subsRes] = await Promise.all([
-            Promise.all(
-              Array.from(uniquePairs.entries()).map(async ([k, pair]) => {
-                const d = await problemsApi
-                  .getPluginUIDescriptor(pair.pluginId, pair.pluginVersion)
-                  .catch(() => null);
-                return [k, d] as const;
-              }),
-            ),
-            subsPromise,
-          ]);
-          if (!active) return;
-
-          const descMap: Record<string, PluginUIDescriptor | null> = {};
-          for (const [k, d] of descEntries) {
-            descMap[k] = d;
-          }
-          setDescriptor(null);
-          setMemberDescriptors(descMap);
-          const groupDraftKey = buildFreePracticeGroupDraftKey(prob.id, revision.id);
-          const localDraft = loadGroupDraftState(groupDraftKey);
-          const latestSubContent = subsRes.submissions?.[0]?.answer_payload?.content as
-            | Record<string, unknown>
-            | undefined;
-          const merged = mergePreservedGroupAnswers(
-            revision.group_members,
-            localDraft,
-            latestSubContent,
-            descMap,
-          );
-          setGroupAnswers(merged.answers);
-          setFlaggedMembers(merged.flagged);
-          setGroupDraftSaved(Boolean(localDraft));
-          setAnswerContent({});
-          setAttachments([]);
-          setSubmissions(subsRes.submissions ?? []);
-          setNextCursor(subsRes.next_cursor ?? null);
-
-          const firstSub = subsRes.submissions?.[0];
-          if (!searchParams.get('evaluationId') && firstSub?.active_evaluation_id) {
-            setSelectedSubmissionId(firstSub.id);
-            setSelectedEvaluationId(firstSub.active_evaluation_id);
-          }
-          return;
-        }
-
-        const [descRes, subsRes] = await Promise.all([
-          problemsApi.getPluginUIDescriptor(pluginId, pluginVersion).catch(() => null),
-          subsPromise,
-        ]);
-        if (!active) return;
-
-        setDescriptor(descRes);
-        setMemberDescriptors({});
-        setGroupAnswers({});
-        setFlaggedMembers([]);
-        setGroupDraftSaved(false);
-        const draftKey = revision?.id ? buildFreePracticeDraftKey(prob.id, revision.id) : null;
-        const restored =
-          draftKey && isObjectivePublicConfig(pubConfig) ? loadLocalAnswerDraft(draftKey) : null;
-        setAnswerContent(restored ?? buildInitialAnswerContent(descRes, pubConfig));
-        setAttachments([]);
-        setSubmissions(subsRes.submissions ?? []);
-        setNextCursor(subsRes.next_cursor ?? null);
-
-        // If no evaluation was specified in query params, default to the latest submission's active evaluation.
-        const firstSub = subsRes.submissions?.[0];
-        if (!searchParams.get('evaluationId') && firstSub?.active_evaluation_id) {
-          setSelectedSubmissionId(firstSub.id);
-          setSelectedEvaluationId(firstSub.active_evaluation_id);
-        }
-      } catch (err) {
-        if (!active) return;
-        if (err instanceof ApiError && (err.status === 404 || err.status === 403)) {
-          setLoadError(t('problems.notFound'));
-        } else {
-          setLoadError(err instanceof Error ? err.message : t('common.unknownError'));
-        }
-      } finally {
-        if (active) setLoading(false);
-      }
-    }
-
-    void load();
-    return () => {
-      active = false;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [problemId]);
-
+  const latestSubmission = submissions.find((sub) => sub.user_id === user?.id && !sub.assessment_id &&
+    sub.problem_id === problemId && (loadError || sub.problem_revision_id === workspace?.revision.id)) ?? null;
+  const evaluationId = subPage === 'report' ? searchParams.get('evaluationId') : null;
+  const submissionId = subPage === 'report'
+    ? searchParams.get('submissionId') ?? (evaluationId ? null : latestSubmission?.id ?? null) : null;
+  const selection = useSubmissionReport(problemId, submissionId, evaluationId, opened, workspace);
+  const report = selection.report;
   const handleEvaluationUpdate = useCallback((updatedEval: EvaluationView) => {
-    setSubmissions((prev) =>
-      prev.map((sub) => {
-        if (sub.id !== updatedEval.submission_id && sub.active_evaluation_id !== updatedEval.id) {
-          return sub;
-        }
-        return {
-          ...sub,
-          effective_status: updatedEval.status,
-          effective_verdict: updatedEval.verdict ?? sub.effective_verdict,
-          effective_normalized_score:
-            updatedEval.effective_normalized_score ?? sub.effective_normalized_score,
-          rejudge_in_progress: !isTerminalEvaluationStatus(updatedEval.status)
-            ? sub.rejudge_in_progress
-            : false,
-        };
-      }),
-    );
-  }, []);
+    setSubmissions((prev) => prev.map((sub) => {
+      // Reading a prior evaluation must not overwrite the active rejudge's result.
+      if (sub.id !== updatedEval.submission_id || sub.active_evaluation_id !== updatedEval.id) return sub;
+      return {
+        ...sub,
+        effective_status: updatedEval.status,
+        effective_verdict: updatedEval.verdict,
+        effective_normalized_score: updatedEval.effective_normalized_score,
+        rejudge_in_progress: sub.rejudge_in_progress && !isTerminalEvaluationStatus(updatedEval.status),
+      };
+    }));
+  }, [setSubmissions]);
 
-  const {
-    evaluation: liveEvaluation,
-    connectionMode,
-    refresh: refreshEvaluation,
-  } = useEvaluationLiveStream({
-    evaluationId: selectedEvaluationId,
-    initialEvaluation,
+  const tracking = subPage !== 'report' && latestSubmission && !isTerminalEvaluationStatus(latestSubmission.effective_status)
+    ? latestSubmission : null;
+  const streamId = report?.evaluation.id ?? tracking?.active_evaluation_id ?? null;
+  const stream = useEvaluationLiveStream({
+    evaluationId: streamId,
+    initialEvaluation: report?.evaluation,
     onUpdate: handleEvaluationUpdate,
   });
+  const liveEvaluation = stream.evaluation?.id === streamId &&
+    stream.evaluation.submission_id === (report?.submission ?? tracking)?.id
+    ? stream.evaluation : report?.evaluation ?? null;
 
-  const revision = problem?.latest_revision ?? null;
-  const isProblemGroup = revision?.problem_kind === 'group' || problem?.problem_kind === 'group';
-  const canManageGroupEval = Boolean(user?.global_role === 'admin' || problem?.is_maintainer);
-  const groupMembers = revision?.group_members ?? [];
-  const publicProblemConfig = useMemo(
-    () =>
-      (revision?.public_problem_config ?? revision?.problem_config ?? {}) as Record<
-        string,
-        unknown
-      >,
-    [revision],
-  );
-
-  const statementMd = revision?.statement_md || problem?.statement_md || '';
-  const workspaceLayout =
-    descriptor?.ui_schema?.answer_input?.workspace_layout === 'inline_sheet'
-      ? 'inline_sheet'
-      : 'split';
-
-  const latestSubmission = submissions[0] ?? null;
-
-  async function handleSubmit() {
-    if (!problem || !revision || submitting) {
-      return;
-    }
-    setSubmitError(null);
-
-    if (isProblemGroup) {
-      setSubmitting(true);
-      try {
-        const content = buildGroupSubmissionContent(groupMembers, groupAnswers, memberDescriptors);
-        const res = await submissionsApi.createFreePractice(
-          problem.id,
-          {
-            schema_version: '1',
-            content,
-            attachments,
-          },
-          revision.id,
-        );
-        setSubmissions((prev) => [res.submission, ...prev]);
-        clearGroupDraftState(buildFreePracticeGroupDraftKey(problem.id, revision.id));
-        setGroupDraftSaved(false);
-        setSelectedSubmissionId(res.submission.id);
-        setSelectedEvaluationId(res.evaluation.id);
-        setInitialEvaluation(res.evaluation);
-        syncSubPage('report', res.submission.id, res.evaluation.id);
-      } catch (err) {
-        setSubmitError(err instanceof Error ? err.message : t('common.unknownError'));
-      } finally {
-        setSubmitting(false);
-      }
-      return;
-    }
-
-    // Independent client-side JSON Schema validation before submitting.
-    const schemaErrors = validateAgainstJsonSchema(
-      descriptor?.answer_payload_schema,
-      answerContent,
-    );
-
-    // Additional client-side allowed_languages check for code_editor.
-    if (descriptor?.ui_schema?.answer_input?.widget === 'code_editor') {
-      const langField = descriptor.ui_schema.answer_input.language_field || 'language';
-      const allowed = extractAllowedLanguages(descriptor.ui_schema, publicProblemConfig);
-      const chosen = typeof answerContent[langField] === 'string' ? answerContent[langField] : '';
-      if (allowed.length > 0 && !allowed.includes(chosen)) {
-        schemaErrors.push({
-          path: `/${langField}`,
-          field: langField,
-          message: `must be one of: ${allowed.join(', ')}`,
-          keyword: 'enum',
-        });
-      }
-    }
-
-    if (schemaErrors.length > 0) {
-      setValidationErrors(schemaErrors);
-      return;
-    }
-
-    setValidationErrors([]);
-    setSubmitting(true);
-    try {
-      const res = await submissionsApi.createFreePractice(
-        problem.id,
-        {
-          schema_version: '1',
-          content: answerContent,
-          attachments,
-        },
-        revision.id,
-      );
-
-      setSubmissions((prev) => [res.submission, ...prev]);
-      if (isObjectivePublicConfig(publicProblemConfig)) {
-        clearLocalAnswerDraft(buildFreePracticeDraftKey(problem.id, revision.id));
-      }
-      setSelectedSubmissionId(res.submission.id);
-      setSelectedEvaluationId(res.evaluation.id);
-      setInitialEvaluation(res.evaluation);
-      syncSubPage('report', res.submission.id, res.evaluation.id);
-    } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : t('common.unknownError'));
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
-  async function handleOpenSubmissionReport(sub: SubmissionView) {
-    let evalId = sub.active_evaluation_id ?? null;
-    if (!evalId) {
-      try {
-        const res = await submissionsApi.listEvaluations(sub.id);
-        evalId = res.evaluations?.[0]?.id ?? null;
-      } catch {
-        evalId = null;
-      }
-    }
-    setInitialEvaluation(null);
-    setSelectedSubmissionId(sub.id);
-    setSelectedEvaluationId(evalId);
-    syncSubPage('report', sub.id, evalId);
-  }
-
-  async function handleLoadMoreSubmissions() {
-    if (!nextCursor || loadingMore || !problemId) {
-      return;
-    }
-    setLoadingMore(true);
-    try {
-      const res = await submissionsApi.list({
-        problem_id: problemId,
-        after: nextCursor,
-        limit: 20,
-      });
-      setSubmissions((prev) => [...prev, ...(res.submissions ?? [])]);
-      setNextCursor(res.next_cursor ?? null);
-    } finally {
-      setLoadingMore(false);
-    }
-  }
-
-  if (loading) {
+  if (!workspace && !loadError) {
     return (
       <div className="card card-pad" style={{ color: 'var(--text-muted)' }}>
         {t('common.loading')}
@@ -454,11 +131,15 @@ export function ProblemDetailPage() {
     );
   }
 
-  if (loadError || !problem) {
+  const problem = workspace?.problem;
+  if (!workspace || !problem) {
     return (
       <div className="card card-pad" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-        <div className="alert alert-err">{loadError || t('problems.notFound')}</div>
-        <div>
+        <div role="alert" className={loadError?.code === 'NO_PUBLISHED_REVISION' ? 'alert alert-warn' : 'alert alert-err'}>
+          {loadError?.message ?? t('problems.notFound')}
+        </div>
+        <div style={{ display: 'flex', gap: '8px' }}>
+          <button type="button" className="btn btn-sm" onClick={reload}>{t('common.retry')}</button>
           <Link to="/problems" className="btn btn-sm">
             {t('problems.backToList')}
           </Link>
@@ -467,7 +148,19 @@ export function ProblemDetailPage() {
     );
   }
 
-  const canSubmit = Boolean(revision) && !submitting;
+  const hasSelection = !!(submissionId || evaluationId);
+  const paper = hasSelection ? selection.paper : workspace;
+  const revision = paper?.revision;
+  const canManageGroupEval = user?.global_role === 'admin' || (!report?.submission.assessment_id && !!problem?.is_maintainer);
+  const canResubmit = workspace && (!hasSelection || (report && !report.submission.assessment_id &&
+    report.submission.user_id === user?.id && report.submission.problem_revision_id === workspace.revision.id));
+  const badgeSubmission = hasSelection ? null : latestSubmission;
+  const badgeVerdict = liveEvaluation?.verdict ?? badgeSubmission?.effective_verdict;
+  const badgeStatus = liveEvaluation?.status ?? badgeSubmission?.effective_status;
+  const SolveView = workspace?.inline ? InlineSheetSolveView : SplitSolveView;
+  async function handleSubmit() {
+    await workspace?.submit(({ submission, evaluation }) => syncSubPage('report', submission, evaluation));
+  }
 
   return (
     <div data-testid="problem-detail-page" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
@@ -485,19 +178,25 @@ export function ProblemDetailPage() {
           <Link to="/problems" className="btn btn-xs">
             {t('problems.backToList')}
           </Link>
-          <h1 style={{ margin: 0, fontSize: '19px', fontWeight: 700 }}>{problem.title}</h1>
-          {problem.slug && (
+          <h1 style={{ margin: 0, fontSize: '19px', fontWeight: 700 }}>
+            {revision?.title ?? t(subPage === 'report' ? 'problems.subReport' : 'problems.subSubmissions')}
+          </h1>
+          {paper === workspace && problem?.slug && (
             <span className="mono" style={{ fontSize: '12.5px', color: 'var(--text-soft)' }}>
               {problem.slug}
             </span>
           )}
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-          <span className="badge badge-accent mono">
-            {revision?.plugin_id || problem.plugin_id}@
-            {descriptor?.resolved_version || revision?.plugin_version || problem.plugin_version}
-          </span>
+          {revision?.plugin_id && (
+            <span className="badge badge-accent mono">
+              {revision.plugin_id}@{paper?.descriptor?.resolved_version ?? revision.plugin_version}
+            </span>
+          )}
           {revision && <span className="badge mono">rev-{revision.revision_no}</span>}
+          {report && <span className="badge mono" title={report.submission.id}>
+            {t('submissions.colSubId')}: {shortId(report.submission.id)}
+          </span>}
         </div>
       </div>
 
@@ -509,6 +208,7 @@ export function ProblemDetailPage() {
             role="tab"
             aria-selected={subPage === 'solve'}
             data-testid="subtab-solve"
+            disabled={!!loadError}
             className={`va-subtab${subPage === 'solve' ? ' active' : ''}`}
             onClick={() => syncSubPage('solve')}
           >
@@ -521,21 +221,13 @@ export function ProblemDetailPage() {
             aria-selected={subPage === 'report'}
             data-testid="subtab-report"
             className={`va-subtab${subPage === 'report' ? ' active' : ''}`}
-            onClick={() => syncSubPage('report')}
+            onClick={() => syncSubPage('report', searchParams.has('submissionId') || searchParams.has('evaluationId')
+              ? undefined : latestSubmission)}
           >
             <span>{t('problems.subReport')}</span>
-            {(liveEvaluation || latestSubmission) && (
-              <span
-                className={verdictBadgeClass(
-                  liveEvaluation?.verdict ?? latestSubmission?.effective_verdict,
-                  liveEvaluation?.status ?? latestSubmission?.effective_status,
-                )}
-              >
-                {formatVerdictOrStatus(
-                  liveEvaluation?.verdict ?? latestSubmission?.effective_verdict,
-                  liveEvaluation?.status ?? latestSubmission?.effective_status,
-                  t,
-                )}
+            {badgeStatus && (
+              <span className={verdictBadgeClass(badgeVerdict, badgeStatus)}>
+                {formatVerdictOrStatus(badgeVerdict, badgeStatus, t)}
               </span>
             )}
           </button>
@@ -549,106 +241,29 @@ export function ProblemDetailPage() {
             onClick={() => syncSubPage('submissions')}
           >
             <span>{t('problems.subSubmissions')}</span>
-            <span className="badge mono">{submissions.length}</span>
+            <span className="badge mono">{historyStatus === 'ready' ? submissions.length : '…'}</span>
           </button>
         </div>
 
         <span style={{ fontSize: '12.5px', color: 'var(--text-soft)', paddingBottom: '6px' }}>
-          {t('problems.subTabsHint')}
+          {subPage === 'solve' && (historyStatus === 'pending' ? t('solvePage.restoring') : t('problems.subTabsHint'))}
         </span>
       </div>
 
-      {!revision && (
-        <div className="alert alert-warn">{t('problems.noPublishedRevision')}</div>
-      )}
-
-      {/* Subpage 1: Solve (Problem Group solver OR Variant A Viewport-Locked Equal-Height split/inline_sheet) */}
-      {subPage === 'solve' && (
-        isProblemGroup && revision ? (
-          <ProblemGroupSolver
-            title={problem.title}
-            statementMd={statementMd}
-            members={groupMembers}
-            descriptors={memberDescriptors}
-            answersByMember={groupAnswers}
-            attachments={attachments}
-            flaggedMembers={flaggedMembers}
-            onMemberAnswerChange={(memberId, next) => {
-              const updated = { ...groupAnswers, [memberId]: next };
-              setGroupAnswers(updated);
-              saveGroupDraftState(buildFreePracticeGroupDraftKey(problem.id, revision.id), {
-                answers: updated,
-                flagged: flaggedMembers,
-              });
-              setGroupDraftSaved(true);
-            }}
-            onAttachmentsChange={setAttachments}
-            onToggleFlag={(memberId) => {
-              const nextFlagged = flaggedMembers.includes(memberId)
-                ? flaggedMembers.filter((id) => id !== memberId)
-                : [...flaggedMembers, memberId];
-              setFlaggedMembers(nextFlagged);
-              saveGroupDraftState(buildFreePracticeGroupDraftKey(problem.id, revision.id), {
-                answers: groupAnswers,
-                flagged: nextFlagged,
-              });
-              setGroupDraftSaved(true);
-            }}
-            onSubmitGroup={() => void handleSubmit()}
-            submitting={submitting}
-            readOnly={!canSubmit}
-            draftSavedLocally={groupDraftSaved}
-            submitError={submitError}
-          />
-        ) : workspaceLayout === 'inline_sheet' ? (
-          <InlineSheetSolveView
-            problem={problem}
-            statementMd={statementMd}
-            descriptor={descriptor}
-            publicProblemConfig={publicProblemConfig}
-            answerContent={answerContent}
-            attachments={attachments}
-            validationErrors={validationErrors}
-            submitError={submitError}
-            submitting={submitting}
-            canSubmit={canSubmit}
-            latestSubmission={latestSubmission}
-            liveEvaluation={liveEvaluation}
-            onAnswerChange={(next) => {
-              setAnswerContent(next);
-              if (revision && isObjectivePublicConfig(publicProblemConfig)) {
-                saveLocalAnswerDraft(buildFreePracticeDraftKey(problem.id, revision.id), next);
-              }
-              if (validationErrors.length > 0) setValidationErrors([]);
-            }}
-            onAttachmentsChange={setAttachments}
-            onSubmit={handleSubmit}
-            onOpenReport={() => syncSubPage('report')}
-          />
+      {subPage === 'solve' && historyStatus === 'failed' && <div className="alert alert-warn" role="alert">{t('solvePage.historyFailed')}</div>}
+      {subPage === 'solve' && workspace && revision && (
+        revision.problem_kind === 'group' ? (
+          <ProblemGroupSolver key={revision.id} {...workspace.groupProps} onSubmitGroup={workspace.canSubmit ? handleSubmit : undefined} />
+        ) : !workspace.ready ? (
+          <SolveUnavailable workspace={workspace} submitTestId="submit-answer-button" />
         ) : (
-          <SplitSolveView
-            problem={problem}
-            statementMd={statementMd}
-            descriptor={descriptor}
-            publicProblemConfig={publicProblemConfig}
-            answerContent={answerContent}
-            attachments={attachments}
-            validationErrors={validationErrors}
-            submitError={submitError}
-            submitting={submitting}
-            canSubmit={canSubmit}
+          <SolveView
+            key={revision.id}
+            workspace={workspace}
             latestSubmission={latestSubmission}
             liveEvaluation={liveEvaluation}
-            onAnswerChange={(next) => {
-              setAnswerContent(next);
-              if (revision && isObjectivePublicConfig(publicProblemConfig)) {
-                saveLocalAnswerDraft(buildFreePracticeDraftKey(problem.id, revision.id), next);
-              }
-              if (validationErrors.length > 0) setValidationErrors([]);
-            }}
-            onAttachmentsChange={setAttachments}
             onSubmit={handleSubmit}
-            onOpenReport={() => syncSubPage('report')}
+            onOpenReport={() => syncSubPage('report', latestSubmission)}
           />
         )
       )}
@@ -659,45 +274,45 @@ export function ProblemDetailPage() {
           data-testid="subpage-report"
           style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}
         >
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: '10px',
-              flexWrap: 'wrap',
-            }}
-          >
-            <div style={{ display: 'flex', gap: '8px' }}>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => syncSubPage('solve')}
-              >
+          <div style={{ display: 'flex', gap: '8px' }}>
+            {workspace && (
+              <button type="button" className="btn btn-sm" onClick={() => syncSubPage('solve')}>
                 {t('problems.backToSolve')}
               </button>
+            )}
+            {workspace && canResubmit && (
               <button
                 type="button"
                 className="btn btn-sm btn-primary"
-                disabled={!canSubmit}
+                disabled={!workspace.canSubmit}
                 onClick={() => void handleSubmit()}
               >
-                {submitting ? t('problems.submitting') : t('problems.resubmit')}
+                {workspace.submitting ? t('problems.submitting') : t('problems.resubmit')}
               </button>
-            </div>
+            )}
+            <Link to="/submissions" className="btn btn-sm">{t('submissions.title')}</Link>
           </div>
 
-          <GradeReportWidget
-            evaluation={liveEvaluation}
-            submissionId={selectedSubmissionId}
-            connectionMode={connectionMode}
-            descriptor={descriptor}
-            memberDescriptors={memberDescriptors}
-            slotMode={canManageGroupEval ? 'review' : 'readonly'}
-            canRejudgeMembers={canManageGroupEval}
-            canReviewMembers={canManageGroupEval}
-            onRefresh={() => void refreshEvaluation()}
-          />
+          {selection.error ? (
+            <div role="alert" className="alert alert-err">
+              {t(selection.error)} <button type="button" className="btn btn-sm" onClick={selection.retry}>{t('common.retry')}</button>
+            </div>
+          ) : selection.loading || (!hasSelection && historyStatus === 'pending') ? (
+            <div className="card card-pad">{t('common.loading')}</div>
+          ) : (
+            <GradeReportWidget
+              key={liveEvaluation?.id}
+              evaluation={liveEvaluation}
+              submissionId={report?.submission.id}
+              connectionMode={stream.connectionMode}
+              descriptor={selection.paper?.descriptor}
+              memberDescriptors={selection.paper?.memberDescriptors}
+              slotMode={canManageGroupEval ? 'review' : 'readonly'}
+              canRejudgeMembers={canManageGroupEval}
+              canReviewMembers={canManageGroupEval}
+              onRefresh={() => void stream.refresh()}
+            />
+          )}
         </div>
       )}
 
@@ -706,11 +321,18 @@ export function ProblemDetailPage() {
         <section className="card" data-testid="subpage-submissions">
           <div className="card-head">
             <strong>{t('problems.subSubmissions')}</strong>
-            <button type="button" className="btn btn-sm" onClick={() => syncSubPage('solve')}>
-              {t('problems.backToSolve')}
-            </button>
+            {workspace && (
+              <button type="button" className="btn btn-sm" onClick={() => syncSubPage('solve')}>
+                {t('problems.backToSolve')}
+              </button>
+            )}
           </div>
-          {submissions.length === 0 ? (
+          {historyStatus === 'failed' || pageFailed ? (
+            <div role="alert" className="alert alert-err">
+              {t('common.unknownError')}
+            </div>
+          ) : null}
+          {historyStatus === 'pending' ? <div className="card-pad">{t('common.loading')}</div> : historyStatus === 'failed' ? null : submissions.length === 0 ? (
             <div className="card-pad" style={{ color: 'var(--text-muted)' }}>
               {t('submissions.empty')}
             </div>
@@ -763,7 +385,7 @@ export function ProblemDetailPage() {
                           <button
                             type="button"
                             className="btn btn-xs btn-primary"
-                            onClick={() => void handleOpenSubmissionReport(sub)}
+                            onClick={() => syncSubPage('report', sub)}
                           >
                             {t('submissions.viewReport')}
                           </button>
@@ -778,10 +400,10 @@ export function ProblemDetailPage() {
                   <button
                     type="button"
                     className="btn btn-sm"
-                    disabled={loadingMore}
-                    onClick={() => void handleLoadMoreSubmissions()}
+                    disabled={!!after}
+                    onClick={() => setAfter(nextCursor)}
                   >
-                    {loadingMore ? t('submissions.loadingMore') : t('submissions.loadMore')}
+                    {after ? t('submissions.loadingMore') : t('submissions.loadMore')}
                   </button>
                 </div>
               )}
@@ -808,20 +430,9 @@ function formatVerdictOrStatus(
 }
 
 interface SolveViewProps {
-  problem: ProblemSummary;
-  statementMd: string;
-  descriptor: PluginUIDescriptor | null;
-  publicProblemConfig: Record<string, unknown>;
-  answerContent: Record<string, unknown>;
-  attachments: AnswerAttachment[];
-  validationErrors: SchemaValidationError[];
-  submitError: string | null;
-  submitting: boolean;
-  canSubmit: boolean;
+  workspace: SolveWorkspace;
   latestSubmission: SubmissionView | null;
   liveEvaluation: EvaluationView | null;
-  onAnswerChange: (next: Record<string, unknown>) => void;
-  onAttachmentsChange: (next: AnswerAttachment[]) => void;
   onSubmit: () => Promise<void>;
   onOpenReport: () => void;
 }
@@ -845,25 +456,9 @@ function ValidationErrorBanner({ errors }: { errors: SchemaValidationError[] }) 
   );
 }
 
-function SplitSolveView({
-  problem,
-  statementMd,
-  descriptor,
-  publicProblemConfig,
-  answerContent,
-  attachments,
-  validationErrors,
-  submitError,
-  submitting,
-  canSubmit,
-  latestSubmission,
-  liveEvaluation,
-  onAnswerChange,
-  onAttachmentsChange,
-  onSubmit,
-  onOpenReport,
-}: SolveViewProps) {
+function SplitSolveView({ workspace, latestSubmission, liveEvaluation, onSubmit, onOpenReport }: SolveViewProps) {
   const { t } = useLocale();
+  const { revision, descriptor, answerProps, validationErrors, submitError, submitting, canSubmit } = workspace;
   const latestVerdict = liveEvaluation?.verdict ?? latestSubmission?.effective_verdict;
   const latestStatus = liveEvaluation?.status ?? latestSubmission?.effective_status;
   const latestScore =
@@ -875,18 +470,17 @@ function SplitSolveView({
       <div className="card va-pane-locked">
         <div className="card-head">
           <div>
-            <strong>{problem.title}</strong>
+            <strong>{revision.title}</strong>
             {descriptor?.execution_mode && (
               <div className="mono" style={{ fontSize: '12px', color: 'var(--text-soft)' }}>
                 {descriptor.execution_mode}
               </div>
             )}
           </div>
-          <span className="badge mono">split</span>
         </div>
         <div className="va-pane-body">
-          <SafeMarkdown content={statementMd} />
-          <PublicConstraintsPanel publicConfig={publicProblemConfig} />
+          <SafeMarkdown content={revision.statement_md} />
+          <PublicConstraintsPanel publicConfig={revision.public_problem_config ?? {}} />
         </div>
       </div>
 
@@ -905,15 +499,7 @@ function SplitSolveView({
               {submitError}
             </div>
           )}
-          <AnswerInputSlot
-            descriptor={descriptor}
-            publicProblemConfig={publicProblemConfig}
-            value={answerContent}
-            attachments={attachments}
-            onChange={onAnswerChange}
-            onAttachmentsChange={onAttachmentsChange}
-            errors={validationErrors}
-          />
+          <AnswerInputSlot {...answerProps} />
         </div>
         <div className="va-pane-foot">
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
@@ -950,29 +536,14 @@ function SplitSolveView({
   );
 }
 
-function InlineSheetSolveView({
-  problem,
-  statementMd,
-  descriptor,
-  publicProblemConfig,
-  answerContent,
-  attachments,
-  validationErrors,
-  submitError,
-  submitting,
-  canSubmit,
-  latestSubmission,
-  liveEvaluation,
-  onAnswerChange,
-  onAttachmentsChange,
-  onSubmit,
-  onOpenReport,
-}: SolveViewProps) {
+function InlineSheetSolveView({ workspace, latestSubmission, liveEvaluation, onSubmit, onOpenReport }: SolveViewProps) {
   const { t } = useLocale();
-  const objectiveCfg = publicProblemConfig as ObjectivePublicConfig;
+  const pane = useRef<HTMLDivElement>(null);
+  const { revision, answerProps, validationErrors, submitError, submitting, canSubmit } = workspace;
+  const objectiveCfg = (revision.public_problem_config ?? {}) as ObjectivePublicConfig;
   const totalPoints = typeof objectiveCfg.points === 'number' ? objectiveCfg.points : 1;
-  const progress = computeObjectiveAnswerProgress(publicProblemConfig, answerContent);
-  const draftSaved = hasNonEmptyAnswerContent(answerContent);
+  const progress = computeObjectiveAnswerProgress(revision.public_problem_config, answerProps.value);
+  const draftSaved = workspace.draftSaved && hasNonEmptyAnswerContent(answerProps.value);
 
   const latestVerdict = liveEvaluation?.verdict ?? latestSubmission?.effective_verdict;
   const latestStatus = liveEvaluation?.status ?? latestSubmission?.effective_status;
@@ -985,7 +556,7 @@ function InlineSheetSolveView({
       <div className="card va-pane-locked">
         <div className="card-head">
           <div>
-            <strong>{problem.title}</strong>
+            <strong>{revision.title}</strong>
             <div style={{ fontSize: '12.5px', color: 'var(--text-soft)' }}>
               {totalPoints} {t('problems.pointsUnit')}
             </div>
@@ -996,39 +567,16 @@ function InlineSheetSolveView({
                 {t('problems.draftSavedLocally')}
               </span>
             )}
-            <span className="badge badge-accent mono">inline_sheet</span>
           </div>
         </div>
-        <div className="va-pane-body">
-          {statementMd.trim() && !hasInlineFillBlanks(publicProblemConfig, statementMd) && (
-            <div
-              style={{
-                padding: '12px 14px',
-                marginBottom: '14px',
-                borderRadius: 'var(--radius-sm)',
-                border: '1px solid var(--border)',
-                background: 'var(--surface-subtle)',
-              }}
-            >
-              <SafeMarkdown content={statementMd} />
-            </div>
-          )}
+        <div className="va-pane-body" ref={pane}>
           <ValidationErrorBanner errors={validationErrors} />
           {submitError && (
             <div className="alert alert-err" style={{ marginBottom: '12px' }}>
               {submitError}
             </div>
           )}
-          <AnswerInputSlot
-            descriptor={descriptor}
-            publicProblemConfig={publicProblemConfig}
-            statementMd={statementMd}
-            value={answerContent}
-            attachments={attachments}
-            onChange={onAnswerChange}
-            onAttachmentsChange={onAttachmentsChange}
-            errors={validationErrors}
-          />
+          <AnswerInputSlot {...answerProps} />
         </div>
       </div>
 
@@ -1037,9 +585,8 @@ function InlineSheetSolveView({
         <div className="card-head">
           <strong>{t('problems.answerSheetTitle')}</strong>
           <span
-            className={`badge mono ${
-              progress.total > 0 && progress.answered === progress.total ? 'badge-ok' : 'badge-warn'
-            }`}
+            className={`badge mono ${progress.total > 0 && progress.answered === progress.total ? 'badge-ok' : 'badge-warn'
+              }`}
             data-testid="answer-sheet-progress"
           >
             {progress.answered} / {progress.total}
@@ -1063,13 +610,12 @@ function InlineSheetSolveView({
                 key={slot.id}
                 type="button"
                 onClick={() => {
-                  const targetId =
-                    objectiveCfg.kind === 'fill_blank'
-                      ? `objective-blank-${slot.id}`
-                      : 'objective-item-answer';
-                  document
-                    .getElementById(targetId)
-                    ?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                  const target = objectiveCfg.kind === 'fill_blank' ? `objective-blank-${slot.id}` : 'widget-objective-item';
+                  pane.current?.querySelectorAll<HTMLElement>('[data-testid]').forEach((element) => {
+                    if (element.dataset.testid === target) {
+                      element.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+                    }
+                  });
                 }}
                 style={{
                   padding: '9px 6px',
@@ -1131,9 +677,6 @@ function InlineSheetSolveView({
           </div>
         </div>
         <div className="va-pane-foot">
-          <span className="mono" style={{ fontSize: '12px', color: 'var(--text-soft)' }}>
-            JSON Schema
-          </span>
           <button
             type="button"
             className="btn btn-primary"

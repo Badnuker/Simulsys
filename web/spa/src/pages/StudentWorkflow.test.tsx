@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -7,13 +7,46 @@ import { ThemeProvider } from '../contexts/ThemeContext';
 import type { EvaluationView, PluginUIDescriptor, ProblemSummary, SubmissionView } from '../types/api';
 import { ProblemDetailPage } from './ProblemDetailPage';
 import { SubmissionsPage } from './SubmissionsPage';
-import { buildFreePracticeDraftKey } from '../utils/objectiveDraftStorage';
+
+vi.mock('../contexts/AuthContext', () => ({
+  useOptionalAuth: () => ({ user: { id: 'u1', global_role: 'student' } }),
+}));
 
 function jsonResp(data: unknown, status = 200) {
   return new Response(JSON.stringify(data), {
     status,
     headers: { 'Content-Type': 'application/json' },
   });
+}
+
+const choiceConfig = {
+  kind: 'single_choice', points: 10,
+  options: [{ option_id: 'a', content_md: 'Alpha' }, { option_id: 'b', content_md: 'Beta' }],
+};
+const choiceDescriptor: PluginUIDescriptor = {
+  plugin_id: 'builtin.objective', requested_version: '1.0.0', resolved_version: '1.0.1',
+  display_name: 'Objective', execution_mode: 'single_shot',
+  answer_payload_schema: { type: 'object', properties: { selected_option_id: { type: 'string' } } },
+  ui_schema: { answer_input: { widget: 'form', workspace_layout: 'inline_sheet', layout: 'objective_item' } },
+};
+
+function essayDetail(revisionId: string) {
+  const plugin = { plugin_id: 'builtin.short_answer', plugin_version: '1.0.0' };
+  const title = `Essay ${revisionId}`;
+  return {
+    problem: {
+      ...plugin, id: 'essay', title, latest_revision_id: revisionId, visibility: 'public',
+      latest_revision: {
+        ...plugin, id: revisionId, problem_id: 'essay', title, statement_md: 'Explain the result.',
+        public_problem_config: { allow_attachments: true, max_attachments: 2 }
+      },
+      ui_descriptors: [{
+        ...plugin, requested_version: '1.0.0', resolved_version: '1.0.0',
+        answer_payload_schema: { type: 'object' },
+        ui_schema: { answer_input: { widget: 'markdown_editor', attachments_widget: 'attachment_uploader' } }
+      }],
+    }
+  };
 }
 
 function renderProblemDetail(initialEntry: string) {
@@ -35,6 +68,240 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
   afterEach(() => {
     vi.restoreAllMocks();
     window.localStorage.clear();
+  });
+
+  it('distinguishes an unpublished problem from a missing one without loading authoring fields', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      jsonResp({ error: { code: 'NO_PUBLISHED_REVISION', message: 'not published' } }, 404),
+    );
+    renderProblemDetail('/problems/draft');
+    expect(await screen.findByRole('alert')).toHaveTextContent('尚未发布可用版本');
+    expect(screen.queryByTestId('submit-answer-button')).not.toBeInTheDocument();
+    expect(fetchMock).not.toHaveBeenCalledWith('/api/v1/problems/draft', expect.anything());
+  });
+
+  it('requires projected inputs, retries only the pinned plugin, and preserves a clear over the last own practice answer', async () => {
+    const user = userEvent.setup();
+    let phase = 'unprojected';
+    const submission = {
+      user_id: 'u1', problem_id: 'quiz', problem_revision_id: 'r1',
+      answer_payload: { content: { selected_option_id: 'a' } },
+    };
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/v1/problems/quiz?view=solve') {
+        return jsonResp({
+          problem: {
+            id: 'quiz', title: 'Draft title', statement_md: 'Draft stem', is_maintainer: true,
+            ui_descriptors: [phase === 'wrong-plugin' ? { ...choiceDescriptor, requested_version: '2.0.0' } : choiceDescriptor],
+            plugin_id: 'builtin.short_answer', latest_revision_id: 'r1',
+            latest_revision: {
+              id: 'r1', problem_id: 'quiz', revision_no: 1, title: '', statement_md: '',
+              plugin_id: 'builtin.objective', plugin_version: '1.0.0',
+              public_problem_config: phase === 'unprojected' ? undefined : choiceConfig,
+              problem_config: { ...choiceConfig, answer_key: 'b', explanation_md: 'Private explanation' },
+            },
+          }
+        });
+      }
+      if (url.startsWith('/api/v1/submissions?')) return jsonResp({
+        submissions: [
+          { ...submission, user_id: 'other' },
+          { ...submission, problem_revision_id: 'r0' },
+          { ...submission, assessment_id: 'exam' },
+          { ...submission, answer_payload: { content: { selected_option_id: 'b' } } },
+        ]
+      });
+      return jsonResp({}, 404);
+    });
+    const first = renderProblemDetail('/problems/quiz');
+    expect(await screen.findByTestId('submit-answer-button')).toBeDisabled();
+    expect(screen.queryByText('Alpha')).not.toBeInTheDocument();
+    expect(screen.queryByText('selected_option_id')).not.toBeInTheDocument();
+    // A retry must not rehydrate a draft changed in another tab over the open answer.
+    window.localStorage.setItem('simulsys.answer_draft.v1:problem:quiz:rev:r1:user:u1', JSON.stringify(submission.answer_payload.content));
+    phase = 'wrong-plugin';
+    await user.click(screen.getByTestId('retry-answer'));
+    expect(await screen.findByText(/已保留你的作答/)).toBeInTheDocument();
+    expect(screen.getByTestId('submit-answer-button')).toBeDisabled();
+    phase = 'ready';
+    await user.click(screen.getByTestId('retry-answer'));
+    const beta = await screen.findByTestId('objective-option-b');
+    expect(within(beta).getByRole('radio')).toBeChecked();
+    expect(screen.queryByText(/Draft title|Draft stem|Private explanation/)).not.toBeInTheDocument();
+    expect(screen.queryByTestId('local-draft-saved-badge')).not.toBeInTheDocument();
+    await user.click(screen.getByTestId('clear-answer'));
+    expect(screen.getByTestId('answer-sheet-progress')).toHaveTextContent('0 / 1');
+    first.unmount();
+    renderProblemDetail('/problems/quiz');
+    expect(within(await screen.findByTestId('objective-option-b')).getByRole('radio')).not.toBeChecked();
+    expect(screen.getByTestId('answer-sheet-progress')).toHaveTextContent('0 / 1');
+  });
+
+  it('cancels stale reads and restores only untouched answers if history arrives while editing', async () => {
+    const user = userEvent.setup();
+    const { readable, writable } = new TransformStream<Uint8Array>();
+    const history = new Response(readable, { headers: { 'Content-Type': 'application/json' } });
+    const pending: AbortSignal[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === '/api/v1/problems/set?view=solve') return jsonResp({
+        problem: {
+          id: 'set', latest_revision_id: 'r1', ui_descriptors: [choiceDescriptor], latest_revision: {
+            id: 'r1', problem_id: 'set', revision_no: 1, title: 'A quiz', statement_md: '', problem_kind: 'group',
+            group_members: ['first', 'second'].map((id) => ({
+              member_id: id, title: id, statement_md: 'Choose one', points: 1, plugin_id: 'builtin.objective',
+              plugin_version: '1.0.0', public_problem_config: choiceConfig,
+            })),
+          },
+        }
+      });
+      if (url.startsWith('/api/v1/submissions?')) {
+        pending.push(init!.signal!);
+        return history.clone();
+      }
+      return jsonResp({}, 404);
+    });
+    const original = renderProblemDetail('/problems/set');
+    await screen.findByTestId('group-member-card-first');
+    original.unmount();
+    expect(pending[0].aborted).toBe(true);
+    renderProblemDetail('/problems/set');
+    const first = within(await screen.findByTestId('group-member-card-first'));
+    const second = within(screen.getByTestId('group-member-card-second'));
+    await user.click(first.getByRole('radio', { name: /Alpha/ }));
+    await user.click(screen.getByTestId('flag-member-second'));
+    expect(screen.getByTestId('group-submit-btn')).toBeDisabled();
+    const writer = writable.getWriter();
+    await writer.write(new TextEncoder().encode(JSON.stringify({
+      submissions: [{
+        id: 's', user_id: 'u1', problem_id: 'set', problem_revision_id: 'r1',
+        answer_payload: { content: { first: { selected_option_id: 'b' }, second: { selected_option_id: 'b' } } },
+      }]
+    })));
+    await writer.close();
+    await waitFor(() => expect(second.getByRole('radio', { name: /Beta/ })).toBeChecked());
+    expect(first.getByRole('radio', { name: /Alpha/ })).toBeChecked();
+    expect(screen.getByTestId('flag-member-second')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('group-submit-btn')).toBeEnabled();
+  });
+
+  it('does not persist defaults as clears when only a flag changes while history is offline', async () => {
+    const user = userEvent.setup();
+    let offline = true;
+    const revision = {
+      id: 'set-r1', problem_id: 'set', title: 'Set', problem_kind: 'group', statement_md: '',
+      group_members: ['a', 'b'].map((id) => ({
+        member_id: id, title: id, statement_md: `Pick ${id}`,
+        points: 2, plugin_id: 'builtin.objective', plugin_version: '1.0.0', public_problem_config: choiceConfig
+      })),
+    };
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      if (String(input) === '/api/v1/problems/set?view=solve') return jsonResp({
+        problem: {
+          id: 'set', latest_revision_id: revision.id, latest_revision: revision, ui_descriptors: [choiceDescriptor],
+        }
+      });
+      if (String(input).startsWith('/api/v1/submissions?')) return offline ? jsonResp({}, 503) : jsonResp({
+        submissions: [{
+          id: 'prior', problem_id: 'set', problem_revision_id: revision.id, user_id: 'u1',
+          answer_payload: { content: { a: { selected_option_id: 'a' }, b: { selected_option_id: 'b' } } },
+        }]
+      });
+      return jsonResp({}, 404);
+    });
+    const first = renderProblemDetail('/problems/set');
+    await screen.findByRole('alert');
+    await user.click(screen.getByTestId('flag-member-a'));
+    first.unmount();
+    offline = false;
+    const restored = renderProblemDetail('/problems/set');
+    expect(await screen.findByTestId('group-answer-sheet-progress')).toHaveTextContent('2 / 2');
+    expect(screen.getByTestId('flag-member-a')).toHaveAttribute('aria-pressed', 'true');
+    await user.click(screen.getByTestId('clear-member-a'));
+    restored.unmount();
+    renderProblemDetail('/problems/set');
+    expect(await screen.findByTestId('group-answer-sheet-progress')).toHaveTextContent('1 / 2');
+    expect(within(screen.getByTestId('group-member-card-b')).getByRole('radio', { name: /Beta/ })).toBeChecked();
+    expect(screen.getByTestId('flag-member-a')).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('recovers a failed member without replacing a different child version, answers, flags or uploads', async () => {
+    const user = userEvent.setup();
+    let phase = 'offline';
+    const submitted = vi.fn();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === '/api/v1/problems/set?view=solve') {
+        return jsonResp({
+          problem: {
+            id: 'set', title: 'Not the published title', statement_md: 'Not the published passage',
+            latest_revision_id: 'set-r1', is_maintainer: true,
+            ui_descriptors: [{
+              plugin_id: 'builtin.short_answer', requested_version: '1.0.0', resolved_version: '1.0.0',
+              answer_payload_schema: { type: 'object', properties: { text: { type: 'string' } } },
+              ui_schema: { answer_input: { widget: 'markdown_editor', attachments_widget: 'attachment_uploader' } },
+            }, ...(phase === 'offline' ? [] : [choiceDescriptor])],
+            latest_revision: {
+              id: 'set-r1', problem_id: 'set', revision_no: 1, problem_kind: 'group',
+              title: 'Published set', statement_md: '', plugin_id: '', plugin_version: '',
+              group_members: [
+                {
+                  member_id: 'text', child_problem_revision_id: 'short-r1', title: 'Explanation', ordinal: 1, points: 5,
+                  statement_md: 'Explain the reasoning.', plugin_id: 'builtin.short_answer', plugin_version: '1.0.0',
+                  public_problem_config: { allow_attachments: true, max_attachments: 2 }
+                },
+                {
+                  member_id: 'pick', child_problem_revision_id: phase === 'changed' ? 'choice-r2' : 'choice-r1',
+                  title: 'Choice', ordinal: 2, points: 10, plugin_id: 'builtin.objective', plugin_version: '1.0.0',
+                  statement_md: phase === 'offline' ? undefined : 'Which letter comes first?', public_problem_config: choiceConfig
+                },
+              ],
+            },
+          }
+        });
+      }
+      if (url.startsWith('/api/v1/submissions?')) return jsonResp({ submissions: [] });
+      if (url === '/data/v1/uploads/attachments') return jsonResp({ sha256: 'abc', size_bytes: 5 });
+      if (url === '/api/v1/problems/set/submissions' && init?.method === 'POST') {
+        submitted(JSON.parse(String(init.body)));
+        return jsonResp({ error: { code: 'CONFLICT', message: 'Submission rejected' } }, 409);
+      }
+      return jsonResp({}, 404);
+    });
+    renderProblemDetail('/problems/set');
+    expect(await screen.findByRole('heading', { name: 'Published set' })).toBeInTheDocument();
+    expect(screen.queryByText(/Not the published/)).not.toBeInTheDocument();
+    expect(screen.getByTestId('group-submit-btn')).toBeDisabled();
+    fireEvent.change(screen.getByTestId('markdown-editor-textarea'), { target: { value: 'My reasoning' } });
+    await user.click(screen.getByTestId('flag-member-text'));
+    const flagged = screen.getByTestId('flag-member-text').textContent;
+    fireEvent.change(screen.getByTestId('attachment-file-input'), {
+      target: { files: [new File(['notes'], 'notes.txt', { type: 'text/plain' })] },
+    });
+    expect(await screen.findByTestId('uploaded-attachment-0')).toHaveTextContent('notes.txt');
+    phase = 'changed';
+    await user.click(screen.getByTestId('retry-member-pick'));
+    expect(await screen.findByText(/已保留你的作答/)).toBeInTheDocument();
+    expect(screen.getByTestId('group-submit-btn')).toBeDisabled();
+    phase = 'ready';
+    await user.click(screen.getByTestId('retry-member-pick'));
+    expect(await screen.findByText('Which letter comes first?')).toBeInTheDocument();
+    expect(screen.getByTestId('markdown-editor-textarea')).toHaveValue('My reasoning');
+    expect(screen.getByTestId('flag-member-text').textContent).toBe(flagged);
+    expect(screen.getByTestId('uploaded-attachment-0')).toHaveTextContent('notes.txt');
+    await user.click(screen.getByTestId('objective-option-a'));
+    expect(screen.getByTestId('group-answer-sheet-progress')).toHaveTextContent('2 / 2');
+    await user.click(screen.getByTestId('group-submit-btn'));
+    expect(submitted).toHaveBeenCalledWith({
+      problem_revision_id: 'set-r1',
+      answer_payload: {
+        schema_version: '1', content: { text: { text: 'My reasoning' }, pick: { selected_option_id: 'a' } },
+        attachments: [expect.objectContaining({ name: 'notes.txt' })],
+      },
+    });
+    expect(await screen.findByText('Submission rejected')).toBeInTheDocument();
+    expect(screen.getByTestId('markdown-editor-textarea')).toHaveValue('My reasoning');
   });
 
   it('renders builtin.objective in inline_sheet layout, persists local draft, clears on submit, and shows visual grading card', async () => {
@@ -159,8 +426,7 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
 
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input.toString();
-      if (url === '/api/v1/problems/prob-obj') return jsonResp({ problem: prob });
-      if (url.startsWith('/api/v1/plugins/builtin.objective/ui-descriptor')) return jsonResp(desc);
+      if (url === '/api/v1/problems/prob-obj?view=solve') return jsonResp({ problem: { ...prob, ui_descriptors: [desc] } });
       if (url.startsWith('/api/v1/submissions?')) return jsonResp({ submissions: [], next_cursor: null });
       if (url === '/api/v1/problems/prob-obj/submissions' && init?.method === 'POST') {
         return jsonResp({ submission: createdSub, evaluation: createdEval }, 201);
@@ -175,6 +441,10 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
       expect(screen.getByTestId('solve-layout-inline-sheet')).toBeInTheDocument();
     });
     expect(screen.getByTestId('answer-sheet-progress')).toHaveTextContent('0 / 2');
+    const secondBlank = screen.getByTestId('objective-blank-b2');
+    secondBlank.scrollIntoView = vi.fn();
+    await user.click(screen.getByRole('button', { name: /Blank 2/ }));
+    expect(secondBlank.scrollIntoView).toHaveBeenCalledOnce();
 
     fireEvent.change(screen.getByLabelText('Blank 1'), { target: { value: 'Paris' } });
     expect(screen.getByTestId('answer-sheet-progress')).toHaveTextContent('1 / 2');
@@ -182,7 +452,7 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
 
     // Unmount and remount to verify local draft recovery!
     firstRender.unmount();
-    renderProblemDetail('/problems/prob-obj');
+    const resumed = renderProblemDetail('/problems/prob-obj');
     await waitFor(() => {
       expect(screen.getByTestId('solve-layout-inline-sheet')).toBeInTheDocument();
     });
@@ -201,8 +471,13 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
     expect(screen.getByTestId('objective-grade-card')).toBeInTheDocument();
     expect(screen.getByTestId('objective-report-explanation')).toBeInTheDocument();
     expect(screen.queryByTestId('report-stages')).not.toBeInTheDocument();
-    // Local draft MUST be cleared after successful submission!
-    expect(window.localStorage.getItem(buildFreePracticeDraftKey('prob-obj', 'rev-1'))).toBeNull();
+    // A fresh visit with no available submission history must not recover the submitted draft.
+    resumed.unmount();
+    renderProblemDetail('/problems/prob-obj');
+    await waitFor(() => expect(screen.getByTestId('submit-answer-button')).toBeEnabled());
+    expect(screen.getByLabelText('Blank 1')).toHaveValue('');
+    expect(screen.getByLabelText('Blank 2')).toHaveValue('');
+    expect(screen.queryByTestId('local-draft-saved-badge')).toBeNull();
     expect(fetchMock).toHaveBeenCalledWith(
       '/api/v1/problems/prob-obj/submissions',
       expect.objectContaining({ method: 'POST' }),
@@ -269,8 +544,7 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
     const postSpy = vi.fn();
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input.toString();
-      if (url === '/api/v1/problems/prob-oi') return jsonResp({ problem: prob });
-      if (url.startsWith('/api/v1/plugins/plugin.oi_coding/ui-descriptor')) return jsonResp(desc);
+      if (url === '/api/v1/problems/prob-oi?view=solve') return jsonResp({ problem: { ...prob, ui_descriptors: [desc] } });
       if (url.startsWith('/api/v1/submissions?')) return jsonResp({ submissions: [], next_cursor: null });
       if (init?.method === 'POST') {
         postSpy(url);
@@ -279,7 +553,9 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
       return jsonResp({}, 404);
     });
 
-    renderProblemDetail('/problems/prob-oi');
+    window.localStorage.setItem('simulsys.answer_draft.v1:problem:prob-oi:rev:rev-oi:user:u1',
+      JSON.stringify({ language: 'cpp', source_code: 'int main() {}' }));
+    const editor = renderProblemDetail('/problems/prob-oi');
 
     await waitFor(() => {
       expect(screen.getByTestId('solve-layout-split')).toBeInTheDocument();
@@ -287,6 +563,16 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
     expect(screen.getByTestId('public-constraints-panel')).toHaveTextContent('1000 ms');
     const langSelect = screen.getByTestId('code-editor-language-select') as HTMLSelectElement;
     expect(Array.from(langSelect.options).map((o) => o.value)).toEqual(['cpp', 'python3']);
+
+    await user.selectOptions(langSelect, 'python3');
+    await user.click(screen.getByTestId('clear-answer'));
+    expect(langSelect).toHaveValue('cpp');
+    expect(screen.getByTestId('codemirror-container')).not.toHaveTextContent('int main() {}');
+    editor.unmount();
+    renderProblemDetail('/problems/prob-oi');
+    await waitFor(() => expect(screen.getByTestId('submit-answer-button')).toBeEnabled());
+    expect(screen.getByTestId('code-editor-language-select')).toHaveValue('cpp');
+    expect(screen.getByTestId('codemirror-container')).not.toHaveTextContent('int main() {}');
 
     // Submitting with empty source_code must be blocked client-side by JSON Schema validation!
     await user.click(screen.getByTestId('submit-answer-button'));
@@ -347,8 +633,7 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input.toString();
-      if (url === '/api/v1/problems/prob-sa') return jsonResp({ problem: prob });
-      if (url.startsWith('/api/v1/plugins/builtin.short_answer/ui-descriptor')) return jsonResp(desc);
+      if (url === '/api/v1/problems/prob-sa?view=solve') return jsonResp({ problem: { ...prob, ui_descriptors: [desc] } });
       if (url.startsWith('/api/v1/submissions?')) return jsonResp({ submissions: [], next_cursor: null });
       return jsonResp({}, 404);
     });
@@ -360,6 +645,41 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
     });
     expect(screen.getByTestId('widget-markdown-editor')).toBeInTheDocument();
     expect(screen.getByTestId('widget-attachment-uploader')).toBeInTheDocument();
+  });
+
+  it('remembers removed attachments and explicit answer clears without losing inherited text', async () => {
+    const user = userEvent.setup();
+    const previous = {
+      id: 'sub-1', problem_id: 'essay', problem_revision_id: 'r1', user_id: 'u1',
+      answer_payload: { content: { text: 'Prior response' }, attachments: [{ name: 'proof.txt', sha256: 'a'.repeat(64), size_bytes: 5 }] },
+    };
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/v1/problems/essay?view=solve') return jsonResp(essayDetail('r1'));
+      if (url.startsWith('/api/v1/submissions?')) return jsonResp({ submissions: [previous] });
+      if (url === '/data/v1/uploads/attachments') return jsonResp({ sha256: 'b'.repeat(64), size_bytes: 5 });
+      return jsonResp({}, 404);
+    });
+    const first = renderProblemDetail('/problems/essay');
+    const attachment = await screen.findByTestId('uploaded-attachment-0');
+    expect(attachment).toHaveTextContent('proof.txt');
+    await user.click(within(attachment).getByRole('button'));
+    first.unmount();
+    const second = renderProblemDetail('/problems/essay');
+    await waitFor(() => expect(screen.getByTestId('markdown-editor-textarea')).toHaveValue('Prior response'));
+    expect(screen.queryByTestId('uploaded-attachment-0')).toBeNull();
+    await user.upload(screen.getByTestId('attachment-file-input'), new File(['hello'], 'new.txt'));
+    expect(await screen.findByTestId('uploaded-attachment-0')).toHaveTextContent('new.txt');
+    second.unmount();
+    const third = renderProblemDetail('/problems/essay');
+    expect(await screen.findByTestId('uploaded-attachment-0')).toHaveTextContent('new.txt');
+    await user.click(screen.getByTestId('clear-answer'));
+    expect(screen.queryByTestId('uploaded-attachment-0')).toBeNull();
+    third.unmount();
+    renderProblemDetail('/problems/essay');
+    await waitFor(() => expect(screen.getByTestId('submit-answer-button')).toBeEnabled());
+    expect(screen.getByTestId('markdown-editor-textarea')).toHaveValue('');
+    expect(screen.queryByTestId('uploaded-attachment-0')).toBeNull();
   });
 
   it('SubmissionsPage loads cursor-paginated submissions and applies filters', async () => {

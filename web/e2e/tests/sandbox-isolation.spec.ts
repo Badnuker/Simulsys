@@ -44,6 +44,36 @@ async function createAndPublishProblem(
 }
 
 test.describe('Real Chromium Sandbox Isolation, Opaque Origin, MessageChannel & Fallback', () => {
+  test('clears a custom answer before its debounced edit reaches the host', async ({ page, stack }) => {
+    await page.clock.install();
+    await loginViaUI(page, stack.baseUrl, stack.adminUser, stack.adminPass);
+    const problemId = await createAndPublishProblem(page, stack, {
+      title: 'E2E Clear Pending Custom Answer',
+      plugin_id: 'plugin.reference_slots',
+      plugin_version: '1.0.0',
+      draft_config: { prompt_note: 'Clear a pending answer', max_points: 100 },
+    });
+    await page.goto(`${stack.baseUrl}/problems/${problemId}`, { waitUntil: 'domcontentloaded' });
+    const answer = page.frameLocator('[data-testid="plugin-slot-iframe-answer_input"]').getByTestId('ref-answer-textarea');
+    const basic = page.getByTestId('widget-form-schema').getByRole('textbox');
+    await expect(answer).toBeVisible();
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+    await answer.fill('Discard this text');
+    await page.getByTestId('clear-answer').click();
+    await expect(answer).toHaveValue('');
+    await page.clock.runFor(250);
+
+    // The native view reads the host answer, not the iframe's local textarea.
+    await page.getByTestId('plugin-slot-switch-basic-answer_input').click();
+    await expect(basic).toHaveValue('');
+    await page.getByTestId('plugin-slot-retry-answer_input').click();
+    await answer.fill('After clear');
+    await page.clock.runFor(250);
+    await page.clock.resume();
+    await page.getByTestId('plugin-slot-switch-basic-answer_input').click();
+    await expect(basic).toHaveValue('After clear');
+  });
+
   test('verifies sandbox=allow-scripts, Opaque Origin, connect-src none, CORS ESM, offline WASM, uploadBlob, zero-reload theme/locale sync, and ERROR + 5s timeout fallback', async ({
     page,
     stack,

@@ -83,6 +83,7 @@ Simulsys 将题目拆分为**可编辑草稿（`Problem`）**与**不可变版�
   - `allow_attachments` / `max_attachments`：是否允许学生上传附件及数量上限（附件先经 `/data/v1/uploads/attachments` 或活动专属上传接口上传，再在作答中引用）；
   - `rubric`：评分细则列表（每项含 `id`、`label`、`max_points`）；
   - `reference_solution` 与 `grading_notes`：参考答案与给分说明（不会下发给普通参与者，活动评阅时对 `Admin`、`Assessment Manager` 与 `Assessment Grader` 可见）。
+- **恢复作答**：同一浏览器中，未提交的文字和已上传附件的引用会随草稿恢复。移除附件不会删除文字；独立简答题点「清空作答」会同时清除文字和附件引用。两种操作在刷新后仍然生效，不影响历史提交。
 - **提交校验与自动预检行为**：
   - 提交前，面板会先校验作答 Schema 与附件归属/合法性，不符合时直接拒绝请求（不创建提交）；
   - 提交入库后由测评节点执行字数、文本格式与附件规则预检：若预检未通过，评测**直接结束**（状态为 `Completed`，判定为 `WrongAnswer`、0 分），尽早提醒学生修正；

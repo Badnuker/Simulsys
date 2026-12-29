@@ -287,6 +287,7 @@ export const zhCN = {
   },
   report: {
     title: '评测报告',
+    unavailable: '未找到该评测报告或当前账号无权访问。',
     noEvaluationSelected: '尚未选择评测记录，请先提交作答或在提交历史中选择一条记录。',
     liveStreamConnected: '实时流已连接',
     liveStreamPolling: '轮询追踪中',
