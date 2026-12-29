@@ -756,10 +756,8 @@ test.describe('Network condition matrix', () => {
         await student.page.getByTestId('markdown-editor-textarea').fill('Final answer after clear');
         await student.page.getByTestId('submit-answer-button').click();
         await expect(student.page.getByTestId('subpage-report')).toBeVisible();
-        await expect(student.page.getByTestId('report-status-value')).toContainText(
-          /AwaitingReview|待人工评阅|待评阅/,
-          { timeout: 30_000 },
-        );
+        await expect(student.page.getByTestId('report-verdict-value')).toContainText(/自主对照|Self-check/);
+        await expect(student.page.getByTestId('subpage-report')).toContainText('Final answer after clear');
       } finally {
         await gate.dispose();
       }

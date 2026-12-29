@@ -81,13 +81,13 @@ stateDiagram-v2
     Pending --> Running: 派发首个 Work Unit
     Pending --> Canceled: 管理员/管理者取消
     Pending --> Failed: 无匹配节点排队超期
-    Running --> Completed: 自动评测出分
-    Running --> AwaitingReview: 预检通过，等待人工评阅
+    Running --> Completed: 自动评测出分或自主对照 (SelfCheck，不计分)
+    Running --> AwaitingReview: 测评活动预检通过，等待人工评阅
     Running --> Failed: 不可恢复故障或重试耗尽
     Running --> Canceled: 管理员/管理者取消
     AwaitingReview --> Completed: 写入首次 Review Record (Graded)
     AwaitingReview --> Canceled: 管理员/管理者取消
-    Completed --> Completed: 追加改分 Review Record
+    Completed --> Completed: 仅计分结果可追加改分 Review Record
 ```
 
 ---

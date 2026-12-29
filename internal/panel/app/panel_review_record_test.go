@@ -142,12 +142,9 @@ func TestSubjectiveReview_SelfReviewAndAwaitingCancellation(t *testing.T) {
 	}
 
 	practice := submitSubjective(t, e.admin, "/api/v1/problems/"+p, "two words")
-	waitForEvaluationStatus(t, e.admin, practice, "AwaitingReview")
-	admin := postReview(t, e.admin, "/api/v1/evaluations/"+practice.Evaluation.ID.String()+"/reviews", initial)
-	if !admin.SelfReview {
-		t.Fatalf("admin self-review not marked: %+v", admin)
-	}
-	if events := e.auditActions(t, "review_record.created"); len(events) != 3 {
+	waitForEvaluationStatus(t, e.admin, practice, "Completed")
+	responseJSON(t, e.admin.DoJSON(t, http.MethodPost, "/api/v1/evaluations/"+practice.Evaluation.ID.String()+"/reviews", initial), http.StatusConflict, nil)
+	if events := e.auditActions(t, "review_record.created"); len(events) != 2 {
 		t.Fatalf("expected only committed reviews to be audited: %+v", events)
 	} else {
 		for _, event := range events {
@@ -157,7 +154,7 @@ func TestSubjectiveReview_SelfReviewAndAwaitingCancellation(t *testing.T) {
 			if err := json.Unmarshal(event.Metadata, &meta); err != nil {
 				t.Fatal(err)
 			}
-			if meta.SelfReview != (event.TargetID == self.ID.String() || event.TargetID == admin.ID.String()) {
+			if meta.SelfReview != (event.TargetID == self.ID.String()) {
 				t.Fatalf("wrong self-review audit: %+v", event)
 			}
 		}

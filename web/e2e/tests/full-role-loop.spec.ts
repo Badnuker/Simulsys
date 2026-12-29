@@ -630,12 +630,19 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
     await expect(attached).toHaveCount(0);
     await expect(essay).toHaveValue('');
     await essay.fill(response);
+    await page.getByTestId('attachment-file-input').setInputFiles({
+      name: 'solution.txt', mimeType: 'text/plain', buffer: Buffer.from('My practice notes'),
+    });
+    await expect(attached).toContainText('solution.txt');
     await page.getByTestId('submit-answer-button').click();
     await expect(page.getByTestId('subpage-report')).toBeVisible();
-    await expect(page.getByTestId('report-status-value')).toContainText(
-      /AwaitingReview|待人工评阅|待评阅/,
-      { timeout: 30_000 },
-    );
+    await expect(page.getByTestId('report-verdict-value')).toContainText(/自主对照|Self-check/);
+    const download = page.waitForEvent('download');
+    await page.getByRole('link', { name: 'solution.txt' }).click();
+    const stream = await (await download).createReadStream();
+    let notes = '';
+    for await (const chunk of stream) notes += chunk;
+    expect(notes).toBe('My practice notes');
 
     // 3d. OI Interactive Problem: client JSON Schema validation -> solve -> SSE -> Grade Report + oi-coding-report-viewer readArtifact Range timeline
     await page.goto(`${stack.baseUrl}/problems/${oiProblemId}`, { waitUntil: 'domcontentloaded' });

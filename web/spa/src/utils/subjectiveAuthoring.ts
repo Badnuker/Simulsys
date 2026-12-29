@@ -2,6 +2,7 @@ import type { ManualGrading, SubjectivePublicConfig } from '../types/api';
 
 export interface SubjectiveDraft extends Partial<SubjectivePublicConfig>, Record<string, unknown> {
   auto_title?: boolean;
+  show_reference_in_practice?: boolean;
   manual_grading?: ManualGrading;
 }
 

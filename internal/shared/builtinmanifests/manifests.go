@@ -205,6 +205,7 @@ const subjectiveManifestJSON = `{
     "required":["answer_mode","manual_grading"],
     "properties": {
       "auto_title": {"type":"boolean"},
+      "show_reference_in_practice": {"type":"boolean"},
       "answer_mode": {"enum":["online","mixed"], "x-student-visible":true},
       "min_words": {"type":"integer", "minimum":0, "x-student-visible":true},
       "max_words": {"type":"integer", "minimum":1, "x-student-visible":true},

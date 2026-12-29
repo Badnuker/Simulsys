@@ -27,6 +27,7 @@ const VERDICT_OPTIONS: readonly Verdict[] = [
   'RuntimeError',
   'SystemError',
   'Graded',
+  'SelfCheck',
 ];
 
 export function SubmissionsPage() {
@@ -266,7 +267,7 @@ export function SubmissionsPage() {
                           )}
                         </td>
                         <td className="mono">
-                          {formatNormalizedScore(sub.effective_normalized_score)}
+                          {sub.effective_verdict === 'SelfCheck' ? t('selfCheck.unscored') : formatNormalizedScore(sub.effective_normalized_score)}
                         </td>
                         <td className="mono" style={{ fontSize: '13px', color: 'var(--text-soft)' }}>
                           {formatDateTime(sub.created_at, locale)}

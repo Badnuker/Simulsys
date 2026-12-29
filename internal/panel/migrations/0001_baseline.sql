@@ -270,14 +270,18 @@ CREATE TABLE submissions (
     effective_status           TEXT NOT NULL DEFAULT 'Pending' CHECK (effective_status IN ('Pending', 'Running', 'AwaitingReview', 'Completed', 'Failed', 'Canceled')),
     effective_verdict          TEXT CHECK (effective_verdict IS NULL OR effective_verdict IN (
         'Accepted', 'Partial', 'WrongAnswer', 'CompileError', 'TimeLimitExceeded',
-        'MemoryLimitExceeded', 'OutputLimitExceeded', 'RuntimeError', 'SystemError', 'Graded'
+        'MemoryLimitExceeded', 'OutputLimitExceeded', 'RuntimeError', 'SystemError', 'Graded', 'SelfCheck'
     )),
     effective_normalized_score DOUBLE PRECISION CHECK (effective_normalized_score IS NULL OR (effective_normalized_score >= 0 AND effective_normalized_score <= 1)),
     effective_points           DOUBLE PRECISION,
     has_review_record          BOOLEAN NOT NULL DEFAULT FALSE,
     late_waived                BOOLEAN NOT NULL DEFAULT FALSE,
     created_at                 TIMESTAMPTZ NOT NULL,
-    submission_order           BIGINT GENERATED ALWAYS AS IDENTITY
+    submission_order           BIGINT GENERATED ALWAYS AS IDENTITY,
+    CHECK (effective_verdict IS DISTINCT FROM 'SelfCheck' OR (
+        assessment_id IS NULL AND effective_status = 'Completed' AND NOT has_review_record
+        AND effective_normalized_score IS NULL AND effective_points IS NULL
+    ))
 );
 
 CREATE INDEX idx_submissions_user_problem ON submissions (user_id, problem_id, created_at DESC);
@@ -300,7 +304,7 @@ CREATE TABLE evaluations (
     status                     TEXT NOT NULL CHECK (status IN ('Pending', 'Running', 'AwaitingReview', 'Completed', 'Failed', 'Canceled')),
     verdict                    TEXT CHECK (verdict IS NULL OR verdict IN (
         'Accepted', 'Partial', 'WrongAnswer', 'CompileError', 'TimeLimitExceeded',
-        'MemoryLimitExceeded', 'OutputLimitExceeded', 'RuntimeError', 'SystemError', 'Graded'
+        'MemoryLimitExceeded', 'OutputLimitExceeded', 'RuntimeError', 'SystemError', 'Graded', 'SelfCheck'
     )),
     CHECK (
         (status IN ('Pending', 'Running', 'AwaitingReview') AND verdict IS NULL)
@@ -315,6 +319,10 @@ CREATE TABLE evaluations (
     auto_normalized_score      DOUBLE PRECISION CHECK (auto_normalized_score IS NULL OR (auto_normalized_score >= 0 AND auto_normalized_score <= 1)),
     effective_normalized_score DOUBLE PRECISION CHECK (effective_normalized_score IS NULL OR (effective_normalized_score >= 0 AND effective_normalized_score <= 1)),
     latest_review_id           UUID,
+    CHECK (verdict IS DISTINCT FROM 'SelfCheck' OR (
+        status = 'Completed' AND latest_review_id IS NULL
+        AND auto_normalized_score IS NULL AND effective_normalized_score IS NULL
+    )),
     next_review_seq            INT NOT NULL DEFAULT 0 CHECK (next_review_seq >= 0),
     summary                    TEXT NOT NULL DEFAULT '',
     started_at                 TIMESTAMPTZ,

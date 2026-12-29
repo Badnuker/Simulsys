@@ -143,6 +143,9 @@ func (s *SubmissionService) CreateReview(ctx context.Context, actor *auth.Princi
 		if !role.CanCreateReview(self, input.WaiveLatePenalty) {
 			return ErrForbidden
 		}
+		if ev.Verdict != nil && *ev.Verdict == gradereport.VerdictSelfCheck {
+			return ErrConflict
+		}
 		if input.ExpectedReviewSeq != nil && *input.ExpectedReviewSeq != ev.NextReviewSeq {
 			return ErrConflict
 		}
@@ -331,6 +334,9 @@ func validateReviewRubric(rubric []manualgrading.Item, given []ReviewScoreInput,
 
 func (s *SubmissionService) applyReviewReport(ctx context.Context, ev store.Evaluation, sub store.Submission, report *gradereport.GradeReport) error {
 	report.Verdict, report.NormalizedScore = ev.Verdict, ev.EffectiveNormalizedScore
+	if ev.Verdict != nil && *ev.Verdict == gradereport.VerdictSelfCheck {
+		return s.applySelfCheck(ctx, reviewRevisionID(sub, ev), report)
+	}
 	if ev.LatestReviewID == nil {
 		return nil
 	}

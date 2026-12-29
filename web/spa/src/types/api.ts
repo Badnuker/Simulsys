@@ -106,6 +106,7 @@ export type Verdict =
   | 'RuntimeError'
   | 'SystemError'
   | 'Skipped'
+  | 'SelfCheck'
   | 'Graded';
 
 export type ProblemKind = 'atomic' | 'group';
@@ -368,6 +369,11 @@ export interface GradeReport {
   score_overridden_by?: string | null;
   reference_answer_md?: string;
   review_comment?: string;
+  self_check?: {
+    statement_md: string;
+    public_problem_config: Record<string, unknown>;
+    reference_status: 'missing' | 'withheld' | 'visible';
+  };
 }
 
 export interface SubmissionView {

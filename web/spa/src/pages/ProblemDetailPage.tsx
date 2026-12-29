@@ -5,6 +5,7 @@ import { AnswerInputSlot } from '../components/plugin/AnswerInputSlot';
 import { GradeReportWidget } from '../components/widgets/GradeReportWidget';
 import { ProblemGroupSolver } from '../components/widgets/ProblemGroupSolver';
 import { SafeMarkdown } from '../components/widgets/SafeMarkdown';
+import { SelfCheckComparison } from '../components/widgets/SelfCheckComparison';
 import { useOptionalAuth } from '../contexts/AuthContext';
 import { useLocale } from '../contexts/LocaleContext';
 import { useEvaluationLiveStream } from '../hooks/useEvaluationLiveStream';
@@ -175,6 +176,7 @@ function ProblemDetail({ problemId, user }: { problemId: string; user: User | nu
   const canManageGroupEval = user?.global_role === 'admin' || (!report?.submission.assessment_id && !!problem?.is_maintainer);
   const canResubmit = workspace && (!hasSelection || (report && !report.submission.assessment_id &&
     report.submission.user_id === user?.id && report.submission.problem_revision_id === workspace.revision.id));
+  const selfCheck = liveEvaluation?.report?.self_check;
   const badgeSubmission = hasSelection ? null : latestSubmission;
   const badgeVerdict = liveEvaluation?.verdict ?? badgeSubmission?.effective_verdict;
   const badgeStatus = liveEvaluation?.status ?? badgeSubmission?.effective_status;
@@ -295,13 +297,21 @@ function ProblemDetail({ problemId, user }: { problemId: string; user: User | nu
           data-testid="subpage-report"
           style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}
         >
-          <div style={{ display: 'flex', gap: '8px' }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
             {workspace && (
               <button type="button" className="btn btn-sm" onClick={() => syncSubPage('solve')}>
                 {t('problems.backToSolve')}
               </button>
             )}
-            {workspace && canResubmit && (
+            {workspace && selfCheck && report?.submission.user_id === user?.id && (
+              <button type="button" className="btn btn-sm btn-primary" disabled={!workspace.canSubmit}
+                onClick={() => {
+                  if (workspace.draftSaved && !window.confirm(t('selfCheck.replaceDraft'))) return;
+                  workspace.answerProps.onClear?.();
+                  syncSubPage('solve', null);
+                }}>{t('selfCheck.again')}</button>
+            )}
+            {workspace && canResubmit && !selfCheck && (
               <button
                 type="button"
                 className="btn btn-sm btn-primary"
@@ -333,6 +343,9 @@ function ProblemDetail({ problemId, user }: { problemId: string; user: User | nu
               canReviewMembers={canManageGroupEval}
               onRefresh={() => void stream.refresh()}
             />
+          )}
+          {report && liveEvaluation?.report?.self_check && (
+            <SelfCheckComparison submission={report.submission} report={liveEvaluation.report} />
           )}
         </div>
       )}
@@ -400,7 +413,7 @@ function ProblemDetail({ problemId, user }: { problemId: string; user: User | nu
                           )}
                         </td>
                         <td className="mono">
-                          {formatNormalizedScore(sub.effective_normalized_score)}
+                          {sub.effective_verdict === 'SelfCheck' ? t('selfCheck.unscored') : formatNormalizedScore(sub.effective_normalized_score)}
                         </td>
                         <td className="mono" style={{ fontSize: '13px', color: 'var(--text-soft)' }}>
                           {formatDateTime(sub.created_at, locale)}
@@ -536,7 +549,7 @@ function SplitSolveView({ workspace, latestSubmission, liveEvaluation, onSubmit,
                   {formatVerdictOrStatus(latestVerdict, latestStatus, t)}
                 </span>
                 <span className="mono" style={{ fontSize: '13px' }}>
-                  {formatNormalizedScore(latestScore)}
+                  {latestVerdict === 'SelfCheck' ? t('selfCheck.unscored') : formatNormalizedScore(latestScore)}
                 </span>
               </>
             ) : (

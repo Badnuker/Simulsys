@@ -206,7 +206,7 @@ export function GradeReportWidget({
                 {t('report.scoreLabel')}
               </div>
               <div className="mono" style={{ fontWeight: 700 }} data-testid="report-score-value">
-                {formatNormalizedScore(normalizedScore)}
+                {verdict === 'SelfCheck' ? t('selfCheck.unscored') : formatNormalizedScore(normalizedScore)}
                 {report?.raw_score != null && report?.raw_max_score != null
                   ? ` (${report.raw_score} / ${report.raw_max_score})`
                   : ''}
@@ -240,7 +240,7 @@ export function GradeReportWidget({
             </div>
           )}
 
-          {report && <ReviewFeedback report={report} />}
+          {report && !report.self_check && <ReviewFeedback report={report} />}
           {(report?.summary || evaluation.summary) && (
             <div
               style={{

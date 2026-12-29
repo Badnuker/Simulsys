@@ -74,6 +74,14 @@ export function SubjectiveEditor({
       <div role="tabpanel" className="subjective-scroll" hidden={tab !== 'grading'}>
         <MarkdownField label={t('authoring.subjective.reference')} value={grading?.reference_answer_md ?? ''}
           onChange={reference_answer_md => setGrading({ reference_answer_md })} />
+        <label className="subjective-row">
+          <input type="checkbox" checked={config.show_reference_in_practice === true}
+            onChange={event => onConfigChange({ ...config, show_reference_in_practice: event.target.checked })} />
+          {t('selfCheck.open')}
+        </label>
+        {config.show_reference_in_practice && !grading?.reference_answer_md?.trim() && (
+          <p className="alert alert-warn" role="status">{t('selfCheck.emptyWarning')}</p>
+        )}
         <p>{t('authoring.subjective.disclosure')}</p>
         {grading?.mode === 'holistic' && <div className="subjective-row">
           <strong>{t('authoring.subjective.holistic')}</strong>

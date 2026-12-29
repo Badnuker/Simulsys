@@ -32,6 +32,7 @@ const (
 	VerdictSystemError         = "SystemError"
 	VerdictSkipped             = "Skipped"
 	VerdictGraded              = "Graded"
+	VerdictSelfCheck           = "SelfCheck"
 )
 
 // Canonical visibility tags for Case Runs, Score Items, and ArtifactRefs.
@@ -65,6 +66,14 @@ type GradeReport struct {
 	ScoreOverriddenBy     *string             `json:"score_overridden_by,omitempty"`
 	ReviewComment         string              `json:"review_comment,omitempty"`
 	ReferenceAnswerMD     string              `json:"reference_answer_md,omitempty"`
+	SelfCheck             *SelfCheckFeedback  `json:"self_check,omitempty"`
+}
+
+// SelfCheckFeedback is projected from the submitted revision, including after archival.
+type SelfCheckFeedback struct {
+	StatementMD         string          `json:"statement_md"`
+	PublicProblemConfig json.RawMessage `json:"public_problem_config"`
+	ReferenceStatus     string          `json:"reference_status"`
 }
 
 // StageReport represents a logical Stage inside a Grade Report.
@@ -111,7 +120,7 @@ type ArtifactRefReport struct {
 }
 
 // IsValidAutoTopLevelVerdict reports whether v is one of the 9 automatic top-level Verdicts
-// (explicitly excluding Skipped and Graded).
+// (excluding Skipped and the Panel-assigned Graded and SelfCheck).
 func IsValidAutoTopLevelVerdict(v string) bool {
 	switch v {
 	case VerdictAccepted,
@@ -130,9 +139,9 @@ func IsValidAutoTopLevelVerdict(v string) bool {
 }
 
 // IsValidEvaluationTopLevelVerdict reports whether v is a legal top-level Evaluation Verdict
-// (the 9 automatic verdicts plus human Graded; Skipped is strictly Stage/Case Run only).
+// (including Panel-assigned verdicts; Skipped is strictly Stage/Case Run only).
 func IsValidEvaluationTopLevelVerdict(v string) bool {
-	return IsValidAutoTopLevelVerdict(v) || v == VerdictGraded
+	return IsValidAutoTopLevelVerdict(v) || v == VerdictGraded || v == VerdictSelfCheck
 }
 
 // IsValidVisibility reports whether vis is empty (default public) or one of public, hidden, after_close.
@@ -172,7 +181,7 @@ func ValidateAutoOutput(mode simulsysv1.CompletionMode, reportJSON []byte) (*Gra
 }
 
 // ValidateReportInvariants enforces dual-side invariants on a parsed GradeReport for an automatic plugin response:
-//   - COMPLETED: verdict MUST be non-null and one of the 9 automatic verdicts (NEVER Skipped or Graded);
+//   - COMPLETED: verdict MUST be non-null and one of the 9 automatic verdicts;
 //     normalized_score MUST be non-null, finite, and in [0, 1].
 //   - AWAITING_REVIEW: verdict MUST be null AND normalized_score MUST be null.
 func ValidateReportInvariants(mode simulsysv1.CompletionMode, rep *GradeReport) error {
@@ -184,7 +193,7 @@ func ValidateReportInvariants(mode simulsysv1.CompletionMode, rep *GradeReport) 
 		if rep.Verdict == nil {
 			return fmt.Errorf("%w: COMPLETED evaluation must have non-null verdict", ErrInvalidOutput)
 		}
-		if *rep.Verdict == VerdictSkipped || *rep.Verdict == VerdictGraded {
+		if *rep.Verdict == VerdictSkipped || *rep.Verdict == VerdictGraded || *rep.Verdict == VerdictSelfCheck {
 			return fmt.Errorf("%w: automatic top-level result must not return verdict %q", ErrInvalidOutput, *rep.Verdict)
 		}
 		if !IsValidAutoTopLevelVerdict(*rep.Verdict) {
