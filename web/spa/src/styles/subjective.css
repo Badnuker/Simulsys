@@ -33,6 +33,19 @@ body:has(.subjective-workspace[data-full="true"], .subjective-markdown[data-expa
 .subjective-scroll summary { cursor: pointer; color: var(--accent); }
 .subjective-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .subjective-title { flex: 1; min-width: 160px; }
+.subjective-checks {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  max-height: 20vh;
+  overflow: auto;
+}
+.subjective-checks .btn { white-space: normal; text-align: start; }
+.subjective-error { color: var(--err); }
+.subjective-warning { color: var(--warn); }
+.subjective-pane [aria-invalid="true"] { border-color: var(--err); }
 .subjective-controls > :last-child { margin-inline-start: auto; }
 .subjective-pane > [role="tablist"] { padding: 4px 8px 0; border-bottom: 1px solid var(--border); }
 .subjective-pane > [role="tablist"] .va-subtab { padding: 9px 8px; }

@@ -222,6 +222,8 @@ describe('ProblemGroupWorkbench & Library Integration', () => {
       problem: { ...MOCK_GROUP_DETAIL, draft_version: 3 },
     });
     vi.mocked(authoringApi.publishRevision).mockResolvedValue({
+      draft_version: 4,
+      slug: 'G1000',
       revision: {
         id: 'rev-g-1',
         problem_id: 'group-1',

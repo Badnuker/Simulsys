@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from 'react';
+import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { useLocale } from '../../contexts/LocaleContext';
 import { SafeMarkdown } from '../widgets/SafeMarkdown';
 
@@ -19,15 +19,20 @@ interface MarkdownFieldProps {
   value: string;
   onChange: (value: string) => void;
   compact?: boolean;
+  field?: string;
+  invalid?: boolean;
+  describedBy?: string;
+  reveal?: object;
 }
 
-export function MarkdownField({ label, value, onChange, compact }: MarkdownFieldProps) {
+export function MarkdownField({ label, value, onChange, compact, field, invalid, describedBy, reveal }: MarkdownFieldProps) {
   const { t } = useLocale();
   const id = useId();
   const input = useRef<HTMLTextAreaElement>(null);
   const [tools, setTools] = useState(!compact);
   const [expanded, setExpanded] = useState(false);
   const [preview, setPreview] = useState(false);
+  useLayoutEffect(() => { if (reveal) setPreview(false); }, [reveal]);
 
   function insert(prefix: string, suffix: string) {
     const field = input.current;
@@ -70,6 +75,7 @@ export function MarkdownField({ label, value, onChange, compact }: MarkdownField
         ))}
       </div>}
       <textarea className="input mono" id={id} ref={input} value={value} hidden={preview}
+        data-subjective-field={field} aria-invalid={invalid} aria-describedby={describedBy}
         rows={compact ? 4 : 10} onChange={event => onChange(event.target.value)} />
       {preview && <SafeMarkdown content={value} />}
     </div>

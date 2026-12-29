@@ -17,6 +17,7 @@ import (
 	"simulsys/internal/panel/controlplane"
 	"simulsys/internal/panel/rbac"
 	"simulsys/internal/panel/store"
+	"simulsys/internal/shared/builtinmanifests"
 	"simulsys/internal/shared/uuidv7"
 )
 
@@ -495,12 +496,7 @@ func (s *ProblemService) CreateInlineGroupMembers(
 			return CreateInlineGroupMembersResult{}, fmt.Errorf("%w: plugin %s@%s does not support inline group authoring", ErrInvalidInput, pluginRec.PluginID, pluginRec.Version)
 		}
 
-		var draftCfg []byte
-		if len(bytes.TrimSpace(item.DraftConfig)) == 0 && len(manifest.DefaultTemplate) > 0 {
-			draftCfg = normalizeJSONObject(manifest.DefaultTemplate)
-		} else {
-			draftCfg = normalizeJSONObject(item.DraftConfig)
-		}
+		draftCfg := initialDraftConfig(item.DraftConfig, manifest.DefaultTemplate)
 		if err := validateDraftConfig(draftCfg); err != nil {
 			return CreateInlineGroupMembersResult{}, err
 		}
@@ -518,7 +514,7 @@ func (s *ProblemService) CreateInlineGroupMembers(
 		seenNewIDs[memberID] = struct{}{}
 
 		title := strings.TrimSpace(item.Title)
-		if title == "" {
+		if title == "" && !builtinmanifests.RequiresTitleAtPublish(pluginRec.PluginID) {
 			title = "Untitled Inline Question"
 		}
 		prepared = append(prepared, preparedItem{
@@ -770,6 +766,7 @@ func (s *ProblemService) publishProblemGroup(
 	var (
 		createdRev    store.ProblemRevision
 		frozenMembers []store.ProblemGroupRevisionMember
+		result        PublishRevisionResult
 	)
 
 	// Step 3: Single atomic transaction publishing all validated inline children and freezing the group revision.
@@ -955,7 +952,8 @@ func (s *ProblemService) publishProblemGroup(
 			}
 			locked.Slug = &code
 			locked.UpdatedAt = now
-			if _, err := s.problems.UpdateProblemDraftTx(ctx, tx, locked); err != nil {
+			locked, err = s.problems.UpdateProblemDraftTx(ctx, tx, locked)
+			if err != nil {
 				if store.IsUniqueViolation(err) {
 					return store.ErrConflict
 				}
@@ -965,6 +963,7 @@ func (s *ProblemService) publishProblemGroup(
 
 		createdRev = rev
 		frozenMembers = frozen
+		result.DraftVersion, result.Slug = locked.DraftVersion, locked.Slug
 		return nil
 	})
 	if err != nil {
@@ -984,10 +983,9 @@ func (s *ProblemService) publishProblemGroup(
 	derived, _ := json.Marshal(map[string]any{
 		"member_count": len(frozenMembers),
 	})
-	return PublishRevisionResult{
-		Revision:       revView,
-		DerivedSummary: derived,
-	}, nil
+	result.Revision = revView
+	result.DerivedSummary = derived
+	return result, nil
 }
 
 // PromoteGroupMember converts a group_private inline member into a standalone reusable library Problem

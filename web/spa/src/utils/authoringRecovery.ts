@@ -42,28 +42,42 @@ function draftKey(user: string, problem: string) {
   return `simulsys.authoring-recovery.v1:${user}:${problem}`;
 }
 
-export function readAuthoringRecovery(user: string, problem: string): AuthoringRecovery | null {
-  try {
-    const raw = localStorage.getItem(draftKey(user, problem));
-    return raw ? JSON.parse(raw) : null;
-  } catch {
-    return null;
+function parseBackup(raw: string | null): AuthoringRecovery | null {
+  if (raw === null) return null;
+  const data: AuthoringRecovery = JSON.parse(raw);
+  if (!data || typeof data.title !== 'string' || typeof data.statement !== 'string' ||
+    !data.config || typeof data.config !== 'object' || Array.isArray(data.config)) {
+    throw new Error('Invalid draft backup');
   }
+  return data;
 }
 
-export function writeAuthoringRecovery(user: string, detail: ProblemAuthoringDetail, data: AuthoringRecovery | null) {
-  const key = draftKey(user, detail.id);
-  if (!data || (
+export function matchesSavedDraft(detail: ProblemAuthoringDetail, data: AuthoringRecovery) {
+  return (
     data.title === detail.title && data.slug === (detail.slug ?? '') && data.visibility === detail.visibility &&
     data.statement === (detail.statement_md ?? '') && !data.jsonError && !data.sources &&
     sameJsonValue(data.config, detail.draft_config ?? {}) &&
     Object.keys(data.directData).every((path) => data.directData[path].input === data.baseline[path]?.input &&
       data.directData[path].output === data.baseline[path]?.output)
-  )) {
-    localStorage.removeItem(key);
-  } else {
-    localStorage.setItem(key, JSON.stringify(data));
-  }
+  );
+}
+
+export function readAuthoringRecovery(user: string, problem: string) {
+  const key = draftKey(user, problem);
+  let previous = localStorage.getItem(key);
+  return {
+    data: parseBackup(previous),
+    write(data: AuthoringRecovery | null) {
+      // Another tab can write a newer backup while this editor is waiting for a save.
+      if (localStorage.getItem(key) !== previous) return false;
+      const next = data && JSON.stringify(data);
+      if (previous === next) return true;
+      if (next === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, next);
+      previous = next;
+      return true;
+    },
+  };
 }
 
 export function downloadAuthoringRecovery(data: AuthoringRecovery) {

@@ -384,7 +384,7 @@ export function AuthoringProblemsPage() {
                             textDecoration: 'none',
                           }}
                         >
-                          {p.title}
+                          {p.title || t('authoring.subjective.untitled')}
                         </Link>
                       </td>
                       <td>

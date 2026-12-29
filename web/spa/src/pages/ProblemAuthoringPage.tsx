@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useBeforeUnload, useBlocker, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { authoringApi } from '../api/authoring';
 import { ApiError } from '../api/client';
 import { problemsApi } from '../api/problems';
@@ -38,8 +38,8 @@ import {
 } from '../utils/codingAuthoring';
 import {
   downloadAuthoringRecovery,
+  matchesSavedDraft,
   readAuthoringRecovery,
-  writeAuthoringRecovery,
   type AuthoringRecovery,
   type CaseReorderCheckpoint,
 } from '../utils/authoringRecovery';
@@ -51,7 +51,8 @@ import {
 } from '../utils/jsonSchemaValidator';
 import { projectStudentVisible } from '../utils/studentVisibility';
 import { isObjectivePlugin, isSubjectivePlugin } from '../utils/pluginPresentation';
-import { subjectiveIssue } from '../utils/subjectiveAuthoring';
+import { subjectiveIssues } from '../utils/subjectivePublish';
+import { SubjectivePublishSummary } from '../components/authoring/SubjectivePublishSummary';
 import { firstMarkdownTitle } from '../utils/safeMarkdown';
 
 function extractDiagnostics(err: unknown): ValidationDiagnostic[] {
@@ -70,7 +71,24 @@ function extractDiagnostics(err: unknown): ValidationDiagnostic[] {
     }));
 }
 
+function UnsavedDraftGuard({ discarded }: { discarded: { current: boolean } }) {
+  const { t } = useLocale();
+  useBeforeUnload(event => {
+    event.preventDefault();
+    event.returnValue = true;
+  });
+  useBlocker(({ currentLocation, nextLocation }) => !discarded.current &&
+    currentLocation.pathname !== nextLocation.pathname && !window.confirm(t('authoring.subjective.leave')));
+  return null;
+}
+
 export function ProblemAuthoringPage() {
+  const { problemId } = useParams();
+  const userId = useAuth().user?.id;
+  return <AuthoringSession key={`${userId}:${problemId}`} />;
+}
+
+function AuthoringSession() {
   const { problemId: routeProblemId } = useParams();
   const [searchParams] = useSearchParams();
   const attachToGroupId = searchParams.get('attachToGroup');
@@ -106,6 +124,8 @@ export function ProblemAuthoringPage() {
   const [reorderCheckpoint, setReorderCheckpoint] = useState<CaseReorderCheckpoint | null>(null);
   const [recoveryConflict, setRecoveryConflict] = useState<AuthoringRecovery | null>(null);
   const [recoveryUnavailable, setRecoveryUnavailable] = useState(false);
+  const backupWriter = useRef<((data: AuthoringRecovery | null) => boolean) | null>(null);
+  const discarded = useRef(false);
   const detailRequest = useRef(0);
   const [configMode, setConfigMode] = useState<'slot' | 'form' | 'json'>('form');
   const [codingTab, setCodingTab] = useState<CodingWorkbenchTab>('statement');
@@ -162,11 +182,7 @@ export function ProblemAuthoringPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  useEffect(() => {
-    if (routeProblemId && routeProblemId !== selectedId) {
-      setSelectedId(routeProblemId);
-    }
-  }, [routeProblemId, selectedId]);
+  useEffect(() => () => { detailRequest.current++; }, []);
 
   async function handleEditCase(input: string) {
     if (!detail || !dataset || saving || publishing || uploadingDataset || jsonError) return;
@@ -224,7 +240,15 @@ export function ProblemAuthoringPage() {
         ]);
         if (request !== detailRequest.current) return;
         const p = probRes.problem;
-        const cached = userId && restore ? readAuthoringRecovery(userId, p.id) : null;
+        let cached: AuthoringRecovery | null = null;
+        try {
+          const recovery = userId ? readAuthoringRecovery(userId, p.id) : null;
+          backupWriter.current = recovery?.write ?? null;
+          if (restore) cached = recovery?.data ?? null;
+        } catch {
+          // Do not erase a backup we could not read.
+          backupWriter.current = null;
+        }
         const recovered = cached && cached.version === p.draft_version &&
           (cached.digest ?? '') === (p.draft_dataset_digest ?? '') ? cached : null;
         setRecoveryConflict(cached && !recovered ? cached : null);
@@ -264,20 +288,25 @@ export function ProblemAuthoringPage() {
     }
   }, [selectedId, loadProblemDetail]);
 
+  const backup = useMemo(() => {
+    if (!detail || detail.id !== selectedId) return null;
+    const data = {
+      version: detail.draft_version, digest: detail.draft_dataset_digest,
+      title, slug, visibility, statement: statementMd, config: configObj, jsonText: configJsonText, jsonError,
+      directData, baseline: directBaseline.current, sources: caseSources, reorder: reorderCheckpoint,
+    };
+    return matchesSavedDraft(detail, data) ? null : data;
+  }, [detail, selectedId, title, slug, visibility, statementMd, configObj, configJsonText,
+    jsonError, directData, caseSources, reorderCheckpoint]);
+
   useEffect(() => {
     if (!userId || !detail || detail.id !== selectedId || recoveryConflict) return;
     try {
-      writeAuthoringRecovery(userId, detail, {
-        version: detail.draft_version, digest: detail.draft_dataset_digest,
-        title, slug, visibility, statement: statementMd, config: configObj, jsonText: configJsonText, jsonError,
-        directData, baseline: directBaseline.current, sources: caseSources, reorder: reorderCheckpoint,
-      });
-      setRecoveryUnavailable(false);
+      setRecoveryUnavailable(!backupWriter.current?.(backup));
     } catch {
       setRecoveryUnavailable(true);
     }
-  }, [userId, detail, selectedId, recoveryConflict, title, slug, visibility, statementMd, configObj, configJsonText,
-    jsonError, directData, caseSources, reorderCheckpoint]);
+  }, [userId, detail, selectedId, recoveryConflict, backup]);
 
   const activePlugin = useMemo(() => {
     const [pid, ver] = pluginKey.split('@');
@@ -287,7 +316,19 @@ export function ProblemAuthoringPage() {
   const isObjectiveWorkbench = isObjectivePlugin(pluginKey.split('@')[0]);
   const missingObjectiveStem = isObjectiveWorkbench && !statementMd.trim();
   const isSubjectiveWorkbench = isSubjectivePlugin(pluginKey.split('@')[0]);
-  const issue = isSubjectiveWorkbench ? subjectiveIssue(configObj, title, statementMd) : null;
+  const issues = isSubjectiveWorkbench ? subjectiveIssues(configObj, title, statementMd, visibility) : [];
+  const blocked = issues.some(issue => !issue.warning);
+  const draft = useMemo(() => ({ title, slug, visibility, statementMd, configObj }),
+    [title, slug, visibility, statementMd, configObj]);
+  const currentDraft = useRef(draft);
+  currentDraft.current = draft;
+  const reviewed = useRef(draft);
+  useEffect(() => {
+    if (isSubjectiveWorkbench && showPublishConfirm && !publishing && reviewed.current !== draft) {
+      setShowPublishConfirm(false);
+      setError(t('authoring.subjective.reviewAgain'));
+    }
+  }, [draft, isSubjectiveWorkbench, publishing, showPublishConfirm, t]);
 
   const problemConfigSchema = activePlugin?.manifest?.problem_config_schema;
   const problemEditorSlotSpec = activePlugin?.manifest?.ui_slots?.problem_editor;
@@ -462,8 +503,8 @@ export function ProblemAuthoringPage() {
     const files = Array.from(directCaseFiles(referenced, directData, directBaseline.current));
     const [pid, ver] = pluginKey.split('@');
     const res = await authoringApi.updateDraft(detail.id, {
-      title: isSubjectiveWorkbench && !title.trim() ? undefined : title.trim(),
-      slug: slug.trim() || undefined,
+      title: title.trim(),
+      slug: slug.trim() || (isSubjectiveWorkbench && detail.slug ? '' : undefined),
       visibility,
       plugin_id: pid || detail.plugin_id,
       plugin_version: ver || detail.plugin_version,
@@ -475,6 +516,10 @@ export function ProblemAuthoringPage() {
     });
     directBaseline.current = directData;
     setDetail(res.problem);
+    if (isSubjectiveWorkbench) {
+      setTitle(value => value === title ? res.problem.title : value);
+      setSlug(value => value === slug ? res.problem.slug ?? '' : value);
+    }
     if (files.length || caseSources) {
       setCaseSources(null);
       setReorderCheckpoint(null);
@@ -522,9 +567,17 @@ export function ProblemAuthoringPage() {
     }
   }
 
+  function draftError(err: unknown) {
+    if (err instanceof ApiError) {
+      if (err.code === 'DRAFT_VERSION_CONFLICT') return t('authoring.versionConflict');
+      if (err.code === 'CONFLICT') return t('authoring.slugConflictError');
+    }
+    return err instanceof Error ? err.message : t('common.unknownError');
+  }
+
   async function handleSaveDraft() {
     if (!detail || detail.problem_kind === 'group' || saving || publishing || uploadingDataset || jsonError || isCodingWorkbench && !dataset) return;
-    if (clientSchemaErrors.length > 0) {
+    if (!isSubjectiveWorkbench && clientSchemaErrors.length > 0) {
       setError(t('authoring.schemaErrorsTitle'));
       return;
     }
@@ -533,14 +586,11 @@ export function ProblemAuthoringPage() {
     setNotice(null);
     try {
       await saveDraft();
-      setNotice(t('authoring.draftSaved'));
+      setNotice(t(isSubjectiveWorkbench && currentDraft.current !== draft
+        ? 'authoring.subjective.newerChanges' : 'authoring.draftSaved'));
 
     } catch (err) {
-      if (err instanceof ApiError && err.code === 'CONFLICT') {
-        setError(t('authoring.slugConflictError'));
-      } else {
-        setError(err instanceof Error ? err.message : t('common.unknownError'));
-      }
+      setError(draftError(err));
     } finally {
       setSaving(false);
     }
@@ -562,19 +612,20 @@ export function ProblemAuthoringPage() {
   }, [detail?.problem_kind]);
 
   async function handlePublish() {
-    if (!detail || issue || missingObjectiveStem || publishing || uploadingDataset || jsonError || isCodingWorkbench && !dataset) return;
+    if (!detail || blocked || missingObjectiveStem || publishing || uploadingDataset || jsonError || isCodingWorkbench && !dataset) return;
     if (clientSchemaErrors.length > 0) {
       setError(t('authoring.schemaErrorsTitle'));
       return;
     }
 
-    // Show confirmation dialog instead of directly publishing
+    reviewed.current = draft;
     setShowPublishConfirm(true);
   }
 
   async function handleConfirmPublish() {
-    if (!detail || issue || missingObjectiveStem || publishing || saving || uploadingDataset || jsonError || isCodingWorkbench && !dataset) return;
-    // Don't close dialog yet - keep it open during operation
+    if (!detail || blocked || missingObjectiveStem || publishing || saving || uploadingDataset || jsonError || isCodingWorkbench && !dataset) return;
+    if (isSubjectiveWorkbench && reviewed.current !== draft) return;
+    const request = detailRequest.current;
 
     // Step 1: Save the draft first
     setSaving(true);
@@ -587,30 +638,44 @@ export function ProblemAuthoringPage() {
       savedDraftVersion = await saveDraft();
 
     } catch (err) {
-      // Save failed (e.g., conflict) - do not publish
-      setError(err instanceof Error ? err.message : t('common.unknownError'));
-      setSaving(false);
+      setError(draftError(err));
       setShowPublishConfirm(false);
       return;
     } finally {
       setSaving(false);
     }
 
+    if (request !== detailRequest.current) return;
+    if (isSubjectiveWorkbench && currentDraft.current !== draft) {
+      setError(t('authoring.subjective.reviewAgain'));
+      setShowPublishConfirm(false);
+      return;
+    }
+
     // Step 2: Publish the exact saved draft version
     setPublishing(true);
     try {
       const res = await authoringApi.publishRevision(detail.id, savedDraftVersion);
-      await loadProblemDetail(detail.id, false);
-      setNotice(`${t('authoring.publishSuccess')} (v${res.revision.revision_no})`);
+      if (isSubjectiveWorkbench) {
+        // First publication may assign a code and increment the draft version. Don't reload
+        // mutable fields: either a local edit or another maintainer may already be ahead.
+        setDetail(prev => prev && ({ ...prev, latest_revision_id: res.revision.id,
+          draft_version: res.draft_version, slug: res.slug }));
+        setSlug(value => value.trim() === slug.trim() ? res.slug ?? '' : value);
+        setRevisions(prev => [res.revision, ...prev]);
+      } else {
+        await loadProblemDetail(detail.id, false);
+      }
+      const published = `${t('authoring.publishSuccess')} (v${res.revision.revision_no})`;
+      setNotice(isSubjectiveWorkbench && currentDraft.current !== draft
+        ? `${published} · ${t('authoring.subjective.newerChanges')}` : published);
     } catch (err) {
       const diags = extractDiagnostics(err);
       setDiagnostics(diags);
       setError(
         diags.length > 0
           ? t('authoring.publishFailed')
-          : err instanceof Error
-            ? err.message
-            : t('common.unknownError'),
+          : draftError(err),
       );
     } finally {
       setPublishing(false);
@@ -763,8 +828,9 @@ export function ProblemAuthoringPage() {
     setError(null);
     try {
       const result = await authoringApi.discardDraft(detail.id, detail.latest_revision_id ?? null);
-      if (userId) writeAuthoringRecovery(userId, detail, null);
+      backupWriter.current?.(null);
       if (result.deleted) {
+        discarded.current = true;
         navigate('/authoring/problems');
       } else {
         await loadProblemDetail(detail.id, false);
@@ -812,6 +878,7 @@ export function ProblemAuthoringPage() {
 
   return (
     <div className={isSubjectiveWorkbench ? 'subjective-page' : undefined} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+      {isSubjectiveWorkbench && backup && <UnsavedDraftGuard discarded={discarded} />}
       {attachToGroupId && detail && (
         <div
           className="alert alert-ok"
@@ -899,7 +966,7 @@ export function ProblemAuthoringPage() {
                 className="btn btn-sm btn-primary"
                 data-testid="publish-revision-btn"
                 onClick={() => void handlePublish()}
-                disabled={!!issue || missingObjectiveStem || saving || publishing || uploadingDataset || Boolean(jsonError) || isCodingWorkbench && !dataset}
+                disabled={blocked || missingObjectiveStem || saving || publishing || uploadingDataset || Boolean(jsonError) || isCodingWorkbench && !dataset}
               >
                 {publishing ? t('authoring.publishing') : t('authoring.publish')}
               </button>
@@ -908,7 +975,6 @@ export function ProblemAuthoringPage() {
         </div>
       </div>
 
-      {detail && issue && <div className="alert alert-warn" role="status">{t(issue)}</div>}
       {detail && missingObjectiveStem && (
         <div className="alert alert-warn" role="status" data-testid="objective-stem-required">
           {t('solvePage.objectiveStemRequired')}
@@ -930,6 +996,16 @@ export function ProblemAuthoringPage() {
         <button type="button" className="btn btn-xs" onClick={() => downloadAuthoringRecovery(recoveryConflict)}>
           {t('authoring.recoveryDownload')}
         </button>{' '}
+        {isSubjectiveWorkbench && <button type="button" className="btn btn-xs" disabled={saving || publishing} onClick={() => {
+          if (backup && !window.confirm(t('authoring.subjective.replaceEdits'))) return;
+          setTitle(recoveryConflict.title);
+          setSlug(recoveryConflict.slug);
+          setVisibility(recoveryConflict.visibility);
+          setStatementMd(recoveryConflict.statement);
+          handleFormConfigChange(recoveryConflict.config);
+          setRecoveryConflict(null);
+          setNotice(t('authoring.recoveryRestored'));
+        }}>{t('authoring.subjective.restoreBackup')}</button>}
         <button type="button" className="btn btn-xs" onClick={() => setRecoveryConflict(null)}>
           {t('authoring.recoveryDismiss')}
         </button>
@@ -1058,13 +1134,13 @@ export function ProblemAuthoringPage() {
             zIndex: 1000,
           }}
           onClick={(e) => {
-            if (e.target === e.currentTarget) setShowPublishConfirm(false);
+            if (!saving && !publishing && e.target === e.currentTarget) setShowPublishConfirm(false);
           }}
         >
           <div
-            className="card card-pad"
+            className="card card-pad" role="dialog" aria-modal="true" aria-label={t('authoring.publishConfirmTitle')}
             style={{
-              maxWidth: '500px',
+              maxWidth: '500px', maxHeight: '90dvh', overflow: 'auto',
               width: '90%',
               display: 'flex',
               flexDirection: 'column',
@@ -1079,12 +1155,14 @@ export function ProblemAuthoringPage() {
                 {title || detail?.title || t('authoring.newProblem')}
               </div>
               {t('authoring.publishConfirmMessage')}
+              {isSubjectiveWorkbench && <SubjectivePublishSummary config={configObj} visibility={visibility} issues={issues} />}
             </div>
             <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
               <button
                 type="button"
                 className="btn btn-sm"
                 onClick={() => setShowPublishConfirm(false)}
+                disabled={saving || publishing}
               >
                 {t('authoring.cancel')}
               </button>
@@ -1264,7 +1342,7 @@ export function ProblemAuthoringPage() {
       )}
 
       {!loading && detail && isSubjectiveWorkbench && (
-        <SubjectiveWorkbench key={detail.id} title={title} statementMd={statementMd} config={configObj}
+        <SubjectiveWorkbench key={detail.id} title={title} statementMd={statementMd} config={configObj} issues={issues}
           visible={studentPreview.projected} onTitleChange={setTitle} onStatementChange={setStatementMd}
           onConfigChange={handleFormConfigChange} properties={
             <div className="subjective-row">

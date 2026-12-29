@@ -620,6 +620,8 @@ export interface ValidationDiagnostic {
 }
 
 export interface PublishRevisionResponse {
+  draft_version: number;
+  slug: string | null;
   revision: ProblemRevisionAuthor;
   validation_request_id: string;
   derived_summary?: Record<string, unknown>;

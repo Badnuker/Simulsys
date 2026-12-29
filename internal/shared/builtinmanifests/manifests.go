@@ -21,6 +21,11 @@ func RequiresStatement(pluginID string) bool {
 	return pluginID == objectiveID || pluginID == SubjectiveID
 }
 
+// RequiresTitleAtPublish defers naming until publication instead of generating a draft title.
+func RequiresTitleAtPublish(pluginID string) bool {
+	return pluginID == SubjectiveID
+}
+
 // ObjectiveJSON returns the canonical immutable Plugin Manifest JSON for builtin.objective@1.0.0.
 // Shared between Panel first-start bootstrap and Judge Node built-in plugin execution without
 // introducing any Panel -> internal/plugins dependency.

@@ -205,6 +205,8 @@ type PublishRevisionInput struct {
 // PublishRevisionResult returns the newly frozen immutable ProblemRevision plus optional plugin derived summary.
 type PublishRevisionResult struct {
 	Revision            RevisionAuthorView `json:"revision"`
+	DraftVersion        int64              `json:"draft_version"`
+	Slug                *string            `json:"slug"`
 	ValidationRequestID string             `json:"validation_request_id"`
 	DerivedSummary      json.RawMessage    `json:"derived_summary,omitempty"`
 }
@@ -318,7 +320,7 @@ func (s *ProblemService) CreateProblem(ctx context.Context, actor *auth.Principa
 	}
 
 	title := strings.TrimSpace(in.Title)
-	if title == "" {
+	if title == "" && !builtinmanifests.RequiresTitleAtPublish(strings.TrimSpace(in.PluginID)) {
 		if kind == store.ProblemKindGroup {
 			title = "Untitled Problem Group"
 		} else {
@@ -354,12 +356,7 @@ func (s *ProblemService) CreateProblem(ctx context.Context, actor *auth.Principa
 		pluginID = pluginRec.PluginID
 		pluginVersion = pluginRec.Version
 
-		// Use default template if no draft config provided, otherwise use provided config
-		if len(bytes.TrimSpace(in.DraftConfig)) == 0 && len(manifest.DefaultTemplate) > 0 {
-			draftCfg = normalizeJSONObject(manifest.DefaultTemplate)
-		} else {
-			draftCfg = normalizeJSONObject(in.DraftConfig)
-		}
+		draftCfg = initialDraftConfig(in.DraftConfig, manifest.DefaultTemplate)
 		if err := validateDraftConfig(draftCfg); err != nil {
 			return ProblemAuthoringView{}, err
 		}
@@ -641,7 +638,7 @@ func (s *ProblemService) UpdateProblemDraft(ctx context.Context, actor *auth.Pri
 		}
 		if in.Title != nil {
 			t := strings.TrimSpace(*in.Title)
-			if t == "" {
+			if t == "" && !builtinmanifests.RequiresTitleAtPublish(cur.PluginID) {
 				return fmt.Errorf("%w: title cannot be empty", ErrInvalidInput)
 			}
 			cur.Title = t
@@ -685,7 +682,7 @@ func (s *ProblemService) UpdateProblemDraft(ctx context.Context, actor *auth.Pri
 			}
 		}
 		if len(in.DraftConfig) > 0 {
-			cur.DraftConfigJSON = normalizeJSONObject(in.DraftConfig)
+			cur.DraftConfigJSON = in.DraftConfig
 		}
 		if err := validateDraftConfig(cur.DraftConfigJSON); err != nil {
 			return err
@@ -1274,6 +1271,7 @@ func (s *ProblemService) PublishRevision(ctx context.Context, actor *auth.Princi
 	actorID, actorType := auth.ActorFromPrincipal(actor)
 
 	var createdRev store.ProblemRevision
+	var result PublishRevisionResult
 	err = store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		locked, err := s.problems.GetProblemForUpdateTx(ctx, tx, problemID)
 		if err != nil {
@@ -1349,7 +1347,8 @@ func (s *ProblemService) PublishRevision(ctx context.Context, actor *auth.Princi
 			}
 			locked.Slug = &code
 			locked.UpdatedAt = now
-			if _, err := s.problems.UpdateProblemDraftTx(ctx, tx, locked); err != nil {
+			locked, err = s.problems.UpdateProblemDraftTx(ctx, tx, locked)
+			if err != nil {
 				if store.IsUniqueViolation(err) {
 					return store.ErrConflict
 				}
@@ -1357,6 +1356,7 @@ func (s *ProblemService) PublishRevision(ctx context.Context, actor *auth.Princi
 			}
 		}
 		createdRev = rev
+		result.DraftVersion, result.Slug = locked.DraftVersion, locked.Slug
 		return nil
 	})
 	if err != nil {
@@ -1370,11 +1370,10 @@ func (s *ProblemService) PublishRevision(ctx context.Context, actor *auth.Princi
 	if len(resp.GetDerivedSummaryJson()) > 0 {
 		derived = json.RawMessage(resp.GetDerivedSummaryJson())
 	}
-	return PublishRevisionResult{
-		Revision:            toRevisionAuthorView(createdRev),
-		ValidationRequestID: valRes.ValidationRequestID,
-		DerivedSummary:      derived,
-	}, nil
+	result.Revision = toRevisionAuthorView(createdRev)
+	result.ValidationRequestID = valRes.ValidationRequestID
+	result.DerivedSummary = derived
+	return result, nil
 }
 
 // ListRevisions returns full immutable revisions to Admin/Problem Maintainer, or non-archived
@@ -1684,6 +1683,15 @@ func (s *ProblemService) validateProblemOnNode(
 	deadline time.Duration,
 ) (controlplane.ValidateProblemResult, error) {
 	// Only new atomic revisions pass through here, including inline publishes and promotions.
+	if builtinmanifests.RequiresTitleAtPublish(snapshot.PluginID) && strings.TrimSpace(snapshot.Title) == "" {
+		const message = "title must not be blank before publishing"
+		return controlplane.ValidateProblemResult{}, &ProblemConfigInvalidError{
+			Message: message,
+			Diagnostics: []ValidationDiagnosticView{{
+				Path: "/title", Code: "MISSING_TITLE", Message: message, Severity: "error",
+			}},
+		}
+	}
 	if builtinmanifests.RequiresStatement(snapshot.PluginID) && strings.TrimSpace(snapshot.StatementMD) == "" {
 		const message = "statement_md must contain a question stem before publishing"
 		return controlplane.ValidateProblemResult{}, &ProblemConfigInvalidError{
@@ -1789,8 +1797,16 @@ func validateConfigAgainstManifest(manifest PluginManifest, configJSON []byte) e
 	return nil
 }
 
-// validateDraftConfig ensures configJSON is a valid JSON object (but does NOT enforce full Schema validation).
-// Draft save allows incomplete configs (e.g., missing answers), but explicitly submitted invalid JSON
+// Apply the template only on creation and only when the field was omitted. In particular,
+// an explicit null is not an instruction to erase or replace the configuration.
+func initialDraftConfig(raw, template json.RawMessage) []byte {
+	if len(raw) == 0 {
+		return normalizeJSONObject(template)
+	}
+	return raw
+}
+
+// validateDraftConfig allows incomplete configs (e.g., missing answers), but explicitly submitted invalid JSON
 // or non-object configs (null, array, primitive) are rejected.
 func validateDraftConfig(configJSON []byte) error {
 	trimmed := bytes.TrimSpace(configJSON)

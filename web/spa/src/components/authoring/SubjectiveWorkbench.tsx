@@ -2,6 +2,7 @@ import { useState, type CSSProperties } from 'react';
 import { useLocale } from '../../contexts/LocaleContext';
 import type { SubjectivePublicConfig } from '../../types/api';
 import { answerModeLabels } from '../../utils/subjectiveAuthoring';
+import type { SubjectiveIssue } from '../../utils/subjectivePublish';
 import { SafeMarkdown } from '../widgets/SafeMarkdown';
 import { SubjectiveEditor, type SubjectiveEditorProps } from './SubjectiveEditor';
 
@@ -20,6 +21,7 @@ export function SubjectiveWorkbench({ visible, ...editor }: Props) {
   const [layout, setLayout] = useState<'edit' | 'both' | 'preview'>('both');
   const [width, setWidth] = useState(55);
   const [full, setFull] = useState(false);
+  const [target, setTarget] = useState<{ issue: SubjectiveIssue }>();
   const resize = (value: number) => setWidth(Math.max(25, Math.min(75, value)));
   return (
     <div className="subjective-workspace" data-full={full} data-layout={layout}
@@ -35,8 +37,23 @@ export function SubjectiveWorkbench({ visible, ...editor }: Props) {
           {full ? t('authoring.subjective.exit') : t('authoring.subjective.fullscreen')}
         </button>
       </div>
+      {editor.issues.length > 0 && (
+        <section className="subjective-checks" aria-label={t('authoring.subjective.checks')}>
+          <strong>{t('authoring.subjective.checks')}</strong>
+          {editor.issues.map(issue => (
+            <button type="button" className={`btn btn-xs ${issue.warning ? 'alert-warn' : 'alert-err'}`}
+              key={`${issue.field}:${issue.message}`} onClick={() => {
+                if (layout === 'preview') setLayout('edit');
+                setTarget({ issue });
+              }}>
+              {issue.warning && `${t('authoring.subjective.warning')}: `}
+              {issue.label && `${t(issue.label)}: `}{t(issue.message)}
+            </button>
+          ))}
+        </section>
+      )}
       <div className="subjective-split" style={{ '--editor-width': `${width}%` } as CSSProperties}>
-        <SubjectiveEditor {...editor} />
+        <SubjectiveEditor {...editor} target={target} />
         <div role="separator" tabIndex={0} aria-orientation="vertical" aria-label={t('authoring.subjective.resize')}
           aria-valuenow={width} aria-valuemin={25} aria-valuemax={75}
           onPointerDown={event => event.currentTarget.setPointerCapture(event.pointerId)}

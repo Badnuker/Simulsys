@@ -1,8 +1,9 @@
-import { useState, type ReactNode } from 'react';
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useLocale } from '../../contexts/LocaleContext';
 import type { ManualGrading } from '../../types/api';
 import { firstMarkdownTitle } from '../../utils/safeMarkdown';
 import { answerModeLabels, type SubjectiveDraft } from '../../utils/subjectiveAuthoring';
+import type { SubjectiveIssue } from '../../utils/subjectivePublish';
 import { MarkdownField } from './MarkdownField';
 
 const tabs = [
@@ -15,6 +16,8 @@ export interface SubjectiveEditorProps {
   title: string;
   statementMd: string;
   config: SubjectiveDraft;
+  issues: SubjectiveIssue[];
+  target?: { issue: SubjectiveIssue };
   properties?: ReactNode;
   onTitleChange: (value: string) => void;
   onStatementChange: (value: string) => void;
@@ -22,28 +25,55 @@ export interface SubjectiveEditorProps {
 }
 
 export function SubjectiveEditor({
-  title, statementMd, config, properties, onTitleChange, onStatementChange, onConfigChange,
+  title, statementMd, config, issues, target, properties, onTitleChange, onStatementChange, onConfigChange,
 }: SubjectiveEditorProps) {
   const { t } = useLocale();
   const [tab, setTab] = useState<typeof tabs[number][0]>('content');
   const grading = config.manual_grading;
+  const pane = useRef<HTMLElement>(null);
+  const id = useId();
+  const error = (field: string) => issues.some(issue => issue.field === field && !issue.warning);
+  function hint(field: string) {
+    const issue = issues.find(item => item.field === field);
+    return issue && <small id={`${id}-${field}`} className={issue.warning ? 'subjective-warning' : 'subjective-error'}>{t(issue.message)}</small>;
+  }
+  useLayoutEffect(() => {
+    if (!target) return;
+    setTab(target.issue.tab);
+    // Wait for tab/layout changes and Markdown source mode before revealing nested fields.
+    const frame = requestAnimationFrame(() => {
+      const field = Array.from(pane.current?.querySelectorAll<HTMLElement>('[data-subjective-field]') ?? [])
+        .find(element => element.dataset.subjectiveField === target.issue.field);
+      if (!field) return;
+      for (let parent: HTMLElement | null = field; parent && parent !== pane.current; parent = parent.parentElement) {
+        if (parent instanceof HTMLDetailsElement) parent.open = true;
+      }
+      const control = 'input,textarea,select,button';
+      const input = field.matches(control) ? field : field.querySelector<HTMLElement>(control);
+      input?.focus({ preventScroll: true });
+      (input ?? field).scrollIntoView?.({ block: 'center' });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [target]);
   function setGrading(change: Partial<ManualGrading>) {
     onConfigChange({ ...config, manual_grading: { ...grading, ...change } });
   }
   return (
-    <section className="card subjective-pane">
+    <section ref={pane} className="card subjective-pane">
       <div className="subjective-row" role="tablist">
-        {tabs.map(([key, label]) => (
-          <button type="button" key={key} role="tab" aria-selected={key === tab}
+        {tabs.map(([key, label]) => {
+          const count = issues.filter(issue => issue.tab === key && !issue.warning).length;
+          return <button type="button" key={key} role="tab" aria-selected={key === tab}
             className={`va-subtab${key === tab ? ' active' : ''}`} onClick={() => setTab(key)}>
-            {t(label)}
-          </button>
-        ))}
+            {t(label)}{count > 0 && ` (${count})`}
+          </button>;
+        })}
       </div>
       <div role="tabpanel" className="subjective-scroll" hidden={tab !== 'content'}>
         <div className="subjective-row">
           <label className="subjective-title">{t('authoring.fieldTitle')}
-            <input className="input" value={title} onChange={event => {
+            <input className="input" value={title} data-subjective-field="title" aria-invalid={error('title')}
+              aria-describedby={`${id}-title`} onChange={event => {
               onTitleChange(event.target.value);
               if (config.auto_title) onConfigChange({ ...config, auto_title: false });
             }} />
@@ -55,10 +85,13 @@ export function SubjectiveEditor({
             }}>{t('authoring.subjective.restoreTitle')}</button>
           )}
         </div>
-        <MarkdownField label={t('authoring.subjective.stem')} value={statementMd} onChange={value => {
+        {hint('title')}
+        <MarkdownField label={t('authoring.subjective.stem')} field="stem" invalid={error('stem')}
+          reveal={target?.issue.field === 'stem' ? target : undefined} describedBy={`${id}-stem`} value={statementMd} onChange={value => {
           onStatementChange(value);
           if (config.auto_title) onTitleChange(firstMarkdownTitle(value));
         }} />
+        {hint('stem')}
         {properties && <details>
           <summary>{t('authoring.subjective.properties')}</summary>
           {properties}
@@ -66,13 +99,17 @@ export function SubjectiveEditor({
       </div>
       <div role="tabpanel" className="subjective-scroll" hidden={tab !== 'answer'}>
         <strong>{t('authoring.subjective.mode')}</strong>
+        {!config.answer_mode && <button type="button" className="btn" data-subjective-field="answer_mode"
+          onClick={() => onConfigChange({ ...config, answer_mode: 'online' })}>{t('authoring.subjective.online')}</button>}
+        {hint('answer_mode')}
         {config.answer_mode && <div className="card card-pad">
           <strong>{t(answerModeLabels[config.answer_mode])}</strong>
           <p>{t('authoring.subjective.onlineHelp')}</p>
         </div>}
       </div>
       <div role="tabpanel" className="subjective-scroll" hidden={tab !== 'grading'}>
-        <MarkdownField label={t('authoring.subjective.reference')} value={grading?.reference_answer_md ?? ''}
+        <MarkdownField label={t('authoring.subjective.reference')} field="reference" describedBy={`${id}-reference`}
+          reveal={target?.issue.field === 'reference' ? target : undefined} value={grading?.reference_answer_md ?? ''}
           onChange={reference_answer_md => setGrading({ reference_answer_md })} />
         <label className="subjective-row">
           <input type="checkbox" checked={config.show_reference_in_practice === true}
@@ -82,14 +119,20 @@ export function SubjectiveEditor({
         {config.show_reference_in_practice && !grading?.reference_answer_md?.trim() && (
           <p className="alert alert-warn" role="status">{t('selfCheck.emptyWarning')}</p>
         )}
+        {!config.show_reference_in_practice && hint('reference')}
         <p>{t('authoring.subjective.disclosure')}</p>
+        {!grading?.mode && <button type="button" className="btn" data-subjective-field="grading_mode"
+          onClick={() => setGrading({ mode: 'holistic' })}>{t('authoring.subjective.holistic')}</button>}
+        {hint('grading_mode')}
         {grading?.mode === 'holistic' && <div className="subjective-row">
           <strong>{t('authoring.subjective.holistic')}</strong>
           <label>{t('authoring.subjective.maximum')}
             <input className="input" type="number" min="0.01" step="0.01" value={grading.max_points ?? ''}
+              data-subjective-field="max_points" aria-invalid={error('max_points')} aria-describedby={`${id}-max_points`}
               onChange={event => setGrading({ max_points: event.target.value ? event.target.valueAsNumber : null })} />
           </label>
         </div>}
+        {hint('max_points')}
         {grading?.mode === 'analytic' && <section>
           <strong>{t('authoring.subjective.analytic')}</strong>
           {grading.rubric?.map(item => <p key={item.id}>{item.label}: {item.max_points}</p>)}

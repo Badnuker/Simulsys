@@ -1,0 +1,26 @@
+import type { TranslationKey } from '../i18n';
+import { validPoints, type SubjectiveDraft } from './subjectiveAuthoring';
+
+export interface SubjectiveIssue {
+  tab: 'content' | 'answer' | 'grading';
+  field: string;
+  label?: TranslationKey;
+  message: TranslationKey;
+  warning?: boolean;
+}
+
+export function subjectiveIssues(config: SubjectiveDraft, title: string, stem: string, visibility: 'public' | 'private') {
+  const issues: SubjectiveIssue[] = [];
+  if (!title.trim()) issues.push({ tab: 'content', field: 'title', label: 'authoring.fieldTitle', message: 'authoring.subjective.missingTitle' });
+  if (!stem.trim()) issues.push({ tab: 'content', field: 'stem', label: 'authoring.subjective.stem', message: 'authoring.subjective.missingStem' });
+  if (!config.answer_mode) issues.push({ tab: 'answer', field: 'answer_mode', label: 'authoring.subjective.mode', message: 'authoring.subjective.invalidRules' });
+  const grading = config.manual_grading;
+  if (!grading?.mode) issues.push({ tab: 'grading', field: 'grading_mode', label: 'authoring.subjective.grading', message: 'authoring.subjective.invalidRules' });
+  if (grading?.mode === 'holistic' && (!grading.max_points || !validPoints(grading.max_points))) {
+    issues.push({ tab: 'grading', field: 'max_points', label: 'authoring.subjective.maximum', message: 'authoring.subjective.invalidMax' });
+  }
+  if ((visibility === 'public' || config.show_reference_in_practice) && !grading?.reference_answer_md?.trim()) {
+    issues.push({ tab: 'grading', field: 'reference', message: 'authoring.subjective.noPracticeReference', warning: true });
+  }
+  return issues;
+}
