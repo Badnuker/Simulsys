@@ -24,10 +24,9 @@ interface MarkdownFieldProps {
   invalid?: boolean;
   describedBy?: string;
   reveal?: object;
-  testId?: string;
 }
 
-export function MarkdownField({ label, value, onChange, compact, field, invalid, describedBy, reveal, testId }: MarkdownFieldProps) {
+export function MarkdownField({ label, value, onChange, compact, field, invalid, describedBy, reveal }: MarkdownFieldProps) {
   const { t } = useLocale();
   const id = useId();
   const input = useRef<HTMLTextAreaElement>(null);
@@ -79,7 +78,7 @@ export function MarkdownField({ label, value, onChange, compact, field, invalid,
         ))}
       </div>}
       {images.error}
-      <textarea className="input mono" id={id} ref={input} value={value} hidden={preview} data-testid={testId}
+      <textarea className="input mono" id={id} ref={input} value={value} hidden={preview}
         data-subjective-field={field} aria-invalid={invalid} aria-describedby={describedBy}
         rows={compact ? 4 : 10} onChange={event => images.change(event.target.value)}
         onPaste={event => {

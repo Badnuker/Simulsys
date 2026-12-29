@@ -724,6 +724,11 @@ func (s *ProblemService) publishProblemGroup(
 		if !isOwnedGroupPrivate(srcProb, snapshot.ID) {
 			continue
 		}
+		// A child edit does not advance the group's draft version. Never validate
+		// a replacement for the draft the author reviewed in the group dialog.
+		if in.ExpectedInlineVersions != nil && in.ExpectedInlineVersions[dm.MemberID] != srcProb.DraftVersion {
+			return PublishRevisionResult{}, ErrDraftVersionConflict
+		}
 		if _, already := validatedByProblemID[srcProb.ID]; already {
 			continue
 		}
@@ -878,6 +883,9 @@ func (s *ProblemService) publishProblemGroup(
 				srcProb, srcRev, err := s.resolveGroupSourceRevisionTx(ctx, tx, actor, locked.ID, dm.SourceProblemID, dm.PinnedSourceRevisionID, false)
 				if err != nil {
 					return err
+				}
+				if in.ExpectedInlineVersions != nil && isOwnedGroupPrivate(srcProb, locked.ID) && in.ExpectedInlineVersions[dm.MemberID] != srcProb.DraftVersion {
+					return ErrDraftVersionConflict
 				}
 				childProbID = srcProb.ID
 				childRevID = srcRev.ID

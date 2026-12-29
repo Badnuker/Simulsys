@@ -8,6 +8,8 @@ import { displayScore, ObjectiveGradeCard } from '../widgets/ObjectiveGradeCard'
 import { ProblemGroupSolver } from '../widgets/ProblemGroupSolver';
 import { SafeMarkdown } from '../widgets/SafeMarkdown';
 import { memberImageSource } from '../../contexts/ProblemImages';
+import { PublicRubric } from '../widgets/PublicRubric';
+import { isSubjectivePlugin } from '../../utils/pluginPresentation';
 import { answerIdentity, type GroupPreview } from './useGroupPreview';
 
 function ShuffleControls({ preview }: { preview: GroupPreview }) {
@@ -93,6 +95,7 @@ export function QuickGroupPreview({ statementMd, preview }: PreviewProps) {
                   </ol>
                 )}
                 {obj?.kind === 'true_false' && <span>{t('problemGroup.previewTrueFalseFixed')}</span>}
+                {isSubjectivePlugin(m.plugin_id) && <PublicRubric config={config} />}
                 {preview.issues[m.member_id] && (
                   <div className="alert alert-warn">
                     {preview.issues[m.member_id]}{' '}

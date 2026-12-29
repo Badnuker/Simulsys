@@ -219,10 +219,10 @@ export const authoringApi = {
     return `/api/v1/problems/${encodeURIComponent(problemId)}/dataset${qs}`;
   },
 
-  publishRevision: (problemId: string, expectedDraftVersion: number) =>
+  publishRevision: (problemId: string, expectedDraftVersion: number, expectedInlineVersions?: Record<string, number>) =>
     apiClient.post<PublishRevisionResponse>(
       `/api/v1/problems/${encodeURIComponent(problemId)}/publish`,
-      { expected_draft_version: expectedDraftVersion },
+      { expected_draft_version: expectedDraftVersion, expected_inline_versions: expectedInlineVersions },
     ),
 
   listRevisions: (problemId: string) =>

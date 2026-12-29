@@ -299,14 +299,11 @@ test.describe('Problem Group, 4-Kind Objective, Assessment Shuffling & Security 
     expect(inlineSaProblemId).toBeTruthy();
 
     // Inline editor opens automatically on creation
-    await expect(grpWb.getByTestId(`inline-editor-title-${inlineSaMemberId}`)).toBeVisible();
-    await grpWb.getByTestId(`inline-editor-title-${inlineSaMemberId}`).fill('Inline Short Essay');
-    await grpWb
-      .getByTestId(`inline-editor-stem-${inlineSaMemberId}`)
-      .fill('Explain deterministic shuffling in one sentence.');
-    await grpWb
-      .getByTestId(`inline-editor-ref-${inlineSaMemberId}`)
-      .fill('Seeded by attempt ID for stability.');
+    const essayEditor = grpWb.getByTestId(`inline-member-editor-${inlineSaMemberId}`);
+    await essayEditor.getByRole('textbox', { name: /^(题目标题|Title)$/i }).fill('Inline Short Essay');
+    await essayEditor.getByRole('textbox', { name: /^(题干|Question stem)$/ }).fill('Explain deterministic shuffling in one sentence.');
+    await essayEditor.getByRole('tab', { name: /答案与评分|Answers and grading/ }).click();
+    await essayEditor.getByRole('textbox', { name: /参考答案|Reference answer/i }).fill('Seeded by attempt ID for stability.');
     const saveInlinePromise = page.waitForResponse(
       (r) =>
         r.url().includes(`/api/v1/problems/${inlineSaProblemId}`) &&
@@ -434,6 +431,7 @@ test.describe('Problem Group, 4-Kind Objective, Assessment Shuffling & Security 
       (r) => r.url().includes(`/api/v1/problems/${groupId}/publish`) && r.request().method() === 'POST',
     );
     await grpWb.getByTestId('group-publish-btn').click();
+    await grpWb.getByRole('dialog').getByRole('button', { name: /保存并发布|Save & Publish/ }).click();
     const pubGrpResp = await pubGrpPromise;
     expect(pubGrpResp.status()).toBe(201);
     const pubGrpJson = (await pubGrpResp.json()) as { problem?: { slug?: string } };

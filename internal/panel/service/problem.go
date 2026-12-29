@@ -197,9 +197,10 @@ type UpdateProblemDraftInput struct {
 
 // PublishRevisionInput configures a ValidateProblem + PublishRevision operation.
 type PublishRevisionInput struct {
-	DefaultScoring       json.RawMessage
-	Deadline             time.Duration
-	ExpectedDraftVersion *int64
+	DefaultScoring         json.RawMessage
+	Deadline               time.Duration
+	ExpectedDraftVersion   *int64
+	ExpectedInlineVersions map[string]int64
 }
 
 // PublishRevisionResult returns the newly frozen immutable ProblemRevision plus optional plugin derived summary.

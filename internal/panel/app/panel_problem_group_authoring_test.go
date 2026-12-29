@@ -241,8 +241,19 @@ func TestPanel_ProblemGroup_InlineAuthoring_AtomicPublish_Rollback_AndIsolation(
 		t.Fatalf("fix Q2 draft failed: %d", fixQ2Resp.StatusCode)
 	}
 
+	// The group version is unchanged, but the author reviewed the broken second child.
+	stale := admin.DoJSON(t, http.MethodPost, "/api/v1/problems/"+groupBody.Problem.ID+"/publish", map[string]any{
+		"expected_draft_version":   inlineCreated.Problem.DraftVersion,
+		"expected_inline_versions": map[string]int64{"inline_q1": 1, "inline_q2": 1},
+	})
+	stale.Body.Close()
+	if stale.StatusCode != http.StatusConflict {
+		t.Fatalf("publishing a different child draft than reviewed: got %d, want conflict", stale.StatusCode)
+	}
+
 	okPubResp := admin.DoJSON(t, http.MethodPost, "/api/v1/problems/"+groupBody.Problem.ID+"/publish", map[string]any{
-		"expected_draft_version": inlineCreated.Problem.DraftVersion,
+		"expected_draft_version":   inlineCreated.Problem.DraftVersion,
+		"expected_inline_versions": map[string]int64{"inline_q1": 1, "inline_q2": 2},
 	})
 	var okPubBody struct {
 		Revision struct {
@@ -259,6 +270,9 @@ func TestPanel_ProblemGroup_InlineAuthoring_AtomicPublish_Rollback_AndIsolation(
 	okPubResp.Body.Close()
 	if okPubResp.StatusCode != http.StatusCreated {
 		t.Fatalf("atomic group publish failed: %d", okPubResp.StatusCode)
+	}
+	if okPubBody.Revision.RevisionNo != 1 {
+		t.Fatalf("rejected publish consumed a revision: got %d", okPubBody.Revision.RevisionNo)
 	}
 	if len(okPubBody.Revision.GroupMembers) != 2 {
 		t.Fatalf("expected 2 frozen group members, got %+v", okPubBody.Revision.GroupMembers)

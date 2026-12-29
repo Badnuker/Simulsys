@@ -185,6 +185,7 @@ test('A creator opens two identically titled single choices with no shared passa
   const { url, title } = await createDraft(page, stack, '基础算术练习', questions, '');
   const published = page.waitForResponse((r) => r.url() === `${url}/publish`);
   await page.getByTestId('group-publish-btn').click();
+  await page.getByRole('dialog').getByRole('button', { name: /保存并发布|Save & Publish/ }).click();
   expect((await published).status()).toBe(201);
   await page.goto(`${stack.baseUrl}/problems`);
   await page.getByTestId('problems-table').getByRole('link', { name: title, exact: true }).click();
@@ -275,6 +276,7 @@ test('Creator practices from the library; other roles get the same frozen questi
   expect(grant.status(), await grant.text()).toBe(201);
   const publish = page.waitForResponse((r) => r.url() === `${url}/publish` && r.request().method() === 'POST');
   await page.getByTestId('group-publish-btn').click();
+  await page.getByRole('dialog').getByRole('button', { name: /保存并发布|Save & Publish/ }).click();
   expect((await publish).status()).toBe(201);
 
   // Make both the group and the inline source differ from their frozen revisions.

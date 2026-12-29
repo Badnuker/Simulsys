@@ -1,10 +1,12 @@
-import { useRef } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { useLocale } from '../../contexts/LocaleContext';
 import type { GroupDraftMemberView, ObjectiveKind } from '../../types/api';
 import { getQuestionTypeFromPluginId } from '../../utils/codingAuthoring';
-import type { SubjectiveDraft } from '../../utils/subjectiveAuthoring';
-import { DraftImages, PrivateImages } from './DraftImages';
-import { MarkdownField } from './MarkdownField';
+import { DraftImages } from './DraftImages';
+import { SubjectiveEditor } from './SubjectiveEditor';
+import { SubjectiveChecks } from './SubjectiveChecks';
+import type { SubjectiveIssue } from '../../utils/subjectivePublish';
+import type { AttachmentLimits } from '../../utils/answerFiles';
 import {
   buildDefaultChoiceOptions,
   extractBlankIdsFromMarkdown,
@@ -30,8 +32,11 @@ export interface InlineMemberDraft {
 export interface InlineGroupMemberEditorProps {
   member: GroupDraftMemberView;
   draft?: InlineMemberDraft;
+  issues?: SubjectiveIssue[];
+  platform?: AttachmentLimits | null;
+  locate?: { issue?: SubjectiveIssue };
   saveState: 'ready' | 'saving' | 'blocked';
-  onChange: (draft: InlineMemberDraft) => void;
+  onChange: (change: Partial<InlineMemberDraft>, current: InlineMemberDraft) => void;
   onSave: (draft: InlineMemberDraft) => void;
   onClose: () => void;
 }
@@ -39,13 +44,27 @@ export interface InlineGroupMemberEditorProps {
 export function InlineGroupMemberEditor({
   member,
   draft,
+  issues = [],
+  platform,
+  locate,
   saveState,
-  onChange,
+  onChange: changeDraft,
   onSave,
   onClose,
 }: InlineGroupMemberEditorProps) {
   const { t } = useLocale();
   const qType = getQuestionTypeFromPluginId(member.source_plugin_id);
+  const [full, setFull] = useState(false);
+  const [target, setTarget] = useState<{ issue: SubjectiveIssue }>();
+  const save = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (!locate) return;
+    if (locate.issue) setTarget({ issue: locate.issue });
+    else {
+      save.current?.focus({ preventScroll: true });
+      save.current?.scrollIntoView?.({ block: 'center' });
+    }
+  }, [locate]);
 
   const current: InlineMemberDraft = draft ?? {
     title: member.source_title,
@@ -58,7 +77,7 @@ export function InlineGroupMemberEditor({
   const stemRef = useRef<HTMLTextAreaElement>(null);
   const objCfg = qType === 'objective' ? readObjectiveConfig(draftConfig) : null;
   const objKind = objCfg?.kind;
-  const grading = (draftConfig as SubjectiveDraft).manual_grading;
+  const onChange = (change: Partial<InlineMemberDraft>) => changeDraft(change, current);
 
   const referenced = new Set(objKind === 'fill_blank' ? extractBlankIdsFromMarkdown(statementMd) : []);
 
@@ -87,18 +106,44 @@ export function InlineGroupMemberEditor({
   return (
     <fieldset
       data-testid={`inline-member-editor-${member.member_id}`}
+      className="inline-member-editor" data-full={full}
+      onKeyDown={event => {
+        if (event.key === 'Escape') setFull(false);
+        if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 's') {
+          event.preventDefault();
+          event.stopPropagation();
+          if (saveState === 'ready') onSave(current);
+        }
+      }}
       style={{
         width: '100%',
-        marginTop: '10px',
+        minWidth: 0,
+        margin: 0,
         padding: '12px',
         borderRadius: '8px',
         border: '1px solid var(--border)',
-        background: 'var(--bg-muted, rgba(0,0,0,0.02))',
+        background: full ? 'var(--bg)' : 'var(--bg-muted, rgba(0,0,0,0.02))',
         display: 'flex',
         flexDirection: 'column',
         gap: '10px',
       }}
     >
+      {qType === 'subjective' ? (
+        <DraftImages id={member.source_problem_id} statement={statementMd} config={draftConfig}>
+          <div className="subjective-row subjective-controls">
+            <strong>{title || t('authoring.subjective.untitled')}</strong>
+            <button type="button" className="btn btn-sm" aria-expanded={full} onClick={() => setFull(!full)}>
+              {t(full ? 'problemGroup.compactEditor' : 'problemGroup.expandEditor')}
+            </button>
+          </div>
+          <SubjectiveChecks issues={issues} onLocate={issue => setTarget({ issue })} />
+          <SubjectiveEditor title={title} statementMd={statementMd} config={draftConfig}
+            issues={issues} platform={platform} target={target}
+            onTitleChange={title => onChange({ title })}
+            onStatementChange={statementMd => onChange({ statementMd })}
+            onConfigChange={config => onChange({ config })} />
+        </DraftImages>
+      ) : <>
       <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
         <input
           type="text"
@@ -137,7 +182,7 @@ export function InlineGroupMemberEditor({
         )}
       </div>
 
-      {qType !== 'subjective' && <textarea
+      <textarea
         className="input mono"
         rows={3}
         placeholder={t('problemGroup.inlineStemPlaceholder')}
@@ -145,7 +190,7 @@ export function InlineGroupMemberEditor({
         ref={stemRef}
         onChange={(e) => changeStem(e.target.value)}
         data-testid={`inline-editor-stem-${member.member_id}`}
-      />}
+      />
 
       {qType === 'objective' && objCfg && (
         <>
@@ -309,17 +354,7 @@ export function InlineGroupMemberEditor({
         </>
       )}
 
-      {qType === 'subjective' && (
-        <DraftImages id={member.source_problem_id} statement={statementMd} config={draftConfig}>
-          <MarkdownField label={t('authoring.subjective.stem')} value={statementMd} onChange={changeStem}
-            testId={`inline-editor-stem-${member.member_id}`} />
-          <PrivateImages.Provider value>
-            <MarkdownField label={t('authoring.subjective.reference')} value={grading?.reference_answer_md ?? ''}
-              onChange={reference_answer_md => onChange({ ...current, config: { ...draftConfig, manual_grading: { ...grading, reference_answer_md } } })}
-              testId={`inline-editor-ref-${member.member_id}`} />
-          </PrivateImages.Provider>
-        </DraftImages>
-      )}
+      </>}
 
       <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
         <button type="button" className="btn btn-xs" disabled={saveState === 'saving'} onClick={onClose}>
@@ -328,6 +363,7 @@ export function InlineGroupMemberEditor({
         <button
           type="button"
           className="btn btn-primary btn-xs"
+          ref={save}
           disabled={saveState !== 'ready'}
           onClick={() => onSave(current)}
           data-testid={`inline-editor-save-${member.member_id}`}

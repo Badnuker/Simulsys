@@ -288,6 +288,7 @@ describe('ProblemGroupWorkbench & Library Integration', () => {
 
     // Save & publish
     await user.click(screen.getByTestId('group-publish-btn'));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: /保存并发布|Save & Publish/ }));
     await waitFor(() => {
       expect(authoringApi.replaceGroupMembers).toHaveBeenCalledWith(
         'group-1',
@@ -299,7 +300,7 @@ describe('ProblemGroupWorkbench & Library Integration', () => {
           ],
         }),
       );
-      expect(authoringApi.publishRevision).toHaveBeenCalledWith('group-1', 3);
+      expect(authoringApi.publishRevision).toHaveBeenCalledWith('group-1', 3, {});
     });
   });
 
@@ -463,6 +464,38 @@ describe('ProblemGroupWorkbench & Library Integration', () => {
     expect(within(screen.getByTestId('objective-tf-true')).getByRole('radio')).toBeChecked();
   });
 
+  it('saves independent members out of order and cancels only the selected essay', async () => {
+    const user = userEvent.setup();
+    const config = { auto_title: true, answer_mode: 'online', manual_grading: { mode: 'holistic', max_points: 10 } };
+    const essays = ['first', 'second'].map(id => inline(id, config, { source_plugin_id: 'builtin.subjective' }));
+    const saved = { ...MOCK_LIBRARY_PROBLEMS[0], draft_config: config, draft_version: 4 };
+    const pending = deferred<{ problem: typeof saved }>();
+    vi.mocked(authoringApi.updateDraft).mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({ problem: { ...saved, title: 'Second answer', statement_md: 'Second answer' } });
+    render(workbench(essays));
+    const stem = () => screen.getByRole('textbox', { name: /^(题干|Question stem)$/ });
+    await user.click(screen.getByTestId('member-edit-inline-0'));
+    fireEvent.change(stem(), { target: { value: 'First answer' } });
+    await user.click(screen.getByTestId('inline-editor-save-first'));
+    fireEvent.change(stem(), { target: { value: 'Still writing' } });
+    await user.click(screen.getByTestId('member-edit-inline-1'));
+    fireEvent.change(stem(), { target: { value: 'Second answer' } });
+    await user.click(screen.getByTestId('inline-editor-save-second'));
+    await waitFor(() => expect(screen.queryByTestId('inline-member-editor-second')).not.toBeInTheDocument());
+    pending.resolve({ problem: { ...saved, title: 'First answer', statement_md: 'First answer' } });
+    await user.click(screen.getByTestId('member-edit-inline-1'));
+    fireEvent.change(stem(), { target: { value: 'Discard me' } });
+    await user.click(screen.getByRole('button', { name: /^(取消|Cancel)$/ }));
+    expect(screen.getByTestId('preview-member-second')).toHaveTextContent('Second answer');
+    await user.click(screen.getByTestId('group-save-btn'));
+    expect(stem()).toHaveValue('Still writing');
+    expect(screen.getByRole('textbox', { name: /^(题目标题|Title)$/i })).toHaveValue('Still writing');
+    await user.click(screen.getByTestId('inline-editor-save-first'));
+    expect(authoringApi.updateDraft).toHaveBeenLastCalledWith('source-first', expect.objectContaining({
+      expected_draft_version: 4, title: 'Still writing', statement_md: 'Still writing',
+    }));
+  });
+
   it('keeps newer edits across preview and resaves them against the completed child PATCH', async () => {
     const user = userEvent.setup();
     const saved = {
@@ -492,7 +525,7 @@ describe('ProblemGroupWorkbench & Library Integration', () => {
     await user.click(screen.getByTestId('member-move-up-1'));
     await user.click(screen.getByTestId('member-edit-inline-0'));
     fireEvent.change(screen.getByTestId('inline-editor-stem-two'), { target: { value: 'Other unsaved stem' } });
-    expect(screen.getByTestId('inline-editor-save-two')).toBeDisabled();
+    expect(screen.getByTestId('inline-editor-save-two')).toBeEnabled();
     await user.click(screen.getByTestId('member-edit-inline-1'));
     expect(screen.getByTestId('inline-editor-save-one')).toBeDisabled();
     expect(authoringApi.updateDraft).toHaveBeenCalledTimes(1);

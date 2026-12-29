@@ -12,6 +12,17 @@ interface Props {
   issues: SubjectiveIssue[];
 }
 
+export function AnswerRules({ config, platform }: Pick<Props, 'config' | 'platform'>) {
+  const { t } = useLocale();
+  return <>
+    <li><AnswerFileSummary config={config} platform={platform} /></li>
+    {config.answer_instructions_md?.trim() && <li>{t('authoring.subjective.instructions')}</li>}
+    {config.answer_mode !== 'file' && config.answer_template_md?.trim() && <li>{t('authoring.subjective.template')}</li>}
+    {config.answer_mode !== 'file' && (config.min_words != null || config.max_words != null) &&
+      <li>{t('problems.wordLimit')}: {config.min_words ?? 0} – {config.max_words ?? '∞'}</li>}
+  </>;
+}
+
 export function SubjectivePublishSummary({ config, visibility, issues, platform }: Props) {
   const { t } = useLocale();
   const grading = config.manual_grading;
@@ -22,11 +33,7 @@ export function SubjectivePublishSummary({ config, visibility, issues, platform 
     <section>
       <ul>
         <li>{t('authoring.fieldVisibility')}: {t(visibility === 'public' ? 'problems.visibilityPublic' : 'problems.visibilityPrivate')}</li>
-        <li><AnswerFileSummary config={config} platform={platform} /></li>
-        {config.answer_instructions_md?.trim() && <li>{t('authoring.subjective.instructions')}</li>}
-        {config.answer_mode !== 'file' && config.answer_template_md?.trim() && <li>{t('authoring.subjective.template')}</li>}
-        {config.answer_mode !== 'file' && (config.min_words != null || config.max_words != null) &&
-          <li>{t('problems.wordLimit')}: {config.min_words ?? 0} – {config.max_words ?? '∞'}</li>}
+        <AnswerRules config={config} platform={platform} />
         <li>{t(grading?.mode === 'analytic' ? 'authoring.subjective.analytic' : 'authoring.subjective.holistic')} · {maximum} {t('problems.pointsUnit')}</li>
         {grading?.mode === 'analytic' && <li>{t('authoring.subjective.visibility')}: {t(disclosureLabels[grading.rubric_visibility ?? 'hidden'])}</li>}
         <li>{t(grading?.reference_answer_md?.trim() ? 'authoring.subjective.hasReference' : 'authoring.subjective.noReference')}</li>

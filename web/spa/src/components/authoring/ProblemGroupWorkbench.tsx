@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { authoringApi } from '../../api/authoring';
+import { ApiError } from '../../api/client';
 import { problemsApi } from '../../api/problems';
 import { useLocale } from '../../contexts/LocaleContext';
 import type {
@@ -16,6 +17,10 @@ import {
 import { deriveDefaultTitleFromMarkdown } from '../../utils/objectiveAuthoring';
 import { SafeMarkdown } from '../widgets/SafeMarkdown';
 import { GroupLibraryPickerDrawer } from './GroupLibraryPickerDrawer';
+import { GroupPublishDialog } from './GroupPublishDialog';
+import { allowsFiles, useFileLimits } from '../../utils/answerFiles';
+import { isSubjectivePlugin } from '../../utils/pluginPresentation';
+import { subjectiveIssues, type SubjectiveIssue } from '../../utils/subjectivePublish';
 import { GroupTryView, QuickGroupPreview, type TrySession } from './GroupPreview';
 import { InlineGroupMemberEditor, type InlineMemberDraft } from './InlineGroupMemberEditor';
 import { SmartBatchImportModal } from './SmartBatchImportModal';
@@ -40,8 +45,9 @@ function withoutInlineDraft({ expanded, drafts }: InlineEdits, id: string): Inli
   return { expanded: expanded === id ? null : expanded, drafts };
 }
 
-function inlineTitle(draft: InlineMemberDraft, fallback: string) {
-  return draft.title.trim() || deriveDefaultTitleFromMarkdown(draft.statementMd) || fallback;
+function inlineTitle(draft: InlineMemberDraft, member: EditableMember) {
+  if (isSubjectivePlugin(member.source_plugin_id)) return draft.title.trim();
+  return draft.title.trim() || deriveDefaultTitleFromMarkdown(draft.statementMd) || member.source_title;
 }
 
 function roundPoints(val: number): number {
@@ -70,6 +76,8 @@ function GroupEditor({
 
   const [saving, setSaving] = useState(false);
   const [publishing, setPublishing] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [locate, setLocate] = useState<{ id: string; issue?: SubjectiveIssue }>();
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -95,7 +103,7 @@ function GroupEditor({
   const [{ expanded: expandedInlineMemberId, drafts: inlineDrafts }, setInlineEdits] = useState<InlineEdits>(
     () => ({ expanded: null, drafts: new Map() }),
   );
-  const [savingInlineMemberId, setSavingInlineMemberId] = useState<string | null>(null);
+  const [savingMembers, setSavingMembers] = useState(() => new Set<string>());
   const [expandedDiffMemberId, setExpandedDiffMemberId] = useState<string | null>(null);
   const [inlineCreatingPlugin, setInlineCreatingPlugin] = useState<string | null>(null);
   const [promotingMemberId, setPromotingMemberId] = useState<string | null>(null);
@@ -103,9 +111,9 @@ function GroupEditor({
   const [batchImportOpen, setBatchImportOpen] = useState(false);
   const [batchImporting, setBatchImporting] = useState(false);
 
-  const saveBusy = saving || publishing || savingInlineMemberId !== null;
-  const inlineSaveBlocked = saveBusy || inlineCreatingPlugin !== null || promotingMemberId !== null ||
+  const inlineSaveBlocked = saving || publishing || inlineCreatingPlugin !== null || promotingMemberId !== null ||
     syncingTarget !== null || batchImporting;
+  const saveBusy = inlineSaveBlocked || savingMembers.size > 0;
   const [mode, setMode] = useState<PreviewMode>('edit');
   const [trial, setTrial] = useState<TrySession>(() => ({ responses: new Map(), flagged: [] }));
   const editingScroll = useRef<number | null>(null);
@@ -188,7 +196,7 @@ function GroupEditor({
       if (!draft) return m;
       return {
         ...m,
-        source_title: inlineTitle(draft, m.source_title),
+        source_title: inlineTitle(draft, m),
         source_statement_md: draft.statementMd,
         source_draft_config: draft.config,
         needs_inline_publish: true,
@@ -196,20 +204,48 @@ function GroupEditor({
     });
   }, [members, inlineDrafts]);
   const preview = useGroupPreview(detail.id, previewMembers, plugins, mode);
+  const files = preview.questions.some(q => isSubjectivePlugin(q.plugin_id) && allowsFiles(q.public_problem_config ?? {}));
+  const platform = useFileLimits(files);
+  const issues = useMemo(() => {
+    const checks = new Map<string, SubjectiveIssue[]>();
+    for (const member of previewMembers) {
+      if (member.source_visibility_scope !== 'group_private' || !isSubjectivePlugin(member.source_plugin_id)) continue;
+      checks.set(member.localKey, subjectiveIssues(member.source_draft_config ?? {}, member.source_title,
+        member.source_statement_md ?? '', visibility, platform));
+    }
+    return checks;
+  }, [previewMembers, visibility, platform]);
+
+  function locateMember(member: EditableMember, issue?: SubjectiveIssue) {
+    setConfirming(false);
+    if (member.source_visibility_scope === 'group_private') {
+      setInlineEdits(prev => ({ ...prev, expanded: member.member_id }));
+      setLocate({ id: member.localKey, issue });
+    } else {
+      const row = document.getElementById(`group-member-${member.localKey}`);
+      row?.scrollIntoView?.({ block: 'center' });
+      requestAnimationFrame(() => row?.querySelector('input')?.focus());
+    }
+  }
 
   function clearInlineDraft(id: string) {
     setInlineEdits((prev) => withoutInlineDraft(prev, id));
     setError(null);
   }
 
+  function draftError(err: unknown) {
+    if (err instanceof ApiError && err.code === 'DRAFT_VERSION_CONFLICT') return t('authoring.versionConflict');
+    return err instanceof Error ? err.message : t('common.unknownError');
+  }
+
   async function saveInlineMember(member: EditableMember, submitted: InlineMemberDraft) {
-    if (inlineSaveBlocked) return;
     const id = member.localKey;
-    setSavingInlineMemberId(id);
+    if (inlineSaveBlocked || savingMembers.has(id)) return;
+    setSavingMembers(prev => new Set(prev).add(id));
     setError(null);
     try {
       const { problem } = await authoringApi.updateDraft(member.source_problem_id, {
-        title: inlineTitle(submitted, member.source_title),
+        title: inlineTitle(submitted, member),
         statement_md: submitted.statementMd,
         draft_config: submitted.config,
         expected_draft_version: submitted.version,
@@ -231,9 +267,13 @@ function GroupEditor({
         return { ...prev, drafts };
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('common.unknownError'));
+      setError(`${submitted.title || member.source_title}: ${draftError(err)}`);
     } finally {
-      setSavingInlineMemberId(null);
+      setSavingMembers(prev => {
+        const remaining = new Set(prev);
+        remaining.delete(id);
+        return remaining;
+      });
     }
   }
 
@@ -241,7 +281,7 @@ function GroupEditor({
     const index = members.findIndex((m) => inlineDrafts.has(m.localKey));
     if (index === -1) return true;
     setError(t('groupTry.saveInlineFirst', { number: index + 1 }));
-    setInlineEdits((prev) => ({ ...prev, expanded: members[index].member_id }));
+    locateMember(members[index]);
     return false;
   }
 
@@ -251,11 +291,11 @@ function GroupEditor({
     const handleShortcut = (event: KeyboardEvent) => {
       if (!(event.ctrlKey || event.metaKey) || event.altKey || event.key.toLowerCase() !== 's') return;
       event.preventDefault();
-      if (editing && !saveBusy) void saveShortcutRef.current();
+      if (editing && !saveBusy && !confirming) void saveShortcutRef.current();
     };
     window.addEventListener('keydown', handleShortcut);
     return () => window.removeEventListener('keydown', handleShortcut);
-  }, [editing, saveBusy]);
+  }, [editing, saveBusy, confirming]);
 
   function formatPluginLabel(pluginId: string): string {
     const qType = getQuestionTypeFromPluginId(pluginId);
@@ -387,19 +427,41 @@ function GroupEditor({
       await onReload();
       return finalVersion;
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('common.unknownError'));
+      setError(draftError(err));
       return null;
     } finally {
       setSaving(false);
     }
   }
 
-  async function handlePublish() {
+  function reviewPublish() {
     if (!checkInlineChanges()) return;
     if (members.length === 0) {
       setError(t('problemGroup.publishEmptyError'));
       return;
     }
+    for (const [index, member] of members.entries()) {
+      const issue = issues.get(member.localKey)?.find(item => !item.warning);
+      if (issue) {
+        setError(`#${index + 1} ${member.source_title}: ${t(issue.message)}`);
+        locateMember(member, issue);
+        return;
+      }
+    }
+    const missing = preview.questions.find(q => isSubjectivePlugin(q.plugin_id) && !q.public_problem_config);
+    if (missing) {
+      setError(`${missing.title}: ${preview.issues[missing.member_id]}`);
+      return;
+    }
+    if (files && !platform) {
+      setError(t(platform === null ? 'answerFiles.unavailable' : 'common.loading'));
+      return;
+    }
+    setError(null);
+    setConfirming(true);
+  }
+
+  async function handlePublish() {
     setPublishing(true);
     setError(null);
     setNotice(null);
@@ -410,13 +472,17 @@ function GroupEditor({
         if (savedVer === null) return;
         draftVersion = savedVer;
       }
-      const res = await authoringApi.publishRevision(detail.id, draftVersion);
+      const reviewed = Object.fromEntries(members.filter(m => m.source_visibility_scope === 'group_private')
+        .map(m => [m.localKey, m.source_draft_version!]));
+      const res = await authoringApi.publishRevision(detail.id, draftVersion, reviewed);
+      setInlineEdits({ expanded: null, drafts: new Map() });
       setNotice(t('problemGroup.publishedNotice', { rev: String(res.revision.revision_no) }));
       await onReload();
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('common.unknownError'));
+      setError(draftError(err));
     } finally {
       setPublishing(false);
+      setConfirming(false);
     }
   }
 
@@ -480,7 +546,7 @@ function GroupEditor({
         expected_draft_version: draftVersion,
         items: [
           {
-            title: t('problemGroup.inlineDefaultTitle', {
+            title: isSubjectivePlugin(plugin.plugin_id) ? '' : t('problemGroup.inlineDefaultTitle', {
               type: formatPluginLabel(plugin.plugin_id),
             }),
             statement_md: '',
@@ -618,7 +684,11 @@ function GroupEditor({
   const revNo = detail.latest_revision?.revision_no;
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }} data-testid="problem-group-workbench">
+    <div data-testid="problem-group-workbench">
+      {confirming && <GroupPublishDialog members={members} visibility={visibility} issues={issues}
+        platform={platform} preview={preview} busy={publishing} onCancel={() => setConfirming(false)}
+        onLocate={locateMember} onPublish={() => void handlePublish()} />}
+      <div inert={confirming || saving} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
       {/* Zone 1: Top Summary & Action Header Bar */}
       <header
         className="card card-pad"
@@ -683,7 +753,7 @@ function GroupEditor({
               type="button"
               className="btn btn-primary btn-sm"
               disabled={saveBusy}
-              onClick={() => void handlePublish()}
+              onClick={reviewPublish}
               data-testid="group-publish-btn"
             >
               {publishing ? t('common.loading') : t('authoring.publish')}
@@ -764,14 +834,7 @@ function GroupEditor({
       )}
 
       {/* Zones 2 & 3: Main Stream + Right Outline/Breakdown Sidebar */}
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'minmax(0, 1fr) 300px',
-          gap: '16px',
-          alignItems: 'start',
-        }}
-      >
+      <div className="group-authoring-columns">
         {/* Zone 2: Main Authoring Stream */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
           {/* Collapsible Shared Material */}
@@ -957,7 +1020,7 @@ function GroupEditor({
                   <div
                     key={m.localKey}
                     id={`group-member-${m.localKey}`}
-                    draggable
+                    draggable={expandedInlineMemberId !== m.member_id}
                     onDragStart={() => setDragIndex(idx)}
                     onDragOver={(e) => e.preventDefault()}
                     onDrop={() => {
@@ -993,7 +1056,11 @@ function GroupEditor({
                               {m.source_slug}
                             </span>
                           )}
-                          <span style={{ fontWeight: 600, fontSize: '14px' }}>{m.source_title}</span>
+                          <span style={{ fontWeight: 600, fontSize: '14px' }}>
+                            {m.source_visibility_scope === 'group_private'
+                              ? previewMembers[idx].source_title || t('authoring.subjective.untitled')
+                              : m.pinned_revision_title || m.source_title}
+                          </span>
                         </div>
                         <div style={{ display: 'flex', gap: '6px', marginTop: '4px', flexWrap: 'wrap' }}>
                           <span className="badge badge-accent">{formatPluginLabel(m.source_plugin_id)}</span>
@@ -1057,11 +1124,10 @@ function GroupEditor({
                           <button
                             type="button"
                             className="btn btn-xs"
-                            onClick={() =>
-                              setInlineEdits((prev) => ({
-                                ...prev, expanded: prev.expanded === m.member_id ? null : m.member_id,
-                              }))
-                            }
+                            onClick={() => {
+                              setLocate(undefined);
+                              setInlineEdits(prev => ({ ...prev, expanded: prev.expanded === m.member_id ? null : m.member_id }));
+                            }}
                             data-testid={`member-edit-inline-${idx}`}
                           >
                             {expandedInlineMemberId === m.member_id
@@ -1152,10 +1218,14 @@ function GroupEditor({
                         <InlineGroupMemberEditor
                           member={m}
                           draft={inlineDrafts.get(m.localKey)}
-                          saveState={savingInlineMemberId === m.localKey ? 'saving' : inlineSaveBlocked ? 'blocked' : 'ready'}
-                          onChange={(draft) => setInlineEdits((prev) => ({
-                            ...prev, drafts: new Map(prev.drafts).set(m.localKey, draft),
-                          }))}
+                          platform={platform}
+                          issues={issues.get(m.localKey)}
+                          locate={locate?.id === m.localKey ? locate : undefined}
+                          saveState={savingMembers.has(m.localKey) ? 'saving' : inlineSaveBlocked ? 'blocked' : 'ready'}
+                          onChange={(change, current) => setInlineEdits(prev => {
+                            const draft = { ...(prev.drafts.get(m.localKey) ?? current), ...change };
+                            return { ...prev, drafts: new Map(prev.drafts).set(m.localKey, draft) };
+                          })}
                           onSave={(submitted) => void saveInlineMember(m, submitted)}
                           onClose={() => clearInlineDraft(m.localKey)}
                         />
@@ -1318,7 +1388,7 @@ function GroupEditor({
                       }}
                     >
                       <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {m.source_title || `#${idx + 1}`}
+                        {(m.source_visibility_scope === 'group_private' ? previewMembers[idx].source_title : m.pinned_revision_title || m.source_title) || `#${idx + 1}`}
                       </span>
                       <span className="mono" style={{ color: 'var(--text-muted)', flexShrink: 0 }}>
                         {m.points}
@@ -1379,6 +1449,7 @@ function GroupEditor({
         </aside>
       </div>
 
+      </div>
       {/* Multi-Select Library Picker Drawer */}
       <GroupLibraryPickerDrawer
         open={pickerOpen}

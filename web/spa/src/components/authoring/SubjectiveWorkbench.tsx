@@ -7,6 +7,7 @@ import { AnswerFileSummary } from './AnswerFileSettings';
 import { SafeMarkdown } from '../widgets/SafeMarkdown';
 import { PublicRubric } from '../widgets/PublicRubric';
 import { SubjectiveEditor, type SubjectiveEditorProps } from './SubjectiveEditor';
+import { SubjectiveChecks } from './SubjectiveChecks';
 
 interface Props extends SubjectiveEditorProps {
   visible: Partial<SubjectivePublicConfig>;
@@ -40,21 +41,10 @@ export function SubjectiveWorkbench({ visible, ...editor }: Props) {
           {full ? t('authoring.subjective.exit') : t('authoring.subjective.fullscreen')}
         </button>
       </div>
-      {editor.issues.length > 0 && (
-        <section className="subjective-checks" aria-label={t('authoring.subjective.checks')}>
-          <strong>{t('authoring.subjective.checks')}</strong>
-          {editor.issues.map(issue => (
-            <button type="button" className={`btn btn-xs ${issue.warning ? 'alert-warn' : 'alert-err'}`}
-              key={`${issue.field}:${issue.message}`} onClick={() => {
-                if (layout === 'preview') setLayout('edit');
-                setTarget({ issue });
-              }}>
-              {issue.warning && `${t('authoring.subjective.warning')}: `}
-              {issue.label && <>{t(issue.label)}{issue.itemNumber && ` ${issue.itemNumber}`}: </>}{t(issue.message)}
-            </button>
-          ))}
-        </section>
-      )}
+      <SubjectiveChecks issues={editor.issues} onLocate={issue => {
+        if (layout === 'preview') setLayout('edit');
+        setTarget({ issue });
+      }} />
       <div className="subjective-split" style={{ '--editor-width': `${width}%` } as CSSProperties}>
         <SubjectiveEditor {...editor} target={target} />
         <div role="separator" tabIndex={0} aria-orientation="vertical" aria-label={t('authoring.subjective.resize')}
