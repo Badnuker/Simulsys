@@ -88,7 +88,7 @@ describe('Auth flows (Login & Controlled Self-Registration)', () => {
     const registerLink = await screen.findByRole('link', { name: '前往自注册' });
     await user.click(registerLink);
 
-    await screen.findByRole('heading', { name: '注册新账号' });
+    await screen.findByRole('heading', { name: '注册考生账号' });
     await user.type(screen.getByLabelText('用户名'), 'alice');
     await user.type(screen.getByLabelText('邮箱'), 'alice@example.edu');
     await user.type(screen.getByLabelText('显示名称'), 'Alice');

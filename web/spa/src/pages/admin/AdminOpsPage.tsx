@@ -110,9 +110,6 @@ export function AdminOpsPage() {
           <h1 className="page-title">
             {t('admin.ops.title')}
           </h1>
-          <p style={{ margin: 0, color: 'var(--text-muted)', fontSize: '14px' }}>
-            {t('admin.ops.subtitle')}
-          </p>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>

@@ -207,46 +207,44 @@ export function ProblemGroupSolver({
                   </div>
                 </header>
                 <ProblemImageSource.Provider value={memberImageSource(member, groupImages)}>
-                <div className="group-question-body">
-                  {showTitle && <h3>{member.title}</h3>}
-                  {issue ? (
-                    <div className="alert alert-err group-load-error" role="alert">
-                      {issue}
-                      {onRetryMember && (canRetryMember?.(id) ?? true) && (
-                        <button type="button" className="btn btn-sm" data-testid={`retry-member-${id}`} onClick={() => onRetryMember(id)}>
-                          {t('common.retry')}
-                        </button>
-                      )}
-                    </div>
-                  ) : !open ? (
-                    <p className="group-muted" data-testid={`member-collapsed-hint-${id}`}>{t('groupSolving.lazyWorkspaceHint')}</p>
-                  ) : trial ? <div key={clears[id] ?? 0}>{trial.content}</div> : feedback != null ? (
-                    <>
-                      {isObjectivePublicConfig(config) && config.kind === 'fill_blank'
-                        ? <FillBlankStaticStem statementMd={member.statement_md} blanks={config.blanks ?? []} />
-                        : <SafeMarkdown content={member.statement_md} />}
-                      {feedback}
-                    </>
-                  ) : (
-                    <AnswerInputSlot key={clears[id] ?? 0} descriptor={descriptor} publicProblemConfig={config} statementMd={member.statement_md}
-                      resetKey={resetKey + (clears[id] ?? 0)}
-                      showStatement embedded preview={preview} value={answersByMember[id] ?? {}}
-                      errors={invalidAnswer && invalidAnswer.path === `/${id}/${invalidAnswer.field}` ? [invalidAnswer] : undefined}
-                      attachments={files?.[id] ?? noFiles} onChange={(answer) => onMemberAnswerChange(id, answer)}
-                      onAttachmentsChange={onAttachmentsChange && (next => onAttachmentsChange(id, next))} readOnly={locked}
-                      uploadContext={uploadContext && {
-                        ...uploadContext, memberId: id,
-                        onUploading: busy => {
-                          setUploading(active => ({ ...active, [id]: busy }));
-                          uploadContext.onUploading?.(busy);
-                        },
-                        otherUploads: () => members.flatMap(({ member_id }) => member_id === id ? [] : [
-                          ...(files?.[member_id] ?? []).map(file => file.reference_id),
-                          ...Object.keys(answersByMember[member_id]?.inline_images ?? {}),
-                        ]),
-                      }} />
-                  )}
-                </div>
+                  <div className="group-question-body">
+                    {showTitle && <h3>{member.title}</h3>}
+                    {issue ? (
+                      <div className="alert alert-err group-load-error" role="alert">
+                        {issue}
+                        {onRetryMember && (canRetryMember?.(id) ?? true) && (
+                          <button type="button" className="btn btn-sm" data-testid={`retry-member-${id}`} onClick={() => onRetryMember(id)}>
+                            {t('common.retry')}
+                          </button>
+                        )}
+                      </div>
+                    ) : !open ? null : trial ? <div key={clears[id] ?? 0}>{trial.content}</div> : feedback != null ? (
+                      <>
+                        {isObjectivePublicConfig(config) && config.kind === 'fill_blank'
+                          ? <FillBlankStaticStem statementMd={member.statement_md} blanks={config.blanks ?? []} />
+                          : <SafeMarkdown content={member.statement_md} />}
+                        {feedback}
+                      </>
+                    ) : (
+                      <AnswerInputSlot key={clears[id] ?? 0} descriptor={descriptor} publicProblemConfig={config} statementMd={member.statement_md}
+                        resetKey={resetKey + (clears[id] ?? 0)}
+                        showStatement embedded preview={preview} value={answersByMember[id] ?? {}}
+                        errors={invalidAnswer && invalidAnswer.path === `/${id}/${invalidAnswer.field}` ? [invalidAnswer] : undefined}
+                        attachments={files?.[id] ?? noFiles} onChange={(answer) => onMemberAnswerChange(id, answer)}
+                        onAttachmentsChange={onAttachmentsChange && (next => onAttachmentsChange(id, next))} readOnly={locked}
+                        uploadContext={uploadContext && {
+                          ...uploadContext, memberId: id,
+                          onUploading: busy => {
+                            setUploading(active => ({ ...active, [id]: busy }));
+                            uploadContext.onUploading?.(busy);
+                          },
+                          otherUploads: () => members.flatMap(({ member_id }) => member_id === id ? [] : [
+                            ...(files?.[member_id] ?? []).map(file => file.reference_id),
+                            ...Object.keys(answersByMember[member_id]?.inline_images ?? {}),
+                          ]),
+                        }} />
+                    )}
+                  </div>
                 </ProblemImageSource.Provider>
               </section>
             );

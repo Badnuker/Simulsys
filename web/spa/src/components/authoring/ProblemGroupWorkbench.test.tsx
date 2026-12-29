@@ -511,9 +511,11 @@ describe('ProblemGroupWorkbench & Library Integration', () => {
     const pendingSave = deferred<{ problem: typeof saved }>();
     vi.mocked(authoringApi.updateDraft)
       .mockReturnValueOnce(pendingSave.promise)
-      .mockResolvedValueOnce({ problem: {
-        ...saved, statement_md: 'Newer stem', draft_config: { ...choiceConfig, answer_key: 'beta' }, draft_version: 8,
-      } });
+      .mockResolvedValueOnce({
+        problem: {
+          ...saved, statement_md: 'Newer stem', draft_config: { ...choiceConfig, answer_key: 'beta' }, draft_version: 8,
+        }
+      });
     render(workbench([inline('one', choiceConfig), inline('two', { kind: 'true_false', answer_key: true })]));
     await user.click(screen.getByTestId('member-edit-inline-0'));
     fireEvent.change(screen.getByTestId('inline-editor-stem-one'), { target: { value: 'Submitted stem' } });
@@ -656,7 +658,7 @@ describe('ProblemGroupWorkbench & Library Integration', () => {
     render(workbench([slot], [plugin]));
     expect(await screen.findByText('Frozen prompt')).toBeInTheDocument();
     await user.click(screen.getByTestId('group-try-open'));
-    expect(await screen.findByTestId('member-collapsed-hint-custom')).toBeInTheDocument();
+    expect(await screen.findByTestId('toggle-member-custom')).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByTestId('plugin-slot-iframe-answer_input')).not.toBeInTheDocument();
     await user.click(screen.getByTestId('toggle-member-custom'));
     expect(screen.getByTestId('plugin-slot-iframe-answer_input')).toHaveAttribute('sandbox', 'allow-scripts');

@@ -186,9 +186,6 @@ export function AuthoringProblemsPage() {
           <h1 className="page-title">
             {t('authoring.listTitle')}
           </h1>
-          <p style={{ margin: 0, color: 'var(--text-muted)', fontSize: '14px' }}>
-            {t('authoring.listSubtitle')}
-          </p>
         </div>
 
         <button

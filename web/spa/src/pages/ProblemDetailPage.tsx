@@ -273,28 +273,28 @@ function ProblemDetail({ problemId, user }: { problemId: string; user: User | nu
           </button>
         </div>
 
-        <span style={{ fontSize: '12.5px', color: 'var(--text-soft)', paddingBottom: '6px' }}>
-          {subPage === 'solve' && (historyStatus === 'pending' ? t('solvePage.restoring') : t('problems.subTabsHint'))}
-        </span>
+        {subPage === 'solve' && historyStatus === 'pending' && (
+          <span role="status" className="catalog-meta">{t('solvePage.restoring')}</span>
+        )}
       </div>
 
       {subPage === 'solve' && historyStatus === 'failed' && <div className="alert alert-warn" role="alert">{t('solvePage.historyFailed')}</div>}
       {subPage === 'solve' && workspace && revision && (
         <ProblemImageSource.Provider value={problemImageSource(revision.problem_id, revision.id)}>
-        {revision.problem_kind === 'group' ? (
-          <ProblemGroupSolver key={revision.id} {...workspace.groupProps} onSubmitGroup={workspace.canSubmit ? handleSubmit : undefined} />
-        ) : !workspace.ready ? (
-          <SolveUnavailable workspace={workspace} submitTestId="submit-answer-button" />
-        ) : (
-          <SolveView
-            key={revision.id}
-            workspace={workspace}
-            latestSubmission={latestSubmission}
-            liveEvaluation={liveEvaluation}
-            onSubmit={handleSubmit}
-            onOpenReport={() => syncSubPage('report', latestSubmission)}
-          />
-        )}
+          {revision.problem_kind === 'group' ? (
+            <ProblemGroupSolver key={revision.id} {...workspace.groupProps} onSubmitGroup={workspace.canSubmit ? handleSubmit : undefined} />
+          ) : !workspace.ready ? (
+            <SolveUnavailable workspace={workspace} submitTestId="submit-answer-button" />
+          ) : (
+            <SolveView
+              key={revision.id}
+              workspace={workspace}
+              latestSubmission={latestSubmission}
+              liveEvaluation={liveEvaluation}
+              onSubmit={handleSubmit}
+              onOpenReport={() => syncSubPage('report', latestSubmission)}
+            />
+          )}
         </ProblemImageSource.Provider>
       )}
 
@@ -632,9 +632,6 @@ function InlineSheetSolveView({ workspace, latestSubmission, liveEvaluation, onS
           </span>
         </div>
         <div className="va-pane-body">
-          <div style={{ fontSize: '13px', color: 'var(--text-muted)', marginBottom: '12px' }}>
-            {t('problems.answerSheetHint')}
-          </div>
 
           <div
             style={{

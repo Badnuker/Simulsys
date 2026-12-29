@@ -188,7 +188,7 @@ describe('ProblemGroupSolver', () => {
     expect(screen.getByTestId('group-member-nav')).toBeInTheDocument();
 
     // Heavy custom slot is collapsed & lazy-mounted (zero iframe initially!)
-    expect(screen.getByTestId('member-collapsed-hint-m_slot')).toBeInTheDocument();
+    expect(screen.getByTestId('toggle-member-m_slot')).toHaveAttribute('aria-expanded', 'false');
     expect(container.querySelector('iframe')).toBeNull();
 
     // Expanding mounts sandboxed iframe with strict sandbox="allow-scripts"

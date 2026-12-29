@@ -20,7 +20,9 @@ const statuses: PracticeStatus[] = [
 
 function statusLabel(status: PracticeStatus, t: LocaleContextValue['t']) {
   switch (status) {
-    case 'Unsubmitted': case 'Previous': case 'Mixed': return t(`practice.${status}`);
+    case 'Unsubmitted': return t('practice.Unsubmitted');
+    case 'Previous': return t('practice.Previous');
+    case 'Mixed': return t('practice.Mixed');
     case 'Pending': case 'Running': case 'AwaitingReview': case 'Failed': case 'Canceled':
       return t(`statuses.${status}`);
     default: return t(`verdicts.${status}`);
@@ -143,7 +145,6 @@ function PracticeBrowser() {
     <div className="practice-browser">
       <header>
         <h1 className="page-title">{t('problems.title')}</h1>
-        <p>{t('problems.subtitle')}</p>
       </header>
       <div className="catalog-toolbar">
         <div className="practice-tools">

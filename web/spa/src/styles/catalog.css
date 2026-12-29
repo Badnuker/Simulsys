@@ -60,7 +60,6 @@
   flex-direction: column;
   gap: 18px;
 }
-.practice-browser header p { margin: 4px 0 0; font-size: 14px; color: var(--text-muted); }
 .practice-tools,
 .practice-title,
 .practice-members,

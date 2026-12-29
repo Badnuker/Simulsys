@@ -89,7 +89,6 @@ export function RegisterPage() {
       <section className="auth-form">
         <header>
           <h1>{t('auth.registerTitle')}</h1>
-          <p>{t('auth.registerSubtitle')}</p>
         </header>
 
         <div>

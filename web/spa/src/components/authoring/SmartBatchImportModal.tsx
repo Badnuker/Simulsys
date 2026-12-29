@@ -126,9 +126,6 @@ export function SmartBatchImportModal({
             <h2 style={{ margin: '0 0 4px', fontSize: '17px', fontWeight: 700 }}>
               {t('problemGroup.batchImportTitle')}
             </h2>
-            <p style={{ margin: 0, fontSize: '12.5px', color: 'var(--text-muted)' }}>
-              {t('problemGroup.batchImportSubtitle')}
-            </p>
           </div>
           <button
             type="button"

@@ -111,9 +111,6 @@ export function AdminAuditPage() {
           <h1 className="page-title">
             {t('admin.audit.title')}
           </h1>
-          <p style={{ margin: 0, color: 'var(--text-muted)', fontSize: '14px' }}>
-            {t('admin.audit.subtitle')}
-          </p>
         </div>
 
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>

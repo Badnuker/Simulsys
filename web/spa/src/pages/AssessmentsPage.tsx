@@ -176,9 +176,6 @@ export function AssessmentsPage({ managementMode = false }: { managementMode?: b
           <h1 className="page-title">
             {managementMode ? t('assessments.authoringTitle') : t('assessments.title')}
           </h1>
-          <div style={{ fontSize: '13.5px', color: 'var(--text-soft)', marginTop: '4px' }}>
-            {t('assessments.subtitle')}
-          </div>
         </div>
         {isStaff && (
           <button
@@ -496,10 +493,10 @@ export function AssessmentsPage({ managementMode = false }: { managementMode?: b
                       <div style={{ fontWeight: 600 }}>{a.title}</div>
                       <span
                         className={`badge ${status === 'active'
-                            ? 'badge-ok'
-                            : status === 'closed' || status === 'ended'
-                              ? 'badge-err'
-                              : 'badge-warn'
+                          ? 'badge-ok'
+                          : status === 'closed' || status === 'ended'
+                            ? 'badge-err'
+                            : 'badge-warn'
                           }`}
                       >
                         {status === 'active'

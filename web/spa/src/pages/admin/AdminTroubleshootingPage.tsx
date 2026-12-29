@@ -132,9 +132,6 @@ export function AdminTroubleshootingPage() {
           <h1 className="page-title">
             {t('admin.diagnostics.title')}
           </h1>
-          <p style={{ margin: 0, color: 'var(--text-muted)', fontSize: '14px' }}>
-            {t('admin.diagnostics.subtitle')}
-          </p>
         </div>
         <button type="button" className="btn btn-sm" onClick={() => void loadFailedSubmissions()}>
           {t('admin.diagnostics.refresh')}

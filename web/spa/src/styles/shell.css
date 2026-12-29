@@ -258,7 +258,6 @@
 .auth-form { width: min(100%, 368px); }
 .auth-form header { margin-bottom: 30px; }
 .auth-form h1 { font-size: 28px; font-weight: 650; letter-spacing: -.025em; line-height: 1.35; }
-.auth-form p { margin-top: 8px; color: var(--text-soft); }
 .auth-form .input { min-height: 43px; padding-inline: 13px; }
 .auth-form .btn { min-height: 43px; margin-top: 6px; }
 .auth-form a:not(.btn):hover { text-decoration: underline; text-underline-offset: 4px; }

@@ -120,9 +120,6 @@ export function AdminNodesPage({ initialTab = 'nodes' }: AdminNodesPageProps) {
         <h1 className="page-title">
           {t('admin.nodes.title')}
         </h1>
-        <p style={{ margin: 0, color: 'var(--text-muted)', fontSize: '14px' }}>
-          {t('admin.nodes.subtitle')}
-        </p>
       </div>
 
       {/* Subtabs for Nodes & Plugins */}

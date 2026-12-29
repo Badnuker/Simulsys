@@ -159,9 +159,6 @@ export function AdminUsersPage() {
         <h1 className="page-title">
           {t('admin.users.title')}
         </h1>
-        <p style={{ margin: 0, color: 'var(--text-muted)', fontSize: '14px' }}>
-          {t('admin.users.subtitle')}
-        </p>
       </div>
 
       {successMsg && (

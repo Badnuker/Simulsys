@@ -78,7 +78,6 @@ export function LoginPage() {
       <section className="auth-form">
         <header>
           <h1>{t('auth.loginTitle')}</h1>
-          <p>{t('auth.loginSubtitle')}</p>
         </header>
 
         <div>
