@@ -196,7 +196,7 @@ export function ProblemGroupGradeReport({
               {Number.isInteger(totalEarnedPoints)
                 ? totalEarnedPoints
                 : totalEarnedPoints.toFixed(1)}{' '}
-              / {totalMaxPoints} pts
+              / {totalMaxPoints} {t('problems.pointsUnit')}
             </span>
           )}
         </div>
@@ -261,8 +261,8 @@ export function ProblemGroupGradeReport({
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                 <span className="mono" style={{ fontSize: '13px', fontWeight: 600 }}>
                   {m.earned_points != null
-                    ? `${Number.isInteger(m.earned_points) ? m.earned_points : m.earned_points.toFixed(1)} / ${m.points} pts`
-                    : `${formatNormalizedScore(m.effective_normalized_score ?? null)} (${m.points} pts)`}
+                    ? `${Number.isInteger(m.earned_points) ? m.earned_points : m.earned_points.toFixed(1)} / ${m.points} ${t('problems.pointsUnit')}`
+                    : `${formatNormalizedScore(m.effective_normalized_score ?? null)} (${m.points} ${t('problems.pointsUnit')})`}
                 </span>
                 {canRejudgeMembers && (
                   <button
@@ -300,9 +300,9 @@ export function ProblemGroupGradeReport({
                 <div className="alert" data-testid={`group-member-running-${m.member_id}`}>
                   {m.live_progress && m.live_progress.total_cases > 0
                     ? t('report.casesProgress', {
-                        completed: m.live_progress.completed_cases,
-                        total: m.live_progress.total_cases,
-                      })
+                      completed: m.live_progress.completed_cases,
+                      total: m.live_progress.total_cases,
+                    })
                     : t('report.waitingWorker')}
                 </div>
               ) : m.status === 'AwaitingReview' ? (
@@ -406,7 +406,7 @@ export function ProblemGroupGradeReport({
               <span className="badge mono">{reviewingMember.member_id}</span>
             </div>
             <div style={{ fontSize: '13px', color: 'var(--text-soft)' }}>
-              {reviewingMember.title} ({reviewingMember.points} pts)
+              {reviewingMember.title} ({reviewingMember.points} {t('problems.pointsUnit')})
             </div>
             <label>
               <div style={{ fontSize: '12.5px', fontWeight: 600, marginBottom: '4px' }}>

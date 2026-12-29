@@ -3,13 +3,8 @@ import type {
   GroupRevisionMemberPublicView,
   PluginUIDescriptor,
 } from '../types/api';
-import {
-  computeObjectiveAnswerProgress,
-  hasNonEmptyAnswerContent,
-  isObjectivePublicConfig,
-} from './objectiveProgress';
-
-const GROUP_DRAFT_STORAGE_PREFIX = 'simulsys.group_answer_draft.v1:';
+import { computeObjectiveAnswerProgress } from './objectiveProgress';
+import { isObjectivePlugin } from './pluginPresentation';
 
 export interface GroupDraftState {
   answers: Record<string, Record<string, unknown>>;
@@ -24,7 +19,7 @@ export function isPureObjectiveGroup(
   members: GroupRevisionMemberPublicView[] | undefined | null,
 ): boolean {
   if (!members || members.length === 0) return false;
-  return members.every((m) => isObjectivePublicConfig(m.public_problem_config));
+  return members.every((m) => isObjectivePlugin(m.plugin_id));
 }
 
 export function isHeavyOrCustomSlotMember(
@@ -38,14 +33,12 @@ export function isHeavyOrCustomSlotMember(
   if (widget === 'code_editor') {
     return true;
   }
-  if (isObjectivePublicConfig(member.public_problem_config)) {
-    return false;
-  }
+  if (isObjectivePlugin(member.plugin_id)) return false;
   return widget !== 'form' && widget !== 'markdown_editor' && Boolean(widget);
 }
 
 export function buildInitialMemberAnswer(
-  member: GroupRevisionMemberPublicView,
+  member: Pick<GroupRevisionMemberPublicView, 'public_problem_config'>,
   descriptor: PluginUIDescriptor | null | undefined,
 ): Record<string, unknown> {
   const widget = descriptor?.ui_schema?.answer_input?.widget;
@@ -64,35 +57,25 @@ export function buildInitialMemberAnswer(
   return {};
 }
 
-export function isMemberAnswered(
+export function memberAnswerProgress(
   member: GroupRevisionMemberPublicView,
-  answer: Record<string, unknown> | undefined | null,
+  answer: Record<string, unknown> | undefined,
   descriptor: PluginUIDescriptor | null | undefined,
-): boolean {
-  if (!answer || typeof answer !== 'object') return false;
-  if (isObjectivePublicConfig(member.public_problem_config)) {
-    const progress = computeObjectiveAnswerProgress(member.public_problem_config, answer);
-    return progress.total > 0 && progress.answered === progress.total;
+): { answered: number; total: number } {
+  if (isObjectivePlugin(member.plugin_id)) {
+    return computeObjectiveAnswerProgress(member.public_problem_config, answer);
   }
-  const widget = descriptor?.ui_schema?.answer_input?.widget;
-  if (widget === 'code_editor') {
-    const codeField = descriptor?.ui_schema?.answer_input?.code_field || 'source_code';
-    const code = answer[codeField];
-    return typeof code === 'string' && code.trim().length > 0;
+  const input = descriptor?.ui_schema?.answer_input;
+  if (input?.widget === 'code_editor' || input?.widget === 'markdown_editor') {
+    const text = answer?.[input.widget === 'code_editor' ? input.code_field || 'source_code' : 'text'];
+    return { answered: typeof text === 'string' && text.trim() ? 1 : 0, total: 1 };
   }
-  if (widget === 'markdown_editor') {
-    return typeof answer.text === 'string' && answer.text.trim().length > 0;
-  }
-  if (hasNonEmptyAnswerContent(answer)) {
-    return true;
-  }
-  return Object.values(answer).some((v) => {
+  const filled = answer && Object.values(answer).some((v) => {
     if (typeof v === 'string') return v.trim().length > 0;
-    if (typeof v === 'number' || typeof v === 'boolean') return true;
-    if (Array.isArray(v)) return v.length > 0;
-    if (v && typeof v === 'object') return Object.keys(v as Record<string, unknown>).length > 0;
-    return false;
+    if (typeof v === 'object') return v !== null && Object.keys(v).length > 0;
+    return v !== undefined;
   });
+  return { answered: filled ? 1 : 0, total: 1 };
 }
 
 export function buildGroupSubmissionContent(
@@ -104,7 +87,8 @@ export function buildGroupSubmissionContent(
   for (const m of members) {
     const desc = descriptors[descriptorKey(m.plugin_id, m.plugin_version)];
     const ans = answersByMember[m.member_id];
-    if (ans && isMemberAnswered(m, ans, desc)) {
+    // A partially filled member is still gradable. Omit only genuinely empty answers.
+    if (ans && memberAnswerProgress(m, ans, desc).answered > 0) {
       out[m.member_id] = ans;
     }
   }
@@ -120,30 +104,28 @@ export function mergePreservedGroupAnswers(
   const answers: Record<string, Record<string, unknown>> = {};
   for (const m of members) {
     const desc = descriptors[descriptorKey(m.plugin_id, m.plugin_version)];
-    const initial = buildInitialMemberAnswer(m, desc);
     const fromPrevSub =
       latestSubmissionContent &&
-      typeof latestSubmissionContent[m.member_id] === 'object' &&
-      latestSubmissionContent[m.member_id] !== null &&
-      !Array.isArray(latestSubmissionContent[m.member_id])
+        typeof latestSubmissionContent[m.member_id] === 'object' &&
+        latestSubmissionContent[m.member_id] !== null &&
+        !Array.isArray(latestSubmissionContent[m.member_id])
         ? (latestSubmissionContent[m.member_id] as Record<string, unknown>)
         : null;
     const fromDraft =
       localDraft?.answers?.[m.member_id] &&
-      typeof localDraft.answers[m.member_id] === 'object' &&
-      !Array.isArray(localDraft.answers[m.member_id])
+        typeof localDraft.answers[m.member_id] === 'object' &&
+        !Array.isArray(localDraft.answers[m.member_id])
         ? localDraft.answers[m.member_id]
         : null;
-    answers[m.member_id] = {
-      ...initial,
-      ...(fromPrevSub ?? {}),
-      ...(fromDraft ?? {}),
-    };
+    // Each saved member is a complete replacement, including an explicit clear ({}).
+    answers[m.member_id] = fromDraft ?? fromPrevSub ?? buildInitialMemberAnswer(m, desc);
   }
   const validIds = new Set(members.map((m) => m.member_id));
   const flagged = (localDraft?.flagged ?? []).filter((id) => validIds.has(id));
   return { answers, flagged };
 }
+
+const GROUP_DRAFT_STORAGE_PREFIX = 'simulsys.group_answer_draft.v1:';
 
 export function buildFreePracticeGroupDraftKey(problemId: string, revisionId: string): string {
   return `${GROUP_DRAFT_STORAGE_PREFIX}problem:${problemId}:rev:${revisionId}`;

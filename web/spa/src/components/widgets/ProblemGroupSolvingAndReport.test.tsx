@@ -32,7 +32,7 @@ const objectiveDescriptor: PluginUIDescriptor = {
   execution_mode: 'single_shot',
   answer_payload_schema: { type: 'object' },
   ui_schema: {
-    answer_input: { widget: 'form', workspace_layout: 'inline_sheet', layout: 'objective_single' },
+    answer_input: { widget: 'form', workspace_layout: 'inline_sheet', layout: 'objective_item' },
   },
 };
 
@@ -119,6 +119,10 @@ describe('ProblemGroupSolver', () => {
     );
 
     expect(screen.getByTestId('group-solver-pure-objective')).toBeInTheDocument();
+    expect(screen.getByText('Pick Alpha.')).toBeVisible();
+    expect(screen.getByRole('radio', { name: /Alpha/ })).toBeChecked();
+    fireEvent.click(screen.getByTestId('clear-member-m1'));
+    expect(onMemberChange).toHaveBeenCalledWith('m1', {});
     expect(screen.getByTestId('group-answer-sheet')).toBeInTheDocument();
     expect(screen.getByTestId('group-answer-sheet-progress')).toHaveTextContent('1 / 2');
     expect(screen.getByTestId('group-flagged-count')).toHaveTextContent('1 flagged');
@@ -192,6 +196,67 @@ describe('ProblemGroupSolver', () => {
     const iframe = container.querySelector('iframe');
     expect(iframe).not.toBeNull();
     expect(iframe?.getAttribute('sandbox')).toBe('allow-scripts');
+  });
+
+  it('keeps partially filled answers for scoring, including after clearing a previously submitted answer', () => {
+    const fill = {
+      ...pureObjectiveMembers[0],
+      title: 'Complete the equation',
+      statement_md: '{{a}} + {{b}} = {{c}}',
+      public_problem_config: {
+        kind: 'fill_blank', blanks: [{ blank_id: 'a' }, { blank_id: 'b' }, { blank_id: 'c' }],
+      },
+    };
+    const members = [fill, pureObjectiveMembers[1]];
+    const descriptors = { [descriptorKey('builtin.objective', '1.0.0')]: objectiveDescriptor };
+    const saved = { m1: { blank_answers: { a: '2', b: '3', c: '5' } }, m2: { boolean_answer: false } };
+    const partial = { blank_answers: { a: '2' } };
+    const draft = { answers: { m1: partial }, flagged: ['m1'] };
+    const restored = mergePreservedGroupAnswers(members, draft, saved, descriptors);
+    expect(buildGroupSubmissionContent(members, restored.answers, descriptors)).toEqual({
+      m1: partial, m2: { boolean_answer: false },
+    });
+    const cleared = mergePreservedGroupAnswers(members, { ...draft, answers: { m1: {} } }, saved, descriptors);
+    expect(buildGroupSubmissionContent(members, cleared.answers, descriptors)).toEqual({ m2: saved.m2 });
+    expect(cleared.flagged).toEqual(['m1']);
+
+    renderWithLocale(
+      <ProblemGroupSolver title="Quiz" statementMd="" members={members} descriptors={descriptors}
+        answersByMember={restored.answers} flaggedMembers={restored.flagged} attachments={[]}
+        onMemberAnswerChange={vi.fn()} onToggleFlag={vi.fn()} onAttachmentsChange={vi.fn()}
+        submitting={false} onSubmitGroup={vi.fn()} />,
+    );
+    expect(screen.getByTestId('group-member-progress-m1')).toHaveTextContent('1 / 3');
+    expect(screen.getByTestId('group-answer-sheet-progress')).toHaveTextContent('1 / 2');
+    fireEvent.click(screen.getByTestId('group-submit-btn'));
+    const confirm = screen.getByRole('dialog');
+    expect(confirm).toHaveTextContent('Complete the equation');
+    expect(confirm).toHaveTextContent('1 / 3');
+    expect(confirm).not.toHaveTextContent('True/False Q2');
+  });
+
+  it('blocks submission of an incomplete projection, not a legacy empty stem, without exposing schema keys', () => {
+    const retry = vi.fn();
+    const desc = {
+      ...objectiveDescriptor, answer_payload_schema: {
+        type: 'object', properties: { selected_option_id: { type: 'string' }, boolean_answer: { type: 'boolean' } },
+      }
+    };
+    renderWithLocale(
+      <ProblemGroupSolver title="Quiz" statementMd="" members={[
+        { ...pureObjectiveMembers[0], public_problem_config: undefined },
+        { ...pureObjectiveMembers[1], statement_md: '' },
+      ]} descriptors={{ [descriptorKey('builtin.objective', '1.0.0')]: desc }}
+        answersByMember={{ m2: { boolean_answer: false } }} flaggedMembers={[]} attachments={[]}
+        onMemberAnswerChange={vi.fn()} onToggleFlag={vi.fn()} onAttachmentsChange={vi.fn()}
+        submitting={false} onSubmitGroup={vi.fn()} onRetryMember={retry} />,
+    );
+    expect(screen.queryByText(/selected_option_id|boolean_answer/)).toBeNull();
+    expect(screen.getByTestId('group-submit-btn')).toBeDisabled();
+    expect(screen.getByText('True/False Q2')).toBeVisible();
+    expect(screen.getByRole('radio', { name: /False/ })).toBeChecked();
+    fireEvent.click(screen.getByTestId('retry-member-m1'));
+    expect(retry).toHaveBeenCalledWith('m1');
   });
 
   it('preserves untouched member answers across multi-attempt submissions and omits unanswered members', () => {

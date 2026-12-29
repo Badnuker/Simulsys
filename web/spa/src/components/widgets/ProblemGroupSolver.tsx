@@ -1,19 +1,21 @@
-import { useMemo, useState } from 'react';
+import { useId, useMemo, useState, type ReactNode } from 'react';
 import type { AttachmentUploadContext } from '../../api/submissions';
 import { useLocale } from '../../contexts/LocaleContext';
-import type {
-  AnswerAttachment,
-  GroupRevisionMemberPublicView,
-  PluginUIDescriptor,
-} from '../../types/api';
+import type { AnswerAttachment, GroupRevisionMemberPublicView, PluginUIDescriptor } from '../../types/api';
+import { isAnswerReady } from '../../utils/answerReadiness';
 import {
+  buildInitialMemberAnswer,
   descriptorKey,
   isHeavyOrCustomSlotMember,
-  isMemberAnswered,
   isPureObjectiveGroup,
+  memberAnswerProgress,
 } from '../../utils/groupSolving';
+import { deriveDefaultTitleFromMarkdown } from '../../utils/objectiveAuthoring';
+import { isObjectivePublicConfig } from '../../utils/objectiveProgress';
+import { resolvePluginPresentation } from '../../utils/pluginPresentation';
+import { PluginTypeIcon } from '../common/PluginTypeBadge';
 import { AnswerInputSlot } from '../plugin/AnswerInputSlot';
-import { hasInlineFillBlanks } from './FillBlankInlineStem';
+import { FillBlankStaticStem } from './FillBlankInlineStem';
 import { SafeMarkdown } from './SafeMarkdown';
 
 export interface ProblemGroupSolverProps {
@@ -22,471 +24,246 @@ export interface ProblemGroupSolverProps {
   members: GroupRevisionMemberPublicView[];
   descriptors: Record<string, PluginUIDescriptor | null>;
   answersByMember: Record<string, Record<string, unknown>>;
-  attachments: AnswerAttachment[];
   flaggedMembers: string[];
   onMemberAnswerChange: (memberId: string, next: Record<string, unknown>) => void;
-  onAttachmentsChange: (next: AnswerAttachment[]) => void;
   onToggleFlag: (memberId: string) => void;
-  onSubmitGroup: () => void;
-  submitting: boolean;
+  onRetryMember?: (memberId: string) => void;
+  canRetryMember?: (memberId: string) => boolean;
+  attachments?: AnswerAttachment[];
+  onAttachmentsChange?: (next: AnswerAttachment[]) => void;
+  onSubmitGroup?: () => void;
+  submitting?: boolean;
   readOnly?: boolean;
   draftSavedLocally?: boolean;
   submitError?: string | null;
   uploadContext?: AttachmentUploadContext;
   footerMeta?: string;
+  preview?: boolean;
+  resetKey?: number;
+  previewIssues?: Record<string, string>;
+  renderMemberFeedback?: (memberId: string) => ReactNode;
 }
 
+const kindLabels = {
+  single_choice: 'authoring.objective.kindSingleChoice',
+  multi_choice: 'authoring.objective.kindMultiChoice',
+  true_false: 'authoring.objective.kindTrueFalse',
+  fill_blank: 'authoring.objective.kindFillBlank',
+} as const;
+
 export function ProblemGroupSolver({
-  title,
-  statementMd,
-  members,
-  descriptors,
-  answersByMember,
-  attachments,
-  flaggedMembers,
-  onMemberAnswerChange,
-  onAttachmentsChange,
-  onToggleFlag,
-  onSubmitGroup,
-  submitting,
-  readOnly = false,
-  draftSavedLocally = false,
-  submitError = null,
-  uploadContext,
-  footerMeta,
+  title, statementMd, members, descriptors, answersByMember, flaggedMembers,
+  onMemberAnswerChange, onToggleFlag, onRetryMember, canRetryMember, attachments = [], onAttachmentsChange,
+  onSubmitGroup, submitting = false, readOnly = false, draftSavedLocally, submitError,
+  uploadContext, footerMeta, preview = false, resetKey = 0, previewIssues, renderMemberFeedback,
 }: ProblemGroupSolverProps) {
   const { t } = useLocale();
-  const [expandedHeavy, setExpandedHeavy] = useState<Record<string, boolean>>({});
+  const instance = useId();
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [clears, setClears] = useState<Record<string, number>>({});
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const pure = isPureObjectiveGroup(members);
+  const locked = readOnly || submitting;
+  const questions = useMemo(() => members.map((member, i) => {
+    const { plugin_id, plugin_version, public_problem_config: config, statement_md: stem, member_id: id } = member;
+    const descriptor = descriptors[descriptorKey(plugin_id, plugin_version)] ?? null;
+    const plugin = resolvePluginPresentation(plugin_id, undefined, t);
+    const objective = plugin.iconKind === 'objective' && isObjectivePublicConfig(config);
+    const label = objective ? t(kindLabels[config.kind])
+      : plugin.isThirdParty ? descriptor?.display_name || plugin.label : plugin.label;
+    const issue = previewIssues?.[id] || (!isAnswerReady(plugin_id, descriptor, config, stem)
+      ? t('groupSolving.memberLoadFailed', { number: i + 1 }) : null);
+    return {
+      member, id, descriptor, label, issue, number: i + 1, icon: plugin.iconKind,
+      heavy: !issue && isHeavyOrCustomSlotMember(member, descriptor),
+      showTitle: !objective || !stem?.trim() || (member.title.trim() !== deriveDefaultTitleFromMarkdown(stem)
+        && member.title.trim() !== stem.trim()),
+    };
+  }), [members, descriptors, previewIssues, t]);
 
-  const pureObjective = useMemo(() => isPureObjectiveGroup(members), [members]);
-  const flaggedSet = useMemo(() => new Set(flaggedMembers), [flaggedMembers]);
+  const flagged = useMemo(() => new Set(flaggedMembers), [flaggedMembers]);
+  const rows = questions.map((q) => {
+    const progress = q.issue ? null : memberAnswerProgress(q.member, answersByMember[q.id], q.descriptor);
+    const state = !progress ? 'failed' : !progress.answered ? 'pending'
+      : progress.answered < progress.total ? 'partial' : 'completed';
+    const status = progress && state === 'partial'
+      ? `${t('groupSolving.partial')} ${progress.answered} / ${progress.total}`
+      : t(`groupSolving.${state}`);
+    return { ...q, state, status, flagged: flagged.has(q.id) };
+  });
+  const unfinished = rows.filter((row) => row.state !== 'completed');
+  const completed = rows.length - unfinished.length;
+  const totalPoints = members.reduce((sum, m) => sum + m.points, 0);
+  const blocked = locked || !rows.length || unfinished.some((row) => row.issue !== null);
 
-  const memberStatus = useMemo(
-    () =>
-      members.map((m, idx) => {
-        const desc = descriptors[descriptorKey(m.plugin_id, m.plugin_version)] ?? null;
-        const answered = isMemberAnswered(m, answersByMember[m.member_id], desc);
-        const heavy = isHeavyOrCustomSlotMember(m, desc);
-        return {
-          member: m,
-          index: idx,
-          descriptor: desc,
-          answered,
-          heavy,
-          flagged: flaggedSet.has(m.member_id),
-        };
-      }),
-    [members, descriptors, answersByMember, flaggedSet],
-  );
-
-  const answeredCount = memberStatus.filter((s) => s.answered).length;
-  const unansweredList = memberStatus.filter((s) => !s.answered);
-  const totalPoints = useMemo(
-    () => members.reduce((acc, m) => acc + (m.points || 0), 0),
-    [members],
-  );
-
-  function scrollToMember(memberId: string, heavy: boolean) {
-    if (heavy) {
-      setExpandedHeavy((prev) => ({ ...prev, [memberId]: true }));
-    }
-    const el = document.getElementById(`group-member-${memberId}`);
-    if (el && typeof el.scrollIntoView === 'function') {
-      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
+  function jump(id: string, heavy: boolean) {
+    if (heavy) setExpanded((prev) => ({ ...prev, [id]: true }));
+    document.getElementById(`${instance}-${id}`)?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
   }
 
-  function handleRequestSubmit() {
-    if (readOnly || submitting) return;
-    if (unansweredList.length > 0) {
+  function submit(confirmed: boolean) {
+    if (blocked || preview || !onSubmitGroup) return;
+    if (!confirmed && unfinished.length > 0) {
       setConfirmOpen(true);
       return;
     }
-    onSubmitGroup();
-  }
-
-  function handleConfirmSubmit() {
     setConfirmOpen(false);
     onSubmitGroup();
   }
 
-  const confirmModal = confirmOpen ? (
-    <div
-      data-testid="group-unanswered-confirm-modal"
-      role="dialog"
-      aria-modal="true"
-      style={{
-        position: 'fixed',
-        inset: 0,
-        zIndex: 1000,
-        background: 'rgba(15, 23, 42, 0.45)',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        padding: '16px',
-      }}
-    >
-      <div className="card card-pad" style={{ maxWidth: '480px', width: '100%', display: 'flex', flexDirection: 'column', gap: '12px' }}>
-        <strong style={{ fontSize: '16px' }}>{t('groupSolving.unansweredTitle')}</strong>
-        <p style={{ margin: 0, fontSize: '13.5px', color: 'var(--text-soft)' }}>
-          {t('groupSolving.unansweredDescription', { count: unansweredList.length })}
-        </p>
-        <ul style={{ margin: 0, paddingLeft: '18px', maxHeight: '180px', overflowY: 'auto', fontSize: '13px' }}>
-          {unansweredList.map(({ member, index }) => (
-            <li key={member.member_id}>
-              #{index + 1} {member.title} ({member.points} pts)
-            </li>
-          ))}
-        </ul>
-        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '4px' }}>
-          <button
-            type="button"
-            className="btn btn-sm"
-            data-testid="group-cancel-submit-btn"
-            onClick={() => setConfirmOpen(false)}
-          >
-            {t('groupSolving.continueEditing')}
-          </button>
-          <button
-            type="button"
-            className="btn btn-sm btn-primary"
-            data-testid="group-confirm-submit-btn"
-            disabled={submitting}
-            onClick={handleConfirmSubmit}
-          >
-            {t('groupSolving.confirmSubmitAnyway')}
-          </button>
-        </div>
-      </div>
-    </div>
-  ) : null;
-
-  if (pureObjective) {
+  if (!rows.length) {
     return (
-      <div
-        className="va-grid-sheet"
-        data-testid="group-solver-pure-objective"
-        style={{ alignItems: 'start' }}
-      >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', minWidth: 0 }}>
-          {statementMd.trim() && (
-            <section className="card" data-testid="group-shared-material">
-              <div className="card-head">
-                <strong>{title}</strong>
-                <span className="badge mono">{totalPoints} pts</span>
-              </div>
-              <div className="card-pad">
-                <SafeMarkdown content={statementMd} />
-              </div>
-            </section>
-          )}
-
-          {memberStatus.map(({ member, index, descriptor, answered, flagged }) => (
-            <section
-              key={member.member_id}
-              id={`group-member-${member.member_id}`}
-              data-testid={`group-member-card-${member.member_id}`}
-              className="card"
-              style={{
-                borderColor: flagged ? 'var(--warn)' : undefined,
-              }}
-            >
-              <div className="card-head">
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                  <span className={`badge mono${answered ? ' badge-ok' : ''}`}>
-                    #{index + 1}
-                  </span>
-                  <strong>{member.title}</strong>
-                  <span className="badge mono">{member.points} pts</span>
-                </div>
-                <button
-                  type="button"
-                  className={`btn btn-xs${flagged ? ' btn-primary' : ''}`}
-                  data-testid={`flag-member-${member.member_id}`}
-                  onClick={() => onToggleFlag(member.member_id)}
-                >
-                  {flagged ? t('groupSolving.flaggedLabel') : t('groupSolving.flagUncertain')}
-                </button>
-              </div>
-              <div className="card-pad" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                {member.statement_md &&
-                  !hasInlineFillBlanks(member.public_problem_config, member.statement_md) && (
-                    <SafeMarkdown content={member.statement_md} />
-                  )}
-                <AnswerInputSlot
-                  descriptor={descriptor}
-                  publicProblemConfig={member.public_problem_config}
-                  statementMd={member.statement_md}
-                  value={answersByMember[member.member_id] ?? {}}
-                  attachments={attachments}
-                  onChange={(next) => onMemberAnswerChange(member.member_id, next)}
-                  onAttachmentsChange={onAttachmentsChange}
-                  readOnly={readOnly}
-                  uploadContext={uploadContext}
-                />
-              </div>
-            </section>
-          ))}
-        </div>
-
-        <aside
-          className="card"
-          data-testid="group-answer-sheet"
-          style={{ position: 'sticky', top: '16px' }}
-        >
-          <div className="card-head">
-            <strong>{t('problems.answerSheetTitle')}</strong>
-            {draftSavedLocally && (
-              <span className="badge" data-testid="local-draft-saved-badge">
-                {t('problems.draftSavedLocally')}
-              </span>
-            )}
-          </div>
-          <div className="card-pad" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '13px' }}>
-              <span className="mono" data-testid="group-answer-sheet-progress">
-                {answeredCount} / {members.length}
-              </span>
-              {flaggedMembers.length > 0 && (
-                <span className="badge badge-warn mono" data-testid="group-flagged-count">
-                  {t('groupSolving.flaggedCount', { count: flaggedMembers.length })}
-                </span>
-              )}
-            </div>
-
-            <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fill, minmax(40px, 1fr))',
-                gap: '6px',
-              }}
-            >
-              {memberStatus.map(({ member, index, answered, flagged }) => (
-                <button
-                  key={member.member_id}
-                  type="button"
-                  data-testid={`answer-sheet-btn-${member.member_id}`}
-                  className={`btn btn-xs mono${answered ? ' btn-primary' : ''}`}
-                  style={{
-                    borderColor: flagged ? 'var(--warn)' : undefined,
-                    borderWidth: flagged ? '2px' : undefined,
-                  }}
-                  onClick={() => scrollToMember(member.member_id, false)}
-                >
-                  {index + 1}
-                </button>
-              ))}
-            </div>
-
-            {submitError && (
-              <div className="alert alert-err" role="alert">
-                {submitError}
-              </div>
-            )}
-
-            {footerMeta && (
-              <div className="mono" style={{ fontSize: '12px', color: 'var(--text-soft)' }}>
-                {footerMeta}
-              </div>
-            )}
-
-            <button
-              type="button"
-              className="btn btn-primary"
-              data-testid="group-submit-btn"
-              disabled={readOnly || submitting}
-              onClick={handleRequestSubmit}
-            >
-              {submitting ? t('problems.submitting') : t('groupSolving.submitGroup')}
-            </button>
-          </div>
-        </aside>
-
-        {confirmModal}
+      <div role="alert" className="alert alert-err">
+        {t('groupSolving.emptyGroup')}{' '}
+        {onRetryMember && <button className="btn btn-sm" type="button" onClick={() => onRetryMember('')}>{t('common.retry')}</button>}
       </div>
     );
   }
 
-  // Heterogeneous Problem Group: pinned shared material + member navigation sidebar + contiguous lightweight / lazy heavy slots.
   return (
-    <div
-      data-testid="group-solver-heterogeneous"
-      style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}
-    >
+    <div className="group-paper" data-testid={pure ? 'group-solver-pure-objective' : 'group-solver-heterogeneous'}>
       {statementMd.trim() && (
-        <section className="card" data-testid="group-shared-material">
-          <div className="card-head">
-            <strong>{t('groupSolving.sharedMaterialTitle')}</strong>
-            <span className="badge mono">{totalPoints} pts</span>
-          </div>
-          <div className="card-pad">
-            <SafeMarkdown content={statementMd} />
-          </div>
+        <section className="card card-pad group-material" data-testid="group-shared-material">
+          <h2>{t('groupSolving.sharedMaterialTitle')}</h2>
+          <SafeMarkdown content={statementMd} />
         </section>
       )}
-
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'minmax(240px, 280px) minmax(0, 1fr)',
-          gap: '14px',
-          alignItems: 'start',
-        }}
-      >
-        <aside
-          className="card"
-          data-testid="group-member-nav"
-          style={{ position: 'sticky', top: '16px' }}
-        >
-          <div className="card-head">
-            <strong>{t('groupSolving.memberNavTitle')}</strong>
-            <span className="mono" data-testid="group-answer-sheet-progress" style={{ fontSize: '12.5px' }}>
-              {answeredCount} / {members.length}
-            </span>
-          </div>
-          <div className="card-pad" style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-            {draftSavedLocally && (
-              <span className="badge" data-testid="local-draft-saved-badge">
-                {t('problems.draftSavedLocally')}
-              </span>
-            )}
-            {memberStatus.map(({ member, index, descriptor, answered, heavy, flagged }) => (
-              <button
-                key={member.member_id}
-                type="button"
-                data-testid={`member-nav-btn-${member.member_id}`}
-                className="btn btn-sm"
-                style={{
-                  justifyContent: 'space-between',
-                  textAlign: 'left',
-                  width: '100%',
-                  borderColor: flagged ? 'var(--warn)' : answered ? 'var(--ok)' : undefined,
-                }}
-                onClick={() => scrollToMember(member.member_id, heavy)}
-              >
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  #{index + 1} {member.title}
-                </span>
-                <span style={{ display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
-                  <span className="badge mono" style={{ fontSize: '11px' }}>
-                    {descriptor?.display_name || member.plugin_id}
-                  </span>
-                  <span className="badge mono" style={{ fontSize: '11px' }}>
-                    {member.points}p
-                  </span>
-                </span>
-              </button>
-            ))}
-
-            {submitError && (
-              <div className="alert alert-err" role="alert">
-                {submitError}
-              </div>
-            )}
-
-            {footerMeta && (
-              <div className="mono" style={{ fontSize: '12px', color: 'var(--text-soft)' }}>
-                {footerMeta}
-              </div>
-            )}
-
-            <button
-              type="button"
-              className="btn btn-primary"
-              data-testid="group-submit-btn"
-              disabled={readOnly || submitting}
-              onClick={handleRequestSubmit}
-            >
-              {submitting ? t('problems.submitting') : t('groupSolving.submitGroup')}
-            </button>
-          </div>
-        </aside>
-
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', minWidth: 0 }}>
-          {memberStatus.map(({ member, index, descriptor, answered, heavy, flagged }) => {
-            const isExpanded = !heavy || Boolean(expandedHeavy[member.member_id]);
+      <div className={`group-layout${pure ? '' : ' mixed'}`}>
+        <div className="card group-questions" aria-label={title}>
+          {rows.map(({ member, id, descriptor, label, issue, number, heavy, showTitle, state, status, flagged }) => {
+            const open = !heavy || !!expanded[id];
+            const feedback = !issue && open ? renderMemberFeedback?.(id) : null;
+            const config = member.public_problem_config;
             return (
-              <section
-                key={member.member_id}
-                id={`group-member-${member.member_id}`}
-                data-testid={`group-member-section-${member.member_id}`}
-                className="card"
-                style={{ borderColor: flagged ? 'var(--warn)' : undefined }}
-              >
-                <div className="card-head">
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                    <span className={`badge mono${answered ? ' badge-ok' : ''}`}>
-                      #{index + 1}
-                    </span>
-                    <strong>{member.title}</strong>
-                    <span className="badge mono">
-                      {descriptor?.display_name || member.plugin_id}
-                    </span>
-                    <span className="badge mono">{member.points} pts</span>
-                  </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <button
-                      type="button"
-                      className={`btn btn-xs${flagged ? ' btn-primary' : ''}`}
-                      data-testid={`flag-member-${member.member_id}`}
-                      onClick={() => onToggleFlag(member.member_id)}
-                    >
-                      {flagged ? t('groupSolving.flaggedLabel') : t('groupSolving.flagUncertain')}
+              <section className="group-question" key={id} id={`${instance}-${id}`}
+                data-testid={`${pure ? 'group-member-card' : 'group-member-section'}-${id}`}>
+                <header className="group-question-head">
+                  <span className="group-question-no">{number}.</span>
+                  <strong className="group-kind">{label}</strong>
+                  <span className="group-weight">{member.points} {t('problems.pointsUnit')}</span>
+                  {state === 'partial' && <span className="badge badge-warn" data-testid={`group-member-progress-${id}`}>{status}</span>}
+                  <div className="group-actions">
+                    {!issue && feedback == null && !readOnly && state !== 'pending' && (
+                      <button type="button" className="btn btn-xs" data-testid={`clear-member-${id}`} disabled={locked}
+                        onClick={() => {
+                          if (descriptor?.ui_slots?.answer_input) {
+                            setClears((prev) => ({ ...prev, [id]: (prev[id] ?? 0) + 1 }));
+                          }
+                          onMemberAnswerChange(id, buildInitialMemberAnswer(member, descriptor));
+                        }}>
+                        {t('groupSolving.clear')}
+                      </button>
+                    )}
+                    <button type="button" className="btn btn-xs group-flag" data-testid={`flag-member-${id}`}
+                      aria-pressed={flagged} disabled={locked} onClick={() => onToggleFlag(id)}>
+                      <svg width="14" height="14" viewBox="0 0 16 16" fill={flagged ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
+                        <path d="M3 15V2m0 1c4-4 6 2 11-1v7c-5 3-7-3-11 1Z" />
+                      </svg>
+                      {t(flagged ? 'groupSolving.flaggedLabel' : 'groupSolving.flagUncertain')}
                     </button>
                     {heavy && (
-                      <button
-                        type="button"
-                        className="btn btn-xs"
-                        data-testid={`toggle-member-${member.member_id}`}
-                        onClick={() =>
-                          setExpandedHeavy((prev) => ({
-                            ...prev,
-                            [member.member_id]: !prev[member.member_id],
-                          }))
-                        }
-                      >
-                        {isExpanded
-                          ? t('groupSolving.collapseWorkspace')
-                          : t('groupSolving.expandWorkspace')}
+                      <button type="button" className="btn btn-xs" data-testid={`toggle-member-${id}`} aria-expanded={open}
+                        onClick={() => setExpanded((prev) => ({ ...prev, [id]: !open }))}>
+                        {t(open ? 'groupSolving.collapseWorkspace' : 'groupSolving.expandWorkspace')}
                       </button>
                     )}
                   </div>
-                </div>
-                {isExpanded ? (
-                  <div className="card-pad" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                    {member.statement_md &&
-                      !hasInlineFillBlanks(member.public_problem_config, member.statement_md) && (
-                        <SafeMarkdown content={member.statement_md} />
+                </header>
+                <div className="group-question-body">
+                  {showTitle && <h3>{member.title}</h3>}
+                  {issue ? (
+                    <div className="alert alert-err group-load-error" role="alert">
+                      {issue}
+                      {onRetryMember && (canRetryMember?.(id) ?? true) && (
+                        <button type="button" className="btn btn-sm" data-testid={`retry-member-${id}`} onClick={() => onRetryMember(id)}>
+                          {t('common.retry')}
+                        </button>
                       )}
-                    <AnswerInputSlot
-                      descriptor={descriptor}
-                      publicProblemConfig={member.public_problem_config}
-                      statementMd={member.statement_md}
-                      value={answersByMember[member.member_id] ?? {}}
-                      attachments={attachments}
-                      onChange={(next) => onMemberAnswerChange(member.member_id, next)}
-                      onAttachmentsChange={onAttachmentsChange}
-                      readOnly={readOnly}
-                      uploadContext={uploadContext}
-                    />
-                  </div>
-                ) : (
-                  <div
-                    className="card-pad"
-                    data-testid={`member-collapsed-hint-${member.member_id}`}
-                    style={{ fontSize: '13px', color: 'var(--text-soft)' }}
-                  >
-                    {t('groupSolving.lazyWorkspaceHint')}
-                  </div>
-                )}
+                    </div>
+                  ) : !open ? (
+                    <p className="group-muted" data-testid={`member-collapsed-hint-${id}`}>{t('groupSolving.lazyWorkspaceHint')}</p>
+                  ) : feedback != null ? (
+                    <>
+                      {isObjectivePublicConfig(config) && config.kind === 'fill_blank'
+                        ? <FillBlankStaticStem statementMd={member.statement_md} blanks={config.blanks ?? []} />
+                        : <SafeMarkdown content={member.statement_md} />}
+                      {feedback}
+                    </>
+                  ) : (
+                    <AnswerInputSlot descriptor={descriptor} publicProblemConfig={config} statementMd={member.statement_md}
+                      resetKey={resetKey + (clears[id] ?? 0)}
+                      showStatement embedded preview={preview} value={answersByMember[id] ?? {}}
+                      attachments={attachments} onChange={(answer) => onMemberAnswerChange(id, answer)}
+                      onAttachmentsChange={onAttachmentsChange} readOnly={locked} uploadContext={uploadContext} />
+                  )}
+                </div>
               </section>
             );
           })}
         </div>
+        <aside className="card group-sheet" data-testid={pure ? 'group-answer-sheet' : 'group-member-nav'}>
+          <div className="group-sheet-heading">
+            <h2>{t(pure ? 'groupSolving.sheet' : 'groupSolving.memberNavTitle')}</h2>
+            <span className="mono" data-testid="group-answer-sheet-progress" aria-live="polite">{completed} / {rows.length}</span>
+          </div>
+          <progress value={completed} max={rows.length} aria-label={t('groupSolving.completed')} />
+          <p className="group-muted">{t('groupSolving.summary', { count: rows.length, points: Number(totalPoints.toFixed(4)) })}</p>
+          <nav className="group-index" aria-label={t('groupSolving.memberNavTitle')}>
+            {rows.map(({ id, number, member, state, flagged, heavy, status, icon, label }) => {
+              const name = `${number}. ${member.title} · ${label} · ${status}${flagged ? ` · ${t('groupSolving.flagged')}` : ''}`;
+              return (
+                <button key={id} type="button" data-testid={`${pure ? 'answer-sheet-btn' : 'member-nav-btn'}-${id}`}
+                  title={name} aria-label={name} className="group-index-item" data-state={state} data-flagged={flagged}
+                  onClick={() => jump(id, heavy)}>
+                  <span className="mono">{number}</span>
+                  {!pure && <>
+                    <span className="group-index-title">{member.title}</span>
+                    <span className="group-index-meta"><PluginTypeIcon kind={icon} />{label} · {member.points} {t('problems.pointsUnit')}</span>
+                  </>}
+                </button>
+              );
+            })}
+          </nav>
+          <div className="group-legend">
+            <span data-state="completed">{t('groupSolving.completed')}</span>
+            <span data-state="pending">{t('groupSolving.pending')}</span>
+            {rows.some((row) => row.state === 'partial') && <span data-state="partial">{t('groupSolving.partial')}</span>}
+            {rows.some((row) => row.issue) && <span data-state="failed">{t('groupSolving.failed')}</span>}
+            {flagged.size > 0 && <span data-flagged="true" data-testid="group-flagged-count">{t('groupSolving.flaggedCount', { count: flagged.size })}</span>}
+          </div>
+          {footerMeta && <p className="group-muted">{footerMeta}</p>}
+          {submitError && <div className="alert alert-err" role="alert">{submitError}</div>}
+          {!preview && (
+            <button type="button" className="btn btn-primary" data-testid="group-submit-btn"
+              disabled={blocked || !onSubmitGroup} onClick={() => submit(false)}>
+              {t(submitting ? 'problems.submitting' : 'groupSolving.submitGroup')}
+            </button>
+          )}
+          {draftSavedLocally && <p className="group-muted group-saved" data-testid="local-draft-saved-badge">{t('problems.draftSavedLocally')}</p>}
+        </aside>
       </div>
-
-      {confirmModal}
+      {confirmOpen && !blocked && (
+        <div className="group-dialog" data-testid="group-unanswered-confirm-modal" role="dialog" aria-modal="true"
+          aria-labelledby={`${instance}-confirm`} onKeyDown={(event) => { if (event.key === 'Escape') setConfirmOpen(false); }}>
+          <div className="card card-pad">
+            <h2 id={`${instance}-confirm`}>{t('groupSolving.unansweredTitle')}</h2>
+            <p>{t('groupSolving.unansweredDescription', { count: unfinished.length })}</p>
+            <ul>
+              {unfinished.map(({ member, id, number, status }) => (
+                <li key={id}>{number}. {member.title} — {status} ({member.points} {t('problems.pointsUnit')})</li>
+              ))}
+            </ul>
+            <div className="group-actions">
+              <button type="button" autoFocus className="btn btn-sm" data-testid="group-cancel-submit-btn" onClick={() => setConfirmOpen(false)}>
+                {t('groupSolving.continueEditing')}
+              </button>
+              <button type="button" className="btn btn-sm btn-primary" data-testid="group-confirm-submit-btn" onClick={() => submit(true)}>
+                {t('groupSolving.confirmSubmitAnyway')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

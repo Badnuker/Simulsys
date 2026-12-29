@@ -1,5 +1,6 @@
 @import 'tailwindcss';
 @import './tokens.css';
+@import './group-solving.css';
 
 * {
   box-sizing: border-box;
