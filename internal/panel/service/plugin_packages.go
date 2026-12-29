@@ -562,14 +562,60 @@ func (s *PluginService) ResolveUIDescriptor(ctx context.Context, pluginID, reque
 	if err != nil {
 		return PluginUIDescriptor{}, fmt.Errorf("%w: invalid version %q: %v", ErrInvalidInput, requestedVersion, err)
 	}
+	candidates, err := s.plugins.ListEnabledByPluginIDs(ctx, []string{pluginID})
+	if err != nil {
+		return PluginUIDescriptor{}, err
+	}
+	return selectUIDescriptor(reqVer, candidates[pluginID])
+}
+
+type pluginVersionKey struct{ id, version string }
+
+// practiceDescriptors resolves each pinned plugin version once. Disabled plugins
+// remain unavailable without hiding the other Problem Group Members.
+func (s *PluginService) practiceDescriptors(ctx context.Context, revision *RevisionPublicView) ([]PluginUIDescriptor, error) {
+	var pins []pluginVersionKey
+	var ids []string
+	if revision.ProblemKind == store.ProblemKindGroup {
+		seen := make(map[pluginVersionKey]bool)
+		for _, member := range revision.GroupMembers {
+			p := pluginVersionKey{id: member.PluginID, version: member.PluginVersion}
+			if !seen[p] {
+				pins = append(pins, p)
+				ids = append(ids, p.id)
+				seen[p] = true
+			}
+		}
+	} else {
+		pins = []pluginVersionKey{{id: revision.PluginID, version: revision.PluginVersion}}
+		ids = []string{revision.PluginID}
+	}
+	candidates, err := s.plugins.ListEnabledByPluginIDs(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	result := make([]PluginUIDescriptor, 0, len(pins))
+	for _, p := range pins {
+		version, err := semver.Parse(p.version)
+		if err != nil {
+			return nil, err
+		}
+		descriptor, err := selectUIDescriptor(version, candidates[p.id])
+		if errors.Is(err, ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, descriptor)
+	}
+	return result, nil
+}
+
+func selectUIDescriptor(reqVer semver.Version, candidates []store.Plugin) (PluginUIDescriptor, error) {
 	constraint, err := semver.CaretConstraint(reqVer.String())
 	if err != nil {
 		return PluginUIDescriptor{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
-	}
-
-	candidates, err := s.plugins.ListEnabledByPluginID(ctx, pluginID)
-	if err != nil {
-		return PluginUIDescriptor{}, err
 	}
 
 	var (

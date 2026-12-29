@@ -105,6 +105,19 @@ func (h *ProblemHandler) handleCreateProblem(w http.ResponseWriter, r *http.Requ
 	WriteJSON(w, http.StatusCreated, map[string]any{"problem": view})
 }
 
+func parseSolveView(w http.ResponseWriter, r *http.Request) (solve, ok bool) {
+	if err := r.ParseForm(); err != nil {
+		WriteError(w, r, http.StatusBadRequest, CodeBadRequest, "invalid query parameters", nil)
+		return false, false
+	}
+	views, solve := r.Form["view"]
+	if solve && (len(views) != 1 || views[0] != "solve") {
+		WriteError(w, r, http.StatusBadRequest, CodeBadRequest, "view must be 'solve' or omitted", nil)
+		return false, false
+	}
+	return solve, true
+}
+
 func (h *ProblemHandler) handleListProblems(w http.ResponseWriter, r *http.Request) {
 	p, ok := auth.PrincipalFromContext(r.Context())
 	if !ok {
@@ -130,7 +143,11 @@ func (h *ProblemHandler) handleGetProblem(w http.ResponseWriter, r *http.Request
 		WriteError(w, r, http.StatusBadRequest, CodeBadRequest, "invalid problem_id", nil)
 		return
 	}
-	view, err := h.problems.GetProblem(r.Context(), p, probID)
+	solve, ok := parseSolveView(w, r)
+	if !ok {
+		return
+	}
+	view, err := h.problems.GetProblem(r.Context(), p, probID, solve)
 	if err != nil {
 		writeServiceError(w, r, "problem", err)
 		return
@@ -600,7 +617,11 @@ func (h *ProblemHandler) handleGetRevision(w http.ResponseWriter, r *http.Reques
 		WriteError(w, r, http.StatusBadRequest, CodeBadRequest, "invalid revision_id", nil)
 		return
 	}
-	rev, err := h.problems.GetRevision(r.Context(), p, probID, revID)
+	solve, ok := parseSolveView(w, r)
+	if !ok {
+		return
+	}
+	rev, err := h.problems.GetRevision(r.Context(), p, probID, revID, solve)
 	if err != nil {
 		writeServiceError(w, r, "problem", err)
 		return

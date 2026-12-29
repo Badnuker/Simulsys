@@ -30,6 +30,7 @@ const (
 	CodeSelfRegistrationDisabled = "SELF_REGISTRATION_DISABLED"
 	CodeAccountDisabled          = "ACCOUNT_DISABLED"
 	CodeNotFound                 = "NOT_FOUND"
+	CodeNoPublishedRevision      = "NO_PUBLISHED_REVISION"
 	CodeConflict                 = "CONFLICT"
 	CodeAttemptRequired          = "ATTEMPT_REQUIRED"
 	CodeDraftVersionConflict     = "DRAFT_VERSION_CONFLICT"
@@ -164,6 +165,8 @@ func writeServiceError(w http.ResponseWriter, r *http.Request, resource string, 
 		WriteError(w, r, http.StatusForbidden, CodeForbidden, "insufficient permissions for this "+resource, nil)
 	case errors.Is(err, service.ErrNotFound):
 		WriteError(w, r, http.StatusNotFound, CodeNotFound, resource+" not found", nil)
+	case errors.Is(err, service.ErrNoPublishedRevision):
+		WriteError(w, r, http.StatusNotFound, CodeNoPublishedRevision, err.Error(), nil)
 	case errors.Is(err, service.ErrAttemptRequired):
 		WriteError(w, r, http.StatusConflict, CodeAttemptRequired, err.Error(), nil)
 	case errors.Is(err, service.ErrDraftVersionConflict):

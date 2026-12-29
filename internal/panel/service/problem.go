@@ -33,6 +33,7 @@ import (
 var (
 	ErrDraftVersionConflict = errors.New("problem draft was modified during validation; please re-validate and publish again")
 	ErrRevisionInUse        = errors.New("problem revision is referenced and cannot be hard-deleted")
+	ErrNoPublishedRevision  = errors.New("this problem has no published revision available to solve")
 	ErrTransientInfra       = errors.New("transient infrastructure error during ValidateProblem")
 	ErrProblemConfigInvalid = errors.New("problem configuration or dataset failed plugin ValidateProblem")
 	ErrPluginDisabled       = errors.New("selected plugin is disabled")
@@ -102,7 +103,7 @@ type ProblemAuthoringView struct {
 	IsMaintainer       bool                   `json:"is_maintainer"`
 }
 
-// ProblemPublicView is returned to students and non-maintainer instructors on public Problems.
+// ProblemPublicView is the projected view for solvers and non-maintainers.
 // It NEVER includes draft_config, draft_dataset_digest, or un-projected problem_config.
 type ProblemPublicView struct {
 	ID               uuid.UUID           `json:"id"`
@@ -501,9 +502,9 @@ func (s *ProblemService) ListProblems(ctx context.Context, actor *auth.Principal
 	return out, nil
 }
 
-// GetProblem returns the authoring view for Admin/Problem Maintainer, or the strictly projected
-// x-student-visible public view for non-maintainers on public Problems (403 on private Problems).
-func (s *ProblemService) GetProblem(ctx context.Context, actor *auth.Principal, problemID uuid.UUID) (any, error) {
+// GetProblem returns the authoring view to Admin and Problem Maintainers by default.
+// Solve mode always returns the latest active publication with student-visible config.
+func (s *ProblemService) GetProblem(ctx context.Context, actor *auth.Principal, problemID uuid.UUID, solve bool) (any, error) {
 	if actor == nil || !actor.AllowsScope(rbac.ScopeProblemsRead) {
 		return nil, ErrForbidden
 	}
@@ -523,33 +524,48 @@ func (s *ProblemService) GetProblem(ctx context.Context, actor *auth.Principal, 
 		return nil, ErrForbidden
 	}
 
-	if isAuthor {
+	if isAuthor && !solve {
 		return s.hydrateProblemAuthoringView(ctx, prob, true)
 	}
 
-	var latestRev *store.ProblemRevision
-	if prob.LatestRevisionID != nil {
-		rev, rErr := s.problems.GetRevision(ctx, *prob.LatestRevisionID)
-		if rErr == nil {
-			latestRev = &rev
-		}
-	}
-
-	// Non-maintainer / student view on public problem: strictly project x-student-visible fields!
 	var pubRev *RevisionPublicView
-	if latestRev != nil && latestRev.ArchivedAt == nil {
-		projected, err := s.projectRevisionForStudent(ctx, *latestRev)
-		if err != nil {
+	if prob.LatestRevisionID != nil {
+		rev, err := s.problems.GetRevision(ctx, *prob.LatestRevisionID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return nil, err
 		}
-		pubRev = &projected
+		if err == nil && rev.ArchivedAt == nil {
+			projected, err := s.projectRevisionForStudent(ctx, rev)
+			if err != nil {
+				return nil, err
+			}
+			pubRev = &projected
+		}
 	}
 	pubView := toProblemPublicView(prob, pubRev)
-	if prob.ProblemKind == store.ProblemKindGroup && pubRev != nil {
+	if pubRev != nil && pubRev.ProblemKind == store.ProblemKindGroup {
 		summary := s.buildGroupRevisionSummary(pubRev.GroupMembers)
 		pubView.GroupSummary = &summary
 	}
-	return pubView, nil
+	if !solve {
+		return pubView, nil
+	}
+	if pubRev == nil {
+		return nil, ErrNoPublishedRevision
+	}
+	// The Problem row also holds mutable draft text. Even an empty published statement wins.
+	pubView.Title = pubRev.Title
+	pubView.StatementMD = pubRev.StatementMD
+	pubView.UpdatedAt = pubRev.CreatedAt
+	controls, err := s.pluginSvc.practiceDescriptors(ctx, pubRev)
+	if err != nil {
+		return nil, err
+	}
+	return struct {
+		ProblemPublicView
+		IsMaintainer  bool                 `json:"is_maintainer"`
+		UIDescriptors []PluginUIDescriptor `json:"ui_descriptors"`
+	}{pubView, isAuthor, controls}, nil
 }
 
 // UpdateProblemDraft mutates a Problem draft (Admin or Problem Maintainer only), validates
@@ -1371,8 +1387,9 @@ func (s *ProblemService) ListRevisions(ctx context.Context, actor *auth.Principa
 	return out, nil
 }
 
-// GetRevision returns a single Problem Revision with authoring vs x-student-visible projection.
-func (s *ProblemService) GetRevision(ctx context.Context, actor *auth.Principal, problemID, revisionID uuid.UUID) (any, error) {
+// GetRevision reads the requested Problem Revision, never a newer publication.
+// Solve mode excludes archived revisions and projects the config even for maintainers.
+func (s *ProblemService) GetRevision(ctx context.Context, actor *auth.Principal, problemID, revisionID uuid.UUID, solve bool) (any, error) {
 	if actor == nil || !actor.AllowsScope(rbac.ScopeProblemsRead) {
 		return nil, ErrForbidden
 	}
@@ -1401,7 +1418,7 @@ func (s *ProblemService) GetRevision(ctx context.Context, actor *auth.Principal,
 	if rev.ProblemID != problemID {
 		return nil, ErrNotFound
 	}
-	if isAuthor {
+	if isAuthor && !solve {
 		return s.hydrateRevisionAuthorView(ctx, rev)
 	}
 	if rev.ArchivedAt != nil {

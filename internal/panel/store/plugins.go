@@ -100,24 +100,24 @@ func (s *PluginStore) List(ctx context.Context, onlyEnabled bool) ([]Plugin, err
 	return out, rows.Err()
 }
 
-// ListEnabledByPluginID returns all enabled versions of pluginID.
-func (s *PluginStore) ListEnabledByPluginID(ctx context.Context, pluginID string) ([]Plugin, error) {
+// ListEnabledByPluginIDs returns only enabled candidates for the requested plugin families.
+func (s *PluginStore) ListEnabledByPluginIDs(ctx context.Context, ids []string) (map[string][]Plugin, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT `+pluginCols+`
 		FROM plugins
-		WHERE plugin_id = $1 AND enabled = TRUE
-		ORDER BY version`, pluginID)
+		WHERE plugin_id = ANY($1) AND enabled = TRUE
+		ORDER BY version`, ids)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []Plugin
+	out := make(map[string][]Plugin, len(ids))
 	for rows.Next() {
 		p, err := scanPlugin(rows)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, p)
+		out[p.PluginID] = append(out[p.PluginID], p)
 	}
 	return out, rows.Err()
 }
