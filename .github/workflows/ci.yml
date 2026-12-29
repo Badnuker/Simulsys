@@ -134,6 +134,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
       - uses: pnpm/action-setup@v5
 
@@ -141,6 +143,11 @@ jobs:
         with:
           node-version: "24"
           cache: "pnpm"
+
+      - name: Validate commit messages since the last legacy commit
+        run: |
+          node --test scripts/tests/check-commit-message.test.mjs
+          node scripts/check-commit-message.mjs --since f5b7eae071ec7a60cd9e08c9dbbb1d8acbf5d09e
 
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile

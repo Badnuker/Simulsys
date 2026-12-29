@@ -50,7 +50,7 @@ pnpm --filter @simulsys/e2e test:e2e
 .\scripts\check.ps1 -Fast        # go vet、架构检查、buf lint（如已安装）
 .\scripts\check.ps1 -Short       # 增加构建和短测试
 .\scripts\check.ps1              # 完整检查，含 PostgreSQL 集成测试
-.\scripts\install-hooks.ps1      # 可选：安装或覆盖本地 pre-commit 钩子
+.\scripts\install-hooks.ps1      # 安装 pre-commit 和 commit-msg；覆盖原 pre-commit
 ```
 
 `check.ps1` 默认和 `-Short` 模式会在依赖就绪时运行 Python 与 Web 检查；加 `-StrictPython -StrictWeb` 可要求依赖齐备。加 `-GoParallelism 2` 限制 Go 包并行度，不改变测试超时。
@@ -62,6 +62,17 @@ pnpm --filter @simulsys/e2e test:e2e
 保持 [v1 协议](proto/simulsys/v1/) 向后兼容。安装 Buf、`protoc-gen-go` 和 `protoc-gen-go-grpc` 后运行 `buf lint` 和 `buf generate`。Python 生成器使用 [Buf 远程插件](buf.gen.yaml)，需要网络连接。将 `.proto` 与 `gen/`、`sdk/python/src/simulsys/` 中的生成结果一起提交，不要手改生成文件。
 
 ## 提交变更
+
+### 原子提交
+
+一次提交只解决一个可独立说明的问题。先提交依赖，再提交调用方；实现、回归测试、必要的文档和生成产物随行为一起提交。每个中间版本都应能构建和验证，撤销时不牵连无关行为。可以独立撤销的功能、修复、性能优化和工具变更应分开提交，最后统一推送。
+
+新提交采用 [Conventional Commits](https://www.conventionalcommits.org/zh-hans/v1.0.0/)，本项目要求写明作用域。使用 `type(scope): English description`，例如 `fix(panel): preserve answers when history arrives late`。作用域为小写字母、数字和连字符，描述以英文字母开头，使用英文祈使句。正文前空一行。破坏性变更在冒号前加 `!`，或在页脚用 `BREAKING CHANGE:` 说明。
+
+- 新功能用 `feat`，缺陷用 `fix`，性能优化用 `perf`。其他类型：`refactor`、`test`、`build`、`ci`、`docs`、`style`、`chore`、`revert`、`license`。
+- 安装钩子后，`commit-msg` 用 Node.js 检查格式；如已有不同的同名钩子，安装会停止。CI 对 `f5b7eae` 之后的非合并提交执行同一检查。标题能否准确描述差异、是否应拆分，由审查者判断。
+
+### Pull Request
 
 - 每个 Pull Request 聚焦一个问题，说明行为变化、验证步骤和兼容性影响。修复缺陷时附上能重现问题的测试。
 - 使用 `gofmt` 格式化 Go 代码。命名参考[领域术语表](docs/glossary.md)。

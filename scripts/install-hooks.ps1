@@ -15,6 +15,23 @@ try {
         New-Item -ItemType Directory -Path $HooksDir -Force | Out-Null
     }
     $HookPath = Join-Path $HooksDir "pre-commit"
+    $MessagePath = Join-Path $HooksDir "commit-msg"
+    $MessageHook = @'
+#!/bin/sh
+set -eu
+# Linked worktrees share hooks, including checkouts predating the policy.
+if [ -f scripts/check-commit-message.mjs ]; then
+  if git rev-parse -q --verify MERGE_HEAD >/dev/null && grep -q '^Merge ' "$1"; then
+    exit 0
+  fi
+  exec node scripts/check-commit-message.mjs --file "$1"
+fi
+'@
+    $MessageHook = ($MessageHook -replace "`r`n", "`n") + "`n"
+    if ((Test-Path -LiteralPath $MessagePath) -and
+        [System.IO.File]::ReadAllText($MessagePath) -cne $MessageHook) {
+        throw "Existing commit-msg hook differs. Reconcile it manually before installing."
+    }
 
     $HookContent = @'
 #!/bin/sh
@@ -74,10 +91,15 @@ fi
 
     $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     [System.IO.File]::WriteAllText($HookPath, ($HookContent -replace "`r`n", "`n"), $Utf8NoBom)
+    [System.IO.File]::WriteAllText($MessagePath, $MessageHook, $Utf8NoBom)
+    if ($env:OS -ne "Windows_NT") {
+        chmod +x $HookPath $MessagePath
+        if ($LASTEXITCODE -ne 0) { throw "Cannot make Git hooks executable." }
+    }
     if ($env:OS -eq "Windows_NT") {
         git config core.longpaths true 2>$null
     }
-    Write-Host "Installed pre-commit hook at $HookPath"
+    Write-Host "Installed pre-commit and commit-msg in $HooksDir"
 } finally {
     Pop-Location
 }
