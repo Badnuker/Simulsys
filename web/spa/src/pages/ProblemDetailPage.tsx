@@ -3,6 +3,7 @@ import { Link, useOutletContext, useParams, useSearchParams } from 'react-router
 import { submissionsApi } from '../api/submissions';
 import { AnswerInputSlot } from '../components/plugin/AnswerInputSlot';
 import { GradeReportWidget } from '../components/widgets/GradeReportWidget';
+import { ResourceRow } from '../components/common/ResourceRow';
 import { SubmissionResultCells, updateSubmissionResult } from '../components/widgets/SubmissionResult';
 import { ProblemGroupSolver } from '../components/widgets/ProblemGroupSolver';
 import { SafeMarkdown } from '../components/widgets/SafeMarkdown';
@@ -389,27 +390,25 @@ function ProblemDetail({ problemId, user }: { problemId: string; user: User | nu
                       <th>{t('submissions.colVerdict')}</th>
                       <th>{t('submissions.colScore')}</th>
                       <th>{t('submissions.colTime')}</th>
-                      <th>{t('submissions.colAction')}</th>
                     </tr>
                   </thead>
                   <tbody>
                     {submissions.map((sub) => (
-                      <tr key={sub.id}>
-                        <td className="mono" title={sub.id}>{shortId(sub.id)}</td>
+                      <ResourceRow key={sub.id}>
+                        <td className="mono" title={sub.id}>
+                          <button
+                            type="button"
+                            data-row-link aria-label={t('submissions.viewReport')}
+                            onClick={() => syncSubPage('report', sub)}
+                          >
+                            {shortId(sub.id)}
+                          </button>
+                        </td>
                         <SubmissionResultCells submission={sub} />
                         <td className="mono" style={{ fontSize: '13px', color: 'var(--text-soft)' }}>
                           {formatDateTime(sub.created_at, locale)}
                         </td>
-                        <td>
-                          <button
-                            type="button"
-                            className="btn btn-xs btn-primary"
-                            onClick={() => syncSubPage('report', sub)}
-                          >
-                            {t('submissions.viewReport')}
-                          </button>
-                        </td>
-                      </tr>
+                      </ResourceRow>
                     ))}
                   </tbody>
                 </table>

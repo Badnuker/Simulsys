@@ -6,6 +6,7 @@ import { UnavailablePage } from '../components/layout/UnavailablePage';
 import { problemsApi } from '../api/problems';
 import { AnswerInputSlot } from '../components/plugin/AnswerInputSlot';
 import { GradeReportWidget } from '../components/widgets/GradeReportWidget';
+import { ResourceRow } from '../components/common/ResourceRow';
 import { SubmissionResultCells, updateSubmissionResult } from '../components/widgets/SubmissionResult';
 import { AnswerAttachments } from '../components/widgets/AnswerAttachments';
 import { SubmittedAnswer } from '../components/widgets/AnswerMarkdown';
@@ -646,109 +647,109 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
                     {workspace.historyStatus === 'failed' && <div className="alert alert-warn" role="alert">{t('solvePage.historyFailed')}</div>}
                     {solveSubPage === 'solve' && (
                       <ProblemImageSource.Provider value={assessmentImageSource(assessmentId, selectedItemId)}>
-                      {itemRevision.problem_kind === 'group' ? (
-                        <ProblemGroupSolver
-                          {...workspace.groupProps}
-                          onSubmitGroup={canSubmit ? handleSubmit : undefined}
-                          footerMeta={
-                            myAttempt
-                              ? `${t('assessments.attemptStarted')}: ${formatDateTime(myAttempt.effective_deadline, locale)}`
-                              : undefined
-                          }
-                        />
-                      ) : !workspace.ready ? (
-                        <SolveUnavailable workspace={workspace} submitTestId="assessment-submit-btn" />
-                      ) : objectiveProgress ? (
-                        <div className="va-grid-sheet" data-testid="solve-layout-inline-sheet">
-                          <section className="card va-pane-locked">
-                            <div className="card-head">
-                              <strong>{itemRevision.title}</strong>
-                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                {draftSaved && (
-                                  <span className="badge" data-testid="local-draft-saved-badge">
-                                    {t('problems.draftSavedLocally')}
-                                  </span>
-                                )}
-                                <span className="badge mono">{itemRevision.plugin_id}</span>
+                        {itemRevision.problem_kind === 'group' ? (
+                          <ProblemGroupSolver
+                            {...workspace.groupProps}
+                            onSubmitGroup={canSubmit ? handleSubmit : undefined}
+                            footerMeta={
+                              myAttempt
+                                ? `${t('assessments.attemptStarted')}: ${formatDateTime(myAttempt.effective_deadline, locale)}`
+                                : undefined
+                            }
+                          />
+                        ) : !workspace.ready ? (
+                          <SolveUnavailable workspace={workspace} submitTestId="assessment-submit-btn" />
+                        ) : objectiveProgress ? (
+                          <div className="va-grid-sheet" data-testid="solve-layout-inline-sheet">
+                            <section className="card va-pane-locked">
+                              <div className="card-head">
+                                <strong>{itemRevision.title}</strong>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                  {draftSaved && (
+                                    <span className="badge" data-testid="local-draft-saved-badge">
+                                      {t('problems.draftSavedLocally')}
+                                    </span>
+                                  )}
+                                  <span className="badge mono">{itemRevision.plugin_id}</span>
+                                </div>
                               </div>
-                            </div>
-                            <div className="va-pane-body" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                              <AnswerInputSlot {...answerProps} />
-                            </div>
-                          </section>
+                              <div className="va-pane-body" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                                <AnswerInputSlot {...answerProps} />
+                              </div>
+                            </section>
 
-                          <aside className="card va-pane-locked">
-                            <div className="card-head">
-                              <strong>{t('problems.answerSheetTitle')}</strong>
-                              {isReadOnly && <span className="badge badge-err mono">readonly</span>}
-                            </div>
-                            <div className="va-pane-body" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                              <div
-                                className="mono"
-                                data-testid="assessment-answer-sheet-progress"
-                                style={{ fontSize: '13px', color: 'var(--text-soft)' }}
-                              >
-                                {objectiveProgress.answered} / {objectiveProgress.total}
+                            <aside className="card va-pane-locked">
+                              <div className="card-head">
+                                <strong>{t('problems.answerSheetTitle')}</strong>
+                                {isReadOnly && <span className="badge badge-err mono">readonly</span>}
                               </div>
-                              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
-                                {objectiveProgress.slots.map((slot) => (
-                                  <span
-                                    key={slot.id}
-                                    className={`badge mono${slot.filled ? ' badge-ok' : ''}`}
-                                  >
-                                    {slot.label}
-                                  </span>
-                                ))}
+                              <div className="va-pane-body" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                                <div
+                                  className="mono"
+                                  data-testid="assessment-answer-sheet-progress"
+                                  style={{ fontSize: '13px', color: 'var(--text-soft)' }}
+                                >
+                                  {objectiveProgress.answered} / {objectiveProgress.total}
+                                </div>
+                                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                                  {objectiveProgress.slots.map((slot) => (
+                                    <span
+                                      key={slot.id}
+                                      className={`badge mono${slot.filled ? ' badge-ok' : ''}`}
+                                    >
+                                      {slot.label}
+                                    </span>
+                                  ))}
+                                </div>
                               </div>
-                            </div>
-                            <div className="va-pane-foot">
-                              <span className="mono" style={{ fontSize: '12.5px', color: 'var(--text-soft)' }}>
-                                {myAttempt
-                                  ? `${t('assessments.attemptStarted')}: ${formatDateTime(myAttempt.effective_deadline, locale)}`
-                                  : ''}
-                              </span>
-                              <button
-                                type="button"
-                                className="btn btn-primary"
-                                data-testid="assessment-submit-btn"
-                                disabled={!canSubmit}
-                                onClick={() => void handleSubmit()}
-                              >
-                                {submitting ? t('problems.submitting') : t('problems.submitAnswer')}
-                              </button>
-                            </div>
-                          </aside>
-                        </div>
-                      ) : (
-                        <SolveSplit
-                          heading={<>
-                            <strong>{itemRevision.title}</strong>
-                            <span className="badge mono">{itemRevision.plugin_id}</span>
-                          </>}
-                          statement={<SafeMarkdown content={itemRevision.statement_md} />}
-                          actions={isReadOnly && <span className="badge badge-err mono">readonly</span>}
-                          footer={
-                            <>
-                              <span className="mono" style={{ fontSize: '12.5px', color: 'var(--text-soft)' }}>
-                                {myAttempt
-                                  ? `${t('assessments.attemptStarted')}: ${formatDateTime(myAttempt.effective_deadline, locale)}`
-                                  : ''}
-                              </span>
-                              <button
-                                type="button"
-                                className="btn btn-primary"
-                                data-testid="assessment-submit-btn"
-                                disabled={!canSubmit}
-                                onClick={() => void handleSubmit()}
-                              >
-                                {submitting ? t('problems.submitting') : t('problems.submitAnswer')}
-                              </button>
-                            </>
-                          }
-                        >
-                          <AnswerInputSlot {...answerProps} />
-                        </SolveSplit>
-                      )}
+                              <div className="va-pane-foot">
+                                <span className="mono" style={{ fontSize: '12.5px', color: 'var(--text-soft)' }}>
+                                  {myAttempt
+                                    ? `${t('assessments.attemptStarted')}: ${formatDateTime(myAttempt.effective_deadline, locale)}`
+                                    : ''}
+                                </span>
+                                <button
+                                  type="button"
+                                  className="btn btn-primary"
+                                  data-testid="assessment-submit-btn"
+                                  disabled={!canSubmit}
+                                  onClick={() => void handleSubmit()}
+                                >
+                                  {submitting ? t('problems.submitting') : t('problems.submitAnswer')}
+                                </button>
+                              </div>
+                            </aside>
+                          </div>
+                        ) : (
+                          <SolveSplit
+                            heading={<>
+                              <strong>{itemRevision.title}</strong>
+                              <span className="badge mono">{itemRevision.plugin_id}</span>
+                            </>}
+                            statement={<SafeMarkdown content={itemRevision.statement_md} />}
+                            actions={isReadOnly && <span className="badge badge-err mono">readonly</span>}
+                            footer={
+                              <>
+                                <span className="mono" style={{ fontSize: '12.5px', color: 'var(--text-soft)' }}>
+                                  {myAttempt
+                                    ? `${t('assessments.attemptStarted')}: ${formatDateTime(myAttempt.effective_deadline, locale)}`
+                                    : ''}
+                                </span>
+                                <button
+                                  type="button"
+                                  className="btn btn-primary"
+                                  data-testid="assessment-submit-btn"
+                                  disabled={!canSubmit}
+                                  onClick={() => void handleSubmit()}
+                                >
+                                  {submitting ? t('problems.submitting') : t('problems.submitAnswer')}
+                                </button>
+                              </>
+                            }
+                          >
+                            <AnswerInputSlot {...answerProps} />
+                          </SolveSplit>
+                        )}
                       </ProblemImageSource.Provider>
                     )}
 
@@ -770,22 +771,22 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
                         ) : liveEval && liveEval.id === activeEvalId && liveEval.submission_id === activeSubId ? (
                           <div className="card card-pad">
                             <ProblemImageSource.Provider value={assessmentImageSource(assessmentId, selectedItemId)}>
-                            <GradeReportWidget
-                              key={liveEval.id}
-                              onSelectRun={(id) => { setInitialEval(null); setActiveEvalId(id); }}
-                              evaluation={liveEval}
-                              submissionId={activeSubId}
-                              submission={reportSubmission}
-                              groupMembers={itemRevision.group_members}
-                              descriptor={descriptor}
-                              memberDescriptors={memberDescriptors}
-                              slotMode={isGrader ? 'review' : 'readonly'}
-                              canRejudgeMembers={isManager}
-                              canReviewMembers={isManager || (isGrader && !!reportSubmission && reportSubmission.user_id !== user?.id)}
-                              onRefresh={() => void refreshEval()}
-                            />
-                            <SubmittedAnswer submission={reportSubmission} config={itemRevision.public_problem_config} />
-                            <AnswerAttachments submission={reportSubmission} />
+                              <GradeReportWidget
+                                key={liveEval.id}
+                                onSelectRun={(id) => { setInitialEval(null); setActiveEvalId(id); }}
+                                evaluation={liveEval}
+                                submissionId={activeSubId}
+                                submission={reportSubmission}
+                                groupMembers={itemRevision.group_members}
+                                descriptor={descriptor}
+                                memberDescriptors={memberDescriptors}
+                                slotMode={isGrader ? 'review' : 'readonly'}
+                                canRejudgeMembers={isManager}
+                                canReviewMembers={isManager || (isGrader && !!reportSubmission && reportSubmission.user_id !== user?.id)}
+                                onRefresh={() => void refreshEval()}
+                              />
+                              <SubmittedAnswer submission={reportSubmission} config={itemRevision.public_problem_config} />
+                              <AnswerAttachments submission={reportSubmission} />
                             </ProblemImageSource.Provider>
                           </div>
                         ) : (
@@ -822,20 +823,16 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
                                   <th>{t('submissions.colVerdict')}</th>
                                   <th>{t('submissions.colScore')}</th>
                                   <th>{t('submissions.colTime')}</th>
-                                  <th>{t('submissions.colAction')}</th>
                                 </tr>
                               </thead>
                               <tbody>
                                 {itemSubmissions.map((sub) => (
-                                  <tr key={sub.id}>
-                                    <td className="mono" title={sub.id}>{shortId(sub.id)}</td>
-                                    <SubmissionResultCells submission={sub} maximum={selected?.max_points} />
-                                    <td className="mono">{formatDateTime(sub.created_at, locale)}</td>
-                                    <td>
-                                      {sub.active_evaluation_id && (
+                                  <ResourceRow key={sub.id} active={Boolean(sub.active_evaluation_id)}>
+                                    <td className="mono" title={sub.id}>
+                                      {sub.active_evaluation_id ? (
                                         <button
                                           type="button"
-                                          className="btn btn-sm"
+                                          data-row-link aria-label={t('submissions.viewReport')}
                                           onClick={() => {
                                             setActiveSubId(sub.id);
                                             setActiveEvalId(sub.active_evaluation_id ?? null);
@@ -843,11 +840,13 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
                                             setSolveSubPage('report');
                                           }}
                                         >
-                                          {t('submissions.viewReport')}
+                                          {shortId(sub.id)}
                                         </button>
-                                      )}
+                                      ) : shortId(sub.id)}
                                     </td>
-                                  </tr>
+                                    <SubmissionResultCells submission={sub} maximum={selected?.max_points} />
+                                    <td className="mono">{formatDateTime(sub.created_at, locale)}</td>
+                                  </ResourceRow>
                                 ))}
                               </tbody>
                             </table>

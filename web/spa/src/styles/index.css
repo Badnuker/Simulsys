@@ -69,7 +69,8 @@ pre,
 /* Shared Surface Primitives */
 .resource-row { cursor: pointer; }
 .resource-row:is(:hover, :focus-within) { background: var(--surface-hover); }
-.resource-row:is(:hover, :focus-within) a[data-row-link] {
+.resource-row .mono [data-row-link] { color: var(--accent); cursor: pointer; text-decoration: none; }
+.resource-row:is(:hover, :focus-within) [data-row-link] {
   text-decoration: underline;
   text-underline-offset: 3px;
 }

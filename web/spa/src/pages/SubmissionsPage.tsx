@@ -6,6 +6,7 @@ import { useLocale } from '../contexts/LocaleContext';
 import type { TranslationKey } from '../i18n';
 import type { EvaluationStatus, SubmissionView, Verdict } from '../types/api';
 import { reportUrl } from '../components/widgets/EvaluationHistory';
+import { ResourceRow } from '../components/common/ResourceRow';
 import { SubmissionResultCells } from '../components/widgets/SubmissionResult';
 import { formatDateTime, shortId } from '../utils/format';
 
@@ -188,7 +189,6 @@ export function SubmissionsPage() {
                     <th>{t('submissions.colVerdict')}</th>
                     <th>{t('submissions.colScore')}</th>
                     <th>{t('submissions.colTime')}</th>
-                    <th>{t('submissions.colAction')}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -196,8 +196,12 @@ export function SubmissionsPage() {
                     const problem = problemsById.get(sub.problem_id);
                     const problemHref = `/problems/${sub.problem_id}`;
                     return (
-                      <tr key={sub.id}>
-                        <td className="mono" title={sub.id}>{shortId(sub.id)}</td>
+                      <ResourceRow key={sub.id}>
+                        <td className="mono" title={sub.id}>
+                          <Link to={reportUrl(sub)} data-row-link aria-label={t('submissions.viewReport')}>
+                            {shortId(sub.id)}
+                          </Link>
+                        </td>
                         <td>
                           <Link
                             to={problem?.latest_revision_id ? problemHref : `${problemHref}?tab=submissions`}
@@ -211,12 +215,7 @@ export function SubmissionsPage() {
                         <td className="mono" style={{ fontSize: '13px', color: 'var(--text-soft)' }}>
                           {formatDateTime(sub.created_at, locale)}
                         </td>
-                        <td>
-                          <Link to={reportUrl(sub)} className="btn btn-xs btn-primary">
-                            {t('submissions.viewReport')}
-                          </Link>
-                        </td>
-                      </tr>
+                      </ResourceRow>
                     );
                   })}
                 </tbody>

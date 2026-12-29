@@ -434,7 +434,6 @@ export const enUS: TranslationDictionary = {
     colVerdict: 'Verdict',
     colScore: 'Score',
     colTime: 'Submitted At',
-    colAction: 'Action',
     viewReport: 'View Report',
     rejudgingBadge: 'Rejudging',
     lateBadge: 'Late',

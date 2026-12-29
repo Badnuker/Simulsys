@@ -426,7 +426,6 @@ export const zhCN = {
     colVerdict: '判定',
     colScore: '得分',
     colTime: '提交时间',
-    colAction: '操作',
     viewReport: '查看报告',
     rejudgingBadge: '重测中',
     lateBadge: '迟交',

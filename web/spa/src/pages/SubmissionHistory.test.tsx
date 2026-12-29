@@ -87,11 +87,15 @@ describe('Historical submission reports', () => {
     expect(screen.queryByRole('button', { name: 'Load More' })).not.toBeInTheDocument();
   });
   it('counts a real zero in the scored portion without scoring self-check members', async () => {
-    openPage('/submissions', (url) => url.startsWith('/api/v1/submissions?') ? json({ submissions: [
-      { ...submission, effective_verdict: 'SelfCheck', effective_normalized_score: null,
-        scored_portion: { earned: 0, maximum: 30, self_check: 70 } },
-      { ...submission, id: 'essay', effective_verdict: 'SelfCheck', effective_normalized_score: null },
-    ] }) : json({ problems: [] }));
+    openPage('/submissions', (url) => url.startsWith('/api/v1/submissions?') ? json({
+      submissions: [
+        {
+          ...submission, effective_verdict: 'SelfCheck', effective_normalized_score: null,
+          scored_portion: { earned: 0, maximum: 30, self_check: 70 }
+        },
+        { ...submission, id: 'essay', effective_verdict: 'SelfCheck', effective_normalized_score: null },
+      ]
+    }) : json({ problems: [] }));
     const row = (await screen.findByTitle('previous')).closest('tr')!;
     expect(row).toHaveTextContent('Scored portion 0 / 30');
     expect(row).toHaveTextContent('Self-check coverage 70');
@@ -106,12 +110,15 @@ describe('Historical submission reports', () => {
       if (url === '/api/v1/problems/quiz?view=solve') return archived();
       if (url.startsWith('/api/v1/submissions?')) return json({ submissions: [submission] });
       if (url === '/api/v1/submissions/previous') return json({ submission });
-      if (url === '/api/v1/evaluations/rejudge') return json({ evaluation: {
-        ...evaluation, report: { ...evaluation.report, artifacts: [{ name: 'log.txt', size_bytes: 17, sha256: digest }] },
-      } });
+      if (url === '/api/v1/evaluations/rejudge') return json({
+        evaluation: {
+          ...evaluation, report: { ...evaluation.report, artifacts: [{ name: 'log.txt', size_bytes: 17, sha256: digest }] },
+        }
+      });
       return json({}, 404);
     });
-    await user.click(await screen.findByRole('link', { name: /View Report/i }));
+    const row = (await screen.findByRole('link', { name: /View Report/i })).closest('tr')!;
+    await user.click(within(row).getByRole('cell', { name: '100%' }));
     expect(await screen.findByText('Accepted on rejudge')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Download' })).toHaveAttribute('href', `/data/v1/submissions/previous/artifacts/${digest}`);
     await waitFor(() => expect(screen.getByTestId('subtab-solve')).toBeDisabled());
@@ -134,7 +141,7 @@ describe('Historical submission reports', () => {
     await user.click(await screen.findByRole('link', { name: 'Archived quiz' }));
     await user.click(await screen.findByRole('button', { name: /Load More/i }));
     const row = (await screen.findByTitle('previous')).closest('tr')!;
-    await user.click(within(row).getByRole('button', { name: /View Report/i }));
+    await user.click(within(row).getByRole('cell', { name: '100%' }));
     expect(await screen.findByText('Accepted on rejudge')).toBeInTheDocument();
     expect(screen.getByTestId('report-score-value')).toHaveTextContent('100%');
   });
@@ -143,14 +150,18 @@ describe('Historical submission reports', () => {
     const pending = deferredResponse();
     openPage('/problems/quiz?tab=report&submissionId=previous', (url) => {
       if (url === '/api/v1/problems/quiz?view=solve') return pending.response;
-      if (url.startsWith('/api/v1/submissions?')) return json({ submissions: [
-        { ...submission, id: 'newer', active_evaluation_id: 'other', problem_revision_id: 'second' },
-      ] });
+      if (url.startsWith('/api/v1/submissions?')) return json({
+        submissions: [
+          { ...submission, id: 'newer', active_evaluation_id: 'other', problem_revision_id: 'second' },
+        ]
+      });
       if (url === '/api/v1/submissions/previous') return json({ submission });
       if (url === '/api/v1/evaluations/rejudge') return json({ evaluation });
-      if (url === '/api/v1/problems/quiz/revisions/first?view=solve') return json({ revision: {
-        ...latest, id: 'first', title: 'Submitted publication', revision_no: 1, plugin_version: '1.0.0',
-      } });
+      if (url === '/api/v1/problems/quiz/revisions/first?view=solve') return json({
+        revision: {
+          ...latest, id: 'first', title: 'Submitted publication', revision_no: 1, plugin_version: '1.0.0',
+        }
+      });
       return json({}, 404);
     });
     try {
@@ -214,13 +225,19 @@ describe('Historical submission reports', () => {
   });
   it('opens an older run from the active report without attributing current points to it', async () => {
     const user = userEvent.setup();
-    const active = { ...evaluation, active_evaluation_id: evaluation.id, effective_points: 17,
+    const active = {
+      ...evaluation, active_evaluation_id: evaluation.id, effective_points: 17,
       effective_normalized_score: 0.85, has_review_record: true,
-      report: { verdict: 'Accepted', normalized_score: 0.85, raw_score: 100, raw_max_score: 100,
-        score_overridden_by: 'review', review_comment: 'Allow for rounding' } };
-    const original = { ...evaluation, id: 'first-run', active_evaluation_id: evaluation.id,
+      report: {
+        verdict: 'Accepted', normalized_score: 0.85, raw_score: 100, raw_max_score: 100,
+        score_overridden_by: 'review', review_comment: 'Allow for rounding'
+      }
+    };
+    const original = {
+      ...evaluation, id: 'first-run', active_evaluation_id: evaluation.id,
       eval_seq: 1, trigger_kind: 'initial', verdict: 'WrongAnswer', effective_normalized_score: 0,
-      report: { verdict: 'WrongAnswer', normalized_score: 0, summary: 'Before correction' } };
+      report: { verdict: 'WrongAnswer', normalized_score: 0, summary: 'Before correction' }
+    };
     openPage('/problems/quiz?tab=report&submissionId=previous', (url) => {
       if (url === '/api/v1/problems/quiz?view=solve') return archived();
       if (url === '/api/v1/submissions/previous') return json({ submission });
@@ -251,24 +268,30 @@ describe('Historical submission reports', () => {
     const group = { ...latest, problem_kind: 'group', plugin_id: '', plugin_version: '' };
     let refreshed = false;
     openPage('/problems/quiz?tab=report&submissionId=previous&evaluationId=original', (url) => {
-      if (url === '/api/v1/problems/quiz?view=solve') return json({ problem: {
-        ...currentProblem, is_maintainer: true, latest_revision: {
-          ...group, group_members: [{ ...member, title: 'Replacement essay', plugin_version: '2.0.0', child_problem_revision_id: 'c2' }],
-        },
-      } });
-      if (url === '/api/v1/problems/quiz/revisions/first?view=solve') return json({ revision: {
-        ...group, id: 'first', title: 'Original paper', revision_no: 1, group_members: [member],
-      } });
+      if (url === '/api/v1/problems/quiz?view=solve') return json({
+        problem: {
+          ...currentProblem, is_maintainer: true, latest_revision: {
+            ...group, group_members: [{ ...member, title: 'Replacement essay', plugin_version: '2.0.0', child_problem_revision_id: 'c2' }],
+          },
+        }
+      });
+      if (url === '/api/v1/problems/quiz/revisions/first?view=solve') return json({
+        revision: {
+          ...group, id: 'first', title: 'Original paper', revision_no: 1, group_members: [member],
+        }
+      });
       if (url === '/api/v1/plugins/builtin.subjective/ui-descriptor?version=1.0.0') return json({
         plugin_id: member.plugin_id, requested_version: '1.0.0', resolved_version: '1.0.1', display_name: 'Pinned essay viewer',
       });
       if (url.startsWith('/api/v1/submissions?')) return json({ submissions: [submission] });
       if (url === '/api/v1/submissions/previous') return json({ submission });
-      if (url === '/api/v1/evaluations/original') return json({ evaluation: {
-        ...evaluation, id: 'original', eval_seq: 1, trigger_kind: 'initial', verdict: 'Partial', effective_normalized_score: 0.5,
-        report: { verdict: 'Partial', normalized_score: 0.5, summary: refreshed ? 'Updated comments' : 'Original comments' },
-        member_evaluations: [{ ...member, evaluation_id: 'member-run', status: 'Completed', verdict: 'Partial', earned_points: 5 }],
-      } });
+      if (url === '/api/v1/evaluations/original') return json({
+        evaluation: {
+          ...evaluation, id: 'original', eval_seq: 1, trigger_kind: 'initial', verdict: 'Partial', effective_normalized_score: 0.5,
+          report: { verdict: 'Partial', normalized_score: 0.5, summary: refreshed ? 'Updated comments' : 'Original comments' },
+          member_evaluations: [{ ...member, evaluation_id: 'member-run', status: 'Completed', verdict: 'Partial', earned_points: 5 }],
+        }
+      });
       if (url === '/api/v1/evaluations/rejudge') return json({ evaluation });
       return json({}, 404);
     });
@@ -296,20 +319,26 @@ describe('Historical submission reports', () => {
       member_id: 'private', ordinal: 1, points: 5, title: 'Essay', child_problem_revision_id: 'c1',
       plugin_id: 'builtin.subjective', plugin_version: '1.0.0', public_problem_config: { answer_mode: 'online', min_words: 1 },
     };
-    const exam = { ...submission, assessment_id: 'exam', assessment_item_id: 'item', problem_revision_id: latest.id,
-      effective_verdict: null, effective_normalized_score: null };
+    const exam = {
+      ...submission, assessment_id: 'exam', assessment_item_id: 'item', problem_revision_id: latest.id,
+      effective_verdict: null, effective_normalized_score: null
+    };
     openPage('/problems/quiz?tab=report&submissionId=previous', (url) => {
-      if (url === '/api/v1/problems/quiz?view=solve') return json({ problem: {
-        ...currentProblem, is_maintainer: true, latest_revision: {
-          ...latest, problem_kind: 'group', plugin_id: '', plugin_version: '', group_members: [member],
-        },
-      } });
+      if (url === '/api/v1/problems/quiz?view=solve') return json({
+        problem: {
+          ...currentProblem, is_maintainer: true, latest_revision: {
+            ...latest, problem_kind: 'group', plugin_id: '', plugin_version: '', group_members: [member],
+          },
+        }
+      });
       if (url.startsWith('/api/v1/submissions?')) return json({ submissions: [exam] });
       if (url === '/api/v1/submissions/previous') return json({ submission: exam });
-      if (url === '/api/v1/evaluations/rejudge') return json({ evaluation: {
-        ...evaluation, report: null, verdict: null, effective_normalized_score: null,
-        member_evaluations: [{ ...member, evaluation_id: 'member-run', status: 'Completed' }],
-      } });
+      if (url === '/api/v1/evaluations/rejudge') return json({
+        evaluation: {
+          ...evaluation, report: null, verdict: null, effective_normalized_score: null,
+          member_evaluations: [{ ...member, evaluation_id: 'member-run', status: 'Completed' }],
+        }
+      });
       return json({}, 403);
     });
     await screen.findByRole('button', { name: 'Back to Solve' });
@@ -323,18 +352,22 @@ describe('Historical submission reports', () => {
     'does not use an unrelated current result when the linked report is unavailable: %s', async (scenario) => {
       openPage('/problems/quiz?tab=report&submissionId=previous&evaluationId=rejudge', (url) => {
         if (url === '/api/v1/problems/quiz?view=solve') return json({ problem: currentProblem });
-        if (url.startsWith('/api/v1/submissions?')) return json({ submissions: [
-          { ...submission, id: 'current', active_evaluation_id: 'current-eval', problem_revision_id: 'second' },
-        ] });
+        if (url.startsWith('/api/v1/submissions?')) return json({
+          submissions: [
+            { ...submission, id: 'current', active_evaluation_id: 'current-eval', problem_revision_id: 'second' },
+          ]
+        });
         if (url === '/api/v1/submissions/previous') {
           if (scenario === 'missing submission') return json({}, 404);
           if (scenario === 'forbidden submission') return json({}, 403);
           return json({ submission: { ...submission, problem_id: scenario === 'different problem' ? 'private' : 'quiz' } });
         }
         if (url === '/api/v1/evaluations/rejudge' && scenario === 'forbidden evaluation') return json({}, 403);
-        if (url.startsWith('/api/v1/evaluations/')) return json({ evaluation: {
-          ...evaluation, submission_id: scenario === 'different submission' ? 'current' : 'previous',
-        } });
+        if (url.startsWith('/api/v1/evaluations/')) return json({
+          evaluation: {
+            ...evaluation, submission_id: scenario === 'different submission' ? 'current' : 'previous',
+          }
+        });
         return json({}, 404);
       });
       expect(await screen.findByRole('alert')).toHaveTextContent('Grade report not found or access denied.');
