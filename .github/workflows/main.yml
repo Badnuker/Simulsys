@@ -1,0 +1,35 @@
+name: Main
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  actions: read
+
+jobs:
+  verify-candidate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require successful candidate CI for this exact commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate --slurp \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=push&head_sha=$GITHUB_SHA&per_page=100" |
+            jq -er --arg sha "$GITHUB_SHA" --argjson repo "$GITHUB_REPOSITORY_ID" '
+              if (map(.workflow_runs | length) | add) != .[0].total_count then
+                error("Incomplete CI run listing")
+              else
+                [.[].workflow_runs[] | select(
+                  .repository.id == $repo and .head_repository.id == $repo and
+                  .head_sha == $sha and .event == "push" and
+                  .path == ".github/workflows/ci.yml" and
+                  (.head_branch // "" | startswith("integration/"))
+                )] | max_by(.run_number) |
+                if . == null then error("No candidate CI push for \($sha)")
+                elif .status != "completed" or .conclusion != "success" then
+                  error("Latest candidate CI did not succeed: \(.html_url)")
+                else "Verified candidate: \(.html_url)" end
+              end'

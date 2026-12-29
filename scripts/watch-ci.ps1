@@ -5,8 +5,8 @@ Watch all GitHub Actions runs for a pushed branch tip. Requires gh and Node.js.
 .DESCRIPTION
 Commit defaults to HEAD and Branch to the checked-out branch. To distinguish
 repeated pushes of the same SHA, capture Since in UTC immediately before push.
-The registration window stays open even if CI is already green. Only a push
-run of CI can satisfy the gate; every other matching run must also succeed.
+The registration window stays open even if the required push run is green.
+Main requires the Main workflow; candidates require CI. Every matching run must succeed.
 .EXAMPLE
 pwsh -File scripts/watch-ci.ps1 -Commit $sha -Branch main -Since $beforePush
 #>
@@ -130,7 +130,9 @@ try {
     $branchPath = ($Branch.Split('/') | ForEach-Object { [Uri]::EscapeDataString($_) }) -join '/'
     $gh = (Get-Command gh -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
     Assert-BranchTip
-    Write-Host "Watching $Commit for all Actions workflows (required: CI push)."
+    $gate = if ($Branch -ceq 'main') { 'Main' } else { 'CI' }
+    $gatePath = if ($Branch -ceq 'main') { '.github/workflows/main.yml' } else { '.github/workflows/ci.yml' }
+    Write-Host "Watching $Commit for all Actions workflows (required: $gate push)."
     $query = @("$repo/actions/runs", '-f', "head_sha=$Commit", '-f', "branch=$Branch")
     $observed = @{}
     while ($true) {
@@ -149,9 +151,9 @@ try {
             }
             $seen[$id] = $true
             $label = "Workflow $([long]$run.workflow_id)"
-            if ($run.path -ceq '.github/workflows/ci.yml' -and $run.event -ceq 'push') {
+            if ($run.path -ceq $gatePath -and $run.event -ceq 'push') {
                 $required = $true
-                $label = 'CI'
+                $label = $gate
             }
             $done = $run.status -ceq 'completed'
             if (!$done) { $pending = $true }
@@ -168,7 +170,7 @@ try {
         }
         if ($observed.Count -ne $seen.Count) { throw 'A previously observed run disappeared.' }
         if ($clock.Elapsed.TotalSeconds -ge $RegistrationSeconds) {
-            if (!$required) { throw 'Required CI push run missing after registration window.' }
+            if (!$required) { throw "Required $gate push run missing after registration window." }
             if (!$pending) { break }
         }
         Wait-Poll

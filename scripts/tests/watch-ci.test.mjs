@@ -17,6 +17,7 @@ const ci = {
   status: 'completed', conclusion: 'success',
 };
 const other = { ...ci, id: 42, html_url: `${url}/42`, workflow_id: 8, path: '.github/workflows/other.yml' };
+const main = { ...ci, id: 43, html_url: `${url}/43`, workflow_id: 9, path: '.github/workflows/main.yml', head_branch: 'main' };
 
 // A real child process exercises the CLI boundary, including timeouts and
 // interrupted reads. Never fall back to the developer's authenticated gh.
@@ -106,21 +107,26 @@ test('HEAD: recovers registration and watch interruptions and waits for later wo
   assert.match(result.output, /All 2 Actions runs succeeded/);
 });
 
-test('main cannot reuse a candidate, PR, fork, previous push or another SHA as its CI gate', (t) => {
-  const main = { ...ci, head_branch: 'main' };
+test('main cannot use CI, a PR, fork, previous push or another SHA instead of its Main gate', (t) => {
   const result = watch(t, {
     polls: [[
-      ci, { ...main, head_branch: 'Main' }, { ...main, head_sha: '0'.repeat(40) },
+      { ...ci, head_branch: 'main' }, { ...main, head_branch: 'Main' }, { ...main, head_sha: '0'.repeat(40) },
       { ...main, created_at: '2026-04-05T11:59:59Z' }, { ...main, head_repository: { id: 13 } },
       { ...main, event: 'pull_request' }, { ...other, head_branch: 'main' },
     ]]
   }, { Branch: 'main', Commit: sha, Since: '2026-04-05T12:00:00Z' });
   assert.equal(result.code, 1, result.output);
+  assert.match(result.output, /Required Main push run missing/);
+});
+
+test('candidate requires the testing workflow, not the main gate', t => {
+  const result = watch(t, { polls: [[{ ...main, head_branch: branch }]] });
+  assert.equal(result.code, 1, result.output);
   assert.match(result.output, /Required CI push run missing/);
 });
 
 test('main accepts its own fresh run and rejects the same evidence if the branch moved', (t) => {
-  const polls = [[ci, { ...ci, head_branch: 'main' }]];
+  const polls = [[ci, main]];
   const options = { Commit: sha, Branch: 'main', Since: '2026-04-05T12:00:00Z' };
   const ok = watch(t, { polls }, options);
   assert.equal(ok.code, 0, ok.output);
