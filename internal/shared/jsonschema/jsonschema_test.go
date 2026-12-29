@@ -189,6 +189,39 @@ func TestProjectStudentVisible_RecursiveDefaultDeny(t *testing.T) {
 	}
 }
 
+func TestProjectStudentVisible_BooleanSchemasDoNotInheritFallbackVisibility(t *testing.T) {
+	schema := []byte(`{"properties":{
+		"labels":{
+			"x-student-visible":true,
+			"properties":{"private":true},
+			"additionalProperties":{"type":"string", "x-student-visible":true}
+		},
+		"rows":{
+			"x-student-visible":true,
+			"prefixItems":[true],
+			"items":{"properties":{"label":{"type":"string", "x-student-visible":true}}}
+		}
+	}}`)
+	data := []byte(`{
+		"labels":{"private":"answer key", "title":"Public"},
+		"rows":[{"label":"private instructions"}, {"label":"Public"}]
+	}`)
+	out, err := jsonschema.ProjectStudentVisible(schema, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var projected struct {
+		Labels map[string]string   `json:"labels"`
+		Rows   []map[string]string `json:"rows"`
+	}
+	if err := json.Unmarshal(out, &projected); err != nil {
+		t.Fatal(err)
+	}
+	if len(projected.Labels) != 1 || projected.Labels["title"] != "Public" || len(projected.Rows) != 1 || projected.Rows[0]["label"] != "Public" {
+		t.Fatalf("additionalProperties and items must only expose fields they describe, got %s", out)
+	}
+}
+
 func TestProjectStudentVisible_SupportsLocalDefsRef(t *testing.T) {
 	schemaWithDefs := `{
 		"$schema": "https://json-schema.org/draft/2020-12/schema",

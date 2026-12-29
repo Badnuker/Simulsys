@@ -16,7 +16,7 @@ const (
 )
 
 var (
-	ErrInvalidSchema   = errors.New("invalid Draft 2020-12 JSON Schema")
+	ErrInvalidSchema    = errors.New("invalid Draft 2020-12 JSON Schema")
 	ErrValidationFailed = errors.New("JSON document failed schema validation")
 )
 
@@ -254,22 +254,14 @@ func (p *projector) projectValue(schema map[string]any, data any, depth int) (an
 		return p.projectObjectChildren(resolved, typed, depth+1), true
 
 	case []any:
-		itemsRaw, hasItems := resolved["items"]
-		prefixRaw, hasPrefix := resolved["prefixItems"]
+		items, _ := resolved["items"].(map[string]any)
+		prefix, _ := resolved["prefixItems"].([]any)
 		out := make([]any, 0, len(typed))
 		for idx, elem := range typed {
-			var elemSchema map[string]any
-			if hasPrefix {
-				if pList, ok := prefixRaw.([]any); ok && idx < len(pList) {
-					if sm, ok := pList[idx].(map[string]any); ok {
-						elemSchema = sm
-					}
-				}
-			}
-			if elemSchema == nil && hasItems {
-				if sm, ok := itemsRaw.(map[string]any); ok {
-					elemSchema = sm
-				}
+			elemSchema := items
+			if idx < len(prefix) {
+				// A boolean prefix schema has no visible fields; items only applies after the prefix.
+				elemSchema, _ = prefix[idx].(map[string]any)
 			}
 			if elemSchema == nil {
 				// No schema describing array elements -> default-deny for objects; drop unknown objects.
@@ -314,9 +306,8 @@ func (p *projector) collectProperties(schema map[string]any, depth int) map[stri
 	}
 	if rawProps, ok := schema["properties"].(map[string]any); ok {
 		for k, v := range rawProps {
-			if m, ok := v.(map[string]any); ok {
-				props[k] = m
-			}
+			// Boolean schemas declare a key too. Never apply additionalProperties to it.
+			props[k], _ = v.(map[string]any)
 		}
 	}
 	if allOf, ok := schema["allOf"].([]any); ok {
