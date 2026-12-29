@@ -710,18 +710,16 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
 
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input.toString();
-      if (url === '/api/v1/problems') {
+      if (url === '/api/v1/problems?view=solve') {
         return jsonResp({
           problems: [
             {
               id: 'prob-1',
               title: 'Two Sum',
-              statement_md: '',
+              latest_revision_id: 'rev-1',
               visibility: 'public',
               plugin_id: 'plugin.oi_coding',
               plugin_version: '1.0.0',
-              created_at: '2026-01-01T00:00:00Z',
-              updated_at: '2026-01-01T00:00:00Z',
             },
           ],
         });
@@ -742,6 +740,7 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
 
     await waitFor(() => {
       expect(screen.getByTestId('submissions-table')).toHaveTextContent('11111111');
+      expect(screen.getByTestId('submissions-table')).toHaveTextContent('Two Sum');
     });
     await user.click(screen.getByTestId('submissions-load-more'));
     await waitFor(() => {

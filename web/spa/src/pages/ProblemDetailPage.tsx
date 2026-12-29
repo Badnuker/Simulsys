@@ -51,11 +51,15 @@ function ProblemDetail({ problemId, user }: { problemId: string; user: User | nu
   const target = useMemo(() => ({ problemId, userId: user?.id }), [problemId, user?.id]);
   const { workspace, loadError, reload, submissions, setSubmissions, nextCursor, setNextCursor } = useSolveWorkspace(target);
 
+  // A normal solve already restores the first history page. If practice isn't available,
+  // only the history/report tabs need a separate, submission-authorized read.
+  const [archiveStatus, setArchiveStatus] = useState<'pending' | 'ready' | 'failed'>('pending');
   const [after, setAfter] = useState<string | null>(null);
   const [pageFailed, setPageFailed] = useState(false);
-  const historyStatus = workspace?.historyStatus ?? 'pending';
+  const loadFirst = !!loadError && subPage !== 'solve' && archiveStatus === 'pending';
+  const historyStatus = workspace?.historyStatus ?? archiveStatus;
   useEffect(() => {
-    if (!after) return;
+    if (!loadFirst && !after) return;
     const controller = new AbortController();
     const { signal } = controller;
     setPageFailed(false);
@@ -65,14 +69,16 @@ function ProblemDetail({ problemId, user }: { problemId: string; user: User | nu
         const rows = res.submissions ?? [];
         setSubmissions((prev) => after ? [...prev, ...rows] : rows);
         setNextCursor(res.next_cursor ?? null);
+        if (!after) setArchiveStatus('ready');
       }, () => {
         if (signal.aborted) return;
-        setPageFailed(true);
+        if (after) setPageFailed(true);
+        else setArchiveStatus('failed');
       }).finally(() => {
         if (!signal.aborted) setAfter(null);
       });
     return () => controller.abort();
-  }, [problemId, after, setSubmissions, setNextCursor]);
+  }, [problemId, after, loadFirst, setSubmissions, setNextCursor]);
 
   const [opened, setOpened] = useState<{ submission: SubmissionView; evaluation?: EvaluationView } | null>(null);
   function syncSubPage(next: StudentSubPage, submission?: SubmissionView | null, evaluation?: EvaluationView) {
@@ -123,7 +129,7 @@ function ProblemDetail({ problemId, user }: { problemId: string; user: User | nu
     stream.evaluation.submission_id === (report?.submission ?? tracking)?.id
     ? stream.evaluation : report?.evaluation ?? null;
 
-  if (!workspace && !loadError) {
+  if (subPage === 'solve' && !workspace && !loadError) {
     return (
       <div className="card card-pad" style={{ color: 'var(--text-muted)' }}>
         {t('common.loading')}
@@ -132,7 +138,7 @@ function ProblemDetail({ problemId, user }: { problemId: string; user: User | nu
   }
 
   const problem = workspace?.problem;
-  if (!workspace || !problem) {
+  if (subPage === 'solve' && (!workspace || !problem)) {
     return (
       <div className="card card-pad" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
         <div role="alert" className={loadError?.code === 'NO_PUBLISHED_REVISION' ? 'alert alert-warn' : 'alert alert-err'}>
@@ -140,6 +146,11 @@ function ProblemDetail({ problemId, user }: { problemId: string; user: User | nu
         </div>
         <div style={{ display: 'flex', gap: '8px' }}>
           <button type="button" className="btn btn-sm" onClick={reload}>{t('common.retry')}</button>
+          {loadError?.code === 'NO_PUBLISHED_REVISION' && (
+            <button type="button" className="btn btn-sm" onClick={() => syncSubPage('submissions')}>
+              {t('problems.subSubmissions')}
+            </button>
+          )}
           <Link to="/problems" className="btn btn-sm">
             {t('problems.backToList')}
           </Link>
@@ -330,6 +341,9 @@ function ProblemDetail({ problemId, user }: { problemId: string; user: User | nu
           {historyStatus === 'failed' || pageFailed ? (
             <div role="alert" className="alert alert-err">
               {t('common.unknownError')}
+              {!workspace && !pageFailed && (
+                <button type="button" className="btn btn-sm" onClick={() => setArchiveStatus('pending')}>{t('common.retry')}</button>
+              )}
             </div>
           ) : null}
           {historyStatus === 'pending' ? <div className="card-pad">{t('common.loading')}</div> : historyStatus === 'failed' ? null : submissions.length === 0 ? (

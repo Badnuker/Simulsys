@@ -50,7 +50,7 @@ Simulsys 将题目拆分为**可编辑草稿（`Problem`）**与**不可变版�
    - **读取测试点文件**：从 `GET /api/v1/problems/{problem_id}/dataset/summary` 取得 `dataset_digest`，再通过 `GET /api/v1/problems/{problem_id}/dataset/file?path=…&dataset_digest=…` 读取文件。虽然摘要参数可省略，但分别读取同一测试点的输入和输出时，应为两个请求传入同一个摘要，避免混用不同数据包中的文件。如果已保存的数据包发生变化，摘要不符的请求返回 `409 Conflict`；重新获取清单后再读取整对文件。保存草稿后，如另行读取清单，应核对清单摘要与保存响应中的 `problem.draft_dataset_digest` 一致。
    - **导出编程题草稿数据包**：调用 `GET /api/v1/problems/{problem_id}/dataset?package_version=…&format=zip`，把已保存的 `draft_version` 作为 `package_version` 参数传入，格式可选 `tar` 或 `zip`。服务端从同一草稿版本导出数据文件和生成的 `dataset.json`；版本已变更时返回 `409 Conflict`。
 3. **发布校验与固化版本**：调用 `POST /api/v1/problems/{problem_id}/publish` 时，面板会把当前草稿快照发往在线测评节点执行语义校验（`ValidateProblem`，例如检查单选题的 `answer_key` 是否落在 `options` 内）。校验通过后，系统生成版本号递增的不可变 `Problem Revision`。
-4. **为什么不能直接删除已使用的版本**：一旦某个 `Problem Revision` 已被学生提交或被测评活动引用，系统禁止硬删除（仅允许归档），从而保证历史成绩与日后重测始终可复现。
+4. **已使用的版本只能归档**：已经有提交或被测评活动引用的题目版本不能删除。归档后，从「我的提交」仍可查看有权访问的历史评测报告。报告对应提交时的版本，不会换成新版题目。
 5. **答案防泄露**：普通参与者（无对应题目维护或活动评阅角色时）拉取题目信息时，服务端仅下发插件 Schema 中显式标记了 `x-student-visible: true` 的公开字段，客观题标准答案（`answer_key`）与主观题参考答案（`reference_solution`）不会下发；具备对应资源协作角色的账号（如该活动的 `Assessment Grader` 或该题的 `Problem Maintainer`，即便其全局角色是 `student`）可在对应上下文读取所需配置。
 
 ---

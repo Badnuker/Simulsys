@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { problemsApi } from '../api/problems';
+import { problemsApi, type PracticeListItem } from '../api/problems';
 import { submissionsApi } from '../api/submissions';
 import { useLocale } from '../contexts/LocaleContext';
 import type { TranslationKey } from '../i18n';
-import type { EvaluationStatus, ProblemSummary, SubmissionView, Verdict } from '../types/api';
+import type { EvaluationStatus, SubmissionView, Verdict } from '../types/api';
 import { formatDateTime, formatNormalizedScore, shortId, verdictBadgeClass } from '../utils/format';
 
 const STATUS_OPTIONS: readonly EvaluationStatus[] = [
@@ -31,7 +31,7 @@ const VERDICT_OPTIONS: readonly Verdict[] = [
 
 export function SubmissionsPage() {
   const { locale, t } = useLocale();
-  const [problems, setProblems] = useState<ProblemSummary[]>([]);
+  const [problems, setProblems] = useState<PracticeListItem[]>([]);
   const [submissions, setSubmissions] = useState<SubmissionView[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -43,17 +43,18 @@ export function SubmissionsPage() {
   const [verdict, setVerdict] = useState('');
 
   useEffect(() => {
-    void problemsApi
-      .list()
-      .then((res) => setProblems(res.problems ?? []))
-      .catch(() => {});
+    const controller = new AbortController();
+    void problemsApi.listForSolve(controller.signal).then((res) => {
+      if (!controller.signal.aborted) setProblems(res.problems);
+    }, () => {
+      // The catalog is optional: authorized submissions remain accessible by ID.
+    });
+    return () => controller.abort();
   }, []);
 
-  const problemTitleById = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const p of problems) {
-      map.set(p.id, p.title);
-    }
+  const problemsById = useMemo(() => {
+    const map = new Map<string, PracticeListItem>();
+    for (const p of problems) map.set(p.id, p);
     return map;
   }, [problems]);
 
@@ -211,17 +212,19 @@ export function SubmissionsPage() {
                     if (sub.active_evaluation_id) {
                       reportQuery.set('evaluationId', sub.active_evaluation_id);
                     }
-                    const reportHref = `/problems/${sub.problem_id}?${reportQuery.toString()}`;
+                    const problem = problemsById.get(sub.problem_id);
+                    const problemHref = `/problems/${sub.problem_id}`;
+                    const reportHref = `${problemHref}?${reportQuery.toString()}`;
                     return (
                       <tr key={sub.id}>
                         <td className="mono" title={sub.id}>{shortId(sub.id)}</td>
                         <td>
                           <Link
-                            to={`/problems/${sub.problem_id}`}
+                            to={problem?.latest_revision_id ? problemHref : `${problemHref}?tab=submissions`}
                             title={sub.problem_id}
                             style={{ color: 'var(--text)', fontWeight: 600, textDecoration: 'none' }}
                           >
-                            {problemTitleById.get(sub.problem_id) || shortId(sub.problem_id)}
+                            {problem?.title || shortId(sub.problem_id)}
                           </Link>
                         </td>
                         <td>
