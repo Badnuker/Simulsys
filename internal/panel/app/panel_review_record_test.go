@@ -111,6 +111,17 @@ func TestSubjectiveReview_SelfReviewAndAwaitingCancellation(t *testing.T) {
 	other := submitSubjective(t, e.stuA, item, "two words")
 	waitForEvaluationStatus(t, e.inst1, other, "AwaitingReview")
 	otherEval := "/api/v1/evaluations/" + other.Evaluation.ID.String()
+	queue := "/api/v1/submissions?view=review&assessment_id=" + aid + "&status=AwaitingReview&limit=1"
+	var page struct {
+		Submissions []struct{ ID string } `json:"submissions"`
+		Next        *string               `json:"next_cursor"`
+	}
+	responseJSON(t, e.stuTA.DoJSON(t, http.MethodGet, queue, nil), http.StatusOK, &page)
+	if len(page.Submissions) != 1 || page.Submissions[0].ID != other.Submission.ID.String() || page.Next != nil {
+		t.Fatalf("only another student's submission should be a review task: %+v", page)
+	}
+	responseJSON(t, e.stuA.DoJSON(t, http.MethodGet, queue, nil), http.StatusForbidden, nil)
+	responseJSON(t, e.inst2.DoJSON(t, http.MethodGet, queue, nil), http.StatusForbidden, nil)
 	for _, bad := range []*testkit.CookieClient{e.stuTA, e.stuA, e.inst2} {
 		responseJSON(t, bad.DoJSON(t, http.MethodPost, otherEval+"/cancel", nil), http.StatusForbidden, nil)
 	}

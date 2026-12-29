@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import * as authApi from '../api/auth';
 import { ApiError } from '../api/client';
 import { AuthLayout } from '../components/layout/AuthLayout';
@@ -10,6 +10,7 @@ export function RegisterPage() {
   const { setSessionNotice } = useAuth();
   const { t } = useLocale();
   const navigate = useNavigate();
+  const { state } = useLocation();
 
   const [selfRegEnabled, setSelfRegEnabled] = useState<boolean | null>(null);
   const [username, setUsername] = useState('');
@@ -63,7 +64,7 @@ export function RegisterPage() {
       setSessionNotice('registered');
       navigate('/login', {
         replace: true,
-        state: { prefillUsername: username.trim() },
+        state: { from: state?.from, prefillUsername: username.trim() },
       });
     } catch (err) {
       if (err instanceof ApiError) {
@@ -104,7 +105,7 @@ export function RegisterPage() {
                 </div>
                 <div>{t('auth.selfRegistrationDisabledBody')}</div>
               </div>
-              <Link to="/login" className="btn btn-primary" style={{ width: '100%' }}>
+              <Link to="/login" state={state} className="btn btn-primary" style={{ width: '100%' }}>
                 {t('auth.goToLogin')}
               </Link>
             </div>
@@ -270,7 +271,7 @@ export function RegisterPage() {
                 }}
               >
                 <span>{t('auth.haveAccountPrompt')}</span>
-                <Link to="/login" style={{ color: 'var(--accent)', fontWeight: 600 }}>
+                <Link to="/login" state={state} style={{ color: 'var(--accent)', fontWeight: 600 }}>
                   {t('auth.goToLogin')}
                 </Link>
               </div>

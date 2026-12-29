@@ -52,9 +52,18 @@ export interface AddAssessmentItemRequest {
   policy_overrides?: Record<string, unknown>;
 }
 
+export interface AssessmentCollaboration {
+  manage: boolean;
+  review: boolean;
+}
+
 export const assessmentsApi = {
-  list: (params: { after?: string; limit?: number } = {}) => {
+  collaboration: (signal: AbortSignal) =>
+    apiClient.get<AssessmentCollaboration>('/api/v1/assessments/collaboration', { signal }),
+
+  list: (params: { after?: string; limit?: number; view?: keyof AssessmentCollaboration } = {}) => {
     const qs = new URLSearchParams();
+    if (params.view) qs.set('view', params.view);
     if (params.after) qs.set('after', params.after);
     if (params.limit && params.limit > 0) qs.set('limit', String(params.limit));
     const q = qs.toString();

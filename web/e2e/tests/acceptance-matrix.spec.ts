@@ -986,6 +986,80 @@ test('lab report: author, rehearse, grade and revisit the same mixed group in pr
   }
 });
 
+test('collaboration links: login restores a specific review member, management stays scoped and revocation wins', async ({ browser, stack }) => {
+  const admin = await apiLogin(browser, stack, stack.adminUser, stack.adminPass);
+  const ta = unique('mx_ta');
+  const learner = unique('mx_learner');
+  const context = await browser.newContext({ baseURL: stack.baseUrl, viewport: { width: 1120, height: 720 } });
+  const contexts = [admin.context, context];
+  try {
+    const ids = await importUsers(admin, stack, [ta, learner].map(username => ({ username, global_role: 'student' })));
+    const group = await createProblem(admin, {
+      title: unique('Proofs'), statement_md: 'Prove each claim.', visibility: 'public', problem_kind: 'group',
+    });
+    const inline = await admin.request.post(`/api/v1/problems/${group}/group/inline-members`, {
+      headers: admin.headers, data: { expected_draft_version: 1, items: ['first', 'second'].map(member_id => ({
+        member_id, title: member_id, statement_md: 'Explain the ' + member_id + ' claim.',
+        plugin_id: 'builtin.subjective', plugin_version: '1.0.0', points: 50,
+        draft_config: { answer_mode: 'online', manual_grading: { mode: 'holistic', max_points: 10 } },
+      })) },
+    });
+    expect(inline.status(), await inline.text()).toBe(201);
+    await publishProblem(admin, group);
+    const exam = await createAssessment(admin, 'Review seminar');
+    const managed = await createAssessment(admin, 'Managed seminar');
+    await addAssessmentItem(admin, exam, group);
+    const members = (id: string) => `/api/v1/assessments/${id}/members`;
+    const grant = async (id: string, role: string) => {
+      const result = await admin.request.post(members(id), { headers: admin.headers, data: { user_id: ids[ta], role } });
+      expect(result.status(), await result.text()).toBe(201);
+    };
+    await grant(exam, 'grader');
+    const student = await uiLogin(browser, stack, learner, PASSWORD);
+    contexts.push(student.context);
+    await student.page.goto('/assessments/' + exam);
+    await startTimedAttempt(student.page);
+    for (const id of ['first', 'second']) {
+      await student.page.getByTestId('group-member-section-' + id).getByTestId('markdown-editor-textarea').fill('Proof for the ' + id + ' claim');
+    }
+    const submitted = student.page.waitForResponse(r => r.url().endsWith('/submissions') && r.request().method() === 'POST');
+    await student.page.getByTestId('group-submit-btn').click();
+    const { submission } = await (await submitted).json();
+    await expect(student.page.getByTestId('group-member-status-pills')).toBeVisible();
+
+    const page = await context.newPage();
+    const target = `/review?assessmentId=${exam}&submissionId=${submission.id}&memberId=second#group-report-member-second`;
+    await page.goto(target);
+    await page.locator('#login-username').fill(ta);
+    await page.locator('#login-password').fill(PASSWORD);
+    await page.locator('form button[type="submit"]').click();
+    await expect(page.getByTestId('review-target-member-banner')).toContainText('second');
+    await expect(page).toHaveURL(stack.baseUrl + target);
+    await expect(page.getByText('Proof for the second claim')).toBeVisible();
+    await expect(page.getByTestId('group-member-report-second')).toBeInViewport({ timeout: 3000 });
+    await expect(page.getByRole('link', { name: '人工评阅', exact: true })).toBeVisible();
+    await expect(page.getByRole('link', { name: '活动管理' })).toHaveCount(0);
+    await grant(managed, 'manager');
+    await page.goto('/authoring/assessments');
+    await expect(page.getByText('Managed seminar')).toBeVisible();
+    await expect(page.getByText('Review seminar')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '新建测评活动' })).toHaveCount(0);
+    await page.getByRole('link', { name: '进入活动' }).click();
+    await expect(page.getByRole('button', { name: '成员与角色' })).toBeVisible();
+    await page.goto('/authoring/assessments/' + exam);
+    await expect(page.getByRole('heading', { name: '页面不可用' })).toBeVisible();
+    const revoked = await admin.request.delete(members(exam) + '/' + ids[ta] + '?role=grader', { headers: admin.headers });
+    expect(revoked.status()).toBe(204);
+    await page.goto(target);
+    await expect(page.getByRole('heading', { name: '页面不可用' })).toBeVisible();
+    await expect(page.getByText('Proof for the second claim')).toHaveCount(0);
+    await page.getByRole('link', { name: '返回首页' }).click();
+    await expect(page).toHaveURL(stack.baseUrl + '/profile');
+  } finally {
+    await Promise.all(contexts.map(ctx => ctx.close()));
+  }
+});
+
 test('continuous review: recover a partial rubric, continue after success and stop on a competing review', async ({ browser, stack }) => {
   const admin = await apiLogin(browser, stack, stack.adminUser, stack.adminPass);
   const contexts = [admin.context];

@@ -218,10 +218,10 @@ func TestListAssessments_RoleVisibilityAndCursorPagination(t *testing.T) {
 		NextCursor *string `json:"next_cursor"`
 	}
 
-	listIDs := func(c *testkit.CookieClient) []string {
+	listIDs := func(c *testkit.CookieClient, view string) []string {
 		t.Helper()
 		var out listResp
-		responseJSON(t, c.DoJSON(t, http.MethodGet, "/api/v1/assessments", nil), http.StatusOK, &out)
+		responseJSON(t, c.DoJSON(t, http.MethodGet, "/api/v1/assessments?view="+view, nil), http.StatusOK, &out)
 		ids := make([]string, 0, len(out.Assessments))
 		for _, a := range out.Assessments {
 			ids = append(ids, a.ID)
@@ -246,12 +246,46 @@ func TestListAssessments_RoleVisibilityAndCursorPagination(t *testing.T) {
 	}
 
 	// Role-based visibility filtering.
-	assertSet("admin", listIDs(e.admin), aPublic, aRoster, aInvite, aPrivate2)
-	assertSet("inst1", listIDs(e.inst1), aPublic, aRoster, aInvite)
-	assertSet("inst2", listIDs(e.inst2), aPublic, aPrivate2)
-	assertSet("stuA", listIDs(e.stuA), aPublic, aRoster)
-	assertSet("stuTA", listIDs(e.stuTA), aPublic, aRoster)
-	assertSet("stuB", listIDs(e.stuB), aPublic, aInvite)
+	assertSet("admin", listIDs(e.admin, ""), aPublic, aRoster, aInvite, aPrivate2)
+	assertSet("inst1", listIDs(e.inst1, ""), aPublic, aRoster, aInvite)
+	assertSet("inst2", listIDs(e.inst2, ""), aPublic, aPrivate2)
+	assertSet("stuA", listIDs(e.stuA, ""), aPublic, aRoster)
+	assertSet("stuTA", listIDs(e.stuTA, ""), aPublic, aRoster)
+	assertSet("stuB", listIDs(e.stuB, ""), aPublic, aInvite)
+
+	checkCollaboration := func(c *testkit.CookieClient, manage, review bool) {
+		t.Helper()
+		var got struct {
+			Manage bool `json:"manage"`
+			Review bool `json:"review"`
+		}
+		responseJSON(t, c.DoJSON(t, http.MethodGet, "/api/v1/assessments/collaboration", nil), http.StatusOK, &got)
+		if got.Manage != manage || got.Review != review {
+			t.Fatalf("expected personal collaboration manage=%v review=%v, got %+v", manage, review, got)
+		}
+	}
+	checkCollaboration(e.admin, false, false)
+	checkCollaboration(e.stuA, false, false)
+	checkCollaboration(e.stuTA, false, true)
+	checkCollaboration(e.inst2, true, true)
+	assertSet("participant", listIDs(e.stuA, "review"))
+	assertSet("grader", listIDs(e.stuTA, "review"), aRoster)
+	assertSet("grader cannot manage", listIDs(e.stuTA, "manage"))
+	assertSet("instructor", listIDs(e.inst2, "manage"), aPrivate2)
+	assertSet("global review", listIDs(e.admin, "review"), aPublic, aRoster, aInvite, aPrivate2)
+	responseJSON(t, e.inst2.DoJSON(t, http.MethodPost, "/api/v1/assessments/"+aPrivate2+"/members", map[string]any{
+		"user_id": e.ids["stuta"], "role": "manager",
+	}), http.StatusCreated, nil)
+	assertSet("student manager", listIDs(e.stuTA, "manage"), aPrivate2)
+	checkCollaboration(e.stuTA, true, true)
+	assertSet("both roles", listIDs(e.stuTA, "review"), aRoster, aPrivate2)
+	responseJSON(t, e.stuTA.DoJSON(t, http.MethodPost, "/api/v1/assessments", map[string]any{}), http.StatusForbidden, nil)
+	responseJSON(t, e.stuTA.DoJSON(t, http.MethodGet, "/api/v1/assessments/"+aRoster+"/members", nil), http.StatusForbidden, nil)
+	responseJSON(t, e.inst2.DoJSON(t, http.MethodDelete, "/api/v1/assessments/"+aPrivate2+"/members/"+e.ids["stuta"]+"?role=manager", nil), http.StatusNoContent, nil)
+	assertSet("revoked", listIDs(e.stuTA, "manage"))
+	checkCollaboration(e.stuTA, false, true)
+	responseJSON(t, e.stuTA.DoJSON(t, http.MethodGet, "/api/v1/assessments/"+aPrivate2+"/members", nil), http.StatusForbidden, nil)
+	responseJSON(t, e.stuTA.DoJSON(t, http.MethodGet, "/api/v1/assessments?view=unknown", nil), http.StatusBadRequest, nil)
 
 	// Cursor pagination for admin with limit=2.
 	var page1 listResp

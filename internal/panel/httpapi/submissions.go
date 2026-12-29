@@ -123,6 +123,7 @@ func (h *SubmissionHandler) handleListSubmissions(w http.ResponseWriter, r *http
 		}
 		in.AssessmentID = &id
 	}
+	in.View = q.Get("view")
 	in.Status = strings.TrimSpace(q.Get("status"))
 	in.Verdict = strings.TrimSpace(q.Get("verdict"))
 

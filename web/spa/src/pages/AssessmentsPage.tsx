@@ -69,11 +69,12 @@ export function AssessmentsPage({ managementMode = false }: { managementMode?: b
   const [shuffleItems, setShuffleItems] = useState(false);
   const [shuffleOptions, setShuffleOptions] = useState(false);
 
+  const view = managementMode ? 'manage' : undefined;
   const loadAssessments = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const res = await assessmentsApi.list({ limit: 20 });
+      const res = await assessmentsApi.list({ limit: 20, view });
       setItems(res.assessments ?? []);
       setNextCursor(res.next_cursor ?? null);
     } catch (err) {
@@ -81,7 +82,7 @@ export function AssessmentsPage({ managementMode = false }: { managementMode?: b
     } finally {
       setLoading(false);
     }
-  }, [t]);
+  }, [t, view]);
 
   useEffect(() => {
     void loadAssessments();
@@ -98,7 +99,7 @@ export function AssessmentsPage({ managementMode = false }: { managementMode?: b
     if (!nextCursor || loadingMore) return;
     setLoadingMore(true);
     try {
-      const res = await assessmentsApi.list({ after: nextCursor, limit: 20 });
+      const res = await assessmentsApi.list({ after: nextCursor, limit: 20, view });
       setItems((prev) => [...prev, ...(res.assessments ?? [])]);
       setNextCursor(res.next_cursor ?? null);
     } finally {
@@ -543,7 +544,7 @@ export function AssessmentsPage({ managementMode = false }: { managementMode?: b
                     </td>
                     <td>
                       <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
-                        {user?.global_role === 'student' && !isJoined && a.access_mode === 'invite_code' && (
+                        {!managementMode && user?.global_role === 'student' && !isJoined && a.access_mode === 'invite_code' && (
                           <>
                             <input
                               className="input mono"

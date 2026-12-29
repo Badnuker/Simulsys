@@ -1,7 +1,9 @@
+import type { AssessmentCollaboration } from '../../api/assessments';
 import type { TranslationKey } from '../../i18n';
 import type { GlobalRole } from '../../types/api';
 
 export interface NavItemDef {
+  collaboration?: keyof AssessmentCollaboration;
   id: string;
   to: string;
   labelKey: TranslationKey;
@@ -34,7 +36,7 @@ export const NAV_GROUPS: readonly NavGroupDef[] = [
   {
     id: 'authoring',
     labelKey: 'nav.groups.authoring',
-    roles: STAFF_ROLES,
+    roles: ALL_ROLES,
     items: [
       {
         id: 'authoringProblems',
@@ -47,8 +49,9 @@ export const NAV_GROUPS: readonly NavGroupDef[] = [
         to: '/authoring/assessments',
         labelKey: 'nav.items.authoringAssessments',
         roles: STAFF_ROLES,
+        collaboration: 'manage',
       },
-      { id: 'review', to: '/review', labelKey: 'nav.items.review', roles: STAFF_ROLES },
+      { id: 'review', to: '/review', labelKey: 'nav.items.review', roles: ADMIN_ROLES, collaboration: 'review' },
     ],
   },
   {
@@ -70,11 +73,12 @@ export const NAV_GROUPS: readonly NavGroupDef[] = [
   },
 ];
 
-export function getNavGroupsForRole(role: GlobalRole): NavGroupDef[] {
+export function getNavGroupsForRole(role: GlobalRole, collaboration?: AssessmentCollaboration): NavGroupDef[] {
   return NAV_GROUPS.filter((group) => group.roles.includes(role)).map((group) => ({
     ...group,
-    items: group.items.filter((item) => item.roles.includes(role)),
-  }));
+    items: group.items.filter((item) => item.roles.includes(role) ||
+      (item.collaboration && collaboration?.[item.collaboration])),
+  })).filter(group => group.items.length > 0);
 }
 
 export function resolveBreadcrumb(pathname: string): {

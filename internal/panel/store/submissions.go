@@ -94,13 +94,14 @@ func (s *SubmissionStore) GetByID(ctx context.Context, id uuid.UUID) (Submission
 
 // SubmissionFilter parameterizes cursor-paginated Submission listing ordered newest-first.
 type SubmissionFilter struct {
-	UserID       *uuid.UUID
-	ProblemID    *uuid.UUID
-	AssessmentID *uuid.UUID
-	Status       string
-	Verdict      string
-	After        *uuid.UUID
-	Limit        int
+	ExcludeUserID *uuid.UUID
+	UserID        *uuid.UUID
+	ProblemID     *uuid.UUID
+	AssessmentID  *uuid.UUID
+	Status        string
+	Verdict       string
+	After         *uuid.UUID
+	Limit         int
 }
 
 // List returns a cursor-paginated slice of Submissions ordered by submission_order DESC.
@@ -119,9 +120,10 @@ func (s *SubmissionStore) List(ctx context.Context, f SubmissionFilter) ([]Submi
 		  AND ($4::text = '' OR effective_status = $4)
 		  AND ($5::text = '' OR effective_verdict = $5)
 		  AND ($6::uuid IS NULL OR submission_order < (SELECT submission_order FROM submissions WHERE id = $6))
+		  AND ($8::uuid IS NULL OR user_id <> $8)
 		ORDER BY submission_order DESC
 		LIMIT $7`,
-		f.UserID, f.ProblemID, f.AssessmentID, f.Status, f.Verdict, f.After, f.Limit,
+		f.UserID, f.ProblemID, f.AssessmentID, f.Status, f.Verdict, f.After, f.Limit, f.ExcludeUserID,
 	)
 	if err != nil {
 		return nil, err

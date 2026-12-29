@@ -11,6 +11,7 @@ import type {
 import { apiClient } from './client';
 
 export interface ListSubmissionsParams {
+  view?: 'review';
   problem_id?: string;
   assessment_id?: string;
   status?: string;
@@ -46,6 +47,7 @@ export const submissionsApi = {
 
   list: (params: ListSubmissionsParams = {}, signal?: AbortSignal) => {
     const qs = new URLSearchParams();
+    if (params.view) qs.set('view', params.view);
     if (params.problem_id) qs.set('problem_id', params.problem_id);
     if (params.assessment_id) qs.set('assessment_id', params.assessment_id);
     if (params.status) qs.set('status', params.status);

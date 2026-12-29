@@ -40,6 +40,11 @@ export interface ProblemGroupGradeReportProps {
   onRefresh?: () => void;
 }
 
+// The browser may resolve the fragment before the authenticated report has loaded.
+function revealLinkedMember(section: HTMLElement | null) {
+  if (section && window.location.hash === '#' + section.id) section.scrollIntoView();
+}
+
 function isPureObjectiveReport(members: MemberEvaluationView[]): boolean {
   if (members.length === 0) return false;
   let sawAnyObjective = false;
@@ -250,6 +255,7 @@ export function ProblemGroupGradeReport({
           <section
             key={m.member_id}
             id={`group-report-member-${m.member_id}`}
+            ref={revealLinkedMember}
             data-testid={`group-member-report-${m.member_id}`}
             className="card"
           >

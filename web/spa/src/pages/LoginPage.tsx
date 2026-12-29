@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import * as authApi from '../api/auth';
 import { ApiError } from '../api/client';
 import { AuthLayout } from '../components/layout/AuthLayout';
@@ -14,7 +14,6 @@ interface LoginLocationState {
 export function LoginPage() {
   const { login, sessionNotice, setSessionNotice } = useAuth();
   const { t } = useLocale();
-  const navigate = useNavigate();
   const location = useLocation();
   const navState = (location.state as LoginLocationState | null) ?? null;
 
@@ -50,11 +49,6 @@ export function LoginPage() {
     setSubmitting(true);
     try {
       await login(username.trim(), password);
-      const target =
-        navState?.from && navState.from !== '/login' && navState.from !== '/register'
-          ? navState.from
-          : '/profile';
-      navigate(target, { replace: true });
     } catch (err) {
       if (err instanceof ApiError) {
         if (err.code === 'UNAUTHORIZED') {
@@ -192,7 +186,8 @@ export function LoginPage() {
               }}
             >
               <span>{t('auth.noAccountPrompt')}</span>
-              <Link to="/register" style={{ color: 'var(--accent)', fontWeight: 600 }}>
+              <Link to="/register" state={{ from: navState?.from ?? new URLSearchParams(location.search).get('returnTo') }}
+                style={{ color: 'var(--accent)', fontWeight: 600 }}>
                 {t('auth.goToRegister')}
               </Link>
             </div>

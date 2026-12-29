@@ -1,5 +1,7 @@
-import { useEffect, useState, type CSSProperties } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useCallback, useEffect, useState, type CSSProperties } from 'react';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { ApiError } from '../api/client';
+import { UnavailablePage } from '../components/layout/UnavailablePage';
 import { assessmentsApi } from '../api/assessments';
 import { problemsApi } from '../api/problems';
 import { submissionsApi } from '../api/submissions';
@@ -38,7 +40,12 @@ export function ReviewWorkbenchPage() {
 
 function ReviewWorkbench({ user }: { user: User }) {
   const { t, locale } = useLocale();
-  const [params, setParams] = useSearchParams();
+  const [params] = useSearchParams();
+  const { hash } = useLocation();
+  const navigate = useNavigate();
+  const setParams = useCallback((next: URLSearchParams) => {
+    navigate({ search: next.toString(), hash }, { replace: true });
+  }, [navigate, hash]);
   const [assessments, setAssessments] = useState<AssessmentSummary[]>([]);
   const assessmentId = params.get('assessmentId') || assessments[0]?.id;
   const selected = params.get('submissionId');
@@ -53,6 +60,11 @@ function ReviewWorkbench({ user }: { user: User }) {
   const [refresh, setRefresh] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string>();
+  const [unavailable, setUnavailable] = useState(false);
+  const handleError = useCallback((err: unknown) => {
+    if (err instanceof ApiError && [400, 403, 404].includes(err.status)) setUnavailable(true);
+    else setError(t('common.unknownError'));
+  }, [t]);
   const [notice, setNotice] = useState(false);
   const [preferredMember, setPreferredMember] = useState<string>();
   const [width, setWidth] = useState(55);
@@ -64,7 +76,7 @@ function ReviewWorkbench({ user }: { user: User }) {
     if (showAll) next.set('filter', 'all');
     if (submission) next.set('submissionId', submission);
     if (member) next.set('memberId', member);
-    setParams(next, { replace: true });
+    setParams(next);
     setNotice(false);
     setPreferredMember(undefined);
     setError(undefined);
@@ -81,20 +93,16 @@ function ReviewWorkbench({ user }: { user: User }) {
       let after: string | undefined;
       const list = [];
       do {
-        const result = await assessmentsApi.list({ after, limit: 100 });
+        const result = await assessmentsApi.list({ view: 'review', after, limit: 100 });
         if (!active) return;
-        for (const assessment of result.assessments ?? []) {
-          if (user.global_role === 'admin' || assessment.my_roles?.some(role => role === 'manager' || role === 'grader')) {
-            list.push(assessment);
-          }
-        }
+        list.push(...(result.assessments ?? []));
         after = result.next_cursor ?? undefined;
       } while (after);
       setAssessments(list);
     }
-    void load().catch(err => { if (active) setError(err.message); });
+    void load().catch(err => { if (active) handleError(err); });
     return () => { active = false; };
-  }, [user.global_role]);
+  }, [handleError]);
 
   useEffect(() => {
     if (!assessmentId) return;
@@ -102,41 +110,45 @@ function ReviewWorkbench({ user }: { user: User }) {
     setLoading(true);
     void Promise.all([
       assessmentsApi.get(assessmentId),
-      submissionsApi.list({ assessment_id: assessmentId, status: all ? undefined : 'AwaitingReview', after: cursor, limit: 50 }),
+      submissionsApi.list({ view: 'review', assessment_id: assessmentId, status: all ? undefined : 'AwaitingReview', after: cursor, limit: 50 }),
     ]).then(([assessment, list]) => {
       if (!active) return;
       if (user.global_role !== 'admin' && !assessment.my_roles?.some(role => role === 'manager' || role === 'grader')) {
-        setError(t('review.noAssessments'));
+        setUnavailable(true);
         return;
       }
       setDetail(assessment);
       const submissions = list.submissions ?? [];
       setQueue(previous => cursor ? previous.concat(submissions) : submissions);
       setMore(list.next_cursor ?? undefined);
-    }).catch(err => { if (active) setError(err.message); })
+    }).catch(err => { if (active) handleError(err); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [assessmentId, all, cursor, refresh, user.global_role, t]);
+  }, [assessmentId, all, cursor, refresh, user.global_role, handleError]);
 
   // Pin even an automatically opened submission. On refresh a competing
   // review can remove it from the queue without removing its local draft.
   useEffect(() => {
-    if (!selected && queue.length && !loading && assessmentId) {
+    if (selected === null && memberId === null && queue.length && !loading && detail?.assessment.id === assessmentId && assessmentId) {
       const next = new URLSearchParams(params);
       next.set('assessmentId', assessmentId);
       next.set('submissionId', queue[0].id);
-      setParams(next, { replace: true });
+      setParams(next);
     }
-  }, [selected, queue, loading, assessmentId, params, setParams]);
+  }, [selected, memberId, queue, loading, assessmentId, detail, params, setParams]);
 
-  const authorized = detail?.assessment.id === assessmentId;
+  const authorized = !!detail && detail.assessment.id === assessmentId;
   useEffect(() => {
     setPaper(undefined);
     if (!authorized || !selected || !assessmentId) return;
     let active = true;
     async function load(id: string, assessment: string) {
       const { submission } = await submissionsApi.get(id);
-      if (!active || submission.assessment_id !== assessment || !submission.assessment_item_id || !submission.active_evaluation_id) return;
+      if (!active) return;
+      if (submission.assessment_id !== assessment || !submission.assessment_item_id || !submission.active_evaluation_id) {
+        setUnavailable(true);
+        return;
+      }
       const run = submission.active_evaluation_id;
       const [{ evaluation }, { reviews }, { revision }] = await Promise.all([
         submissionsApi.getEvaluation(run),
@@ -150,20 +162,20 @@ function ReviewWorkbench({ user }: { user: User }) {
         if (active && descriptor) setPaper(previous => previous && { ...previous, descriptor });
       }
     }
-    void load(selected, assessmentId).catch(err => { if (active) setError(err.message); });
+    void load(selected, assessmentId).catch(err => { if (active) handleError(err); });
     return () => { active = false; };
-  }, [authorized, selected, assessmentId, refresh, user.id]);
+  }, [authorized, selected, assessmentId, refresh, user.id, handleError]);
 
   const current = authorized && paper?.submission.id === selected ? paper : undefined;
   const members = current?.evaluation.member_evaluations ?? [];
-  const member = members.find(m => m.member_id === memberId)
-    ?? members.find(m => m.member_id === preferredMember && m.status === 'AwaitingReview')
-    ?? members.find(m => m.status === 'AwaitingReview') ?? members[0];
+  const member = memberId !== null ? members.find(m => m.member_id === memberId)
+    : members.find(m => m.member_id === preferredMember && m.status === 'AwaitingReview')
+      ?? members.find(m => m.status === 'AwaitingReview') ?? members[0];
   useEffect(() => {
     if (!member || memberId === member.member_id) return;
     const next = new URLSearchParams(params);
     next.set('memberId', member.member_id);
-    setParams(next, { replace: true });
+    setParams(next);
   }, [member, memberId, params, setParams]);
   const itemId = current?.submission.assessment_item_id;
   const images = assessmentId && itemId ? assessmentImageSource(assessmentId, itemId, member?.member_id) : undefined;
@@ -190,6 +202,11 @@ function ReviewWorkbench({ user }: { user: User }) {
     }
     setNotice(true);
     reload();
+  }
+
+  if (unavailable || params.get('assessmentId') === '' || selected === '' ||
+    (selected && !params.get('assessmentId')) || (memberId !== null && (!selected || (current && !member)))) {
+    return <UnavailablePage />;
   }
 
   return <div className="review-workspace" data-full={full} onKeyDown={event => {

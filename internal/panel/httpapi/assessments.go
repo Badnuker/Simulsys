@@ -66,9 +66,12 @@ func (h *AssessmentHandler) RegisterRoutes(mux *http.ServeMux) {
 		if err != nil {
 			return nil, service.ErrInvalidInput
 		}
-		in := service.ListAssessmentsInput{After: after, Limit: limit}
+		in := service.ListAssessmentsInput{View: r.URL.Query().Get("view"), After: after, Limit: limit}
 		list, next, err := h.assessments.List(r.Context(), p, in)
 		return map[string]any{"assessments": list, "next_cursor": next}, err
+	})
+	register("GET /api/v1/assessments/collaboration", http.StatusOK, false, func(_ http.ResponseWriter, r *http.Request, p *auth.Principal, _, _ uuid.UUID) (any, error) {
+		return h.assessments.Collaboration(r.Context(), p)
 	})
 	register("GET /api/v1/assessments/{assessment_id}", http.StatusOK, false, func(_ http.ResponseWriter, r *http.Request, p *auth.Principal, id, _ uuid.UUID) (any, error) {
 		return h.assessments.Get(r.Context(), p, id)

@@ -65,6 +65,7 @@ type AssessmentView struct {
 }
 
 type ListAssessmentsInput struct {
+	View  string
 	After *uuid.UUID
 	Limit int
 }
@@ -443,6 +444,13 @@ func (s *AssessmentService) Get(ctx context.Context, actor *auth.Principal, id u
 	return detail, err
 }
 
+func (s *AssessmentService) Collaboration(ctx context.Context, actor *auth.Principal) (store.AssessmentCollaboration, error) {
+	if actor == nil || !actor.AllowsScope(rbac.ScopeAssessmentsRead) {
+		return store.AssessmentCollaboration{}, ErrForbidden
+	}
+	return s.assessments.Collaboration(ctx, actor.User.ID)
+}
+
 func (s *AssessmentService) List(ctx context.Context, actor *auth.Principal, in ListAssessmentsInput) ([]AssessmentView, *uuid.UUID, error) {
 	if actor == nil || !actor.AllowsScope(rbac.ScopeAssessmentsRead) {
 		return nil, nil, ErrForbidden
@@ -455,7 +463,17 @@ func (s *AssessmentService) List(ctx context.Context, actor *auth.Principal, in 
 		limit = 100
 	}
 	isAdmin := actor.User.GlobalRole == rbac.RoleAdmin
-	rows, err := s.assessments.ListVisible(ctx, actor.User.ID, isAdmin, in.After, limit+1)
+	var roles []string
+	switch in.View {
+	case "":
+	case "manage":
+		roles = []string{store.AssessmentRoleManager}
+	case "review":
+		roles = []string{store.AssessmentRoleManager, store.AssessmentRoleGrader}
+	default:
+		return nil, nil, ErrInvalidInput
+	}
+	rows, err := s.assessments.ListVisible(ctx, actor.User.ID, isAdmin, roles, in.After, limit+1)
 	if err != nil {
 		return nil, nil, err
 	}

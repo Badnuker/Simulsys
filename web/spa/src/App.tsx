@@ -1,6 +1,8 @@
-import type { ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { assessmentsApi, type AssessmentCollaboration } from './api/assessments';
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { AppShell } from './components/layout/AppShell';
+import { UnavailablePage } from './components/layout/UnavailablePage';
 import { LatencyRouteObserver } from './components/layout/LatencyRouteObserver';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { CountdownProvider } from './contexts/CountdownContext';
@@ -44,42 +46,71 @@ function LoadingScreen() {
 function RequireAuth({
   children,
   allowedRoles,
+  collaboration,
 }: {
   children: ReactNode;
   allowedRoles?: readonly GlobalRole[];
+  collaboration?: keyof AssessmentCollaboration;
 }) {
   const { status, user } = useAuth();
-  const { t } = useLocale();
+  const [attempt, setAttempt] = useState(0);
   const location = useLocation();
+  const [grants, setGrants] = useState<{ userId: string; path: string; access?: AssessmentCollaboration }>();
+  const path = location.pathname;
+  const userId = user?.global_role === 'admin' ? undefined : user?.id;
+  useEffect(() => {
+    if (!userId) return;
+    const controller = new AbortController();
+    assessmentsApi.collaboration(controller.signal).then(access => {
+      if (!controller.signal.aborted) setGrants({ userId, path, access });
+    }).catch(() => {
+      if (!controller.signal.aborted) setGrants({ userId, path });
+    });
+    return () => controller.abort();
+  }, [userId, path, attempt]);
 
   if (status === 'loading') {
     return <LoadingScreen />;
   }
   if (status !== 'authenticated' || !user) {
-    return <Navigate to="/login" replace state={{ from: location.pathname }} />;
+    return <Navigate to="/login" replace state={{ from: location.pathname + location.search + location.hash }} />;
   }
 
-  if (allowedRoles && !allowedRoles.includes(user.global_role)) {
+  const current = grants?.userId === user.id && grants.path === path ? grants : undefined;
+  if (allowedRoles && !allowedRoles.includes(user.global_role) && !(collaboration && current?.access?.[collaboration])) {
+    if (collaboration && !current) return <LoadingScreen />;
     return (
-      <AppShell>
-        <section className="card card-pad">
-          <h1 style={{ margin: '0 0 8px', fontSize: '18px' }}>{t('common.accessDeniedTitle')}</h1>
-          <p style={{ margin: 0, color: 'var(--text-muted)' }}>{t('common.accessDeniedBody')}</p>
-        </section>
+      <AppShell collaboration={current?.access}>
+        <UnavailablePage retry={collaboration && !current?.access ? () => {
+          setGrants(undefined);
+          setAttempt(n => n + 1);
+        } : undefined} />
       </AppShell>
     );
   }
 
-  return <AppShell>{children}</AppShell>;
+  return <AppShell collaboration={current?.access}>{children}</AppShell>;
+}
+
+function loginDestination(from: unknown): string {
+  if (from == null) return '/profile';
+  if (typeof from !== 'string' || /[\u0000-\u001f\u007f]/.test(from)) return '/unavailable';
+  // Routes contain only fixed segments and opaque IDs. Keep query and fragment bytes intact.
+  const path = from.split(/[?#]/, 1)[0];
+  if (!/^\/(?:[a-z0-9_-]+(?:\/[a-z0-9_-]+)*\/?)?$/i.test(path) || /^\/(login|register)\/?$/i.test(path)) {
+    return '/unavailable';
+  }
+  return from;
 }
 
 function GuestOnly({ children }: { children: ReactNode }) {
   const { status } = useAuth();
+  const { state, search } = useLocation();
   if (status === 'loading') {
     return <LoadingScreen />;
   }
   if (status === 'authenticated') {
-    return <Navigate to="/profile" replace />;
+    return <Navigate to={loginDestination(state?.from ?? new URLSearchParams(search).get('returnTo'))} replace />;
   }
   return <>{children}</>;
 }
@@ -173,23 +204,23 @@ export function AppRoutes() {
       <Route
         path="/authoring/assessments"
         element={
-          <RequireAuth allowedRoles={STAFF_ROLES}>
-            <AssessmentsPage managementMode />
+          <RequireAuth allowedRoles={STAFF_ROLES} collaboration="manage">
+            <AssessmentsPage key="manage" managementMode />
           </RequireAuth>
         }
       />
       <Route
         path="/authoring/assessments/:assessmentId"
         element={
-          <RequireAuth allowedRoles={STAFF_ROLES}>
-            <AssessmentDetailPage />
+          <RequireAuth allowedRoles={STAFF_ROLES} collaboration="manage">
+            <AssessmentDetailPage managementMode />
           </RequireAuth>
         }
       />
       <Route
         path="/review"
         element={
-          <RequireAuth>
+          <RequireAuth allowedRoles={ADMIN_ROLES} collaboration="review">
             <ReviewWorkbenchPage />
           </RequireAuth>
         }
@@ -245,7 +276,7 @@ export function AppRoutes() {
       />
 
       <Route path="/" element={<Navigate to="/profile" replace />} />
-      <Route path="*" element={<Navigate to="/profile" replace />} />
+      <Route path="*" element={<RequireAuth><UnavailablePage /></RequireAuth>} />
     </Routes>
   );
 }

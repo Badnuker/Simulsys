@@ -396,6 +396,7 @@ func (s *SubmissionService) referenceAttachmentsTx(ctx context.Context, tx pgx.T
 
 // ListSubmissionsInput configures cursor-paginated submission listing via GET /api/v1/submissions.
 type ListSubmissionsInput struct {
+	View         string
 	ProblemID    *uuid.UUID
 	AssessmentID *uuid.UUID
 	Status       string
@@ -453,9 +454,18 @@ func (s *SubmissionService) ListSubmissions(
 		After:        in.After,
 		Limit:        limit + 1,
 	}
-	if !staffAccess {
-		uid := actor.User.ID
-		filter.UserID = &uid
+	switch in.View {
+	case "":
+		if !staffAccess {
+			filter.UserID = &actor.User.ID
+		}
+	case "review":
+		if in.AssessmentID == nil || !staffAccess {
+			return nil, nil, ErrForbidden
+		}
+		filter.ExcludeUserID = &actor.User.ID
+	default:
+		return nil, nil, ErrInvalidInput
 	}
 
 	// For non-staff callers filtering by verdict, hidden assessment submissions must be excluded

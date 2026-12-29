@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { assessmentsApi } from '../api/assessments';
+import { ApiError } from '../api/client';
+import { UnavailablePage } from '../components/layout/UnavailablePage';
 import { problemsApi } from '../api/problems';
 import { AnswerInputSlot } from '../components/plugin/AnswerInputSlot';
 import { GradeReportWidget } from '../components/widgets/GradeReportWidget';
@@ -43,8 +45,12 @@ import { markNavigationFailed, markNavigationInteractive } from '../utils/latenc
 type DetailTab = 'solve' | 'manage' | 'members' | 'gradebook';
 type SolveSubPage = 'solve' | 'report' | 'submissions';
 
-export function AssessmentDetailPage() {
+export function AssessmentDetailPage({ managementMode = false }: { managementMode?: boolean }) {
   const { assessmentId = '' } = useParams();
+  return <AssessmentDetail key={`${assessmentId}:${managementMode}`} assessmentId={assessmentId} managementMode={managementMode} />;
+}
+
+function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: string; managementMode: boolean }) {
   const { user } = useAuth();
   const { locale, t } = useLocale();
   const {
@@ -61,7 +67,7 @@ export function AssessmentDetailPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [tab, setTab] = useState<DetailTab>('solve');
+  const [tab, setTab] = useState<DetailTab>(managementMode ? 'manage' : 'solve');
 
   // Solve state
   const [selectedItemId, setSelectedItemId] = useState<string>('');
@@ -101,6 +107,10 @@ export function AssessmentDetailPage() {
     try {
       const res = await assessmentsApi.get(assessmentId);
       if (request !== assessmentRequest.current) return;
+      if (managementMode && user?.global_role !== 'admin' && !res.my_roles?.includes('manager')) {
+        setAssessment(null);
+        return;
+      }
       setAssessment(res.assessment);
       setEditShuffleItems(Boolean(res.assessment.shuffle_items));
       setEditShuffleOptions(Boolean(res.assessment.shuffle_options));
@@ -110,11 +120,15 @@ export function AssessmentDetailPage() {
       setMyAttempt(res.my_attempt ?? null);
       setSelectedItemId((id) => res.items?.some((item) => item.id === id) ? id : res.items?.[0]?.id ?? '');
     } catch (err) {
-      if (request === assessmentRequest.current) setError(err instanceof Error ? err.message : t('common.unknownError'));
+      if (request !== assessmentRequest.current) return;
+      setAssessment(null);
+      if (!(err instanceof ApiError && [400, 403, 404].includes(err.status))) {
+        setError(t('common.unknownError'));
+      }
     } finally {
       if (request === assessmentRequest.current) setLoading(false);
     }
-  }, [assessmentId, t]);
+  }, [assessmentId, managementMode, t, user?.global_role]);
 
   useEffect(() => {
     void loadAssessment();
@@ -139,27 +153,37 @@ export function AssessmentDetailPage() {
 
   // Load manager datasets when switching to manager tabs.
   useEffect(() => {
-    if (!assessmentId || !isManager) return;
-    if (tab === 'manage') {
-      void problemsApi.list().then((r) => {
-        const list = (r.problems ?? []).filter((p) => p.latest_revision_id);
+    if (!assessment || !isManager || tab === 'solve') return;
+    let active = true;
+    async function loadTab() {
+      if (tab === 'manage') {
+        const result = await problemsApi.list();
+        if (!active) return;
+        const list = (result.problems ?? []).filter(p => p.latest_revision_id);
         setAvailableProblems(list);
-        if (list.length > 0 && !newItemProblemId) {
-          setNewItemProblemId(list[0].id);
-        }
-      });
-    } else if (tab === 'members') {
-      void assessmentsApi.listMembers(assessmentId).then((r) => setMembers(r.members ?? []));
-    } else if (tab === 'gradebook') {
-      void Promise.all([
-        assessmentsApi.getGradebook(assessmentId),
-        assessmentsApi.listSubmissions(assessmentId),
-      ]).then(([gb, subs]) => {
+        setNewItemProblemId(id => id || list[0]?.id || '');
+      } else if (tab === 'members') {
+        const result = await assessmentsApi.listMembers(assessmentId);
+        if (active) setMembers(result.members ?? []);
+      } else {
+        const [gb, subs] = await Promise.all([
+          assessmentsApi.getGradebook(assessmentId),
+          assessmentsApi.listSubmissions(assessmentId),
+        ]);
+        if (!active) return;
         setScores(gb.scores ?? []);
         setSubmissions(subs.submissions ?? []);
-      });
+      }
     }
-  }, [assessmentId, isManager, tab, newItemProblemId]);
+    void loadTab().catch(err => {
+      if (!active) return;
+      if (err instanceof ApiError && [403, 404].includes(err.status)) {
+        setAssessment(null);
+        setError(null);
+      } else setError(t('common.unknownError'));
+    });
+    return () => { active = false; };
+  }, [assessment, assessmentId, isManager, tab, t]);
 
   const { evaluation: liveEval, refresh: refreshEval } = useEvaluationLiveStream({
     evaluationId: activeEvalId,
@@ -171,7 +195,7 @@ export function AssessmentDetailPage() {
   const isReadOnly = isClosed || handIn.locked || (Boolean(myAttempt) && countdownExpired);
   const [warning, setWarning] = useState<{ item: string; issue: NonNullable<AnswerCheck['issue']>; fileIssue?: AnswerCheck['fileIssue'] }>();
 
-  const selected = items.find((item) => item.id === selectedItemId && item.assessment_id === assessmentId);
+  const selected = assessment && items.find((item) => item.id === selectedItemId && item.assessment_id === assessmentId);
   const problemId = selected?.problem_id;
   const revisionId = selected?.problem_revision_id;
   const target = useMemo(() => problemId && revisionId && user?.id ? {
@@ -397,7 +421,7 @@ export function AssessmentDetailPage() {
   }
 
   if (!assessment) {
-    return <div className="alert alert-err">{error || t('common.unknownError')}</div>;
+    return <UnavailablePage retry={error ? loadAssessment : undefined} />;
   }
 
   return (
@@ -752,7 +776,7 @@ export function AssessmentDetailPage() {
                               memberDescriptors={memberDescriptors}
                               slotMode={isGrader ? 'review' : 'readonly'}
                               canRejudgeMembers={isManager}
-                              canReviewMembers={isGrader}
+                              canReviewMembers={isManager || (isGrader && !!reportSubmission && reportSubmission.user_id !== user?.id)}
                               onRefresh={() => void refreshEval()}
                             />
                             </ProblemImageSource.Provider>

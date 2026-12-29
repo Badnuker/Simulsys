@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from 'react';
+import type { AssessmentCollaboration } from '../../api/assessments';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
 import { useLocale } from '../../contexts/LocaleContext';
@@ -34,11 +35,12 @@ function readSidebarExpanded() {
 }
 
 interface AppShellProps {
+  collaboration?: AssessmentCollaboration;
   children: ReactNode;
   countdownSlot?: ReactNode;
 }
 
-export function AppShell({ children, countdownSlot }: AppShellProps) {
+export function AppShell({ children, countdownSlot, collaboration }: AppShellProps) {
   const { user, logout } = useAuth();
   const { t } = useLocale();
   const location = useLocation();
@@ -49,7 +51,7 @@ export function AppShell({ children, countdownSlot }: AppShellProps) {
 
   if (!user) return null;
 
-  const navGroups = getNavGroupsForRole(user.global_role);
+  const navGroups = getNavGroupsForRole(user.global_role, collaboration);
   const breadcrumb = resolveBreadcrumb(location.pathname);
   const roleLabelKey = `roles.${user.global_role}` as TranslationKey;
   const displayName = user.display_name || user.username;

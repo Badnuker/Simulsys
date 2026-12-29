@@ -101,12 +101,14 @@ func (s *AssessmentStore) Get(ctx context.Context, id uuid.UUID) (Assessment, er
 	return scanAssessment(s.pool.QueryRow(ctx, `SELECT `+assessmentColumns+` FROM assessments WHERE id=$1`, id))
 }
 
-func (s *AssessmentStore) ListVisible(ctx context.Context, userID uuid.UUID, isAdmin bool, after *uuid.UUID, limit int) ([]Assessment, error) {
+func (s *AssessmentStore) ListVisible(ctx context.Context, userID uuid.UUID, isAdmin bool, roles []string, after *uuid.UUID, limit int) ([]Assessment, error) {
 	rows, err := s.pool.Query(ctx, `SELECT `+assessmentColumns+` FROM assessments
- WHERE ($1::bool OR access_mode='public' OR EXISTS (SELECT 1 FROM assessment_members m WHERE m.assessment_id=assessments.id AND m.user_id=$2))
+ WHERE ($1::bool OR ($5::text[] IS NULL AND access_mode='public') OR EXISTS (
+   SELECT 1 FROM assessment_members m WHERE m.assessment_id=assessments.id AND m.user_id=$2
+     AND ($5 IS NULL OR m.role = ANY($5))))
    AND ($3::uuid IS NULL OR id < $3)
  ORDER BY id DESC
- LIMIT $4`, isAdmin, userID, after, limit)
+ LIMIT $4`, isAdmin, userID, after, limit, roles)
 	if err != nil {
 		return nil, err
 	}
@@ -120,6 +122,21 @@ func (s *AssessmentStore) ListVisible(ctx context.Context, userID uuid.UUID, isA
 		out = append(out, a)
 	}
 	return out, rows.Err()
+}
+
+// AssessmentCollaboration describes explicit grants, not global administrator access.
+type AssessmentCollaboration struct {
+	Manage bool `json:"manage"`
+	Review bool `json:"review"`
+}
+
+func (s *AssessmentStore) Collaboration(ctx context.Context, userID uuid.UUID) (AssessmentCollaboration, error) {
+	var access AssessmentCollaboration
+	err := s.pool.QueryRow(ctx, `SELECT
+ EXISTS (SELECT 1 FROM assessment_members WHERE user_id=$1 AND role=$2),
+ EXISTS (SELECT 1 FROM assessment_members WHERE user_id=$1 AND role IN ($2,$3))`,
+		userID, AssessmentRoleManager, AssessmentRoleGrader).Scan(&access.Manage, &access.Review)
+	return access, err
 }
 
 func (s *AssessmentStore) UserRolesForAssessments(ctx context.Context, userID uuid.UUID, assessmentIDs []uuid.UUID) (map[uuid.UUID][]string, error) {
