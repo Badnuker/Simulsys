@@ -1,10 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { assessmentsApi } from '../api/assessments';
-import { submissionsApi } from '../api/submissions';
 import type { AssessmentAttempt, AssessmentItem } from '../types/api';
 import { openAnswerDraft, savedAssessmentDraft } from '../utils/answerDraft';
 import { isSubjectivePlugin } from '../utils/pluginPresentation';
-import { fetchDescriptors, resolveAnswer, submitAssessmentAnswer, type PendingAnswer } from './useSolveWorkspace';
+import { fetchDescriptors, loadAnswerHistory, resolveAnswer, submitAssessmentAnswer, type DeadlineAnswer, type PendingAnswer } from './useSolveWorkspace';
 
 interface HandInResult {
   attempt: string;
@@ -19,24 +18,23 @@ async function restore(item: AssessmentItem, attempt: AssessmentAttempt, signal:
   if (revision.id !== item.problem_revision_id || revision.problem_id !== item.problem_id) return;
   const members = revision.group_members ?? [];
   if (!isSubjectivePlugin(revision.plugin_id) && !members.some(m => isSubjectivePlugin(m.plugin_id))) return;
-  const { key, edits } = openAnswerDraft({
+  const scope = {
     userId: attempt.user_id, problemId: item.problem_id,
     assessment: { assessmentId: item.assessment_id, itemId: item.id, revisionId: revision.id, attemptId: attempt.id },
-  }, revision);
+  };
+  const { key, edits } = openAnswerDraft(scope, revision);
   if (!edits) return;
   const [controls, history] = await Promise.all([
     fetchDescriptors(revision, signal),
-    submissionsApi.list({ assessment_id: item.assessment_id, problem_id: item.problem_id, limit: 50 }, signal),
+    loadAnswerHistory(scope, revision.id, signal),
   ]);
-  const previous = history.submissions?.find(s => s.assessment_item_id === item.id &&
-    s.assessment_attempt_id === attempt.id && s.user_id === attempt.user_id && s.problem_revision_id === revision.id)?.answer_payload;
-  return { key, edits, saved: true, payload: resolveAnswer({ revision, ...controls }, edits, previous).payload };
+  return { key, edits, saved: true, payload: resolveAnswer({ revision, ...controls }, edits, history.previous?.answer_payload).payload };
 }
 
 export function useAssessmentHandIn(attempt: AssessmentAttempt | null, items: AssessmentItem[]) {
   const [result, setResult] = useState<HandInResult>();
   const [locked, setLocked] = useState<string>();
-  const pending = useMemo(() => new Map<string, PendingAnswer | null>(), [attempt?.id]);
+  const pending = useMemo(() => new Map<string, DeadlineAnswer | null>(), [attempt?.id]);
 
   useEffect(() => {
     if (!attempt) return;
@@ -57,8 +55,9 @@ export function useAssessmentHandIn(attempt: AssessmentAttempt | null, items: As
       setLocked(id);
       const outcome: HandInResult = { attempt: id, submitted: [], failures: [] };
       await Promise.all(work.map(async item => {
-        const answer = pending.get(item.id) ?? await restoring.get(item.id);
-        if (!answer) return;
+        const prepare = pending.get(item.id);
+        const answer = await (prepare ? prepare() : restoring.get(item.id));
+        if (!answer || controller.signal.aborted) return;
         if (answer === 'failed') {
           outcome.failures.push(item.ordinal);
           return;

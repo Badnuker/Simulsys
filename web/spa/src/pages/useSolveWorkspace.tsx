@@ -31,6 +31,8 @@ export interface PendingAnswer {
   payload: () => AnswerPayload;
 }
 
+export type DeadlineAnswer = () => Promise<PendingAnswer | 'failed'>;
+
 // Manual and scheduled submissions share an attempt-scoped lock. Never erase a
 // newer edit or resubmit a saved answer another tab has already handed in.
 export async function submitAssessmentAnswer(assessmentId: string, itemId: string, attemptId: string | undefined,
@@ -52,10 +54,17 @@ interface SolveTarget extends DraftScope {
   recent?: RefObject<RecentPractice | null> | null;
 }
 
+interface AnswerHistory {
+  submissions: SubmissionView[];
+  previous?: SubmissionView;
+  nextCursor: string | null;
+}
+
 interface SolveInputs {
   target: SolveTarget;
   signal: AbortSignal;
   historyStatus: 'pending' | 'ready' | 'failed';
+  historyRequest?: Promise<AnswerHistory | null>;
   revision: ProblemRevisionPublic;
   problem: ProblemSummary | null;
   descriptor: PluginUIDescriptor | null;
@@ -69,6 +78,27 @@ export interface RecentPractice {
   userId: string;
   paper: Paper;
   confirmedUntil: number;
+}
+
+export async function loadAnswerHistory({ problemId, assessment, userId }: DraftScope, revisionId: string, signal: AbortSignal): Promise<AnswerHistory> {
+  const params = { problem_id: problemId, assessment_id: assessment?.assessmentId, limit: assessment ? 50 : 20 };
+  const history = await submissionsApi.list(params, signal);
+  const rows = history.submissions ?? [];
+  const submissions = assessment ? rows.filter(s => s.assessment_item_id === assessment.itemId) : rows;
+  // The list can include other users, items, revisions and attempts. A busy sibling
+  // can also push the last answer for this item beyond the first page.
+  const matches = (s: SubmissionView) => userId && s.user_id === userId && s.problem_id === problemId &&
+    s.problem_revision_id === revisionId && (s.assessment_id ?? undefined) === assessment?.assessmentId &&
+    (s.assessment_item_id ?? undefined) === assessment?.itemId &&
+    (s.assessment_attempt_id ?? undefined) === assessment?.attemptId;
+  let previous = submissions.find(matches);
+  let after = history.next_cursor;
+  while (assessment?.attemptId && !previous && after) {
+    const page = await submissionsApi.list({ ...params, after }, signal);
+    previous = page.submissions?.find(matches);
+    after = page.next_cursor;
+  }
+  return { submissions, previous, nextCursor: history.next_cursor ?? null };
 }
 
 async function fetchSnapshot({ problemId, assessment }: SolveTarget, signal: AbortSignal) {
@@ -203,7 +233,8 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
     setSubmitting(false);
     setSubmitError(null);
     setValidationErrors([]);
-    function show(paper: Paper, cached = false) {
+    const historyController = current.assessment?.attemptId ? new AbortController() : null;
+    function show(paper: Paper, cached = false, historyRequest?: SolveInputs['historyRequest']) {
       notePaperSource(cached);
       if (active.current?.revisionId !== paper.revision.id) {
         const { key, edits } = openAnswerDraft(current, paper.revision);
@@ -211,11 +242,11 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
         setDraft(active.current.edits);
         setDraftSaved(Boolean(edits));
       }
-      setInputs({ target: current, signal, ...paper, historyStatus: 'pending' });
+      setInputs({ target: current, signal, ...paper, historyStatus: 'pending', historyRequest });
     }
 
     async function load() {
-      const { assessment, userId, problemId, recent } = current;
+      const { userId, problemId, recent } = current;
       const last = recent?.current;
       const cached = last && last.userId === userId && last.paper.revision.problem_id === problemId &&
         last.confirmedUntil > performance.now() ? last.paper : null;
@@ -235,30 +266,23 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
         return;
       }
       const { revision, problem } = snapshot;
-      const historyRequest = submissionsApi.list({
-        problem_id: problemId, assessment_id: assessment?.assessmentId, limit: assessment ? 50 : 20,
-      }, readSignal).catch(() => null);
+      const historySignal = historyController
+        ? AbortSignal.any([historyController.signal, AbortSignal.timeout(15_000)]) : readSignal;
+      const historyRequest = loadAnswerHistory(current, revision.id, historySignal).catch(() => null);
       const controls = snapshot.controls ?? await fetchDescriptors(revision, readSignal);
       if (signal.aborted) return;
       const paper = { revision, problem, ...controls };
-      show(paper);
+      show(paper, false, historyRequest);
       if (recent && userId && inputsReady(paper)) recent.current = { userId, paper, confirmedUntil: 0 };
 
       // History is not needed to display or edit the paper. Finish restoring untouched
       // answers before permitting submission, without replacing a concurrent member retry.
       const history = await historyRequest;
       if (signal.aborted) return;
-      const rows = history?.submissions ?? [];
-      const list = assessment ? rows.filter((s) => s.assessment_item_id === assessment.itemId) : rows;
-      // Staff can see other participants' submissions. Never seed an editor from their work,
-      // a different publication, or a submission made in another assessment/attempt.
-      const previous = list.find((s) => userId && s.user_id === userId && s.problem_id === problemId &&
-        s.problem_revision_id === revision.id && (s.assessment_id ?? undefined) === assessment?.assessmentId &&
-        (s.assessment_item_id ?? undefined) === assessment?.itemId &&
-        (s.assessment_attempt_id ?? undefined) === assessment?.attemptId);
-      setSubmissions(list);
-      setNextCursor(history?.next_cursor ?? null);
-      setInputs((loaded) => loaded && { ...loaded, previous, historyStatus: history ? 'ready' : 'failed' });
+      setSubmissions(history?.submissions ?? []);
+      setNextCursor(history?.nextCursor ?? null);
+      setInputs(loaded => loaded && { ...loaded, previous: history?.previous, historyRequest: undefined,
+        historyStatus: history ? 'ready' : 'failed' });
     }
     void load().catch((cause: unknown) => {
       if (!signal.aborted) {
@@ -270,6 +294,8 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
     });
     return () => {
       controller.abort();
+      // A switched item's deadline answer still owns this bounded read.
+      if (!active.current || !hasAnswerEdits(active.current.edits)) historyController?.abort();
       active.current = null;
       pending.current.clear();
     };
@@ -370,6 +396,13 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
     payload: answer.payload,
   };
 
+  const prepareDeadlineAnswer: DeadlineAnswer = async () => {
+    if (inputs.historyStatus === 'ready') return pendingAnswer;
+    const history = await inputs.historyRequest;
+    if (!history) return 'failed';
+    return { ...pendingAnswer, payload: resolveAnswer(inputs, draft, history.previous?.answer_payload).payload };
+  };
+
   async function submit(onSuccess: (response: CreateSubmissionResponse) => void, onInvalid?: () => void) {
     if (!canSubmit || !inputs || !currentPaper()) return;
     setSubmitError(null);
@@ -439,7 +472,7 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
     startAgain: () => edit({ content: initial, attachments: [] }),
     deadlineAnswer: assessment && !submitting && hasAnswerEdits(draft) &&
       (isSubjectivePlugin(revision.plugin_id) || members.some(member => isSubjectivePlugin(member.plugin_id)))
-      ? pendingAnswer : null,
+      ? prepareDeadlineAnswer : null,
     answerProps: {
       ...shared,
       descriptor,
@@ -493,7 +526,7 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
 }
 
 export interface SolveWorkspace extends Omit<SolveInputs, 'target'> {
-  deadlineAnswer: PendingAnswer | null;
+  deadlineAnswer: DeadlineAnswer | null;
   inline: boolean;
   ready: boolean;
   canSubmit: boolean;

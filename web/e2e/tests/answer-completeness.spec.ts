@@ -83,6 +83,72 @@ test('deadline handles a switched pre-start draft and keeps a failed hand-in aft
   }
 });
 
+for (const history of ['delayed', 'failed']) {
+  test(`deadline with ${history} history on a switched group never loses inherited answers or files`, async ({ page, browser, stack }) => {
+    const teacher = await teacherSession(page, stack);
+    const { problem } = await teacher.post('problems', {
+      title: 'Portfolio', statement_md: 'Explain the experiment.', visibility: 'public', problem_kind: 'group',
+    });
+    await teacher.post(`problems/${problem.id}/group/inline-members`, { items: [
+      { ...essay, member_id: 'edit', points: 5 },
+      { ...essay, member_id: 'retain', points: 5, draft_config: { ...essay.draft_config, answer_mode: 'mixed' } },
+    ] });
+    await teacher.post(`problems/${problem.id}/publish`, {});
+    const assessmentId = await examFor(teacher, [problem.id, problem.id]);
+    const student = await browser.newPage();
+    const answers = student.getByTestId('markdown-editor-textarea');
+    try {
+      await loginViaUI(student, stack.baseUrl, teacher.username, teacher.password);
+      await student.clock.install();
+      await student.goto(`${stack.baseUrl}/assessments/${assessmentId}`);
+      await student.getByTestId('start-attempt-btn').click();
+      await expect(student.getByTestId('topbar-countdown-slot')).toBeVisible();
+      await answers.first().fill('original five word answer here');
+      await answers.last().fill('retain these five words please');
+      const file = student.getByTestId('attachment-file-input');
+      await expect(file).toBeEnabled();
+      await file.setInputFiles({ name: 'proof.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.7') });
+      await expect(student.getByTestId('uploaded-attachment-0')).toContainText('proof.pdf');
+      await student.getByTestId('group-submit-btn').click();
+      await expect(student.getByTestId('subpage-report')).toBeVisible();
+
+      // Start the history read near the deadline; advancing a full hour with
+      // it in flight would expire the request's own timeout as well.
+      await student.clock.fastForward(3590000);
+      const gate = await createNetworkGate(student, url => url.pathname === '/api/v1/submissions', { times: 1 });
+      try {
+        await student.reload();
+        const held = await gate.waitForRequest();
+        await answers.first().fill('revised');
+        await student.getByRole('button', { name: /^#2 / }).click();
+        await expect(answers.first()).toHaveValue(template);
+        await student.clock.fastForward(10000);
+        if (history === 'failed') {
+          await held.abort();
+          await expect(student.getByRole('alert').filter({ hasText: /第 1 题自动提交失败|failed for items 1/ })).toBeVisible({ timeout: 4000 });
+        } else {
+          await held.release();
+          await expect(student.getByText(/已自动提交 1|Automatically submitted 1/)).toBeVisible({ timeout: 4000 });
+        }
+      } finally { await gate.dispose(); }
+      const result = await page.request.get(`${stack.baseUrl}/api/v1/assessments/${assessmentId}/submissions`);
+      const { submissions } = await result.json();
+      expect(submissions).toHaveLength(history === 'failed' ? 1 : 2);
+      if (history === 'delayed') expect(submissions).toContainEqual(expect.objectContaining({
+        answer_payload: expect.objectContaining({
+          content: { edit: { text: 'revised' }, retain: { text: 'retain these five words please' } },
+          attachments: [expect.objectContaining({ member_id: 'retain', name: 'proof.pdf' })],
+        }),
+      }));
+      await student.reload();
+      const previews = student.getByTestId('markdown-editor-preview');
+      await expect(previews.first()).toContainText('revised');
+      await expect(previews.last()).toContainText('retain these five words please');
+      await expect(student.getByTestId('uploaded-attachment-0')).toContainText('proof.pdf');
+    } finally { await student.close(); }
+  });
+}
+
 test('manual hand-in confirms gaps; expiry submits active and switched drafts without repeating prior submissions', async ({ page, browser, stack }) => {
   const teacher = await teacherSession(page, stack);
   const { problem } = await teacher.post('problems', { ...essay, visibility: 'public' });
