@@ -781,7 +781,10 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
     const submitted = vi.fn();
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = String(input);
-      if (url === '/api/v1/problems?view=solve') return jsonResp({ problems: [essayDetail('r1').problem] });
+      if (url.startsWith('/api/v1/problems?view=solve&practice=1')) return jsonResp({
+        types: { 'builtin.subjective': 'Essay' }, total: 1,
+        problems: [{ ...essayDetail('r1').problem, status: 'Unsubmitted', attempts: 0 }],
+      });
       if (url === '/api/v1/problems/essay?view=solve') return revalidate ? current.response : jsonResp(essayDetail('r1'));
       if (url.startsWith('/api/v1/submissions?')) return jsonResp({ submissions: [] });
       if (url === '/data/v1/uploads/attachment-limits') return jsonResp({ count: 5, file_bytes: 1024, total_bytes: 1024 });

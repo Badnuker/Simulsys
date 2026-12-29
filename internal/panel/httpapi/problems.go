@@ -18,6 +18,7 @@ import (
 	"simulsys/internal/panel/auth"
 	"simulsys/internal/panel/blobstore"
 	"simulsys/internal/panel/service"
+	"simulsys/internal/panel/store"
 )
 
 // ProblemHandler serves Problem draft CRUD, Problem Maintainer RBAC, CAS dataset binding/download,
@@ -132,6 +133,29 @@ func (h *ProblemHandler) handleListProblems(w http.ResponseWriter, r *http.Reque
 	}
 	solve, ok := parseSolveView(w, r)
 	if !ok {
+		return
+	}
+	if solve && r.Form.Get("practice") == "1" {
+		filter := store.PracticeFilter{
+			Query: strings.TrimSpace(r.Form.Get("q")), Type: r.Form.Get("type"), Status: r.Form.Get("status"), Limit: 25,
+		}
+		var err error
+		if r.Form.Has("limit") {
+			filter.Limit, err = strconv.Atoi(r.Form.Get("limit"))
+		}
+		if err == nil && r.Form.Has("offset") {
+			filter.Offset, err = strconv.Atoi(r.Form.Get("offset"))
+		}
+		if err != nil || filter.Limit < 1 || filter.Limit > 100 || filter.Offset < 0 {
+			writeServiceError(w, r, "problem", service.ErrInvalidInput)
+			return
+		}
+		page, err := h.problems.PracticeCatalog(r.Context(), p, filter)
+		if err != nil {
+			writeServiceError(w, r, "problem", err)
+			return
+		}
+		WriteJSON(w, http.StatusOK, page)
 		return
 	}
 	list, err := h.problems.ListProblems(r.Context(), p, solve)

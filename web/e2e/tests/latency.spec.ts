@@ -101,7 +101,7 @@ test('Independent practice reports real request timings and cached re-entry with
 
   await page.goto(`${stack.baseUrl}/problems`, { waitUntil: 'domcontentloaded' });
   const row = page.getByTestId('problems-table').getByRole('row').filter({ hasText: title });
-  const enter = row.locator('a.btn-primary');
+  const enter = row.getByRole('link', { name: title, exact: true });
   await expect(enter).toBeVisible();
 
   await expect.poll(async () => {
@@ -184,7 +184,7 @@ test('Independent practice reports real request timings and cached re-entry with
   // Leave practice and wait for the authorized catalog refresh to confirm the recent-paper cache.
   const back = page.locator('aside nav a[href="/problems"]');
   const catalog = page.waitForResponse((response) =>
-    response.url().endsWith('/api/v1/problems?view=solve') && response.request().method() === 'GET');
+    response.url().includes('/api/v1/problems?view=solve&practice=1') && response.request().method() === 'GET');
   await back.click();
   await catalog;
   await expect(enter).toBeVisible();

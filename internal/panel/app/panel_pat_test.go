@@ -141,6 +141,8 @@ func TestPanel_PAT_Lifecycle_ScopeNarrowing_RoleUpperBound_ClockExpiry_AndRevoca
 		t.Fatalf("expected 200 on problems:read route, got %d", okRead.StatusCode)
 	}
 
+	// A problems-only token must not infer submission history through progress filters or totals.
+	responseJSON(t, readPAT.DoJSON(t, http.MethodGet, practiceURL+"&status=Accepted", nil), http.StatusForbidden, nil)
 	// Out-of-scope mutating route -> 403 FORBIDDEN (not 403 CSRF_INVALID!).
 	denyWrite := readPAT.DoJSON(t, http.MethodPost, "/api/v1/_test/problems-write", map[string]string{})
 	var denyWriteEnv httpapi.ErrorEnvelope

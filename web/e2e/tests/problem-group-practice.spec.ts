@@ -112,7 +112,7 @@ test('Reopening a group does not wait for an old route, catalog refresh or submi
   await page.goto(`${stack.baseUrl}/problems`);
   const catalog = page.getByTestId('problems-table');
   const row = catalog.getByRole('row').filter({ hasText: title });
-  const enter = row.locator('a.btn-primary');
+  const enter = row.getByRole('link', { name: title, exact: true });
   const back = page.locator('aside nav a[href="/problems"]');
   await expect(enter).toBeVisible();
   const detailGate = await createNetworkGate(page, `${url}?view=solve`, { times: 1 });
@@ -151,15 +151,16 @@ test('A replacement publication never restores the old paper or its selections',
   expect((await page.request.post(`${url}/publish`, { headers })).status()).toBe(201);
   await page.goto(`${stack.baseUrl}/problems`);
   const row = page.getByTestId('problems-table').getByRole('row').filter({ hasText: title });
-  const enter = row.locator('a.btn-primary');
-  await enter.click();
+  await row.getByRole('link', { name: title, exact: true }).click();
   const sheet = page.getByTestId('group-solver-pure-objective');
   await controls(sheet).atlantic.check();
   await expect(sheet.getByTestId('group-submit-btn')).toBeEnabled();
-  expect((await page.request.patch(url, { headers, data: { statement_md: 'Updated map' } })).status()).toBe(200);
+  const replacement = title + ' revised';
+  expect((await page.request.patch(url, { headers, data: { title: replacement, statement_md: 'Updated map' } })).status()).toBe(200);
   expect((await page.request.post(`${url}/publish`, { headers })).status()).toBe(201);
   await page.locator('aside nav a[href="/problems"]').click();
-  await expect(row).toContainText('rev-2');
+  const enter = row.getByRole('link', { name: replacement, exact: true });
+  await expect(enter).toBeVisible();
   const detail = `${url}?view=solve`;
   const gate = await createNetworkGate(page, detail, { times: 1 });
   const refresh = gate.waitForRequest(0);
@@ -211,6 +212,31 @@ test('A creator opens two identically titled single choices with no shared passa
   await paper.getByTestId('group-submit-btn').click();
   await expect(page.getByTestId('report-status-value')).toContainText(/Completed|已完成/);
   await expect(page.getByTestId('group-report-total-points')).toContainText('10 / 20');
+
+  await page.setViewportSize({ width: 1120, height: 680 });
+  await page.locator('aside nav a[href="/problems"]').click();
+  const catalog = page.getByTestId('problems-table');
+  const row = catalog.getByRole('row').filter({ hasText: title });
+  await expect(row.getByText('10 / 20', { exact: true })).toHaveCount(2);
+  await expect(row).not.toContainText(/builtin\.|rev-|plugin\./);
+  await page.getByRole('combobox', { name: /练习进度|Practice progress/ }).selectOption('Accepted');
+  await expect(page.getByText(/没有符合条件的题目|No problems match these filters/)).toBeVisible();
+  await page.getByRole('combobox', { name: /练习进度|Practice progress/ }).selectOption('Partial');
+  await expect(row).toContainText(/部分通过|Partial/);
+  await page.getByTestId('problems-search-input').fill(title);
+  await page.getByRole('combobox', { name: /题型|Problem type/ }).selectOption('group');
+  await expect(row).toBeVisible();
+  await testInfo.attach('practice-catalog-1120', {
+    body: await page.screenshot({ fullPage: true, animations: 'disabled' }), contentType: 'image/png',
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.getByTestId('theme-toggle').click();
+  await page.getByTestId('locale-toggle').click();
+  await expect(catalog.getByRole('columnheader', { name: 'Best score' })).toBeVisible();
+  await expect(row).toContainText('Partial');
+  await testInfo.attach('practice-catalog-1440', {
+    body: await page.screenshot({ fullPage: true, animations: 'disabled' }), contentType: 'image/png',
+  });
 });
 
 test('Creator practices from the library; other roles get the same frozen questions and no shared answers', async ({

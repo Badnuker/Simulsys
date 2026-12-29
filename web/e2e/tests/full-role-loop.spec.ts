@@ -17,8 +17,8 @@ import { readFile } from 'node:fs/promises';
 // hide an existing draft or replace edits made while the network is pending.
 async function reopenPractice(page: Page, problemId: string, edit: () => Promise<void>) {
   const back = page.locator('aside nav a[href="/problems"]');
-  const enter = page.getByTestId('problems-table').locator(`a.btn-primary[href="/problems/${problemId}"]`);
-  const catalog = page.waitForResponse((r) => r.url().endsWith('/api/v1/problems?view=solve'));
+  const enter = page.getByTestId('problems-table').locator(`a[href="/problems/${problemId}"]`);
+  const catalog = page.waitForResponse((r) => r.url().includes('/api/v1/problems?view=solve&practice=1'));
   await back.click();
   await (await catalog).finished();
   await expect(enter).toBeVisible();
