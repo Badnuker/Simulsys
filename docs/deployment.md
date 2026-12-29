@@ -194,6 +194,11 @@ curl -s -X POST http://127.0.0.1:2077/api/v1/admin/nodes/enrollment-tokens \
 #### 定位页面加载延迟
 
 1. 在发生卡顿的浏览器标签页中打开开发者工具。刷新前执行 `copy(JSON.stringify(window.simulsysLatency()))`（Chromium 控制台），将剪贴板内容保存为 `latency.json`。最近 250 条导航和 API 记录仅保存在本页内存，不自动上传。`interactive_ms` 是进入页面到列表或作答区可交互的时间；`paper_cached` 表示是否先显示了已确认版本的缓存。
+2. 在源码仓库中运行 `pwsh -File scripts/diagnose-latency.ps1 -Since 10m -BrowserFile latency.json`。脚本只读 Compose 面板日志，按 `X-Request-Id` 关联浏览器记录。无浏览器文件时可省略 `-BrowserFile`；仅分析浏览器记录加 `-BrowserOnly`。裸机部署用 `-LogFile panel.jsonl` 读取已截取的 JSON 行日志，`-Since` 仅用于 Compose。`-Json` 输出结构化摘要。
+3. 对比 `QueueMs`（请求发出前的浏览器等待，含建连）、`TtfbMs`（发出到首字节）、`ResponseMs`（下载）与 `ServerMs`。`DbMs` 是多次数据库操作的累计耗时，`PoolMs` 是获取连接的累计耗时，并行查询时不能直接相加推算总时长。空值表示未采集。`Source=browser` 的服务端数据取自首批响应头中的 `Server-Timing`；`panel` 和 `both` 使用请求结束时的日志。
+
+默认显示最慢的 15 条匹配记录（`-Top`），包括至少 250 毫秒的请求（`-MinMs`）、错误和取消。`info` 级别不记录普通快速请求，调低脚本阈值不会补回未记录的样本。长连接 SSE 不因连接时间长而触发慢请求告警。
+
 全流量分位数使用面板 `/metrics` 直方图，而不是慢请求样本。例如在 Prometheus 查询 `histogram_quantile(0.95, sum by (le, route, method) (rate(simulsys_http_request_duration_seconds_bucket[5m])))`；将 `0.95` 换成 `0.50` 或 `0.99` 可查看 P50、P99，单位为秒。长连接路由应单独分析。
 
 #### 外置插件启动失败
