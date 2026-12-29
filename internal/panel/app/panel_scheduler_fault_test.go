@@ -79,7 +79,8 @@ func scheduleJSON(t *testing.T, resp *http.Response, expected int) map[string]an
 func (f *scheduleFixture) publish(t *testing.T, author *testkit.CookieClient) string {
 	t.Helper()
 	created := scheduleJSON(t, author.DoJSON(t, http.MethodPost, "/api/v1/problems", map[string]any{
-		"title": "Fault injection quiz", "visibility": "public", "plugin_id": "builtin.objective", "plugin_version": "1.0.0", "draft_config": validObjectiveDraftConfig("4"),
+		"title": "Fault injection quiz", "statement_md": "What is 2 + 2?", "visibility": "public",
+		"plugin_id": "builtin.objective", "plugin_version": "1.0.0", "draft_config": validObjectiveDraftConfig("4"),
 	}), http.StatusCreated)
 	id := created["problem"].(map[string]any)["id"].(string)
 	scheduleJSON(t, author.DoJSON(t, http.MethodPost, "/api/v1/problems/"+id+"/publish", nil), http.StatusCreated)

@@ -195,6 +195,7 @@ func TestObservability_DualMetrics_LowCardinality_Auth_AndRealWorkloads(t *testi
 	// 3. Publish and run a real objective evaluation so Panel evaluation & queue wait metrics increment.
 	createdProb := scheduleJSON(t, admin.DoJSON(t, http.MethodPost, "/api/v1/problems", map[string]any{
 		"title":          "Observability Objective Problem",
+		"statement_md":   "What is 2 + 2?",
 		"visibility":     "public",
 		"plugin_id":      "builtin.objective",
 		"plugin_version": "1.0.0",

@@ -351,6 +351,7 @@ func TestPanel_ObjectiveEndToEnd_FreePractice_RealJudgeNode(t *testing.T) {
 	// 11. Student CANNOT submit to a private problem (403 FORBIDDEN).
 	privResp := inst.DoJSON(t, http.MethodPost, "/api/v1/problems", map[string]any{
 		"title":          "Private Quiz",
+		"statement_md":   "What is 2 + 2?",
 		"visibility":     "private",
 		"plugin_id":      "builtin.objective",
 		"plugin_version": "1.0.0",
@@ -399,6 +400,7 @@ func TestPanel_Scheduler_CommitBeforeAck_ScopedWorkUnitToken_DualOutputInvariant
 	createProb := func(title, vis string) string {
 		r := inst.DoJSON(t, http.MethodPost, "/api/v1/problems", map[string]any{
 			"title":          title,
+			"statement_md":   "What is 2 + 2?",
 			"visibility":     vis,
 			"plugin_id":      "builtin.objective",
 			"plugin_version": "1.0.0",
@@ -732,6 +734,7 @@ func TestPanel_NodeExplicitPluginGating_DisabledNodeNeverExecutesObjective(t *te
 	// Create & publish a public objective problem as admin.
 	r := admin.DoJSON(t, http.MethodPost, "/api/v1/problems", map[string]any{
 		"title":          "Explicit Enable Routing",
+		"statement_md":   "What is 2 + 2?",
 		"visibility":     "public",
 		"plugin_id":      "builtin.objective",
 		"plugin_version": "1.0.0",

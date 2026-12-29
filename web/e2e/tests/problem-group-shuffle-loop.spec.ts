@@ -320,7 +320,19 @@ test.describe('Problem Group, 4-Kind Objective, Assessment Shuffling & Security 
         r.request().method() === 'POST',
     );
     await grpWb.getByTestId('create-inline-btn-builtin.objective').click();
-    expect((await inlineObjPromise).status()).toBe(201);
+    const inlineObjRes = await inlineObjPromise;
+    expect(inlineObjRes.status()).toBe(201);
+    const { created_member_ids: [inlineObjId] } = (await inlineObjRes.json()) as {
+      created_member_ids: string[];
+    };
+    const inlineObj = grpWb.getByTestId(`inline-member-editor-${inlineObjId}`);
+    await inlineObj.getByTestId(`inline-editor-title-${inlineObjId}`).fill('Byte Size');
+    await inlineObj.getByTestId(`inline-editor-stem-${inlineObjId}`).fill('One byte contains eight bits.');
+    await inlineObj.getByRole('button', { name: /^(判断题|True \/ False)$/ }).click();
+    await inlineObj.getByRole('button', { name: /^(正确|True)$/ }).click();
+    await inlineObj.getByTestId(`inline-editor-save-${inlineObjId}`).click();
+    await expect(inlineObj).toHaveCount(0);
+    await expect(grpWb.getByTestId('group-member-card-7')).toContainText('Byte Size');
 
     const promotePromise = page.waitForResponse(
       (r) => r.url().includes('/promote') && r.request().method() === 'POST',

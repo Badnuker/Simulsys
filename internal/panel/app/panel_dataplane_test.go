@@ -99,7 +99,7 @@ func TestDataPlane_AuthIsolation_StreamingVerify_Range_Dedup_Quotas_AndStaging(t
 	f := scheduleFixtureFor(h, admin)
 	node := f.node(t, "data-plane-node")
 	created := scheduleJSON(t, admin.DoJSON(t, http.MethodPost, "/api/v1/problems", map[string]any{
-		"title": "Data-plane dataset", "visibility": "public", "plugin_id": "builtin.objective",
+		"title": "Data-plane dataset", "statement_md": "What is 2 + 2?", "visibility": "public", "plugin_id": "builtin.objective",
 		"plugin_version": "1.0.0", "draft_config": validObjectiveDraftConfig("4"),
 	}), http.StatusCreated)
 	problem := created["problem"].(map[string]any)["id"].(string)
@@ -329,7 +329,7 @@ func TestDataPlane_AuthIsolation_StreamingVerify_Range_Dedup_Quotas_AndStaging(t
 
 	// Path traversal in staging commit MUST be rejected 400.
 	badStageBody, _ := json.Marshal(map[string]any{
-		"staged_path": "../escape.bin",
+		"staged_path":     "../escape.bin",
 		"expected_sha256": stagedSHA,
 	})
 	r = doRawDataReq(t, http.MethodPost, nodeURL+"/staging/commit", badStageBody, map[string]string{

@@ -318,6 +318,7 @@ func TestPanel_ValidateProblem_TimeoutLateResponse_Disconnect_AndConcurrentDraft
 
 	createResp := admin.DoJSON(t, http.MethodPost, "/api/v1/problems", map[string]any{
 		"title":          "Publish validation fault target",
+		"statement_md":   "What is 2 + 2?",
 		"plugin_id":      "builtin.objective",
 		"plugin_version": "1.0.0",
 		"draft_config":   validObjectiveDraftConfig("4"),
@@ -593,6 +594,7 @@ func TestJudgeNode_PluginHost_ValidateProblem_CreditReturn_ContextCancel_CrashCi
 
 	createResp := admin.DoJSON(t, http.MethodPost, "/api/v1/problems", map[string]any{
 		"title":          "Real Node PluginHost validation",
+		"statement_md":   "What is 2 + 2?",
 		"plugin_id":      "builtin.objective",
 		"plugin_version": "1.0.0",
 		"draft_config":   validObjectiveDraftConfig("4"),

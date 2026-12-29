@@ -1,5 +1,13 @@
 package builtinmanifests
 
+const objectiveID = "builtin.objective"
+
+// RequiresStatement describes a host field outside problem_config_schema. This applies
+// to already installed manifests too, regardless of their optional UI metadata.
+func RequiresStatement(pluginID string) bool {
+	return pluginID == objectiveID
+}
+
 // ObjectiveJSON returns the canonical immutable Plugin Manifest JSON for builtin.objective@1.0.0.
 // Shared between Panel first-start bootstrap and Judge Node built-in plugin execution without
 // introducing any Panel -> internal/plugins dependency.
@@ -21,7 +29,7 @@ func All() [][]byte {
 }
 
 const objectiveManifestJSON = `{
-  "plugin_id": "builtin.objective",
+  "plugin_id": "` + objectiveID + `",
   "version": "1.0.0",
   "plugin_api_version": "v1",
   "execution_mode": "single_shot",

@@ -64,7 +64,7 @@ Simulsys 将题目拆分为**可编辑草稿（`Problem`）**与**不可变版�
 
 ### 3.1 客观单题（`builtin.objective`）
 
-每道 `builtin.objective` 题目严格对应 **1 道客观小题**，外层 `statement_md` 即唯一题干（支持 Markdown、LaTeX 数学公式与代码块），由 `Judge Node` 自动判分并秒级出分；如需组合多道客观题或混编其他题型，请使用平台级 **`Problem Group`（题组）**。
+每道 `builtin.objective` 题目只有一道题干（`statement_md`），支持 Markdown、LaTeX 数学公式与代码块。草稿可以留空，发布新版本时必须填写非空题干，题组内新建的客观题也一样。标题不能代替题干。没有题干的旧版本仍可按原标题和作答控件练习。
 
 支持的 4 种客观小题类型（`kind`）：
 - **`single_choice`（单选题）**：每个选项携带不可变 `option_id` 与支持 Markdown/LaTeX 的 `content_md`，隐藏的 `answer_key` 仅引用稳定 `option_id`（修改选项文字或开启活动打乱均不会破坏判分）。

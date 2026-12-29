@@ -517,6 +517,7 @@ func TestPanel_ProblemCodeSkipsReservedCodeAndSurvivesPublish(t *testing.T) {
 		t.Helper()
 		req := map[string]any{
 			"title":          title,
+			"statement_md":   "What is 2 + 2?",
 			"plugin_id":      "builtin.objective",
 			"plugin_version": "1.0.0",
 			"draft_config":   validObjectiveDraftConfig("4"),

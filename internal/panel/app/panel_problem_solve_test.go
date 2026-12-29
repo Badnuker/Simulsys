@@ -1,11 +1,14 @@
 package app_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
 
 	nodeapp "simulsys/internal/node/app"
 	nodeconfig "simulsys/internal/node/config"
@@ -215,5 +218,79 @@ func TestPanel_ProblemRevisionSolveView_PinnedPluginConfig(t *testing.T) {
 	want := map[string]any{"display": map[string]any{"label": "First", "metadata": map[string]any{}}}
 	if rev["id"] != first || rev["problem_id"] != id || rev["statement_md"] != "Stem for Probe" || rev["problem_config"] != nil || !reflect.DeepEqual(rev["public_problem_config"], want) {
 		t.Fatalf("expected only marked fields from the pinned revision, got %v", rev)
+	}
+}
+
+func TestPanel_ObjectiveStatementRequiredForNewRevisions(t *testing.T) {
+	h := testkit.NewPanelHarness(t)
+	admin := h.Login(t, h.AdminUsername, h.AdminPassword)
+	registerRealObjectiveManifest(t, admin)
+	h.StartJudgeNode(t, func(cfg *nodeconfig.NodeConfig) { cfg.EnabledPlugins = []string{"builtin.objective"} })
+
+	missingStem := func(path string) string {
+		t.Helper()
+		resp := scheduleJSON(t, admin.DoJSON(t, http.MethodPost, path, nil), http.StatusBadRequest)
+		failure := resp["error"].(map[string]any)
+		if failure["code"] != "PROBLEM_CONFIG_INVALID" || !strings.Contains(failure["message"].(string), "statement_md") {
+			t.Fatalf("expected a stem diagnostic on %s: %v", path, failure)
+		}
+		return failure["message"].(string)
+	}
+	created := scheduleJSON(t, admin.DoJSON(t, http.MethodPost, "/api/v1/problems", map[string]any{
+		"title": "Legacy question", "plugin_id": "builtin.objective", "plugin_version": "1.0.0",
+		"draft_config": map[string]any{"kind": "fill_blank", "blanks": []map[string]any{{"blank_id": "b", "accepted_answers": []string{"Paris"}}}},
+	}), http.StatusCreated)
+	id := created["problem"].(map[string]any)["id"].(string)
+	path := "/api/v1/problems/" + id
+	missingStem(path + "/publish")
+	unpublished := scheduleJSON(t, admin.DoJSON(t, http.MethodGet, path+"?view=solve", nil), http.StatusNotFound)
+	if unpublished["error"].(map[string]any)["code"] != "NO_PUBLISHED_REVISION" {
+		t.Fatalf("unexpected error for draft-only problem: %v", unpublished)
+	}
+
+	// Seed a pre-rule revision, without rewriting any publication. It must remain pinnable and solvable.
+	legacy := uuid.New()
+	if _, err := h.DB.Pool.Exec(context.Background(), `
+		WITH legacy AS (
+			INSERT INTO problem_revisions (id, problem_id, revision_no, title, statement_md, plugin_id, plugin_version,
+				problem_config_json, published_by, created_at, visibility)
+			SELECT $1, id, 1, title, statement_md, plugin_id, plugin_version, draft_config_json, created_by, created_at, visibility
+			FROM problems WHERE id = $2 RETURNING id, problem_id
+		)
+		UPDATE problems SET latest_revision_id = legacy.id FROM legacy WHERE problems.id = legacy.problem_id`, legacy, id); err != nil {
+		t.Fatal(err)
+	}
+	responseJSON(t, admin.DoJSON(t, http.MethodPatch, path, map[string]any{"statement_md": " \t\n\u3000"}), http.StatusOK, nil)
+	missingStem(path + "/publish")
+	groupID, publishedID := createAndPublishProblemGroup(t, admin, "No shared material", "", "public", []map[string]any{
+		{"member_id": "legacy", "source_problem_id": id, "pinned_source_revision_id": legacy, "points": 5},
+	})
+	group := "/api/v1/problems/" + groupID
+	responseJSON(t, admin.DoJSON(t, http.MethodPost, group+"/group/inline-members", map[string]any{
+		"items": []map[string]any{
+			{"member_id": "ready", "statement_md": "Pick Alpha", "plugin_id": "builtin.objective", "plugin_version": "1.0.0", "draft_config": sampleValidObjectiveSingleConfig(), "points": 2},
+			{"member_id": "no_stem", "statement_md": "\t ", "plugin_id": "builtin.objective", "plugin_version": "1.0.0", "draft_config": map[string]any{"kind": "true_false", "answer_key": false}, "points": 3},
+		},
+	}), http.StatusCreated, nil)
+	missingStem(group + "/group/members/no_stem/promote")
+	if message := missingStem(group + "/publish"); !strings.Contains(message, "no_stem") {
+		t.Fatalf("bulk publish did not identify the failing member: %s", message)
+	}
+	current := scheduleJSON(t, admin.DoJSON(t, http.MethodGet, group, nil), http.StatusOK)["problem"].(map[string]any)
+	for _, m := range current["group_members"].([]any)[1:] {
+		member := m.(map[string]any)
+		if member["latest_source_revision_id"] != nil || member["source_visibility_scope"] != "group_private" {
+			t.Fatalf("failed group publish or promotion partially committed: %v", member)
+		}
+	}
+	solve := scheduleJSON(t, admin.DoJSON(t, http.MethodGet, group+"?view=solve", nil), http.StatusOK)["problem"].(map[string]any)
+	rev := solve["latest_revision"].(map[string]any)
+	members := rev["group_members"].([]any)
+	if rev["id"] != publishedID || len(members) != 1 || members[0].(map[string]any)["statement_md"] != "" {
+		t.Fatalf("failed publish should leave the empty-stem legacy snapshot intact: %v", solve)
+	}
+	blanks := members[0].(map[string]any)["public_problem_config"].(map[string]any)["blanks"].([]any)
+	if b := blanks[0].(map[string]any); b["blank_id"] != "b" || b["accepted_answers"] != nil {
+		t.Fatalf("expected projected blank without accepted answers: %v", blanks)
 	}
 }

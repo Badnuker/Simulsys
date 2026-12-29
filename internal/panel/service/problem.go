@@ -24,6 +24,7 @@ import (
 	"simulsys/internal/panel/controlplane"
 	"simulsys/internal/panel/rbac"
 	"simulsys/internal/panel/store"
+	"simulsys/internal/shared/builtinmanifests"
 	"simulsys/internal/shared/clock"
 	"simulsys/internal/shared/jsonschema"
 	"simulsys/internal/shared/uuidv7"
@@ -48,7 +49,7 @@ type ValidationDiagnosticView struct {
 	Severity string `json:"severity,omitempty"`
 }
 
-// ProblemConfigInvalidError carries structured plugin ValidateProblem diagnostics blocking publish.
+// ProblemConfigInvalidError carries structured diagnostics blocking publish.
 type ProblemConfigInvalidError struct {
 	Message     string                     `json:"message"`
 	Diagnostics []ValidationDiagnosticView `json:"diagnostics,omitempty"`
@@ -1257,10 +1258,6 @@ func (s *ProblemService) PublishRevision(ctx context.Context, actor *auth.Princi
 	if err != nil {
 		return PublishRevisionResult{}, err
 	}
-	if err := validateConfigAgainstManifest(manifest, snapshot.DraftConfigJSON); err != nil {
-		return PublishRevisionResult{}, err
-	}
-
 	valRes, err := s.validateProblemOnNode(ctx, snapshot, manifest, in.Deadline)
 	if err != nil {
 		return PublishRevisionResult{}, err
@@ -1683,6 +1680,16 @@ func (s *ProblemService) validateProblemOnNode(
 	manifest PluginManifest,
 	deadline time.Duration,
 ) (controlplane.ValidateProblemResult, error) {
+	// Only new atomic revisions pass through here, including inline publishes and promotions.
+	if builtinmanifests.RequiresStatement(snapshot.PluginID) && strings.TrimSpace(snapshot.StatementMD) == "" {
+		const message = "statement_md must contain a question stem before publishing an objective question"
+		return controlplane.ValidateProblemResult{}, &ProblemConfigInvalidError{
+			Message: message,
+			Diagnostics: []ValidationDiagnosticView{{
+				Path: "/statement_md", Code: "MISSING_STATEMENT", Message: message, Severity: "error",
+			}},
+		}
+	}
 	if err := validateConfigAgainstManifest(manifest, snapshot.DraftConfigJSON); err != nil {
 		return controlplane.ValidateProblemResult{}, err
 	}
