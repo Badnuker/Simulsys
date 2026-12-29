@@ -650,6 +650,36 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
     expect(screen.getByTestId('widget-attachment-uploader')).toBeInTheDocument();
   });
 
+  it.each([false, true])('preserves a plugin’s file description when answer_mode is file (group: %s)', async group => {
+    const user = userEvent.setup();
+    const submitted = vi.fn();
+    const plugin = { plugin_id: 'example.portfolio', plugin_version: '1.0.0' };
+    const question = { ...plugin, title: 'Portfolio', statement_md: 'Describe your work.', public_problem_config: { answer_mode: 'file' } };
+    const revision = { id: 'rev', problem_id: 'portfolio', ...question, ...(group ? {
+      problem_kind: 'group', group_members: [{ ...question, member_id: 'project', ordinal: 1, points: 5 }],
+    } : {}) };
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === '/api/v1/problems/portfolio?view=solve') return jsonResp({ problem: {
+        id: 'portfolio', latest_revision_id: 'rev', latest_revision: revision, ui_descriptors: [{
+          ...plugin, requested_version: '1.0.0', resolved_version: '1.0.0', ui_schema: { answer_input: { widget: 'form' } },
+          answer_payload_schema: { type: 'object', required: ['description'], properties: { description: { type: 'string' } } },
+        }],
+      } });
+      if (url.startsWith('/api/v1/submissions?')) return jsonResp({ submissions: [] });
+      if (url === '/api/v1/problems/portfolio/submissions') {
+        submitted(JSON.parse(String(init?.body)).answer_payload.content);
+        return jsonResp({ error: { message: 'Review your answer' } }, 409);
+      }
+      return jsonResp({}, 404);
+    });
+    renderProblemDetail('/problems/portfolio');
+    await user.type(await screen.findByRole('textbox'), 'Prototype');
+    await user.click(screen.getByTestId(group ? 'group-submit-btn' : 'submit-answer-button'));
+    const answer = { description: 'Prototype' };
+    expect(submitted).toHaveBeenCalledWith(group ? { project: answer } : answer);
+  });
+
   it('remembers removed attachments and explicit answer clears without losing inherited text', async () => {
     const user = userEvent.setup();
     const previous = {

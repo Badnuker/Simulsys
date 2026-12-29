@@ -3,9 +3,8 @@ import { assessmentsApi } from '../api/assessments';
 import { submissionsApi } from '../api/submissions';
 import type { AssessmentAttempt, AssessmentItem } from '../types/api';
 import { openAnswerDraft, savedAssessmentDraft } from '../utils/answerDraft';
-import { buildGroupSubmissionContent, groupAttachments, mergePreservedGroupAnswers, restoredFiles } from '../utils/groupSolving';
 import { isSubjectivePlugin } from '../utils/pluginPresentation';
-import { fetchDescriptors, submitAssessmentAnswer, type PendingAnswer } from './useSolveWorkspace';
+import { fetchDescriptors, resolveAnswer, submitAssessmentAnswer, type PendingAnswer } from './useSolveWorkspace';
 
 interface HandInResult {
   attempt: string;
@@ -25,23 +24,13 @@ async function restore(item: AssessmentItem, attempt: AssessmentAttempt, signal:
     assessment: { assessmentId: item.assessment_id, itemId: item.id, revisionId: revision.id, attemptId: attempt.id },
   }, revision);
   if (!edits) return;
-  const [{ memberDescriptors }, history] = await Promise.all([
-    members.length ? fetchDescriptors(revision, signal) : { memberDescriptors: {} },
+  const [controls, history] = await Promise.all([
+    fetchDescriptors(revision, signal),
     submissionsApi.list({ assessment_id: item.assessment_id, problem_id: item.problem_id, limit: 50 }, signal),
   ]);
   const previous = history.submissions?.find(s => s.assessment_item_id === item.id &&
     s.assessment_attempt_id === attempt.id && s.user_id === attempt.user_id && s.problem_revision_id === revision.id)?.answer_payload;
-  const files = { ...restoredFiles(previous?.attachments), ...edits.group?.files };
-  return {
-    key, edits, saved: true,
-    payload: () => ({
-      schema_version: '1',
-      content: members.length ? buildGroupSubmissionContent(members,
-        mergePreservedGroupAnswers(members, edits.group ?? null, previous?.content, memberDescriptors).answers, memberDescriptors, files)
-        : revision.public_problem_config?.answer_mode === 'file' ? {} : edits.content ?? previous?.content ?? { text: '' },
-      attachments: members.length ? groupAttachments(members, files) : edits.attachments ?? previous?.attachments ?? [],
-    }),
-  };
+  return { key, edits, saved: true, payload: resolveAnswer({ revision, ...controls }, edits, previous).payload };
 }
 
 export function useAssessmentHandIn(attempt: AssessmentAttempt | null, items: AssessmentItem[]) {

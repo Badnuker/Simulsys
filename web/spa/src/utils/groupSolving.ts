@@ -86,6 +86,13 @@ export function memberAnswerProgress(
   return { answered: filled ? 1 : 0, total: 1 };
 }
 
+export function submissionContent(
+  question: Pick<GroupRevisionMemberPublicView, 'plugin_id' | 'public_problem_config'>,
+  answer: Record<string, unknown>,
+) {
+  return isSubjectivePlugin(question.plugin_id) && question.public_problem_config?.answer_mode === 'file' ? {} : answer;
+}
+
 export function buildGroupSubmissionContent(
   members: GroupRevisionMemberPublicView[],
   answersByMember: Record<string, Record<string, unknown>>,
@@ -98,7 +105,7 @@ export function buildGroupSubmissionContent(
     const ans = answersByMember[m.member_id];
     // A partially filled member is still gradable. Omit only genuinely empty answers.
     if (files?.[m.member_id]?.length || (ans && memberAnswerProgress(m, ans, desc).answered > 0)) {
-      out[m.member_id] = m.public_problem_config?.answer_mode === 'file' ? {} : ans;
+      out[m.member_id] = submissionContent(m, ans);
     }
   }
   return out;

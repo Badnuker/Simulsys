@@ -18,7 +18,7 @@ import type {
 } from '../types/api';
 import { clearAnswerDraft, hasAnswerEdits, openAnswerDraft, saveAnswerDraft, type AnswerDraft, type DraftScope } from '../utils/answerDraft';
 import { isAnswerReady } from '../utils/answerReadiness';
-import { buildGroupSubmissionContent, buildInitialMemberAnswer, descriptorKey, groupAttachments, mergePreservedGroupAnswers, restoredFiles } from '../utils/groupSolving';
+import { buildGroupSubmissionContent, buildInitialMemberAnswer, descriptorKey, groupAttachments, mergePreservedGroupAnswers, restoredFiles, submissionContent } from '../utils/groupSolving';
 import { validateAgainstJsonSchema, type SchemaValidationError } from '../utils/jsonSchemaValidator';
 import { notePaperSource } from '../utils/latencyDiagnostics';
 import { isSubjectivePlugin } from '../utils/pluginPresentation';
@@ -117,6 +117,27 @@ export async function fetchDescriptors(revision: ProblemRevisionPublic, signal: 
     memberDescriptors[key] = await request;
   }));
   return { descriptor: null, memberDescriptors };
+}
+
+// Only edits belong in storage. Resolve the same inherited answers, explicit
+// clears and template defaults for the editor and for unattended hand-in.
+export function resolveAnswer(
+  { revision, descriptor, memberDescriptors }: Omit<Paper, 'problem'>,
+  draft: AnswerDraft, previous?: AnswerPayload, inheritedFiles = restoredFiles(previous?.attachments),
+) {
+  const members = revision.group_members ?? [];
+  const group = revision.problem_kind === 'group'
+    ? mergePreservedGroupAnswers(members, draft.group ?? null, previous?.content, memberDescriptors) : null;
+  const initial = group ? {} : buildInitialMemberAnswer(revision, descriptor);
+  const content = draft.content ?? previous?.content ?? initial;
+  const attachments = draft.attachments ?? previous?.attachments ?? noAttachments;
+  const files = draft.group?.files ? { ...inheritedFiles, ...draft.group.files } : inheritedFiles;
+  const payload = (): AnswerPayload => ({
+    schema_version: '1',
+    content: group ? buildGroupSubmissionContent(members, group.answers, memberDescriptors, files) : submissionContent(revision, content),
+    attachments: group ? groupAttachments(members, files) : attachments,
+  });
+  return { initial, content, group, files, attachments, payload };
 }
 
 function inputsReady({ revision, descriptor, memberDescriptors }: Paper) {
@@ -255,19 +276,12 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
   }, [target, reloadCount]);
 
   const ready = useMemo(() => inputs !== null && inputsReady(inputs), [inputs]);
-  const initial = useMemo(() => inputs && inputs.revision.problem_kind !== 'group'
-    ? buildInitialMemberAnswer(inputs.revision, inputs.descriptor) : {}, [inputs]);
-  // Never write the merged view to storage: it contains editor defaults and inherited
-  // answers. A failed history read must not turn an untouched member into a clear.
-  const group = useMemo(() => inputs?.revision.problem_kind === 'group'
-    ? mergePreservedGroupAnswers(inputs.revision.group_members ?? [], draft.group ?? null,
-      inputs.previous?.answer_payload?.content, inputs.memberDescriptors)
-    : null, [inputs, draft.group]);
   const inheritedFiles = useMemo(() => restoredFiles(inputs?.previous?.answer_payload?.attachments), [inputs?.previous]);
-  const files = useMemo(() => ({ ...inheritedFiles, ...draft.group?.files }), [inheritedFiles, draft.group?.files]);
+  const answer = useMemo(() => inputs && resolveAnswer(inputs, draft, inputs.previous?.answer_payload, inheritedFiles),
+    [inputs, draft, inheritedFiles]);
   const history = { submissions, setSubmissions, nextCursor, setNextCursor };
   const reload = () => setReloadCount((n) => n + 1);
-  if (!target || !inputs || inputs.target !== target) {
+  if (!target || !inputs || !answer || inputs.target !== target) {
     const failed = failure?.target === target;
     const err = failure?.cause;
     const code = err instanceof ApiError ? err.code : null;
@@ -283,8 +297,7 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
   const isGroup = revision.problem_kind === 'group';
   const members = revision.group_members ?? [];
   const inline = descriptor?.ui_schema?.answer_input?.workspace_layout === 'inline_sheet';
-  const content = draft.content ?? previous?.answer_payload?.content ?? initial;
-  const attachments = draft.attachments ?? previous?.answer_payload?.attachments ?? noAttachments;
+  const { initial, content, group, files, attachments } = answer;
   const locked = readOnly || submitting;
   // Pre-start edits are local only. The server binds uploads and submissions to an existing attempt.
   const canSend = !assessment || !!assessment.attemptId;
@@ -354,12 +367,7 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
 
   const pendingAnswer: PendingAnswer = {
     key: active.current?.key ?? null, edits: draft, saved: draftSaved,
-    payload: () => ({
-      schema_version: '1',
-      content: group ? buildGroupSubmissionContent(members, group.answers, memberDescriptors, files)
-        : revision.public_problem_config?.answer_mode === 'file' ? {} : content,
-      attachments: group ? groupAttachments(members, files) : attachments,
-    }),
+    payload: answer.payload,
   };
 
   async function submit(onSuccess: (response: CreateSubmissionResponse) => void, onInvalid?: () => void) {

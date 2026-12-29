@@ -5,7 +5,7 @@ import { AnswerInputRenderer, AnswerSurface, type AnswerInputRendererProps } fro
 import { applyAnswerSlotChange } from './answerSlotChange';
 import { PluginSlotFrame } from './PluginSlotFrame';
 
-export interface AnswerInputSlotProps extends Omit<AnswerInputRendererProps, 'uiSchema' | 'answerPayloadSchema'> {
+export interface AnswerInputSlotProps extends Omit<AnswerInputRendererProps, 'pluginId' | 'uiSchema' | 'answerPayloadSchema'> {
   descriptor: PluginUIDescriptor | null;
   /** Advance on an external reset, even if the host answer was already empty. */
   resetKey?: number;
@@ -38,6 +38,7 @@ export function AnswerInputSlot({
 
   const fallbackRenderer = (
     <AnswerInputRenderer
+      pluginId={descriptor?.plugin_id}
       uiSchema={descriptor?.ui_schema}
       answerPayloadSchema={descriptor?.answer_payload_schema}
       publicProblemConfig={publicProblemConfig}

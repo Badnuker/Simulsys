@@ -8,6 +8,7 @@ import type {
   UISchema,
 } from '../../types/api';
 import { requirementLabels } from '../../utils/answerFiles';
+import { isSubjectivePlugin } from '../../utils/pluginPresentation';
 import { resolvePathValue } from '../../utils/format';
 import type { SchemaValidationError } from '../../utils/jsonSchemaValidator';
 import { AttachmentUploaderWidget } from './AttachmentUploaderWidget';
@@ -19,6 +20,7 @@ import { PublicRubric } from './PublicRubric';
 import { SafeMarkdown } from './SafeMarkdown';
 
 export interface AnswerInputRendererProps {
+  pluginId?: string;
   uiSchema?: UISchema;
   answerPayloadSchema?: Record<string, unknown>;
   publicProblemConfig?: Record<string, unknown>;
@@ -90,6 +92,7 @@ export function AnswerSurface({
  * Also used when a sandboxed answer slot times out or fails.
  */
 export function AnswerInputRenderer({
+  pluginId,
   uiSchema,
   answerPayloadSchema,
   publicProblemConfig,
@@ -110,7 +113,7 @@ export function AnswerInputRenderer({
   const inputSpec = uiSchema?.answer_input;
   const widget = inputSpec?.widget || 'form';
 
-  const subjectiveConfig = publicProblemConfig as SubjectivePublicConfig | undefined;
+  const subjectiveConfig = isSubjectivePlugin(pluginId) ? publicProblemConfig as SubjectivePublicConfig | undefined : undefined;
   const [uploading, setUploading] = useState<'inline' | 'attachment'>();
   const inlineImages = value.inline_images as Record<string, string> | undefined;
   function upload(kind: 'inline' | 'attachment') {
