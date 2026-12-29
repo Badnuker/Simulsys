@@ -1,39 +1,53 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
-import { problemsApi } from '../api/problems';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useOutlet } from 'react-router-dom';
+import { problemsApi, type PracticeListItem } from '../api/problems';
 import { PluginTypeBadge, PluginTypeIcon } from '../components/common/PluginTypeBadge';
 import { useLocale } from '../contexts/LocaleContext';
-import type { ProblemSummary } from '../types/api';
 import {
   buildPluginFilterTabs,
   resolvePluginPresentation,
 } from '../utils/pluginPresentation';
+import type { RecentPractice } from './useSolveWorkspace';
 
 export function ProblemsPage() {
   const { t } = useLocale();
-  const [problems, setProblems] = useState<ProblemSummary[]>([]);
+  const recent = useRef<RecentPractice | null>(null);
+  const detail = useOutlet(recent);
+  const browsing = !detail;
+  const [problems, setProblems] = useState<PracticeListItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [reload, setReload] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [pluginFilter, setPluginFilter] = useState('');
 
-  async function loadProblems() {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await problemsApi.list();
-      setProblems(res.problems ?? []);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('common.unknownError'));
-    } finally {
-      setLoading(false);
-    }
-  }
-
+  // The last paper is eligible only after a fresh authorized listing confirms its publication.
+  // Nothing survives leaving /problems; this cache is never used for assessments.
   useEffect(() => {
-    void loadProblems();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    if (!browsing) return;
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]);
+    setError(null);
+    void problemsApi.listForSolve(signal).then((res) => {
+      if (controller.signal.aborted) return;
+      const last = recent.current;
+      if (last) {
+        const revision = last.paper.revision;
+        const visible = res.problems.some((item) => item.id === revision.problem_id && item.latest_revision_id === revision.id);
+        if (visible) last.confirmedUntil = performance.now() + 30_000;
+        else recent.current = null;
+      }
+      setProblems(res.problems);
+      setLoading(false);
+    }, (err: unknown) => {
+      if (controller.signal.aborted) return;
+      recent.current = null;
+      setProblems([]);
+      setError(err instanceof Error ? err.message : t('common.unknownError'));
+      setLoading(false);
+    });
+    return () => controller.abort();
+  }, [browsing, reload, t]);
 
   const filterTabs = useMemo(
     () => buildPluginFilterTabs([], problems, t),
@@ -58,6 +72,7 @@ export function ProblemsPage() {
     });
   }, [pluginFilter, problems, search]);
 
+  if (detail) return detail;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
       <div
@@ -150,7 +165,7 @@ export function ProblemsPage() {
           style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}
         >
           <span>{error}</span>
-          <button type="button" className="btn btn-xs" onClick={() => void loadProblems()}>
+          <button type="button" className="btn btn-xs" onClick={() => { setLoading(true); setReload((n) => n + 1); }}>
             {t('common.retry')}
           </button>
         </div>
@@ -242,8 +257,8 @@ export function ProblemsPage() {
                         </span>
                       </td>
                       <td className="mono">
-                        {p.latest_revision ? (
-                          <span className="badge mono">rev-{p.latest_revision.revision_no}</span>
+                        {p.revision_no ? (
+                          <span className="badge mono">rev-{p.revision_no}</span>
                         ) : (
                           <span style={{ color: 'var(--text-soft)', fontSize: '13px' }}>
                             {t('problems.unpublished')}

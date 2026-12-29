@@ -11,6 +11,34 @@ import type { Page } from '@playwright/test';
 import { gzipSync } from 'node:zlib';
 import { readFile } from 'node:fs/promises';
 
+// Revisit from a freshly authorized catalog. A delayed revalidation must not
+// hide an existing draft or replace edits made while the network is pending.
+async function reopenPractice(page: Page, problemId: string, edit: () => Promise<void>) {
+  const back = page.locator('aside nav a[href="/problems"]');
+  const enter = page.getByTestId('problems-table').locator(`a.btn-primary[href="/problems/${problemId}"]`);
+  const catalog = page.waitForResponse((r) => r.url().endsWith('/api/v1/problems?view=solve'));
+  await back.click();
+  await (await catalog).finished();
+  await expect(enter).toBeVisible();
+  const detail = `**/api/v1/problems/${problemId}?view=solve`;
+  const gate = Promise.withResolvers<void>();
+  await page.route(detail, async (route) => {
+    await gate.promise;
+    await route.continue();
+  }, { times: 1 });
+  const refresh = page.waitForRequest(detail);
+  try {
+    await enter.click();
+    await refresh;
+    await expect(page.getByTestId('problem-detail-page')).toBeVisible({ timeout: 1500 });
+    await edit();
+    await expect(page.getByTestId('submit-answer-button')).toBeDisabled();
+  } finally {
+    gate.resolve();
+  }
+  await expect(page.getByTestId('submit-answer-button')).toBeEnabled();
+}
+
 async function createProblemViaAuthoringUI(
   page: Page,
   stack: StackInfo,
@@ -536,7 +564,13 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
     await expect(page.getByTestId('widget-objective-item')).toBeVisible();
 
     // Select correct answer ("4" -> opt_b) and submit.
-    await page.getByTestId('objective-option-opt_b').locator('input[type="radio"]').check();
+    const optionB = page.getByTestId('objective-option-opt_b').getByRole('radio');
+    await page.getByTestId('objective-option-opt_a').getByRole('radio').check();
+    await reopenPractice(page, objectiveProblemId, async () => {
+      await expect(page.getByTestId('objective-option-opt_a').getByRole('radio')).toBeChecked();
+      await optionB.check();
+    });
+    await expect(optionB).toBeChecked();
     await page.getByTestId('submit-answer-button').click();
 
     await expect(page.getByTestId('subpage-report')).toBeVisible();
@@ -557,9 +591,27 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
       waitUntil: 'domcontentloaded',
     });
     await expect(page.getByTestId('solve-layout-split')).toBeVisible();
-    await page
-      .getByTestId('markdown-editor-textarea')
-      .fill('Sandboxed iframes without allow-same-origin receive an opaque null origin.');
+    const essay = page.getByTestId('markdown-editor-textarea');
+    await essay.fill('Draft essay');
+    const response = 'Sandboxed iframes without allow-same-origin receive an opaque null origin.';
+    await reopenPractice(page, shortAnswerProblemId, async () => {
+      await expect(essay).toHaveValue('Draft essay');
+      await essay.fill(response);
+    });
+    await expect(essay).toHaveValue(response);
+    await page.getByTestId('attachment-file-input').setInputFiles({
+      name: 'draft.txt', mimeType: 'text/plain', buffer: Buffer.from('Trial attachment'),
+    });
+    const attached = page.getByTestId('uploaded-attachment-0');
+    await expect(attached).toContainText('draft.txt');
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await expect(attached).toContainText('draft.txt');
+    await page.getByTestId('clear-answer').click();
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await expect(page.getByTestId('submit-answer-button')).toBeEnabled();
+    await expect(attached).toHaveCount(0);
+    await expect(essay).toHaveValue('');
+    await essay.fill(response);
     await page.getByTestId('submit-answer-button').click();
     await expect(page.getByTestId('subpage-report')).toBeVisible();
     await expect(page.getByTestId('report-status-value')).toContainText(
@@ -577,7 +629,12 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
 
     const cmContent = page.getByTestId('codemirror-container').locator('.cm-content');
     await cmContent.click();
-    await cmContent.fill('/* INTER:AC */ int main() { return 0; }');
+    await cmContent.fill('int main() {}');
+    await reopenPractice(page, oiProblemId, async () => {
+      await expect(cmContent).toContainText('int main() {}');
+      await cmContent.fill('/* INTER:AC */ int main() { return 0; }');
+    });
+    await expect(cmContent).toContainText('INTER:AC');
     await page.getByTestId('submit-answer-button').click();
 
     await expect(page.getByTestId('subpage-report')).toBeVisible();

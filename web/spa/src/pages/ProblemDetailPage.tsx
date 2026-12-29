@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useParams, useSearchParams } from 'react-router-dom';
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { Link, useOutletContext, useParams, useSearchParams } from 'react-router-dom';
 import { submissionsApi } from '../api/submissions';
 import { AnswerInputSlot } from '../components/plugin/AnswerInputSlot';
 import { GradeReportWidget } from '../components/widgets/GradeReportWidget';
@@ -26,7 +26,7 @@ import {
 } from '../utils/format';
 import type { SchemaValidationError } from '../utils/jsonSchemaValidator';
 import { computeObjectiveAnswerProgress, hasNonEmptyAnswerContent } from '../utils/objectiveProgress';
-import { SolveUnavailable, useSolveWorkspace, type SolveWorkspace } from './useSolveWorkspace';
+import { SolveUnavailable, useSolveWorkspace, type RecentPractice, type SolveWorkspace } from './useSolveWorkspace';
 import { useSubmissionReport } from './useSubmissionReport';
 
 type StudentSubPage = 'solve' | 'report' | 'submissions';
@@ -48,7 +48,8 @@ function ProblemDetail({ problemId, user }: { problemId: string; user: User | nu
   const [searchParams, setSearchParams] = useSearchParams();
   const { locale, t } = useLocale();
   const subPage = parseSubPage(searchParams.get('tab'));
-  const target = useMemo(() => ({ problemId, userId: user?.id }), [problemId, user?.id]);
+  const recent = useOutletContext<RefObject<RecentPractice | null> | null>();
+  const target = useMemo(() => ({ problemId, userId: user?.id, recent }), [problemId, user?.id, recent]);
   const { workspace, loadError, reload, submissions, setSubmissions, nextCursor, setNextCursor } = useSolveWorkspace(target);
 
   // A normal solve already restores the first history page. If practice isn't available,

@@ -121,15 +121,9 @@ export function AppRoutes() {
             <ProblemsPage />
           </RequireAuth>
         }
-      />
-      <Route
-        path="/problems/:problemId"
-        element={
-          <RequireAuth>
-            <ProblemDetailPage />
-          </RequireAuth>
-        }
-      />
+      >
+        <Route path=":problemId" element={<ProblemDetailPage />} />
+      </Route>
       <Route
         path="/assessments"
         element={

@@ -28,6 +28,7 @@ vi.mock('../../api/authoring', () => ({
 vi.mock('../../api/problems', () => ({
   problemsApi: {
     list: vi.fn(),
+    listForSolve: vi.fn(),
   },
 }));
 
@@ -428,6 +429,7 @@ describe('ProblemGroupWorkbench & Library Integration', () => {
   });
 
   it('renders Problem Group member_count and plugin_breakdown badges on student ProblemsPage', async () => {
+    vi.mocked(problemsApi.listForSolve).mockResolvedValue({ problems: MOCK_LIBRARY_PROBLEMS });
     render(
       <LocaleProvider>
         <MemoryRouter initialEntries={['/problems']}>

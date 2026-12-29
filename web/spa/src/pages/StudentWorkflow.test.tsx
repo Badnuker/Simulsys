@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -7,6 +7,7 @@ import { ThemeProvider } from '../contexts/ThemeContext';
 import type { EvaluationView, PluginUIDescriptor, ProblemSummary, SubmissionView } from '../types/api';
 import { ProblemDetailPage } from './ProblemDetailPage';
 import { SubmissionsPage } from './SubmissionsPage';
+import { ProblemsPage } from './ProblemsPage';
 
 vi.mock('../contexts/AuthContext', () => ({
   useOptionalAuth: () => ({ user: { id: 'u1', global_role: 'student' } }),
@@ -680,6 +681,48 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
     await waitFor(() => expect(screen.getByTestId('submit-answer-button')).toBeEnabled());
     expect(screen.getByTestId('markdown-editor-textarea')).toHaveValue('');
     expect(screen.queryByTestId('uploaded-attachment-0')).toBeNull();
+  });
+
+  it('keeps a late upload from the cached revision out of the replacement submission', async () => {
+    const user = userEvent.setup();
+    let revalidate = false;
+    let publish!: (response: Response) => void;
+    let upload!: (response: Response) => void;
+    const current = new Promise<Response>((resolve) => { publish = resolve; });
+    const uploaded = new Promise<Response>((resolve) => { upload = resolve; });
+    const submitted = vi.fn();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === '/api/v1/problems?view=solve') return jsonResp({ problems: [essayDetail('r1').problem] });
+      if (url === '/api/v1/problems/essay?view=solve') return revalidate ? current : jsonResp(essayDetail('r1'));
+      if (url.startsWith('/api/v1/submissions?')) return jsonResp({ submissions: [] });
+      if (url === '/data/v1/uploads/attachments') return uploaded;
+      if (url === '/api/v1/problems/essay/submissions') {
+        submitted(JSON.parse(String(init?.body)));
+        return jsonResp({ error: { message: 'Rejected' } }, 409);
+      }
+      return jsonResp({}, 404);
+    });
+    render(<ThemeProvider><LocaleProvider><MemoryRouter initialEntries={['/problems/essay']}>
+      <Routes><Route path="/problems" element={<ProblemsPage />}>
+        <Route path=":problemId" element={<ProblemDetailPage />} />
+      </Route></Routes>
+    </MemoryRouter></LocaleProvider></ThemeProvider>);
+    await user.click(await screen.findByRole('link', { name: /返回题目列表|Back to/ }));
+    revalidate = true;
+    await user.click(await screen.findByRole('link', { name: 'Essay r1' }));
+    const input = await screen.findByTestId('attachment-file-input');
+    await user.upload(input, new File(['old'], 'old.txt'));
+    expect(input).toBeDisabled();
+    publish(jsonResp(essayDetail('r2')));
+    await screen.findByRole('heading', { name: 'Essay r2' });
+    await act(async () => { upload(jsonResp({ sha256: 'a'.repeat(64), size_bytes: 3 })); });
+    expect(screen.queryByTestId('uploaded-attachment-0')).toBeNull();
+    await user.type(screen.getByTestId('markdown-editor-textarea'), 'New response');
+    await user.click(screen.getByTestId('submit-answer-button'));
+    expect(submitted).toHaveBeenCalledWith(expect.objectContaining({
+      problem_revision_id: 'r2', answer_payload: expect.objectContaining({ content: { text: 'New response' }, attachments: [] }),
+    }));
   });
 
   it('SubmissionsPage loads cursor-paginated submissions and applies filters', async () => {

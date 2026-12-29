@@ -128,7 +128,7 @@ export function buildQuickCreateCards(
 
 export function buildPluginFilterTabs(
   plugins: readonly PluginListItem[],
-  problems: readonly ProblemSummary[],
+  problems: readonly Pick<ProblemSummary, 'plugin_id'>[],
   t: TranslateFn,
 ): PluginFilterTab[] {
   const manifestById = new Map<string, PluginManifestPayload>();
