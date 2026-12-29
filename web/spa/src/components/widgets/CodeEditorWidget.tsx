@@ -3,11 +3,11 @@ import { json } from '@codemirror/lang-json';
 import { python } from '@codemirror/lang-python';
 import { StreamLanguage } from '@codemirror/language';
 import { verilog } from '@codemirror/legacy-modes/mode/verilog';
-import { Compartment, EditorState, type Extension } from '@codemirror/state';
+import { Compartment, EditorState, Transaction, type Extension } from '@codemirror/state';
 import { oneDark } from '@codemirror/theme-one-dark';
 import { EditorView } from '@codemirror/view';
 import { basicSetup } from 'codemirror';
-import { useEffect, useRef } from 'react';
+import { useEffect, useId, useRef } from 'react';
 import { useLocale } from '../../contexts/LocaleContext';
 import { useTheme } from '../../contexts/ThemeContext';
 import type { SchemaValidationError } from '../../utils/jsonSchemaValidator';
@@ -60,6 +60,7 @@ export function CodeEditorWidget({
 }: CodeEditorWidgetProps) {
   const { t } = useLocale();
   const { theme } = useTheme();
+  const languageId = useId();
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const onCodeChangeRef = useRef(onCodeChange);
@@ -80,7 +81,7 @@ export function CodeEditorWidget({
     }
 
     const updateListener = EditorView.updateListener.of((update) => {
-      if (update.docChanged) {
+      if (update.docChanged && !update.transactions.some((tr) => tr.annotation(Transaction.remote))) {
         onCodeChangeRef.current(update.state.doc.toString());
       }
     });
@@ -153,6 +154,8 @@ export function CodeEditorWidget({
     if (current !== code) {
       view.dispatch({
         changes: { from: 0, to: current.length, insert: code },
+        // Restoring or clearing a draft must not emit another user edit.
+        annotations: [Transaction.remote.of(true), Transaction.addToHistory.of(false)],
       });
     }
   }, [code]);
@@ -178,13 +181,13 @@ export function CodeEditorWidget({
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
           <label
-            htmlFor="code-editor-language"
+            htmlFor={languageId}
             style={{ fontSize: '13.5px', fontWeight: 600, color: 'var(--text-muted)' }}
           >
             {t('widgets.languageLabel')}
           </label>
           <select
-            id="code-editor-language"
+            id={languageId}
             data-testid="code-editor-language-select"
             className="input mono"
             style={{ width: 'auto', minWidth: '140px', padding: '5px 10px' }}
