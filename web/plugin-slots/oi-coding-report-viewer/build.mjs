@@ -4,20 +4,30 @@ import { fileURLToPath } from 'node:url';
 import * as esbuild from 'esbuild';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const outDir = path.resolve(__dirname, '../../../plugins/oi_coding/web/report-viewer');
+const DEFAULT_WEB_ROOT = path.resolve(__dirname, '../../../plugins/oi_coding/web');
 
-mkdirSync(outDir, { recursive: true });
+export async function buildOiCodingReportViewer({
+  webRoot = DEFAULT_WEB_ROOT,
+  srcRoot = path.join(__dirname, 'src'),
+} = {}) {
+  const outDir = path.join(webRoot, 'report-viewer');
+  mkdirSync(outDir, { recursive: true });
 
-await esbuild.build({
-  entryPoints: [path.join(__dirname, 'src/main.ts')],
-  bundle: true,
-  format: 'esm',
-  target: 'es2022',
-  minify: true,
-  outfile: path.join(outDir, 'app.js'),
-});
+  await esbuild.build({
+    entryPoints: [path.join(srcRoot, 'main.ts')],
+    bundle: true,
+    format: 'esm',
+    target: 'es2022',
+    minify: true,
+    outfile: path.join(outDir, 'app.js'),
+  });
 
-copyFileSync(path.join(__dirname, 'src/index.html'), path.join(outDir, 'index.html'));
-copyFileSync(path.join(__dirname, 'src/style.css'), path.join(outDir, 'style.css'));
+  copyFileSync(path.join(srcRoot, 'index.html'), path.join(outDir, 'index.html'));
+  copyFileSync(path.join(srcRoot, 'style.css'), path.join(outDir, 'style.css'));
+  return outDir;
+}
 
-console.log(`Built oi-coding report_viewer -> ${outDir}`);
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const outDir = await buildOiCodingReportViewer();
+  console.log(`Built oi-coding report_viewer -> ${outDir}`);
+}

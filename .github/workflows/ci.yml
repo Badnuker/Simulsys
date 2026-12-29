@@ -148,6 +148,12 @@ jobs:
       - name: Build workspace packages and embedded SPA
         run: pnpm -r build
 
+      - name: Check plugin web bundle drift
+        run: pnpm run check:slots
+
+      - name: Test plugin web bundle drift check
+        run: pnpm run test:slots
+
       - name: Check latency diagnostics and test log summaries
         run: |
           node --test scripts/tests/summarize-test-logs.test.mjs

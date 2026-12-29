@@ -39,6 +39,7 @@ pnpm --filter @simulsys/e2e exec playwright install chromium
 pnpm --filter @simulsys/e2e test:e2e
 ```
 
+- **插件产物**：修改槽位或桥接 SDK 后，运行 `pnpm -r build`，将生成的插件资源随源码一起提交。提交后运行 `pnpm run check:slots`，它按 `HEAD` 核对两个插件包的生成文件，包含暂存和未跟踪的差异。`pnpm run test:slots` 检查漂移检测和重复构建的一致性。
 - **共享作答行为**：在[浏览器测试](web/e2e/tests/)中按入口选择验收场景。`acceptance-matrix.spec.ts` 覆盖自由练习与测评中的代表性角色和题型组合；试做见 `problem-group-practice.spec.ts`，归档见 `archived-report.spec.ts`。模拟延迟、乱序、失败与取消时，在 Playwright 用 `web/e2e/support/network-gate.ts`，在 Vitest 用 `web/spa/src/test/deferred-response.ts`，按请求到达和完成事件推进。
 
 在支持 cgroup v2 的 Linux 环境中，用 `bash scripts/compose-smoke.sh` 验证 Compose 部署与真实沙箱评测。脚本需要 Docker Compose v2、curl 和 jq。完整环境见 [CI 配置](.github/workflows/ci.yml)。

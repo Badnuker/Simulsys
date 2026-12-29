@@ -6,6 +6,8 @@
     "dev:web": "pnpm --filter @simulsys/spa dev",
     "build:web": "pnpm -r build",
     "build:slots": "pnpm --filter \"./web/plugin-slots/*\" build",
+    "check:slots": "node scripts/check-slot-drift.mjs",
+    "test:slots": "node --test scripts/check-slot-drift.test.mjs",
     "lint:unused": "node scripts/check-unused-web-files.mjs",
     "typecheck:web": "pnpm -r typecheck",
     "test:web": "pnpm -r test",

@@ -4,8 +4,7 @@ import { fileURLToPath } from 'node:url';
 import * as esbuild from 'esbuild';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const pkgRoot = path.resolve(__dirname, '../../../testdata/reference_plugin_package');
-const webRoot = path.join(pkgRoot, 'web');
+const DEFAULT_PKG_ROOT = path.resolve(__dirname, '../../../testdata/reference_plugin_package');
 
 const WASM_ADD_BYTES = new Uint8Array([
   0x00, 0x61, 0x73, 0x6d,
@@ -37,25 +36,31 @@ const slots = [
   },
 ];
 
-mkdirSync(webRoot, { recursive: true });
-copyFileSync(path.join(__dirname, 'manifest.json'), path.join(pkgRoot, 'manifest.json'));
+export async function buildReferencePluginPackage({
+  pkgRoot = DEFAULT_PKG_ROOT,
+  srcRoot = __dirname,
+} = {}) {
+  const webRoot = path.join(pkgRoot, 'web');
 
-for (const slot of slots) {
-  const outDir = path.join(webRoot, slot.dir);
-  mkdirSync(outDir, { recursive: true });
+  mkdirSync(webRoot, { recursive: true });
+  copyFileSync(path.join(srcRoot, 'manifest.json'), path.join(pkgRoot, 'manifest.json'));
 
-  await esbuild.build({
-    entryPoints: [path.join(__dirname, slot.entry)],
-    bundle: true,
-    format: 'esm',
-    target: 'es2022',
-    minify: true,
-    outfile: path.join(outDir, 'app.js'),
-  });
+  for (const slot of slots) {
+    const outDir = path.join(webRoot, slot.dir);
+    mkdirSync(outDir, { recursive: true });
 
-  copyFileSync(path.join(__dirname, 'src/style.css'), path.join(outDir, 'style.css'));
+    await esbuild.build({
+      entryPoints: [path.join(srcRoot, slot.entry)],
+      bundle: true,
+      format: 'esm',
+      target: 'es2022',
+      minify: true,
+      outfile: path.join(outDir, 'app.js'),
+    });
 
-  const html = `<!doctype html>
+    copyFileSync(path.join(srcRoot, 'src/style.css'), path.join(outDir, 'style.css'));
+
+    const html = `<!doctype html>
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
@@ -69,10 +74,15 @@ for (const slot of slots) {
   </body>
 </html>
 `;
-  writeFileSync(path.join(outDir, 'index.html'), html, 'utf8');
+    writeFileSync(path.join(outDir, 'index.html'), html, 'utf8');
+  }
+
+  // Emit the matching .wasm binary artifact for /plugin-assets/.../add.wasm MIME verification.
+  writeFileSync(path.join(webRoot, 'report-viewer/add.wasm'), WASM_ADD_BYTES);
+  return pkgRoot;
 }
 
-// Emit the matching .wasm binary artifact for /plugin-assets/.../add.wasm MIME verification.
-writeFileSync(path.join(webRoot, 'report-viewer/add.wasm'), WASM_ADD_BYTES);
-
-console.log(`Built reference all-slots Plugin Package -> ${pkgRoot}`);
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const pkgRoot = await buildReferencePluginPackage();
+  console.log(`Built reference all-slots Plugin Package -> ${pkgRoot}`);
+}

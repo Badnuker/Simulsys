@@ -1,0 +1,8 @@
+# Keep copied slot inputs and checked-in outputs byte stable on Windows and Linux.
+web/plugin-slots/**/*.html text eol=lf
+web/plugin-slots/**/*.css text eol=lf
+web/plugin-slots/reference-all-slots/manifest.json text eol=lf
+plugins/oi_coding/web/** text eol=lf
+testdata/reference_plugin_package/manifest.json text eol=lf
+testdata/reference_plugin_package/web/** text eol=lf
+testdata/reference_plugin_package/web/**/*.wasm binary
