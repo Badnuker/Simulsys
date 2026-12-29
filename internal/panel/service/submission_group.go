@@ -467,7 +467,7 @@ func (s *SubmissionService) loadGroupMemberEvaluations(
 				return nil, err
 			}
 			if childReport != nil {
-				if err := s.applyReviewReport(ctx, child, sub, childReport); err != nil {
+				if err := s.applyReviewReport(ctx, child, sub, childReport, &childRev); err != nil {
 					return nil, err
 				}
 			}

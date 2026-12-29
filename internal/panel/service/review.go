@@ -343,30 +343,38 @@ func validateReviewRubric(rubric []manualgrading.Item, given []ReviewScoreInput,
 	return rate, detail, nil
 }
 
-func (s *SubmissionService) applyReviewReport(ctx context.Context, ev store.Evaluation, sub store.Submission, report *gradereport.GradeReport) error {
+func (s *SubmissionService) applyReviewReport(ctx context.Context, ev store.Evaluation, sub store.Submission, report *gradereport.GradeReport, revision *store.ProblemRevision) error {
 	report.Verdict, report.NormalizedScore = ev.Verdict, ev.EffectiveNormalizedScore
 	if ev.Verdict != nil && *ev.Verdict == gradereport.VerdictSelfCheck {
 		return s.applySelfCheck(ctx, reviewRevisionID(sub, ev), report)
 	}
-	if ev.LatestReviewID == nil {
+	// A blank assessment answer finishes at preflight without a review record.
+	completed := sub.AssessmentID != nil && ev.Status == gradereport.StatusCompleted
+	if ev.LatestReviewID == nil && (!completed || ev.Verdict == nil || *ev.Verdict != gradereport.VerdictWrongAnswer) {
 		return nil
 	}
-	rev, err := s.problems.GetRevision(ctx, reviewRevisionID(sub, ev))
+	if revision == nil {
+		rev, err := s.problems.GetRevision(ctx, reviewRevisionID(sub, ev))
+		if err != nil {
+			return err
+		}
+		revision = &rev
+	}
+	rules, err := frozenGrading(revision.ProblemConfigJSON)
 	if err != nil {
 		return err
 	}
-	rules, err := frozenGrading(rev.ProblemConfigJSON)
-	if err != nil {
-		return err
+	if completed && (rules.Mode == manualgrading.Holistic || rules.Mode == manualgrading.Analytic) {
+		report.ReferenceAnswerMD = rules.ReferenceAnswerMD
+	}
+	if ev.LatestReviewID == nil {
+		return nil
 	}
 	detail, override, comment, err := s.evaluations.ReviewReportDetail(ctx, ev.ID, *ev.LatestReviewID)
 	if err != nil {
 		return err
 	}
 	report.ReviewComment = comment
-	if sub.AssessmentID != nil {
-		report.ReferenceAnswerMD = rules.ReferenceAnswerMD
-	}
 	if rules.Mode == manualgrading.Holistic && ev.EffectiveNormalizedScore != nil {
 		points := math.Round(*ev.EffectiveNormalizedScore*rules.MaxPoints*100) / 100
 		report.RawScore, report.RawMaxScore = &points, &rules.MaxPoints

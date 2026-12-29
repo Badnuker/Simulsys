@@ -198,6 +198,20 @@ func TestProblemImagesFrozenVisibility(t *testing.T) {
 	readPicture(t, e.inst1, itemPath+notes, rubric)
 	readPicture(t, e.inst1, itemPath+answer, example)
 	for _, target := range []string{item, limit} {
+		blank := submitSubjective(t, e.stuA, activity+"/items/"+target, "")
+		feedback := waitForEvaluationStatus(t, e.stuA, blank, "Completed")
+		blankImage := "/data/v1/evaluations/" + feedback.ID.String() + "/problem-images/" + answer
+		if target == limit {
+			if feedback.Report != nil && feedback.Report.ReferenceAnswerMD != "" {
+				t.Fatal("score-only feedback disclosed the reference answer")
+			}
+			readPicture(t, e.stuA, blankImage, nil)
+		} else {
+			if feedback.Report == nil || feedback.Report.ReferenceAnswerMD != pictureMD(answer) {
+				t.Fatalf("missing reference for automatic zero: %+v", feedback.Report)
+			}
+			readPicture(t, e.stuA, blankImage, example)
+		}
 		sub := submitSubjective(t, e.stuA, activity+"/items/"+target, "My explanation")
 		waitForEvaluationStatus(t, e.inst1, sub, "AwaitingReview")
 		evaluation := sub.Evaluation.ID.String()

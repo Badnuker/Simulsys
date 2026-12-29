@@ -154,7 +154,7 @@ func TestPanel_ProblemGroup_ReviewOrderAndUnansweredZero(t *testing.T) {
 	var members []map[string]any
 	for _, id := range []string{"first", "second", "blank"} {
 		problem, revision, _ := createAndPublishAtomicProblem(t, e.inst1, id, "private", "builtin.subjective", map[string]any{
-			"answer_mode": "online", "manual_grading": map[string]any{"mode": "holistic", "max_points": 10},
+			"answer_mode": "online", "manual_grading": map[string]any{"mode": "holistic", "max_points": 10, "reference_answer_md": "Solution: " + id},
 		})
 		members = append(members, map[string]any{"member_id": id, "source_problem_id": problem, "pinned_source_revision_id": revision, "points": 20})
 	}
@@ -186,6 +186,12 @@ func TestPanel_ProblemGroup_ReviewOrderAndUnansweredZero(t *testing.T) {
 	partial := waitForGroupEvalStatus(t, e.stuA, parent, time.Second, "AwaitingReview")
 	if partial.EffectiveNormalizedScore != nil || partial.MemberEvaluations[0].EarnedPoints != nil || *partial.MemberEvaluations[1].EarnedPoints != 15 || *partial.MemberEvaluations[2].EarnedPoints != 0 {
 		t.Fatalf("expected 15/40 and 20 pending: %+v", partial)
+	}
+	if report := partial.MemberEvaluations[2].Report; report == nil || report.ReferenceAnswerMD != "Solution: blank" {
+		t.Fatalf("missing reference for automatically scored blank member: %+v", report)
+	}
+	if report := partial.MemberEvaluations[0].Report; report != nil && report.ReferenceAnswerMD != "" {
+		t.Fatal("pending review disclosed a reference answer")
 	}
 	postReview(t, e.inst1, reviews, map[string]any{"member_id": "first", "kind": "initial_review", "score": 0})
 	postReview(t, e.inst1, reviews, map[string]any{"member_id": "blank", "kind": "score_override", "score": 5})

@@ -950,7 +950,7 @@ func (s *SubmissionService) GetEvaluation(ctx context.Context, actor *auth.Princ
 
 		// Apply overlays before visibility so derived review feedback receives the same filtering.
 		if report != nil {
-			if err := s.applyReviewReport(ctx, ev, sub, report); err != nil {
+			if err := s.applyReviewReport(ctx, ev, sub, report, nil); err != nil {
 				return EvaluationView{}, err
 			}
 		}
