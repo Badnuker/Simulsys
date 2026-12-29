@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { assessmentsApi } from '../api/assessments';
 import { ResourceRow } from '../components/common/ResourceRow';
+import { useCreateShortcut } from '../components/layout/useCreateShortcut';
 import { DialogClose, Sheet } from '../components/ui/Dialog';
 import { PersistentError, Toast } from '../components/ui/Feedback';
 import { useAuth } from '../contexts/AuthContext';
@@ -159,6 +160,7 @@ export function AssessmentsPage({ managementMode = false }: { managementMode?: b
   const [inviteCodes, setInviteCodes] = useState<Record<string, string>>({});
 
   const [showCreate, setShowCreate] = useState(false);
+  useCreateShortcut(isStaff && managementMode && !loading, () => setShowCreate(true));
   const [joining, setJoining] = useState<string>();
   const [moreError, setMoreError] = useState<string | null>(null);
   const [joinError, setJoinError] = useState<string | null>(null);

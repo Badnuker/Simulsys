@@ -1122,6 +1122,108 @@ test('staff dashboard: a student can study, grade, manage and maintain only assi
   }
 });
 
+test('command palette: staff shortcuts open forms without creating resources', async ({ page, stack }) => {
+  await loginViaUI(page, stack.baseUrl, stack.adminUser, stack.adminPass);
+  const writes: string[] = [];
+  page.on('request', request => {
+    if (request.method() === 'POST') writes.push(new URL(request.url()).pathname);
+  });
+  for (const name of ['新建题目', '新建测评活动']) {
+    await page.getByRole('button', { name: '快速查找' }).click();
+    await page.getByRole('option', { name }).click();
+    const form = page.getByRole('dialog', { name });
+    await expect(form).toBeVisible({ timeout: 3000 });
+    await page.keyboard.press('Escape');
+    await expect(form).toHaveCount(0);
+  }
+  expect(writes).toEqual([]);
+});
+test('command palette: authorized recents, account changes and timed attempts', async ({ browser, page, stack }, info) => {
+  const admin = await apiLogin(browser, stack, stack.adminUser, stack.adminPass);
+  const student = unique('mx_keys');
+  const other = unique('mx_shared');
+  try {
+    const ids = await importUsers(admin, stack, [student, other].map(username => ({ username, global_role: 'student' })));
+    const title = '力学 · 动量守恒';
+    const problem = await createProblem(admin, {
+      title, statement_md: objectiveKindCases[0].statement, visibility: 'public',
+      plugin_id: 'builtin.objective', plugin_version: '1.0.0', draft_config: objectiveKindCases[0].config,
+    });
+    await publishProblem(admin, problem);
+    const exam = await createAssessment(admin, '力学 · 阶段测验');
+    const workshopTitle = '力学 · 研讨课';
+    const workshop = await createAssessment(admin, workshopTitle, { access_mode: 'roster_only', duration_seconds: null });
+    await addAssessmentItem(admin, exam, problem);
+    await addAssessmentItem(admin, workshop, problem);
+    const members = '/api/v1/assessments/' + workshop + '/members';
+    expect((await admin.request.post(members, {
+      headers: admin.headers, data: { user_id: ids[student], role: 'participant' },
+    })).status()).toBe(201);
+    await page.setViewportSize({ width: 1120, height: 640 });
+    await loginViaUI(page, stack.baseUrl, student, PASSWORD);
+    const field = page.getByRole('combobox');
+    const options = page.getByRole('option');
+    await page.keyboard.press('Control+k');
+    await field.fill('力学');
+    await expect(options.filter({ hasText: title })).toBeVisible();
+    await page.screenshot({ path: info.outputPath('commands-light-zh.png'), animations: 'disabled' });
+    await options.filter({ hasText: title }).click();
+    await expect(page.getByRole('heading', { name: title })).toBeVisible();
+    await page.keyboard.press('Control+k');
+    await field.fill(workshopTitle);
+    await expect(options.filter({ hasText: workshopTitle })).toHaveAttribute('aria-selected', 'true');
+    await field.press('Enter');
+    await expect(page).toHaveURL(`${stack.baseUrl}/assessments/${workshop}`);
+    await expect(page.getByTestId('start-attempt-btn')).toBeVisible();
+    await startTimedAttempt(page);
+    await expect(page.getByRole('button', { name: '快速查找' })).toBeVisible({ timeout: 3000 });
+    await page.getByRole('complementary').getByRole('link', { name: '工作台' }).click();
+    await expect(page.getByRole('heading', { name: '工作台' })).toBeVisible();
+    await page.keyboard.press('Control+k');
+    await expect(options.first()).toContainText(workshopTitle);
+    await expect(options.nth(1)).toContainText(title);
+    await field.press('Escape');
+    expect((await admin.request.delete(members + '/' + ids[student] + '?role=participant', { headers: admin.headers })).status()).toBe(204);
+    await page.setViewportSize({ width: 1440, height: 850 });
+    await page.getByRole('complementary').getByRole('link', { name: '题库' }).click();
+    await page.getByTestId('locale-toggle').click();
+    await page.getByTestId('theme-toggle').click();
+    await page.getByRole('button', { name: 'Quick search' }).click();
+    await expect(options.first()).toContainText(title);
+    await expect(options.filter({ hasText: workshopTitle })).toHaveCount(0);
+    await page.screenshot({ path: info.outputPath('commands-dark-en.png'), animations: 'disabled' });
+    await field.press('Escape');
+    await logoutViaUI(page);
+    await loginViaUI(page, stack.baseUrl, other, PASSWORD);
+    await page.keyboard.press('Control+k');
+    await expect(page.getByRole('listbox')).toHaveAttribute('aria-busy', 'false');
+    await expect(options.filter({ hasText: title })).toHaveCount(0);
+    await field.fill('阶段测验');
+    await options.filter({ hasText: '阶段测验' }).click();
+    await startTimedAttempt(page);
+    await expect(page.getByTestId('topbar-countdown-slot')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Quick search' })).toHaveCount(0);
+    await page.keyboard.press('Control+k');
+    await expect(field).toHaveCount(0);
+    const gate = await createNetworkGate(page, url => url.pathname === '/api/v1/assessments/' + exam, { times: 1 });
+    try {
+      await page.reload();
+      const held = await gate.waitForRequest();
+      await page.keyboard.press('Control+k');
+      await expect(field).toBeFocused();
+      await held.release();
+      await expect(page.getByTestId('topbar-countdown-slot')).toBeVisible();
+      await expect(field).toHaveCount(0);
+    } finally {
+      await gate.dispose();
+    }
+    await page.getByRole('complementary').getByRole('link', { name: 'Dashboard' }).click();
+    await expect(page.getByRole('button', { name: 'Quick search' })).toBeVisible();
+  } finally {
+    await admin.context.close();
+  }
+});
+
 test('learner dashboard: resume a timed attempt, hand in and open released feedback', async ({ browser, page, stack }, info) => {
   const admin = await apiLogin(browser, stack, stack.adminUser, stack.adminPass);
   const username = unique('mx_home');

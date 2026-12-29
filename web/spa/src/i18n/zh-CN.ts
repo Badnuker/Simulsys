@@ -47,6 +47,16 @@ export const zhCN = {
   locale: {
     switchLabel: '切换界面语言',
   },
+  commands: {
+    title: '快速查找',
+    resources: '题目与活动',
+    recent: '最近访问',
+    untitled: '未命名题目',
+    search: '搜索题号、题目、活动、页面或操作',
+    actions: '快捷操作',
+    pages: '页面',
+    empty: '没有匹配的结果',
+  },
   topbar: {
     signOut: '退出登录',
     countdownPlaceholder: '无进行中计时',

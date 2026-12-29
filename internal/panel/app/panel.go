@@ -523,7 +523,8 @@ func (p *Panel) Start(ctx context.Context) error {
 	p.opsListener = opsLn
 
 	// 6. Wire routers and servers.
-	registrars := make([]httpapi.RouteRegistrar, 0, 11+len(p.extraRouteRegistrars))
+	registrars := make([]httpapi.RouteRegistrar, 0, 13+len(p.extraRouteRegistrars))
+	registrars = append(registrars, httpapi.CommandRoutes(p.authMW, pool))
 	registrars = append(registrars, authHandler.RegisterRoutes, tokenHandler.RegisterRoutes, adminHandler.RegisterRoutes, nodeHandler.RegisterRoutes, pluginHandler.RegisterRoutes, pluginAssetHandler.RegisterRoutes, problemHandler.RegisterRoutes, submissionHandler.RegisterRoutes, adminDiagnosticsHandler.RegisterRoutes, assessmentHandler.RegisterRoutes, p.dataHandler.RegisterRoutes)
 	registrars = append(registrars, dataplane.ProblemImageRoutes(p.authMW, p.blobSvc, p.problemSvc, p.assessmentSvc, p.submissionSvc))
 	registrars = append(registrars, p.extraRouteRegistrars...)

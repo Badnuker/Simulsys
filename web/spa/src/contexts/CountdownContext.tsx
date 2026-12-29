@@ -9,6 +9,7 @@ import {
 } from 'react';
 
 export interface ActiveCountdown {
+  timed: boolean;
   assessmentId: string;
   assessmentTitle?: string;
   effectiveDeadline: string;

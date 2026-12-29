@@ -135,6 +135,56 @@
 .va-crumbs strong { color: var(--text); font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .va-tools { gap: 4px; flex: none; }
 .va-tools [hidden] { display: none; }
+.va-tool.command-trigger {
+  border: 1px solid var(--border);
+  padding: 0 7px 0 10px;
+  margin-right: 6px;
+}
+.command-trigger kbd {
+  margin-left: 18px;
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--text-muted);
+  font: 11px/19px var(--mono);
+}
+@media (width < 800px) {
+  .command-trigger :is(kbd, span) { display: none; }
+}
+.ui-dialog:has(> .commands) {
+  width: min(580px, 100vw - 32px);
+  padding: 0;
+  top: min(16vh, 140px);
+  transform: translateX(-50%);
+  grid-template-columns: minmax(0, 1fr);
+}
+.ui-dialog:has(> .commands) > h2 { position: absolute; clip-path: inset(50%); }
+.command-search {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--border);
+}
+.command-search:focus-within { border-color: var(--accent); }
+.command-search input { min-width: 0; flex: 1; font-size: 15px; color: var(--text); outline: none; }
+.commands [role='listbox'] { max-height: min(55dvh, 460px); overflow: auto; padding: 0 7px 7px; }
+.commands table { width: 100%; table-layout: fixed; }
+.commands .command-group { padding: 13px 11px 4px; font-size: 12px; font-weight: 550; color: var(--text-muted); }
+.commands [role='option'] {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 11px;
+  border-radius: var(--radius-sm);
+}
+.commands [role='option'] > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.commands [role='option'] .mono { color: var(--accent); font-size: 13px; flex: none; max-width: 28%; }
+.commands [role='option'] small { margin-left: auto; flex: none; color: var(--text-muted); }
+.commands [aria-selected='true'] { background: var(--surface-hover); }
+.commands :is(.ui-error, [role='status']) { margin: 8px 16px 16px; }
+.commands [role='status'] { color: var(--text-muted); font-size: 13px; }
 .va-tool {
   height: 35px;
   min-width: 35px;

@@ -125,10 +125,11 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
     return () => { assessmentRequest.current++; };
   }, [loadAssessment]);
 
-  // Synchronize topbar monochrome countdown clock with the student's active attempt.
-  useEffect(() => {
+  // Close command navigation before painting a timed workspace, including a resumed attempt.
+  useLayoutEffect(() => {
     if (myAttempt && assessment) {
       setActiveCountdown({
+        timed: tab === 'solve' && assessment.duration_seconds != null,
         assessmentId: assessment.id,
         assessmentTitle: assessment.title,
         effectiveDeadline: myAttempt.effective_deadline,
@@ -139,7 +140,7 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
     return () => {
       clearCountdown();
     };
-  }, [myAttempt, assessment, setActiveCountdown, clearCountdown]);
+  }, [myAttempt, assessment, tab, setActiveCountdown, clearCountdown]);
 
   const isClosed = Boolean(assessment?.closed_at);
   const handIn = useAssessmentHandIn(!isClosed && myAttempt?.assessment_id === assessmentId && myAttempt.user_id === user?.id ? myAttempt : null, items);

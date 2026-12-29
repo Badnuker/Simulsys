@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from 'react';
+import { useCallback, useRef, useState, type ReactNode } from 'react';
 import { Link, NavLink, useLocation } from 'react-router-dom';
 import type { AssessmentCollaboration } from '../../api/assessments';
 import { useAuth } from '../../contexts/AuthContext';
@@ -8,8 +8,10 @@ import type { TranslationKey } from '../../i18n';
 import { ClockIcon, KeyIcon, LogoutIcon, ShieldIcon, SunIcon, UserIcon } from '../icons/Icons';
 import { ConfirmDialog } from '../ui/Dialog';
 import { Menu, MenuItem, MenuSeparator } from '../ui/Menu';
+import { CommandPalette } from './CommandPalette';
 import { DisplayControls } from './DisplayControls';
 import { ResourceCrumbContext } from './ResourceCrumb';
+import { rememberVisit } from './recentCommands';
 import { getNavGroupsForRole, resolveBreadcrumb } from './navigation';
 
 const navPaths: Record<string, string> = {
@@ -54,6 +56,11 @@ export function AppShell({ children, countdownSlot, collaboration }: AppShellPro
   const [logoutFailed, setLogoutFailed] = useState(false);
   const [expanded, setExpanded] = useState(readSidebarExpanded);
   const [resource, setResource] = useState<{ label: string; problemCode: boolean }>();
+  const userId = user?.id;
+  const publishCrumb = useCallback((crumb?: typeof resource) => {
+    setResource(crumb);
+    if (crumb && userId) rememberVisit(userId, location.pathname);
+  }, [userId, location.pathname]);
 
   if (!user) return null;
 
@@ -157,6 +164,9 @@ export function AppShell({ children, countdownSlot, collaboration }: AppShellPro
             </nav>
           </div>
           <div className="va-tools">
+            {!countdown.active?.timed && countdownSlot == null && (
+              <CommandPalette key={user.id + location.key} userId={user.id} role={user.global_role} />
+            )}
             <div
               data-testid="topbar-countdown-slot"
               className={`badge mono ${countdown.active ? (countdown.expired ? 'countdown-expired' : 'countdown-active') : ''}`}
@@ -170,7 +180,7 @@ export function AppShell({ children, countdownSlot, collaboration }: AppShellPro
             <DisplayControls />
           </div>
         </header>
-        <main className="va-content"><ResourceCrumbContext value={setResource}>{children}</ResourceCrumbContext></main>
+        <main className="va-content"><ResourceCrumbContext value={publishCrumb}>{children}</ResourceCrumbContext></main>
       </div>
     </div>
   );

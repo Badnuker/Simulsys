@@ -49,6 +49,16 @@ export const enUS: TranslationDictionary = {
   locale: {
     switchLabel: 'Switch interface language',
   },
+  commands: {
+    title: 'Quick search',
+    resources: 'Resources',
+    recent: 'Recently visited',
+    untitled: 'Untitled problem',
+    search: 'Search codes, problems, assessments, pages or actions',
+    actions: 'Shortcuts',
+    pages: 'Pages',
+    empty: 'No matches',
+  },
   topbar: {
     signOut: 'Sign Out',
     countdownPlaceholder: 'No active timer',

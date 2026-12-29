@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { Link, useNavigate } from 'react-router-dom';
 import { ResourceRow } from '../components/common/ResourceRow';
+import { useCreateShortcut } from '../components/layout/useCreateShortcut';
 import { ConfirmDialog, Dialog, DialogClose } from '../components/ui/Dialog';
 import { PersistentError, Toast } from '../components/ui/Feedback';
 import { authoringApi } from '../api/authoring';
@@ -43,6 +44,12 @@ export function AuthoringProblemsPage() {
   const [discard, setDiscard] = useState<ProblemSummary>();
   const [actionError, setActionError] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ message: string; id: number }>();
+
+  function openCreate() {
+    setActionError(null);
+    setShowCreateModal(true);
+  }
+  useCreateShortcut(!loading && !error, openCreate);
 
   async function loadData() {
     setLoading(true);
@@ -158,7 +165,7 @@ export function AuthoringProblemsPage() {
         <button
           type="button"
           className="btn btn-primary"
-          onClick={() => { setActionError(null); setShowCreateModal(true); }}
+          onClick={openCreate}
           data-testid="authoring-new-problem-btn"
         >
           + {t('authoring.newProblem')}
