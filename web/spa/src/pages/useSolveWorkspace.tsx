@@ -30,6 +30,7 @@ export interface PendingAnswer {
   key: string | null;
   edits: AnswerDraft;
   saved: boolean;
+  onSubmitted?: () => void;
   payload: () => AnswerPayload;
 }
 
@@ -45,6 +46,7 @@ export async function submitAssessmentAnswer(assessmentId: string, itemId: strin
     if (scheduled && key && stored && localStorage.getItem(key) !== stored) return;
     const result = await assessmentsApi.createSubmission(assessmentId, itemId, pending.payload(), attemptId);
     if (key && stored) clearAnswerDraft(key, stored);
+    pending.onSubmitted?.();
     return result;
   }
   return key && navigator.locks ? navigator.locks.request(key, send) : send();
@@ -204,7 +206,7 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
   const { t } = useLocale();
   // A cached paper can be replaced without changing the route. Keep the synchronous edit
   // snapshot bound to that publication; plugin content and files can change in one event.
-  const active = useRef<{ revisionId: string; key: string | null; edits: AnswerDraft } | null>(null);
+  const active = useRef<{ revisionId: string; key: string | null; edits: AnswerDraft; saved: AnswerDraft | null } | null>(null);
   const pending = useRef(new Set<string>());
   const [inputs, setInputs] = useState<SolveInputs | null>(null);
   const [failure, setFailure] = useState<{ target: SolveTarget; cause?: unknown } | null>(null);
@@ -216,7 +218,7 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
   const [draft, setDraft] = useState<AnswerDraft>({});
   const [saveState, setSaveState] = useState<'none' | 'saved' | 'failed'>('none');
   // A failed write must not lose an item's answer when switching questions in this attempt.
-  const unsaved = useRef<Map<string, AnswerDraft> | null>(null);
+  const unsaved = useRef<Map<string, { edits: AnswerDraft; saved: AnswerDraft | null }> | null>(null);
   useUnsavedChanges(saveState === 'failed' || !!unsaved.current?.size);
   const [resetKey, setResetKey] = useState(0);
   const [validationErrors, setValidationErrors] = useState<SchemaValidationError[]>([]);
@@ -254,7 +256,8 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
       if (active.current?.revisionId !== paper.revision.id) {
         const { key, edits } = openAnswerDraft(current, paper.revision);
         const pendingDraft = key ? unsaved.current?.get(key) : undefined;
-        active.current = { revisionId: paper.revision.id, key, edits: pendingDraft ?? edits ?? {} };
+        active.current = { revisionId: paper.revision.id, key, edits: pendingDraft?.edits ?? edits ?? {},
+          saved: pendingDraft ? pendingDraft.saved : edits };
         setDraft(active.current.edits);
         setSaveState(pendingDraft ? 'failed' : edits ? 'saved' : 'none');
       }
@@ -404,10 +407,11 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
     const session = currentPaper();
     if (!session?.key) return;
     if (saveAnswerDraft(session.key, session.edits)) {
+      session.saved = session.edits;
       unsaved.current?.delete(session.key);
       setSaveState('saved');
     } else {
-      (unsaved.current ??= new Map()).set(session.key, session.edits);
+      (unsaved.current ??= new Map()).set(session.key, { edits: session.edits, saved: session.saved });
       setSaveState('failed');
     }
   }
@@ -421,8 +425,17 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
     if (validationErrors.length) setValidationErrors([]);
   }
 
+  const key = active.current?.key;
   const pendingAnswer: PendingAnswer = {
-    key: active.current?.key ?? null, edits: draft, saved: saveState === 'saved',
+    key: key ?? null, edits: draft, saved: saveState === 'saved',
+    onSubmitted: () => {
+      const failed = key && unsaved.current?.get(key);
+      if (!failed || failed.edits !== draft) return;
+      // Remove only the older persisted copy that this edit replaced, not another tab's work.
+      if (failed.saved) clearAnswerDraft(key, JSON.stringify(failed.saved));
+      unsaved.current?.delete(key);
+      if (active.current?.edits === draft) setSaveState('none');
+    },
     payload: answer.payload,
   };
 
@@ -467,12 +480,13 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
         ? await submitAssessmentAnswer(assessment.assessmentId, assessment.itemId, assessment.attemptId, pendingAnswer)
         : await submissionsApi.createFreePractice(problemId, pendingAnswer.payload(), revision.id);
       const session = currentPaper();
-      if (!session || !result) return;
+      if (!session || !result || session.edits !== pendingAnswer.edits) return;
       if (!assessment && session.key) clearAnswerDraft(session.key);
       const submitted = { ...result.submission, answer_payload: result.submission.answer_payload ?? pendingAnswer.payload() };
       session.edits = group ? { group: { answers: {}, flagged: group.flagged } } : {};
       setDraft(session.edits);
-      if (session.key) unsaved.current?.delete(session.key);
+      session.saved = null;
+      if (!assessment && session.key) unsaved.current?.delete(session.key);
       setSaveState('none');
       setSubmissions((prev) => [submitted, ...prev]);
       setInputs((loaded) => loaded && { ...loaded, previous: submitted, historyStatus: 'ready' });

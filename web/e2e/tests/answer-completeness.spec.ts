@@ -153,6 +153,39 @@ for (const history of ['delayed', 'failed']) {
   });
 }
 
+test('deadline retires unsaved answers only after successful submission', async ({ page, browser, stack }) => {
+  const teacher = await teacherSession(page, stack);
+  const { problem } = await teacher.post('problems', { ...essay, visibility: 'public' });
+  await teacher.post(`problems/${problem.id}/publish`, {});
+  const assessmentId = await examFor(teacher, [problem.id, problem.id]);
+  const student = await browser.newPage();
+  try {
+    await loginViaUI(student, stack.baseUrl, teacher.username, teacher.password);
+    await student.clock.install();
+    await student.goto(`${stack.baseUrl}/assessments/${assessmentId}`);
+    await startTimedAttempt(student);
+    const answer = student.getByTestId('markdown-editor-textarea');
+    await answer.fill('earlier draft');
+    await student.evaluate(() => {
+      Storage.prototype.setItem = () => { throw new DOMException('Quota exceeded', 'QuotaExceededError'); };
+    });
+    await answer.fill('first final answer');
+    await student.getByRole('button', { name: /^#2 / }).click();
+    await answer.fill('second final answer');
+    const failure = student.getByText(/本地草稿保存失败|Draft not saved locally/);
+    await expect(failure).toBeVisible();
+    await student.clock.fastForward(3600000);
+    await expect(student.getByText(/已自动提交 2|Automatically submitted 2/)).toBeVisible();
+    await expect(student.getByTestId('markdown-editor-preview')).toContainText('second final answer');
+    await expect(failure).toBeHidden({ timeout: 2000 });
+    await student.getByRole('button', { name: /^#1 / }).click();
+    await expect(student.getByTestId('markdown-editor-preview')).toContainText('first final answer');
+    await expect(failure).toBeHidden();
+    await student.getByRole('link', { name: /工作台|Workbench/ }).first().click();
+    await expect(student).not.toHaveURL(/assessments/);
+  } finally { await student.close(); }
+});
+
 test('manual hand-in confirms gaps; expiry submits active and switched drafts without repeating prior submissions', async ({ page, browser, stack }) => {
   const teacher = await teacherSession(page, stack);
   const { problem } = await teacher.post('problems', { ...essay, visibility: 'public' });
