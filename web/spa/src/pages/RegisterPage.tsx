@@ -85,19 +85,13 @@ export function RegisterPage() {
 
   return (
     <AuthLayout>
-      <section className="card">
-        <div className="card-head">
-          <div>
-            <h1 style={{ margin: 0, fontSize: '19px', fontWeight: 700 }}>
-              {t('auth.registerTitle')}
-            </h1>
-            <p style={{ margin: '4px 0 0', fontSize: '13.5px', color: 'var(--text-soft)' }}>
-              {t('auth.registerSubtitle')}
-            </p>
-          </div>
-        </div>
+      <section className="auth-form">
+        <header>
+          <h1>{t('auth.registerTitle')}</h1>
+          <p>{t('auth.registerSubtitle')}</p>
+        </header>
 
-        <div className="card-pad">
+        <div>
           {selfRegEnabled === null && (
             <p style={{ margin: 0, color: 'var(--text-muted)' }}>{t('common.loading')}</p>
           )}

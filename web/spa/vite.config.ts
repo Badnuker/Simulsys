@@ -19,6 +19,15 @@ function preserveGoEmbedPlaceholder(outDir: string): Plugin {
   return {
     name: 'simulsys-preserve-go-embed-placeholder',
     apply: 'build',
+    generateBundle() {
+      for (const font of ['geist', 'geist-mono', 'jetbrains-mono', 'noto-sans-sc']) {
+        this.emitFile({
+          type: 'asset',
+          fileName: `assets/${font}-LICENSE.txt`,
+          source: fs.readFileSync(path.join(__dirname, 'node_modules/@fontsource-variable', font, 'LICENSE')),
+        });
+      }
+    },
     buildStart() {
       if (!fs.existsSync(outDir)) {
         fs.mkdirSync(outDir, { recursive: true });

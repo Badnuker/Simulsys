@@ -129,7 +129,7 @@ export function AdminTroubleshootingPage() {
         }}
       >
         <div>
-          <h1 style={{ margin: '0 0 4px', fontSize: '20px', fontWeight: 700 }}>
+          <h1 className="page-title">
             {t('admin.diagnostics.title')}
           </h1>
           <p style={{ margin: 0, color: 'var(--text-muted)', fontSize: '14px' }}>

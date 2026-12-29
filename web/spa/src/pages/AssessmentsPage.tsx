@@ -129,12 +129,12 @@ export function AssessmentsPage({ managementMode = false }: { managementMode?: b
       const lateConfig =
         latePolicy === 'accept_with_penalty'
           ? {
-              kind: latePenaltyKind,
-              ratio: Number(latePenaltyRatio),
-              ...(latePenaltyKind === 'step'
-                ? { step_seconds: Number(latePenaltyStepSeconds) }
-                : {}),
-            }
+            kind: latePenaltyKind,
+            ratio: Number(latePenaltyRatio),
+            ...(latePenaltyKind === 'step'
+              ? { step_seconds: Number(latePenaltyStepSeconds) }
+              : {}),
+          }
           : {};
 
       const res = await assessmentsApi.create({
@@ -170,18 +170,9 @@ export function AssessmentsPage({ managementMode = false }: { managementMode?: b
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-      <div
-        className="card card-pad"
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: '12px',
-          flexWrap: 'wrap',
-        }}
-      >
+      <div className="page-head">
         <div>
-          <h1 style={{ margin: 0, fontSize: '20px', fontWeight: 700 }}>
+          <h1 className="page-title">
             {managementMode ? t('assessments.authoringTitle') : t('assessments.title')}
           </h1>
           <div style={{ fontSize: '13.5px', color: 'var(--text-soft)', marginTop: '4px' }}>
@@ -503,13 +494,12 @@ export function AssessmentsPage({ managementMode = false }: { managementMode?: b
                     <td>
                       <div style={{ fontWeight: 600 }}>{a.title}</div>
                       <span
-                        className={`badge ${
-                          status === 'active'
+                        className={`badge ${status === 'active'
                             ? 'badge-ok'
                             : status === 'closed' || status === 'ended'
                               ? 'badge-err'
                               : 'badge-warn'
-                        }`}
+                          }`}
                       >
                         {status === 'active'
                           ? t('assessments.statusActive')

@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { authoringApi } from '../api/authoring';
 import { problemsApi } from '../api/problems';
 import { PluginTypeBadge, PluginTypeIcon } from '../components/common/PluginTypeBadge';
+import { SearchIcon } from '../components/icons/Icons';
 import { useLocale } from '../contexts/LocaleContext';
 import type { PluginListItem, PluginManifestPayload, ProblemSummary } from '../types/api';
 import { formatDateTime } from '../utils/format';
@@ -180,17 +181,9 @@ export function AuthoringProblemsPage() {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
       {/* Header bar */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'flex-end',
-          justifyContent: 'space-between',
-          gap: '12px',
-          flexWrap: 'wrap',
-        }}
-      >
+      <div className="page-head">
         <div>
-          <h1 style={{ margin: '0 0 4px', fontSize: '20px', fontWeight: 700 }}>
+          <h1 className="page-title">
             {t('authoring.listTitle')}
           </h1>
           <p style={{ margin: 0, color: 'var(--text-muted)', fontSize: '14px' }}>
@@ -208,20 +201,12 @@ export function AuthoringProblemsPage() {
         </button>
       </div>
 
-      {/* Quick Filter Tabs & Search Toolbar */}
-      <div
-        className="card card-pad"
-        style={{
-          display: 'flex',
-          flexDirection: 'column',
-          gap: '12px',
-        }}
-      >
+      <div className="catalog-toolbar">
         <div
           data-testid="authoring-type-filter-tabs"
           role="tablist"
           aria-label={t('authoring.allTypes')}
-          style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}
+          className="catalog-filters"
         >
           <button
             type="button"
@@ -272,15 +257,18 @@ export function AuthoringProblemsPage() {
         </div>
 
         <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
-          <input
-            type="search"
-            className="input"
-            style={{ minWidth: '220px', maxWidth: '340px' }}
-            placeholder={t('authoring.searchPlaceholder')}
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            data-testid="authoring-problems-search"
-          />
+          <label className="catalog-search">
+            <SearchIcon />
+            <input
+              type="search"
+              className="input"
+              aria-label={t('authoring.searchPlaceholder')}
+              placeholder={t('authoring.searchPlaceholder')}
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              data-testid="authoring-problems-search"
+            />
+          </label>
 
           <select
             className="input"
@@ -320,7 +308,8 @@ export function AuthoringProblemsPage() {
             {t('common.loading')}
           </div>
         ) : filteredProblems.length === 0 ? (
-          <div className="card-pad" style={{ color: 'var(--text-muted)' }}>
+          <div className="catalog-empty">
+            <SearchIcon size={24} />
             {t('authoring.noProblems')}
           </div>
         ) : (

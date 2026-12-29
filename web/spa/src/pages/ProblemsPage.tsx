@@ -7,6 +7,7 @@ import {
   buildPluginFilterTabs,
   resolvePluginPresentation,
 } from '../utils/pluginPresentation';
+import { SearchIcon } from '../components/icons/Icons';
 import type { RecentPractice } from './useSolveWorkspace';
 import { markNavigationFailed, markNavigationInteractive } from '../utils/latencyDiagnostics';
 
@@ -84,17 +85,9 @@ export function ProblemsPage() {
   if (detail) return detail;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'flex-end',
-          justifyContent: 'space-between',
-          gap: '12px',
-          flexWrap: 'wrap',
-        }}
-      >
+      <div className="page-head">
         <div>
-          <h1 style={{ margin: '0 0 4px', fontSize: '20px', fontWeight: 700 }}>
+          <h1 className="page-title">
             {t('problems.title')}
           </h1>
           <p style={{ margin: 0, color: 'var(--text-muted)', fontSize: '14px' }}>
@@ -102,15 +95,18 @@ export function ProblemsPage() {
           </p>
         </div>
 
-        <input
-          type="search"
-          className="input"
-          style={{ width: '240px' }}
-          placeholder={t('problems.searchPlaceholder')}
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          data-testid="problems-search-input"
-        />
+        <label className="catalog-search">
+          <SearchIcon />
+          <input
+            type="search"
+            className="input"
+            aria-label={t('problems.searchPlaceholder')}
+            placeholder={t('problems.searchPlaceholder')}
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            data-testid="problems-search-input"
+          />
+        </label>
       </div>
 
       {(filterTabs.length > 0 || problems.some((p) => p.problem_kind === 'group')) && (
@@ -118,7 +114,7 @@ export function ProblemsPage() {
           data-testid="problems-type-filter-tabs"
           role="tablist"
           aria-label={t('problems.allPlugins')}
-          style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}
+          className="catalog-filters"
         >
           <button
             type="button"
@@ -186,12 +182,13 @@ export function ProblemsPage() {
             {t('common.loading')}
           </div>
         ) : filtered.length === 0 ? (
-          <div className="card-pad" style={{ color: 'var(--text-muted)' }}>
+          <div className="catalog-empty">
+            <SearchIcon size={24} />
             {t('problems.empty')}
           </div>
         ) : (
           <div style={{ overflowX: 'auto' }}>
-            <table className="tbl" data-testid="problems-table">
+            <table className="tbl catalog-table" data-testid="problems-table">
               <thead>
                 <tr>
                   <th>{t('problems.colTitle')}</th>
@@ -253,7 +250,7 @@ export function ProblemsPage() {
                             )}
                           </div>
                         ) : (
-                          <span className="badge mono">
+                          <span className="catalog-meta mono">
                             {p.plugin_id}@{p.plugin_version}
                           </span>
                         )}
@@ -267,7 +264,7 @@ export function ProblemsPage() {
                       </td>
                       <td className="mono">
                         {p.revision_no ? (
-                          <span className="badge mono">rev-{p.revision_no}</span>
+                          <span className="catalog-meta">rev-{p.revision_no}</span>
                         ) : (
                           <span style={{ color: 'var(--text-soft)', fontSize: '13px' }}>
                             {t('problems.unpublished')}

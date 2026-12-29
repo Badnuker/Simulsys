@@ -104,17 +104,9 @@ export function SubmissionsPage() {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'flex-end',
-          justifyContent: 'space-between',
-          gap: '12px',
-          flexWrap: 'wrap',
-        }}
-      >
+      <div className="page-head">
         <div>
-          <h1 style={{ margin: '0 0 4px', fontSize: '20px', fontWeight: 700 }}>
+          <h1 className="page-title">
             {t('submissions.title')}
           </h1>
           <p style={{ margin: 0, color: 'var(--text-muted)', fontSize: '14px' }}>

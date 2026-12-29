@@ -187,55 +187,12 @@ export function UserIcon({ size = 15, className }: IconProps) {
   );
 }
 
-export function FlagCNIcon({ size = 16, className }: IconProps) {
-  const height = Math.round((size * 2) / 3);
+export function SearchIcon({ size = 16, className }: IconProps) {
   return (
-    <svg
-      width={size}
-      height={height}
-      viewBox="0 0 24 16"
-      className={className}
-      aria-hidden="true"
-      style={{ borderRadius: '2px', flexShrink: 0 }}
-    >
-      <rect width="24" height="16" fill="#de2910" />
-      <polygon
-        fill="#ffde00"
-        points="4.8,2.1 5.4,4 7.4,4 5.8,5.1 6.4,7 4.8,5.9 3.2,7 3.8,5.1 2.2,4 4.2,4"
-      />
-      <circle cx="9.2" cy="2.6" r="0.7" fill="#ffde00" />
-      <circle cx="10.4" cy="4.2" r="0.7" fill="#ffde00" />
-      <circle cx="10.4" cy="6.4" r="0.7" fill="#ffde00" />
-      <circle cx="9.2" cy="8.0" r="0.7" fill="#ffde00" />
-    </svg>
-  );
-}
-
-export function FlagUSIcon({ size = 16, className }: IconProps) {
-  const height = Math.round((size * 2) / 3);
-  return (
-    <svg
-      width={size}
-      height={height}
-      viewBox="0 0 24 16"
-      className={className}
-      aria-hidden="true"
-      style={{ borderRadius: '2px', flexShrink: 0 }}
-    >
-      <rect width="24" height="16" fill="#ffffff" />
-      <rect y="0" width="24" height="2.3" fill="#b22234" />
-      <rect y="4.6" width="24" height="2.3" fill="#b22234" />
-      <rect y="9.2" width="24" height="2.3" fill="#b22234" />
-      <rect y="13.7" width="24" height="2.3" fill="#b22234" />
-      <rect width="10.5" height="9.2" fill="#3c3b6e" />
-      <circle cx="2.5" cy="2.3" r="0.7" fill="#ffffff" />
-      <circle cx="5.2" cy="2.3" r="0.7" fill="#ffffff" />
-      <circle cx="7.9" cy="2.3" r="0.7" fill="#ffffff" />
-      <circle cx="3.8" cy="4.6" r="0.7" fill="#ffffff" />
-      <circle cx="6.6" cy="4.6" r="0.7" fill="#ffffff" />
-      <circle cx="2.5" cy="6.9" r="0.7" fill="#ffffff" />
-      <circle cx="5.2" cy="6.9" r="0.7" fill="#ffffff" />
-      <circle cx="7.9" cy="6.9" r="0.7" fill="#ffffff" />
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth="1.8" strokeLinecap="round" className={className} aria-hidden="true">
+      <circle cx="10.5" cy="10.5" r="7.5" />
+      <path d="m16 16 5 5" />
     </svg>
   );
 }

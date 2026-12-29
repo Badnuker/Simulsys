@@ -1,7 +1,7 @@
 export const zhCN = {
   brand: {
     title: 'Simulsys',
-    subtitle: '通用测评与评测平台',
+    subtitle: '在线测评平台',
   },
   common: {
     loading: '正在加载...',
@@ -41,8 +41,6 @@ export const zhCN = {
     previewReset: '题目内容已变更，已清空试做答案。',
   },
   theme: {
-    light: '亮色',
-    dark: '暗色',
     switchToDark: '切换至暗色主题',
     switchToLight: '切换至亮色主题',
   },
@@ -52,7 +50,7 @@ export const zhCN = {
   topbar: {
     signOut: '退出登录',
     countdownPlaceholder: '无进行中计时',
-    countdownTitle: '测评活动倒计时预留位',
+    countdownTitle: '测评倒计时',
   },
   solvePage: {
     restoring: '正在恢复上次提交的答案，可先作答。',
@@ -101,6 +99,8 @@ export const zhCN = {
     Canceled: '已取消',
   },
   nav: {
+    expand: '展开侧边栏',
+    collapse: '收起侧边栏',
     groups: {
       learning: '学习与作答',
       authoring: '题库与评阅',
@@ -123,7 +123,7 @@ export const zhCN = {
   },
   auth: {
     loginTitle: '登录账号',
-    loginSubtitle: '使用本地账号凭据进入测评工作台',
+    loginSubtitle: '使用本地账号登录，进入测评工作台。',
     registerTitle: '注册新账号',
     registerSubtitle: '创建考生账号以参与题库练习与测评活动',
     usernameLabel: '用户名或邮箱',
@@ -226,7 +226,7 @@ export const zhCN = {
   },
   problems: {
     title: '题库列表',
-    subtitle: '浏览已发布公开题目，按题型进入统一三子页作答与追踪评测报告',
+    subtitle: '选择题目开始练习，提交后可查看评测报告和作答记录。',
     searchPlaceholder: '搜索题目标题或标识...',
     allPlugins: '全部题型',
     empty: '暂无可访问的已发布题目。',

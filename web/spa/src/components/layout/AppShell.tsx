@@ -3,17 +3,35 @@ import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
 import { useLocale } from '../../contexts/LocaleContext';
 import { useCountdown } from '../../contexts/CountdownContext';
-import { useTheme } from '../../contexts/ThemeContext';
 import type { TranslationKey } from '../../i18n';
-import {
-  ClockIcon,
-  FlagCNIcon,
-  FlagUSIcon,
-  LogoutIcon,
-  MoonIcon,
-  SunIcon,
-} from '../icons/Icons';
+import { ClockIcon, LogoutIcon } from '../icons/Icons';
+import { DisplayControls } from './DisplayControls';
 import { getNavGroupsForRole, resolveBreadcrumb } from './navigation';
+
+const navPaths: Record<string, string> = {
+  problems: 'M12 6Q8 3 2 5v14q6-2 10 1 4-3 10-1V5q-6-2-10 1v14',
+  assessments: 'M9 5H5v16h14V5h-4M9 3h6v4H9zM8 12h8m-8 4h5',
+  submissions: 'M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v6l3 2',
+  profile: 'M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM4 21v-2a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v2',
+  authoringProblems: 'M13 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-8M18 2l4 4-10 10-5 1 1-5Z',
+  authoringAssessments: 'M4 5h16v16H4zM8 3v4m8-4v4M4 10h16m-12 5h4m-2-2v4',
+  review: 'M14 3H5v18h14V8ZM14 3v5h5M8 14l3 3 5-6',
+  adminOps: 'M2 12h5l3-9 4 18 3-9h5',
+  adminNodes: 'M3 3h18v7H3zM3 14h18v7H3zM7 6.5h2m-2 11h2',
+  adminUsers: 'M13 7.5a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0ZM3 20v-1a5 5 0 0 1 5-5h3a5 5 0 0 1 5 5v1m1-16a4 4 0 0 1 0 7m1 3q4 1 4 6',
+  adminAudit: 'M12 2q4 3 9 3v6q0 7-9 11-9-4-9-11V5q5 0 9-3Zm-4 10 3 3 5-6',
+  adminDiagnostics: 'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0ZM15 15l6 6M10 7v3m0 3v.1',
+};
+
+const sidebarKey = 'simulsys.sidebarExpanded';
+
+function readSidebarExpanded() {
+  try {
+    return window.localStorage.getItem(sidebarKey) === 'true';
+  } catch {
+    return false;
+  }
+}
 
 interface AppShellProps {
   children: ReactNode;
@@ -22,20 +40,29 @@ interface AppShellProps {
 
 export function AppShell({ children, countdownSlot }: AppShellProps) {
   const { user, logout } = useAuth();
-  const { locale, toggleLocale, t } = useLocale();
-  const { theme, toggleTheme } = useTheme();
+  const { t } = useLocale();
   const location = useLocation();
   const countdown = useCountdown();
   const navigate = useNavigate();
   const [loggingOut, setLoggingOut] = useState(false);
+  const [expanded, setExpanded] = useState(readSidebarExpanded);
 
-  if (!user) {
-    return null;
-  }
+  if (!user) return null;
 
   const navGroups = getNavGroupsForRole(user.global_role);
   const breadcrumb = resolveBreadcrumb(location.pathname);
   const roleLabelKey = `roles.${user.global_role}` as TranslationKey;
+  const displayName = user.display_name || user.username;
+  const toggleLabel = t(expanded ? 'nav.collapse' : 'nav.expand');
+
+  function toggleSidebar() {
+    setExpanded(!expanded);
+    try {
+      window.localStorage.setItem(sidebarKey, String(!expanded));
+    } catch {
+      // Keep the current view usable when browser storage is disabled.
+    }
+  }
 
   async function handleLogout() {
     setLoggingOut(true);
@@ -48,148 +75,70 @@ export function AppShell({ children, countdownSlot }: AppShellProps) {
   }
 
   return (
-    <div className="va-shell">
-      <aside className="va-sidebar" aria-label={t('brand.title')}>
-        <div className="va-brand">
-          <div>
-            <div style={{ fontWeight: 800, fontSize: '16px', letterSpacing: '-0.01em' }}>
-              {t('brand.title')}
-            </div>
-            <div style={{ fontSize: '12px', color: 'var(--text-soft)' }}>{t('brand.subtitle')}</div>
-          </div>
-        </div>
-
-        <nav style={{ flex: 1 }}>
+    <div className="va-shell" data-compact={!expanded}>
+      <aside id="workspace-sidebar" className="va-sidebar" aria-label={t('brand.title')}>
+        <div className="va-brand">{t('brand.title')}</div>
+        <nav className="va-nav">
           {navGroups.map((group) => (
             <div key={group.id} className="va-nav-group">
               <div className="va-nav-label">{t(group.labelKey)}</div>
               {group.items.map((item) => (
-                <NavLink
-                  key={item.id}
-                  to={item.to}
-                  className={({ isActive }) => `va-nav-item${isActive ? ' active' : ''}`}
-                >
+                <NavLink key={item.id} to={item.to} className="va-nav-item" aria-label={t(item.labelKey)}>
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                    strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d={navPaths[item.id]} />
+                  </svg>
                   <span>{t(item.labelKey)}</span>
                 </NavLink>
               ))}
             </div>
           ))}
         </nav>
-
-        <div
-          style={{
-            marginTop: 'auto',
-            paddingTop: '12px',
-            borderTop: '1px solid var(--border)',
-            fontSize: '13px',
-          }}
-        >
-          <div style={{ fontWeight: 600, color: 'var(--text)' }}>
-            {user.display_name || user.username}
-          </div>
-          <div className="mono" style={{ fontSize: '12px', color: 'var(--text-soft)' }}>
-            @{user.username}
+        <div className="va-account" title={expanded ? undefined : `${displayName} · @${user.username}`}>
+          <span className="va-avatar" aria-hidden="true">{displayName.match(/^./u)?.[0]}</span>
+          <div>
+            <strong>{displayName}</strong>
+            <span>@{user.username}</span>
           </div>
         </div>
       </aside>
 
       <div className="va-main">
         <header className="va-topbar">
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '10px',
-              flexWrap: 'wrap',
-              minWidth: 0,
-            }}
-          >
-            <span className="badge badge-accent">{t(roleLabelKey)}</span>
-            <nav aria-label="Breadcrumb" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-              {breadcrumb.groupLabelKey && (
-                <>
-                  <span style={{ color: 'var(--text-soft)', fontSize: '13.5px' }}>
-                    {t(breadcrumb.groupLabelKey)}
-                  </span>
-                  <span style={{ color: 'var(--text-soft)' }}>/</span>
-                </>
-              )}
-              <strong style={{ fontSize: '15px' }}>
-                {breadcrumb.itemLabelKey ? t(breadcrumb.itemLabelKey) : t('brand.title')}
-              </strong>
+          <div className="va-location">
+            <button type="button" className="va-tool va-sidebar-toggle" aria-controls="workspace-sidebar"
+              aria-expanded={expanded} aria-label={toggleLabel} title={toggleLabel} onClick={toggleSidebar}>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <rect x="2" y="4" width="20" height="16" rx="3" />
+                <path d="M9 4v16" />
+                <path d={expanded ? 'm17 9-3 3 3 3' : 'm14 9 3 3-3 3'} />
+              </svg>
+            </button>
+            <nav aria-label="Breadcrumb" className="va-crumbs">
+              {breadcrumb.groupLabelKey && <span>{t(breadcrumb.groupLabelKey)}</span>}
+              <strong>{breadcrumb.itemLabelKey ? t(breadcrumb.itemLabelKey) : t('brand.title')}</strong>
             </nav>
           </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+          <div className="va-tools">
             <div
               data-testid="topbar-countdown-slot"
-              className={`badge mono${
-                countdown.active
-                  ? countdown.expired
-                    ? ' countdown-expired'
-                    : ' countdown-active'
-                  : ''
-              }`}
+              className={`badge mono ${countdown.active ? (countdown.expired ? 'countdown-expired' : 'countdown-active') : ''}`}
+              hidden={!countdown.active && countdownSlot == null}
               title={t('topbar.countdownTitle')}
             >
               <ClockIcon size={14} />
-              <span>
-                {countdownSlot ??
-                  (countdown.active
-                    ? countdown.expired
-                      ? t('assessments.countdownExpiredShort')
-                      : (countdown.formatted ?? t('topbar.countdownPlaceholder'))
-                    : t('topbar.countdownPlaceholder'))}
-              </span>
+              <span>{countdownSlot ?? (countdown.expired ? t('assessments.countdownExpiredShort') :
+                (countdown.formatted ?? t('topbar.countdownPlaceholder')))}</span>
             </div>
-
-            <button
-              type="button"
-              className="btn btn-sm"
-              data-testid="theme-toggle"
-              onClick={toggleTheme}
-              title={theme === 'light' ? t('theme.switchToDark') : t('theme.switchToLight')}
-              aria-label={theme === 'light' ? t('theme.switchToDark') : t('theme.switchToLight')}
-            >
-              {theme === 'light' ? (
-                <>
-                  <MoonIcon size={14} />
-                  <span>{t('theme.dark')}</span>
-                </>
-              ) : (
-                <>
-                  <SunIcon size={14} />
-                  <span>{t('theme.light')}</span>
-                </>
-              )}
-            </button>
-
-            <button
-              type="button"
-              className="btn btn-sm mono"
-              data-testid="locale-toggle"
-              onClick={toggleLocale}
-              title={t('locale.switchLabel')}
-              aria-label={t('locale.switchLabel')}
-            >
-              {locale === 'zh-CN' ? <FlagCNIcon size={16} /> : <FlagUSIcon size={16} />}
-              <span>{locale}</span>
-            </button>
-
-            <button
-              type="button"
-              className="btn btn-sm"
-              data-testid="logout-button"
-              onClick={handleLogout}
-              disabled={loggingOut}
-              title={t('topbar.signOut')}
-              aria-label={t('topbar.signOut')}
-            >
-              <LogoutIcon size={14} />
+            <span className="va-role">{t(roleLabelKey)}</span>
+            <DisplayControls />
+            <button type="button" className="va-tool" data-testid="logout-button" onClick={handleLogout}
+              disabled={loggingOut} title={t('topbar.signOut')} aria-label={t('topbar.signOut')}>
+              <LogoutIcon size={17} />
             </button>
           </div>
         </header>
-
         <main className="va-content">{children}</main>
       </div>
     </div>

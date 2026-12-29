@@ -43,8 +43,6 @@ export const enUS: TranslationDictionary = {
     previewReset: 'The question changed, so your preview answer was cleared.',
   },
   theme: {
-    light: 'Light',
-    dark: 'Dark',
     switchToDark: 'Switch to Dark theme',
     switchToLight: 'Switch to Light theme',
   },
@@ -54,7 +52,7 @@ export const enUS: TranslationDictionary = {
   topbar: {
     signOut: 'Sign Out',
     countdownPlaceholder: 'No active timer',
-    countdownTitle: 'Assessment countdown timer slot',
+    countdownTitle: 'Assessment countdown',
   },
   solvePage: {
     restoring: 'Restoring your previous answers. You can start answering now.',
@@ -103,6 +101,8 @@ export const enUS: TranslationDictionary = {
     Canceled: 'Canceled',
   },
   nav: {
+    expand: 'Expand sidebar',
+    collapse: 'Collapse sidebar',
     groups: {
       learning: 'Learning & Solving',
       authoring: 'Authoring & Grading',
@@ -125,7 +125,7 @@ export const enUS: TranslationDictionary = {
   },
   auth: {
     loginTitle: 'Sign In',
-    loginSubtitle: 'Sign in with your local account credentials to open your workspace',
+    loginSubtitle: 'Use your local account to access your workspace.',
     registerTitle: 'Create Account',
     registerSubtitle: 'Register a student account to practice problems and join assessments',
     usernameLabel: 'Username or Email',
@@ -233,7 +233,7 @@ export const enUS: TranslationDictionary = {
   },
   problems: {
     title: 'Problems',
-    subtitle: 'Browse published problems and solve them with unified three-subpage workflows',
+    subtitle: 'Choose a problem to practice, then review your report and submission history.',
     searchPlaceholder: 'Search problem title or slug...',
     allPlugins: 'All Plugins',
     empty: 'No accessible published problems yet.',

@@ -201,36 +201,19 @@ export function ProfilePage() {
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '20px', width: '100%' }}>
+    <div className="profile-page">
       <div>
-        <h1 style={{ margin: 0, fontSize: '20px', fontWeight: 700 }}>{t('profile.title')}</h1>
+        <h1 className="page-title">{t('profile.title')}</h1>
         <p style={{ margin: '4px 0 0', color: 'var(--text-muted)', fontSize: '14px' }}>
           {t('profile.subtitle')}
         </p>
       </div>
 
-      {/* Top row: Account Overview + Change Password */}
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))',
-          gap: '20px',
-          alignItems: 'start',
-        }}
-      >
-        <section className="card">
+      <div className="profile-grid">
+        <section className="card profile-identity">
           <div className="card-head">
-            <h2
-              style={{
-                margin: 0,
-                fontSize: '15.5px',
-                fontWeight: 700,
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '8px',
-              }}
-            >
-              <UserIcon size={16} />
+            <h2>
+              <UserIcon size={17} />
               <span>{t('profile.accountCardTitle')}</span>
             </h2>
             <span className={`badge ${user.is_active ? 'badge-ok' : 'badge-err'}`}>
@@ -239,15 +222,7 @@ export function ProfilePage() {
           </div>
 
           <div className="card-pad">
-            <dl
-              style={{
-                margin: 0,
-                display: 'grid',
-                gridTemplateColumns: '120px 1fr',
-                rowGap: '12px',
-                columnGap: '12px',
-              }}
-            >
+            <dl>
               <dt style={{ color: 'var(--text-soft)', fontSize: '13.5px' }}>
                 {t('profile.username')}
               </dt>
@@ -480,7 +455,7 @@ export function ProfilePage() {
             <div
               style={{
                 display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(min(220px, 100%), 1fr))',
                 gap: '14px',
                 marginBottom: '14px',
               }}
