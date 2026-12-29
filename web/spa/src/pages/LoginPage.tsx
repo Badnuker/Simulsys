@@ -97,7 +97,6 @@ export function LoginPage() {
                 type="text"
                 autoComplete="username"
                 className="input"
-                placeholder={t('auth.usernamePlaceholder')}
                 value={username}
                 onChange={(e) => {
                   setUsername(e.target.value);
@@ -127,7 +126,6 @@ export function LoginPage() {
                 type="password"
                 autoComplete="current-password"
                 className="input"
-                placeholder={t('auth.passwordPlaceholder')}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 disabled={submitting}
