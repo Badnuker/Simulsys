@@ -74,6 +74,7 @@ flowchart LR
 - **作答附件**：上传时根据当前用户、题目版本及测评题项和场次绑定文件。提交时复核实际文件和当前上限，再将文件固定在不可变提交上。相同内容可共用存储，但不共用访问权限。
 - **活动级确定性打乱**：在 `Assessment` / `Assessment Item` 级配置 `shuffle_items` 与 `shuffle_options`，拉取题项与回看报告时按 `(assessment_attempt_id, revision_id, member_id)` 确定性派生展示顺序，评测侧完全不感知显示顺序。
 - **`Grade Report` + `Review Record`**：自动评测产出的 `Grade Report` 落盘后不可原地改写；首次人工评阅与事后改分以追加式 `Review Record` 存储，读取时叠加生成生效视图。
+- **评分档位**：`manual_grading.rubric[]` 中的 `levels_enabled` 控制是否使用 `levels[]`（`id`、`label`、`score`、可选 `criteria_md`）。这些设置随题目版本冻结，不下发给考生。档位仅辅助输入，选择只属于未提交的评分草稿：在评分项身份下以档位 ID 区分同分档位，只有该档位仍生效且分值与当前给分一致时才可恢复选中状态。`Review Record` 保存实际分数，不保存档位选择，也不根据分数反推档位。
 
 ### `Evaluation` 生命周期
 

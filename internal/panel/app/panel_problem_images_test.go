@@ -140,6 +140,34 @@ func TestProblemImagesPrivateGroupMember(t *testing.T) {
 	readPicture(t, e.stuA, prefix+secret+"?member_id=first", nil)
 }
 
+func TestProblemImagesScoringLevels(t *testing.T) {
+	e := newAssessEnv(t, false)
+	registerSubjective(t, e)
+	e.h.StartJudgeNode(t, func(cfg *nodeconfig.NodeConfig) { cfg.EnabledPlugins = []string{"builtin.subjective"} })
+	id := createSubjectiveProblem(t, e, subjectiveConfig)
+	active, inactive := picture(t, 11), picture(t, 12)
+	on := uploadPicture(t, e, e.inst2, id, active, http.StatusCreated)
+	off := uploadPicture(t, e, e.inst2, id, inactive, http.StatusCreated)
+	item := func(key, digest string, enabled bool) map[string]any {
+		return map[string]any{"id": key, "label": key, "max_points": 5, "levels_enabled": enabled,
+			"levels": []any{map[string]any{"id": "full", "label": "Correct", "score": 5, "criteria_md": pictureMD(digest)}}}
+	}
+	cfg := map[string]any{"answer_mode": "online", "manual_grading": map[string]any{"mode": "analytic",
+		"rubric": []any{item("proof", on, true), item("result", off, false)}}}
+	responseJSON(t, e.inst2.DoJSON(t, http.MethodPatch, "/api/v1/problems/"+id, map[string]any{"draft_config": cfg}), http.StatusOK, nil)
+	e.publish(t, e.inst2, id)
+	aid := e.createAssessment(t, e.inst1, nil)
+	path := "/data/v1/assessments/" + aid + "/items/" + e.mountItem(t, e.inst1, aid, id, 10, nil) + "/images/"
+	startAssessment(t, e.stuA, "/api/v1/assessments/"+aid)
+	readPicture(t, e.inst1, path+on, active)
+	readPicture(t, e.inst1, path+off, nil)
+	readPicture(t, e.stuA, path+on, nil)
+	e.h.Clock.Advance(8 * 24 * time.Hour)
+	e.admin = e.h.Login(t, e.h.AdminUsername, e.h.AdminPassword)
+	responseJSON(t, e.admin.DoJSON(t, http.MethodPost, "/api/v1/admin/blobs/gc", nil), http.StatusOK, nil)
+	readPicture(t, e.admin, "/data/v1/problems/"+id+"/images/"+off, inactive)
+}
+
 func TestProblemImagesFrozenVisibility(t *testing.T) {
 	e := newAssessEnv(t, false)
 	registerSubjective(t, e)

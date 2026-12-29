@@ -22,12 +22,31 @@ type Item struct {
 	Label          string  `json:"label"`
 	MaxPoints      float64 `json:"max_points"`
 	GradingNotesMD string  `json:"grading_notes_md,omitempty"`
+	LevelsEnabled  bool    `json:"levels_enabled,omitempty"`
+	Levels         []Level `json:"levels,omitempty"`
+}
+
+type Level struct {
+	ID         string   `json:"id"`
+	Label      string   `json:"label"`
+	Score      *float64 `json:"score"`
+	CriteriaMD string   `json:"criteria_md,omitempty"`
 }
 
 // Active keeps inactive draft settings out of validation, grading and reports.
 func (r Rules) Active() Rules {
 	if r.Mode != Analytic {
 		r.Rubric = nil
+	}
+	copied := false
+	for i, item := range r.Rubric {
+		if !item.LevelsEnabled && item.Levels != nil {
+			if !copied {
+				r.Rubric = append([]Item(nil), r.Rubric...)
+				copied = true
+			}
+			r.Rubric[i].Levels = nil
+		}
 	}
 	if r.Mode != Holistic {
 		r.MaxPoints = 0

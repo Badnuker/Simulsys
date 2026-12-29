@@ -57,6 +57,11 @@ body:has(.subjective-workspace[data-full="true"], .subjective-markdown[data-expa
 .rubric-item [draggable] { cursor: grab; }
 .rubric-points { width: 8rem; }
 .md-prose img[src^="/data/v1/"] { max-width: 100%; height: auto; }
+.rubric-level { border-inline-start: 3px solid var(--border); padding-inline-start: 10px; }
+.rubric-level textarea { resize: vertical; min-height: 3.5rem; }
+.rubric-choice { overflow-wrap: anywhere; }
+.rubric-choice .btn { max-width: 100%; white-space: normal; }
+.rubric-choice .md-prose { min-width: 0; }
 .subjective-markdown textarea { resize: vertical; min-height: 7rem; line-height: 1.65; }
 .subjective-markdown[data-expanded="true"] textarea { flex: 1; }
 .subjective-split {

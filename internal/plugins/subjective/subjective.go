@@ -91,6 +91,27 @@ func validateConfig(raw []byte) (*problemConfig, *v1.ValidationDiagnostic) {
 		if item.MaxPoints <= 0 || !manualgrading.ValidPoints(item.MaxPoints) || math.IsInf(total, 0) {
 			return diagnostic(fmt.Sprintf("/manual_grading/rubric/%d/max_points", i), "Rubric points must be positive with up to two decimal places and their sum finite.")
 		}
+		if !item.LevelsEnabled {
+			continue
+		}
+		if len(item.Levels) == 0 {
+			return diagnostic(fmt.Sprintf("/manual_grading/rubric/%d/levels", i), "Add a scoring level or disable levels.")
+		}
+		ids := make(map[string]bool, len(item.Levels))
+		labels := make(map[string]bool, len(item.Levels))
+		for j, level := range item.Levels {
+			id, label := strings.TrimSpace(level.ID), strings.TrimSpace(level.Label)
+			if id == "" || ids[id] {
+				return diagnostic(fmt.Sprintf("/manual_grading/rubric/%d/levels/%d/id", i, j), "Level IDs must be non-empty and unique within the item.")
+			}
+			if label == "" || labels[label] {
+				return diagnostic(fmt.Sprintf("/manual_grading/rubric/%d/levels/%d/label", i, j), "Level names must be non-empty and unique within the item.")
+			}
+			if level.Score == nil || !manualgrading.ValidPoints(*level.Score) || *level.Score > item.MaxPoints {
+				return diagnostic(fmt.Sprintf("/manual_grading/rubric/%d/levels/%d/score", i, j), "Enter a score from zero to the item maximum with up to two decimal places.")
+			}
+			ids[id], labels[label] = true, true
+		}
 	}
 	return cfg, nil
 }

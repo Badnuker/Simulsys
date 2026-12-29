@@ -522,11 +522,20 @@ export interface ObjectiveReportMeta {
   feedback_revealed?: boolean;
 }
 
+export interface ScoringLevel {
+  id: string;
+  label: string;
+  score: number | null;
+  criteria_md?: string;
+}
+
 export interface SubjectiveRubricItem {
   id: string;
   label: string;
   max_points: number | null;
   grading_notes_md?: string;
+  levels_enabled?: boolean;
+  levels?: ScoringLevel[];
 }
 
 export interface SubjectivePublicConfig {

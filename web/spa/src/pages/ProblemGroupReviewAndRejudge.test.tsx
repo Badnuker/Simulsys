@@ -82,7 +82,13 @@ const MEMBER_EVALS: MemberEvaluationView[] = [
     child_problem_id: 'p-sa',
     manual_grading: {
       mode: 'analytic',
-      rubric: [{ id: 'a', label: 'Clarity', max_points: 4 }, { id: 'b', label: 'Correctness', max_points: 6 }],
+      rubric: [
+        { id: 'a', label: 'Clarity', max_points: 4, levels_enabled: true, levels: [
+          { id: 'partial', label: 'Some ambiguity', score: 2.5, criteria_md: 'Private reasoning' },
+          { id: 'none', label: 'No explanation', score: 0 },
+        ] },
+        { id: 'b', label: 'Correctness', max_points: 6 },
+      ],
     },
     child_problem_revision_id: 'r-sa',
     title: 'Essay Part',
@@ -384,7 +390,10 @@ describe('Problem Group Review Workbench & Per-Member Report Actions', () => {
 
     fireEvent.click(screen.getByTestId('review-member-btn-m_sa'));
     expect(screen.getByTestId('member-manual-review-modal')).toBeTruthy();
-    fireEvent.change(screen.getByRole('spinbutton', { name: /Clarity/ }), { target: { value: '2.5' } });
+    fireEvent.click(screen.getByRole('button', { name: /No explanation/ }));
+    expect(screen.getByRole('spinbutton', { name: /Clarity/ })).toHaveValue(0);
+    fireEvent.click(screen.getByRole('button', { name: /Some ambiguity/ }));
+    expect(screen.getByRole('spinbutton', { name: /Clarity/ })).toHaveValue(2.5);
     expect(screen.getByTestId('member-review-submit-btn')).toBeDisabled();
     fireEvent.change(screen.getByRole('spinbutton', { name: /Correctness/ }), { target: { value: '6' } });
     fireEvent.click(screen.getByTestId('member-review-submit-btn'));

@@ -31,6 +31,7 @@ export function DraftImages({ id, statement, config, children }: {
     include(rules?.grading_notes_md, true);
     for (const item of rules?.rubric ?? []) {
       if ('grading_notes_md' in item) include(item.grading_notes_md, true);
+      for (const level of item.levels ?? []) include(level.criteria_md, true);
     }
     include(statement, false);
     include(config.answer_instructions_md, false);

@@ -1,9 +1,11 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { useLocale } from '../../contexts/LocaleContext';
 import type { ManualGrading, SubjectiveRubricItem } from '../../types/api';
-import { disclosureLabels, newScoreItem, rubricMaximum } from '../../utils/rubric';
+import { copyLevel, disclosureLabels, newScoreItem, rubricMaximum } from '../../utils/rubric';
 import type { SubjectiveIssue } from '../../utils/subjectivePublish';
 import { MarkdownField } from './MarkdownField';
+import { ScoringLevelsEditor } from './ScoringLevelsEditor';
+import { CopyScoringLevels } from './CopyScoringLevels';
 
 interface Props {
   issues: SubjectiveIssue[];
@@ -136,16 +138,22 @@ export function RubricEditor({ grading, issues, onChange }: Props) {
               if (expanded) next.delete(item.id); else next.add(item.id);
               setOpen(next);
             }}>{t(expanded ? 'authoring.subjective.hideNotes' : 'authoring.subjective.showNotes')}</button>
-            <button type="button" className="btn btn-xs" onClick={() => insert(index + 1, { ...item, id: newScoreItem().id })}>
+            <button type="button" className="btn btn-xs" onClick={() => insert(index + 1, {
+              ...item, id: newScoreItem().id, levels: item.levels?.map(level => copyLevel(level)),
+            })}>
               {t('authoring.subjective.duplicateItem')}
             </button>
             <button type="button" className="btn btn-xs" onClick={() => {
-              if (item.label || item.max_points != null || item.grading_notes_md) setDeleted({ item, index });
+              if (item.label || item.max_points != null || item.grading_notes_md || item.levels?.length) setDeleted({ item, index });
               onChange({ rubric: items.filter(entry => entry !== item) });
             }}>{t('authoring.subjective.deleteItem')}</button>
           </div>
           {expanded && <MarkdownField compact label={t('authoring.subjective.itemNotes')} value={item.grading_notes_md ?? ''}
             onChange={grading_notes_md => update(index, { grading_notes_md })} />}
+          <ScoringLevelsEditor item={item} index={index} issues={byField} onChange={change => update(index, change)} />
+          {item.levels_enabled && !!item.levels?.length && items.length > 1 &&
+            <CopyScoringLevels source={item} items={items} onApply={rubric => onChange({ rubric })}
+              invalid={issues.some(issue => issue.itemNumber === index + 1 && issue.field.startsWith('level-'))} />}
         </section>;
       })}
       <div className="subjective-row">

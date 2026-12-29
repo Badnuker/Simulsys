@@ -416,6 +416,19 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
         },
       },
     });
+    const enableLevels = page.getByRole('checkbox', { name: /启用评分档位|Enable scoring levels/ });
+    await enableLevels.first().check();
+    const labels = page.getByRole('textbox', { name: /档位名称|Level name/ });
+    const levelScores = page.getByRole('spinbutton', { name: /档位分值|Level score/ });
+    await labels.nth(1).fill('Cookie omission');
+    await levelScores.nth(1).fill('45');
+    await page.getByRole('textbox', { name: /判定标准|Level criteria/ }).nth(1).fill('Check **sandbox flags**');
+    await page.getByRole('button', { name: /新增档位|Add level/ }).click();
+    await labels.last().fill('DOM omission');
+    await levelScores.last().fill('45');
+    await enableLevels.last().check();
+    await labels.last().fill('Disabled rationale');
+    await enableLevels.last().uncheck();
     const pubSubjectivePromise = page.waitForResponse(
       (r) => r.url().includes(`/api/v1/problems/${subjectiveProblemId}/publish`) && r.request().method() === 'POST',
     );
@@ -718,7 +731,26 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
     await reviewQueueEntry(page, assessmentSubjectiveSubId).click();
 
     await expect(page.getByText(/Private/).filter({ hasText: 'criterion' })).toBeVisible();
-    await page.getByRole('spinbutton', { name: /Correctness/ }).fill('50');
+    await expect(page.getByText('sandbox flags', { exact: true })).toBeVisible();
+    await expect(page.getByText(/Disabled rationale/)).toHaveCount(0);
+    const cookie = page.getByRole('button', { name: /Cookie omission/ });
+    const dom = page.getByRole('button', { name: /DOM omission/ });
+    const correctness = page.getByRole('spinbutton', { name: /Correctness/ });
+    await cookie.click();
+    await expect(correctness).toHaveValue('45');
+    await expect(cookie).toHaveAttribute('aria-pressed', 'true');
+    await expect(dom).toHaveAttribute('aria-pressed', 'false');
+    await dom.click();
+    await expect(cookie).toHaveAttribute('aria-pressed', 'false');
+    await expect(dom).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByRole('textbox', { name: /Correctness/ })).toHaveValue('');
+    await correctness.fill('60.01');
+    await expect(dom).toHaveAttribute('aria-pressed', 'false');
+    await expect(correctness).toHaveAttribute('aria-invalid', 'true');
+    await correctness.fill('45');
+    await expect(cookie).toHaveAttribute('aria-pressed', 'false');
+    await expect(dom).toHaveAttribute('aria-pressed', 'false');
+    await correctness.fill('50');
     await expect(page.getByTestId('submit-review-btn')).toBeDisabled();
     await page.getByRole('spinbutton', { name: /Clarity/ }).fill('35');
     await page.getByRole('textbox', { name: /Clarity/ }).fill('Good examples.');
@@ -746,6 +778,7 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
     expect(evalDetailRaw).toContain('"verdict":"Graded"');
     expect(evalDetailRaw).toContain('0.85');
     expect(evalDetailRaw).not.toContain('SECRET_GRADER_NOTE_DO_NOT_LEAK');
+    expect(evalDetailRaw).not.toMatch(/Cookie omission|DOM omission|sandbox flags|Disabled rationale/);
 
     // Staff-only raw review history endpoint MUST reject student access (403 Forbidden).
     const reviewsResp = await page.request.get(

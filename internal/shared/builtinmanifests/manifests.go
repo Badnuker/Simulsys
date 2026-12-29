@@ -241,7 +241,20 @@ const subjectiveManifestJSON = `{
                 "id": {"type":"string"},
                 "label": {"type":"string", "x-student-visible":true},
                 "max_points": {"type":["number","null"], "x-student-visible":true, "x-student-visible-when":{"/manual_grading/rubric_visibility":"points"}},
-                "grading_notes_md": {"type":"string"}
+                "grading_notes_md": {"type":"string"},
+                "levels_enabled": {"type":"boolean"},
+                "levels": {
+                  "type":"array",
+                  "items": {
+                    "type":"object", "additionalProperties":false,
+                    "properties": {
+                      "id": {"type":"string"},
+                      "label": {"type":"string"},
+                      "score": {"type":["number","null"]},
+                      "criteria_md": {"type":"string"}
+                    }
+                  }
+                }
               }
             }
           }

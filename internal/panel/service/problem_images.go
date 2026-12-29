@@ -76,7 +76,11 @@ func collectProblemImages(stem string, config []byte, draft bool) (problemImages
 			Reference string `json:"reference_answer_md"`
 			Notes     string `json:"grading_notes_md"`
 			Rubric    []struct {
-				Notes string `json:"grading_notes_md"`
+				Notes         string `json:"grading_notes_md"`
+				LevelsEnabled bool   `json:"levels_enabled"`
+				Levels        []struct {
+					Criteria string `json:"criteria_md"`
+				} `json:"levels"`
 			} `json:"rubric"`
 		} `json:"manual_grading"`
 	}
@@ -101,6 +105,13 @@ func collectProblemImages(stem string, config []byte, draft bool) (problemImages
 		for _, item := range fields.Grading.Rubric {
 			if err := refs.add(item.Notes, store.BlobVisibilityHidden); err != nil {
 				return nil, err
+			}
+			if draft || item.LevelsEnabled {
+				for _, level := range item.Levels {
+					if err := refs.add(level.Criteria, store.BlobVisibilityHidden); err != nil {
+						return nil, err
+					}
+				}
 			}
 		}
 	}

@@ -4,7 +4,8 @@ import { validPoints } from './subjectiveAuthoring';
 
 export interface ReviewScoreDraft {
   total: string;
-  items: Record<string, { score?: string; comment?: string }>;
+  // Draft-only identity, never inferred from score or copied into the review payload.
+  items: Record<string, { score?: string; comment?: string; levelId?: string }>;
 }
 
 export interface ReviewScoreResult {
