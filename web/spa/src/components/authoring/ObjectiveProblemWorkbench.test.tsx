@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it } from 'vitest';
 import { LocaleProvider } from '../../contexts/LocaleContext';
@@ -237,6 +237,47 @@ describe('ObjectiveProblemWorkbench', () => {
     expect(screen.getByTestId('objective-report-explanation')).toHaveTextContent(
       'Iron oxide gives Mars its reddish color.',
     );
+  });
+
+  it('retains trial selections through reorder and regrading, but clears them and explains when content changes', async () => {
+    const user = userEvent.setup();
+    render(
+      <Harness
+        initialStatement="Which option is **first**?"
+        initialConfig={{
+          kind: 'single_choice',
+          points: 2,
+          options: [
+            { option_id: 'a', content_md: 'Alpha' },
+            { option_id: 'b', content_md: 'Beta' },
+          ],
+          answer_key: 'b',
+        }}
+      />,
+    );
+    const preview = within(screen.getByTestId('objective-live-preview'));
+    expect(preview.getByText('first').tagName).toBe('STRONG');
+    await user.click(preview.getByTestId('objective-option-a'));
+    const optionA = screen.getByTestId('objective-option-row-a');
+    fireEvent.dragStart(optionA);
+    fireEvent.drop(screen.getByTestId('objective-option-row-b'));
+    expect(preview.getByRole('radio', { name: /Alpha/ })).toBeChecked();
+    await user.click(preview.getByTestId('objective-preview-mode-graded'));
+    expect(preview.getByTestId('objective-grade-score')).toHaveTextContent('0 / 2');
+    await user.click(screen.getByTestId('objective-answer-toggle-a'));
+    fireEvent.change(screen.getByTestId('objective-points-input'), { target: { value: '5' } });
+    expect(preview.getByTestId('objective-grade-score')).toHaveTextContent('5 / 5');
+    await user.type(screen.getByTestId('objective-option-input-b'), ' changed');
+    expect(preview.getByTestId('objective-preview-reset')).toBeVisible();
+    expect(preview.getByRole('radio', { name: /Alpha/ })).not.toBeChecked();
+    await user.click(preview.getByTestId('objective-option-a'));
+    expect(preview.queryByTestId('objective-preview-reset')).toBeNull();
+    await user.click(preview.getByTestId('clear-answer'));
+    expect(preview.getByRole('radio', { name: /Alpha/ })).not.toBeChecked();
+    await user.click(preview.getByTestId('objective-option-a'));
+    await user.type(screen.getByTestId('objective-stem-input'), ' More');
+    expect(preview.getByTestId('objective-preview-reset')).toBeVisible();
+    expect(preview.getByRole('radio', { name: /Alpha/ })).not.toBeChecked();
   });
 
   it('does not fabricate defaults when mounted with blank {} config', () => {

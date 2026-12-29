@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale } from '../../contexts/LocaleContext';
 import type {
   ObjectiveKind,
@@ -13,6 +13,7 @@ import {
   isAutoTitleEligible,
   nextBlankId,
   nextOptionId,
+  objectiveAnswerIdentity,
   readObjectiveConfig,
   removeBlankPlaceholderFromMarkdown,
   reorderArray,
@@ -25,8 +26,8 @@ import {
   type ObjectiveKindCache,
 } from '../../utils/objectiveAuthoring';
 import type { StudentVisibilityProjection } from '../../utils/studentVisibility';
-import { FillBlankStaticStem, hasInlineFillBlanks } from '../widgets/FillBlankInlineStem';
-import { FormWidget } from '../widgets/FormWidget';
+import { AnswerInputRenderer } from '../widgets/AnswerInputRenderer';
+import { FillBlankStaticStem } from '../widgets/FillBlankInlineStem';
 import { ObjectiveGradeCard } from '../widgets/ObjectiveGradeCard';
 import { SafeMarkdown } from '../widgets/SafeMarkdown';
 
@@ -45,6 +46,9 @@ export interface ObjectiveProblemWorkbenchProps {
   onStatementChange: (next: string) => void;
   onConfigChange: (next: Record<string, unknown>) => void;
 }
+
+const objectiveUI = { answer_input: { widget: 'form', layout: 'objective_item' } };
+const emptyAnswer: Record<string, unknown> = {};
 
 function optionLetter(index: number): string {
   if (index >= 0 && index < 26) {
@@ -70,10 +74,27 @@ export function ObjectiveProblemWorkbench({
 }: ObjectiveProblemWorkbenchProps) {
   const { t } = useLocale();
   const cfg = useMemo(() => readObjectiveConfig(configObj), [configObj]);
+  const workbenchId = useId();
+  const identity = useMemo(() => objectiveAnswerIdentity(statementMd, cfg), [statementMd, cfg]);
 
   const [mobileTab, setMobileTab] = useState<'edit' | 'preview'>('edit');
   const [previewMode, setPreviewMode] = useState<'solving' | 'graded'>('solving');
-  const [previewAnswer, setPreviewAnswer] = useState<Record<string, unknown>>({});
+  const [trial, setTrial] = useState<{ identity: string; answer: Record<string, unknown> } | null>(null);
+  const [previewReset, setPreviewReset] = useState(false);
+  const staleTrial = trial !== null && trial.identity !== identity;
+  const previewAnswer = trial && !staleTrial ? trial.answer : emptyAnswer;
+
+  useEffect(() => {
+    if (!staleTrial) return;
+    setTrial(null);
+    setPreviewReset(true);
+    setPreviewMode('solving');
+  }, [staleTrial]);
+
+  function updateTrial(answer: Record<string, unknown>) {
+    setTrial(Object.keys(answer).length > 0 ? { identity, answer } : null);
+    setPreviewReset(false);
+  }
   const [explanationOpen, setExplanationOpen] = useState<boolean>(
     Boolean(cfg.explanation_md && cfg.explanation_md.trim().length > 0),
   );
@@ -106,8 +127,8 @@ export function ObjectiveProblemWorkbench({
   );
 
   const simulatedGrade = useMemo(
-    () => simulateObjectiveGrade(configObj, previewAnswer),
-    [configObj, previewAnswer],
+    () => previewMode === 'graded' && !staleTrial ? simulateObjectiveGrade(configObj, previewAnswer) : null,
+    [configObj, previewAnswer, previewMode, staleTrial],
   );
 
   const previewPublicConfig = useMemo<Record<string, unknown>>(() => {
@@ -140,7 +161,6 @@ export function ObjectiveProblemWorkbench({
     if (cfg.kind === targetKind) return;
     const result = switchObjectiveKind(configObj, targetKind, kindCacheRef.current, statementMd);
     kindCacheRef.current = result.cache;
-    setPreviewAnswer({});
     onConfigChange(result.config);
   }
 
@@ -430,7 +450,7 @@ export function ObjectiveProblemWorkbench({
                   marginBottom: '6px',
                 }}
               >
-                <label htmlFor="objective-stem-textarea" style={{ fontSize: '13px', fontWeight: 700 }}>
+                <label htmlFor={`${workbenchId}-stem`} style={{ fontSize: '13px', fontWeight: 700 }}>
                   {t('authoring.objective.stemLabel')}
                 </label>
                 {cfg.kind === 'fill_blank' && (
@@ -445,7 +465,7 @@ export function ObjectiveProblemWorkbench({
                 )}
               </div>
               <textarea
-                id="objective-stem-textarea"
+                id={`${workbenchId}-stem`}
                 ref={stemRef}
                 className="input mono"
                 data-testid="objective-stem-input"
@@ -518,7 +538,7 @@ export function ObjectiveProblemWorkbench({
                       >
                         <input
                           type={cfg.kind === 'single_choice' ? 'radio' : 'checkbox'}
-                          name="objective-authoring-answer-key"
+                          name={`${workbenchId}-answer-key`}
                           data-testid={`objective-answer-toggle-${opt.option_id}`}
                           aria-label={t('authoring.objective.markCorrectAria', { letter })}
                           checked={isCorrect}
@@ -1105,51 +1125,42 @@ export function ObjectiveProblemWorkbench({
           </div>
 
           <div className="card-pad" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-            <div>
-              {title.trim() && (
-                <h2 style={{ margin: '0 0 8px', fontSize: '16px', fontWeight: 700 }}>{title}</h2>
-              )}
-              {statementMd.trim() ? (
-                previewMode === 'solving' && hasInlineFillBlanks(previewPublicConfig, statementMd) ? null : (
-                  <div
-                    style={{
-                      padding: '12px 14px',
-                      borderRadius: 'var(--radius-sm)',
-                      border: '1px solid var(--border)',
-                      background: 'var(--surface-subtle)',
-                    }}
-                  >
-                    {cfg.kind === 'fill_blank' ? (
-                      <FillBlankStaticStem statementMd={statementMd} blanks={cfg.blanks ?? []} />
-                    ) : (
-                      <SafeMarkdown content={statementMd} />
-                    )}
-                  </div>
-                )
+            {title.trim() && (
+              <h2 style={{ margin: 0, fontSize: '16px', fontWeight: 700 }}>{title}</h2>
+            )}
+            {previewReset && (
+              <div className="alert" role="status" data-testid="objective-preview-reset">
+                {t('answerControl.previewReset')}
+              </div>
+            )}
+            {!statementMd.trim() ? (
+              <div style={{ fontSize: '13px', color: 'var(--text-soft)' }}>
+                {t('authoring.objective.previewEmptyStem')}
+              </div>
+            ) : (previewMode === 'graded' || !cfg.kind) && (
+              cfg.kind === 'fill_blank' ? (
+                <FillBlankStaticStem statementMd={statementMd} blanks={cfg.blanks ?? []} />
               ) : (
-                <div style={{ fontSize: '13px', color: 'var(--text-soft)' }}>
-                  {t('authoring.objective.previewEmptyStem')}
-                </div>
-              )}
-            </div>
+                <SafeMarkdown content={statementMd} />
+              )
+            )}
 
             {previewMode === 'solving' ? (
               cfg.kind ? (
-                <FormWidget
-                  layout="objective_item"
-                  publicConfig={previewPublicConfig}
+                <AnswerInputRenderer
+                  uiSchema={objectiveUI}
+                  publicProblemConfig={previewPublicConfig}
                   statementMd={statementMd}
+                  showStatement
+                  preview
+                  attachments={[]}
                   value={previewAnswer}
-                  onChange={setPreviewAnswer}
+                  onChange={updateTrial}
+                  onClear={() => updateTrial(emptyAnswer)}
                 />
               ) : null
             ) : simulatedGrade ? (
-              <ObjectiveGradeCard
-                meta={simulatedGrade.meta}
-                verdict={simulatedGrade.verdict}
-                rawScore={simulatedGrade.rawScore}
-                rawMaxScore={simulatedGrade.rawMaxScore}
-              />
+              <ObjectiveGradeCard {...simulatedGrade} preview />
             ) : null}
           </div>
         </section>

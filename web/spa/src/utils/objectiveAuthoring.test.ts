@@ -4,6 +4,7 @@ import {
   extractBlankIdsFromMarkdown,
   nextBlankId,
   nextOptionId,
+  objectiveAnswerIdentity,
   readObjectiveConfig,
   removeBlankPlaceholderFromMarkdown,
   reorderArray,
@@ -265,6 +266,34 @@ describe('objectiveAuthoring', () => {
     ).toBe('opt_e');
     expect(nextBlankId([{ blank_id: 'blank_1' }, { blank_id: 'blank_2' }])).toBe('blank_3');
     expect(reorderArray(['a', 'b', 'c'], 2, 0)).toEqual(['c', 'a', 'b']);
+  });
+
+  it('invalidates trials for changed questions, not shuffled options or new grading rules', () => {
+    const config = readObjectiveConfig({
+      kind: 'multi_choice',
+      options: [{ option_id: 'a', content_md: 'One' }, { option_id: 'b', content_md: 'Two' }],
+      answer_key: ['a'],
+    });
+    const before = objectiveAnswerIdentity('Choose', config);
+    const reordered = { ...config, options: config.options?.slice().reverse(), points: 8, answer_key: ['b'] };
+    expect(objectiveAnswerIdentity('Choose', reordered)).toBe(before);
+    expect(objectiveAnswerIdentity('Different stem', config)).not.toBe(before);
+    expect(objectiveAnswerIdentity('Choose', { ...config, kind: 'single_choice' })).not.toBe(before);
+    expect(objectiveAnswerIdentity('Choose', {
+      ...config,
+      options: [{ option_id: 'a', content_md: 'Two' }, { option_id: 'b', content_md: 'One' }],
+    })).not.toBe(before);
+
+    const blank = { blank_id: 'id', label: 'Name', accepted_answers: ['Ada'] };
+    const initial = objectiveAnswerIdentity('{{id}}', { kind: 'fill_blank', blanks: [blank] });
+    const newKey = { ...blank, weight: 5, accepted_answers: ['Grace'] };
+    expect(objectiveAnswerIdentity('{{id}}', { kind: 'fill_blank', blanks: [newKey] })).toBe(initial);
+    expect(objectiveAnswerIdentity('{{id}}', {
+      kind: 'fill_blank', blanks: [{ ...blank, label: 'Surname' }],
+    })).not.toBe(initial);
+    expect(objectiveAnswerIdentity('{{id}}', {
+      kind: 'fill_blank', blanks: [{ ...blank, blank_id: 'new_id' }],
+    })).not.toBe(initial);
   });
 
   it('keeps fractional blank credits until the final score is displayed', () => {

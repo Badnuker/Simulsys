@@ -3,6 +3,7 @@ import type {
   ObjectiveKind,
   ObjectiveOption,
   ObjectivePartialCreditMode,
+  ObjectivePublicConfig,
   ObjectiveReportMeta,
 } from '../types/api';
 import { markdownBlankIds, replaceMarkdownBlanks } from './safeMarkdown';
@@ -492,6 +493,18 @@ export function deriveDefaultTitleFromMarkdown(markdown: string, maxLength = 36)
 export function isAutoTitleEligible(title: string, lastAutoTitle: string): boolean {
   const trimmed = title.trim();
   return trimmed === '' || trimmed === 'Untitled Problem' || title === lastAutoTitle;
+}
+
+/** A trial answer follows stable option IDs, not display order, point values or grading keys. */
+export function objectiveAnswerIdentity(statementMd: string, config: ObjectivePublicConfig): string {
+  const options = config.kind === 'single_choice' || config.kind === 'multi_choice'
+    ? config.options?.map((option) => [option.option_id, option.content_md])
+        .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+    : undefined;
+  const blanks = config.kind === 'fill_blank'
+    ? config.blanks?.map((blank) => [blank.blank_id, blank.label?.trim() || ''])
+    : undefined;
+  return JSON.stringify([config.kind, statementMd, options, blanks]);
 }
 
 export interface SimulatedObjectiveGrade {

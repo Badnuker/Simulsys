@@ -25,6 +25,7 @@ export const enUS: TranslationDictionary = {
     partial: 'Partially answered ({answered}/{total})',
     previewUploadsDisabled: 'Attachment uploads are disabled in preview.',
     uploadsDisabled: 'Attachment uploads are unavailable here.',
+    previewReset: 'The question changed, so your preview answer was cleared.',
   },
   theme: {
     light: 'Light',

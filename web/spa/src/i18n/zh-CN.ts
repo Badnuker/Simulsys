@@ -23,6 +23,7 @@ export const zhCN = {
     partial: '部分作答（{answered}/{total}）',
     previewUploadsDisabled: '试做时不能上传附件。',
     uploadsDisabled: '当前不能上传附件。',
+    previewReset: '题目内容已变更，已清空试做答案。',
   },
   theme: {
     light: '亮色',
