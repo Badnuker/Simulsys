@@ -611,6 +611,17 @@ func TestPanel_ProblemGroup_Heterogeneous_Objective_OICoding_AndSubjective_Progr
 		t.Fatalf("expected unscored self-check feedback: %+v", essay)
 	}
 
+	// History must not present a mixed submission as wholly unscored or as 100%.
+	var practice struct {
+		Submissions []service.SubmissionView `json:"submissions"`
+	}
+	responseJSON(t, student.DoJSON(t, http.MethodGet, "/api/v1/submissions?verdict=SelfCheck&problem_id="+groupSA, nil), http.StatusOK, &practice)
+	if len(practice.Submissions) != 1 || practice.Submissions[0].ID != subSA.Submission.ID {
+		t.Fatalf("mixed practice missing from history: %+v", practice)
+	}
+	if score := practice.Submissions[0].ScoredPortion; score == nil || score.Earned != 40 || score.Maximum != 40 || score.SelfCheck != 60 {
+		t.Fatalf("mixed practice score: %+v", score)
+	}
 	pure, _ := createAndPublishProblemGroup(t, admin, "Independent practice", "", "public", []map[string]any{
 		{"member_id": "essay", "source_problem_id": saID, "pinned_source_revision_id": saRev, "points": 10},
 	})
@@ -626,6 +637,9 @@ func TestPanel_ProblemGroup_Heterogeneous_Objective_OICoding_AndSubjective_Progr
 	}), http.StatusCreated, &written)
 	for _, id := range []string{written.Evaluation.ID.String(), rejudgeSubmission(t, admin, written.Submission.ID, nil).ID.String()} {
 		result := waitForGroupEvalStatus(t, student, id, 5*time.Second, gradereport.StatusCompleted)
+		if sub := getAssessmentSubmission(t, student, written.Submission.ID.String()); sub.ScoredPortion != nil {
+			t.Fatalf("pure self-check must not include a score: %+v", sub.ScoredPortion)
+		}
 		if result.Verdict == nil || *result.Verdict != gradereport.VerdictSelfCheck || result.EffectiveNormalizedScore != nil || len(result.MemberEvaluations) != 1 || result.MemberEvaluations[0].EarnedPoints != nil || result.MemberEvaluations[0].Report.SelfCheck == nil {
 			t.Fatalf("practice essay counted as zero: %+v", result)
 		}

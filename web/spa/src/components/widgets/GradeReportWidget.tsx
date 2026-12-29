@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { submissionsApi } from '../../api/submissions';
+import { useState, type ReactNode } from 'react';
+import { Link } from 'react-router-dom';
+import { EvaluationHistory, reportUrl } from './EvaluationHistory';
+import { points } from './SubmissionResult';
+import { ReportDetails, ReportDiagnostics } from './ReportDetails';
 import { useLocale } from '../../contexts/LocaleContext';
 import type { LiveConnectionMode } from '../../hooks/useEvaluationLiveStream';
 import type { TranslationKey } from '../../i18n';
 import type {
-  CaseRunReport,
   EvaluationView,
   GroupRevisionMemberPublicView,
   MemberEvaluationView,
@@ -12,17 +14,13 @@ import type {
   SubmissionView,
 } from '../../types/api';
 import {
-  formatBytes,
   formatDateTime,
   formatNormalizedScore,
   isTerminalEvaluationStatus,
   verdictBadgeClass,
 } from '../../utils/format';
-import { PluginSlotFrame } from '../plugin/PluginSlotFrame';
 import { DiffLogViewerWidget } from './DiffLogViewerWidget';
-import { extractObjectiveReportMeta, ObjectiveGradeCard } from './ObjectiveGradeCard';
 import { ProblemGroupGradeReport } from './ProblemGroupGradeReport';
-import { ReviewFeedback } from './ReviewFeedback';
 
 export interface GradeReportWidgetProps {
   evaluation: EvaluationView | null;
@@ -31,6 +29,7 @@ export interface GradeReportWidgetProps {
   groupMembers?: GroupRevisionMemberPublicView[];
   connectionMode?: LiveConnectionMode;
   onRefresh?: () => void;
+  onSelectRun?: (id: string) => void;
   /** Optional resolved Plugin UI Descriptor for mounting sandboxed `report_viewer` slot. */
   descriptor?: PluginUIDescriptor | null;
   /** Optional map of member descriptors (keyed by `${plugin_id}@${plugin_version}`) for Problem Group reports. */
@@ -46,23 +45,6 @@ export interface GradeReportWidgetProps {
   onRejudgeMember?: (member: MemberEvaluationView) => void | Promise<void>;
   onReviewMember?: (member: MemberEvaluationView) => void;
 }
-function formatMetrics(metrics?: Record<string, unknown>): string {
-  if (!metrics) return '-';
-  const parts: string[] = [];
-  if (typeof metrics.time_ms === 'number') parts.push(`${metrics.time_ms} ms`);
-  if (typeof metrics.memory_kb === 'number') parts.push(`${metrics.memory_kb} KB`);
-  if (typeof metrics.exit_code === 'number') parts.push(`exit ${metrics.exit_code}`);
-  if (typeof metrics.exit_order === 'string') parts.push(metrics.exit_order);
-  for (const [k, v] of Object.entries(metrics)) {
-    if (k === 'time_ms' || k === 'memory_kb' || k === 'exit_code' || k === 'exit_order') {
-      continue;
-    }
-    if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
-      parts.push(`${k}=${String(v)}`);
-    }
-  }
-  return parts.length > 0 ? parts.join(' · ') : '-';
-}
 
 export function GradeReportWidget({
   evaluation,
@@ -71,6 +53,7 @@ export function GradeReportWidget({
   groupMembers,
   connectionMode = 'idle',
   onRefresh,
+  onSelectRun,
   descriptor,
   memberDescriptors,
   slotMode = 'readonly',
@@ -82,28 +65,7 @@ export function GradeReportWidget({
   onReviewMember,
 }: GradeReportWidgetProps) {
   const { locale, t } = useLocale();
-  const [expandedCases, setExpandedCases] = useState<Record<string, boolean>>({});
-  const [reportSlotFallback, setReportSlotFallback] = useState(false);
-
-  const reportSlotSpec = descriptor?.ui_slots?.report_viewer;
-  const reportSlotKey = `${descriptor?.plugin_id ?? ''}@${descriptor?.resolved_version ?? ''}:${evaluation?.id ?? ''}`;
-
-  useEffect(() => {
-    setReportSlotFallback(false);
-  }, [reportSlotKey]);
-
-  const reportSlotPayload = useMemo(() => {
-    if (!evaluation?.report) return null;
-    return {
-      evaluation_id: evaluation.id,
-      submission_id: submissionId || evaluation.submission_id,
-      status: evaluation.status,
-      verdict: evaluation.report.verdict ?? evaluation.verdict ?? null,
-      normalized_score:
-        evaluation.report.normalized_score ?? evaluation.effective_normalized_score ?? null,
-      report: evaluation.report,
-    };
-  }, [evaluation, submissionId]);
+  const [historyOpen, setHistoryOpen] = useState(false);
   if (!evaluation) {
     return (
       <div className="card card-pad" data-testid="widget-grade-report-empty">
@@ -117,18 +79,13 @@ export function GradeReportWidget({
   const effectiveSubmissionId = submissionId || evaluation.submission_id;
   const isRunning = !isTerminalEvaluationStatus(evaluation.status);
   const report = evaluation.report ?? null;
-  const objectiveMeta = extractObjectiveReportMeta(report?.metrics);
-  const verdict = report?.verdict ?? evaluation.verdict ?? null;
-  const normalizedScore =
-    report?.normalized_score ?? evaluation.effective_normalized_score ?? null;
-
+  const verdict = evaluation.verdict ?? report?.verdict ?? null;
+  const normalizedScore = evaluation.effective_normalized_score ?? report?.normalized_score ?? null;
+  const activeId = evaluation.active_evaluation_id ?? submission?.active_evaluation_id;
+  const active = activeId === evaluation.id;
+  const showRaw = !report?.score_overridden_by && report?.raw_score != null && report.raw_max_score != null;
+  const mixed = verdict === 'SelfCheck' && evaluation.member_evaluations?.some(member => member.earned_points != null);
   const statusLabelKey = `statuses.${evaluation.status}` as TranslationKey;
-  const verdictLabel = verdict
-    ? t(`verdicts.${verdict}` as TranslationKey)
-    : evaluation.status === 'AwaitingReview'
-      ? t('verdicts.AwaitingReview')
-      : '-';
-
   const isHiddenByPolicy =
     evaluation.status === 'Completed' &&
     report === null &&
@@ -140,13 +97,7 @@ export function GradeReportWidget({
       ? { cls: 'badge badge-ok', text: t('report.liveStreamConnected') }
       : connectionMode === 'polling'
         ? { cls: 'badge badge-warn', text: t('report.liveStreamPolling') }
-        : connectionMode === 'closed'
-          ? { cls: 'badge', text: t('report.liveStreamClosed') }
-          : null;
-
-  function toggleCase(key: string) {
-    setExpandedCases((prev) => ({ ...prev, [key]: !prev[key] }));
-  }
+        : null;
 
   const liveProgress = evaluation.live_progress;
   const progressPct =
@@ -159,111 +110,36 @@ export function GradeReportWidget({
       data-testid="widget-grade-report"
       style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}
     >
-      {/* Top summary header card */}
-      <section className="card">
-        <div className="card-head">
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-            <strong style={{ fontSize: '16px' }}>{t('report.title')}</strong>
-            <span className={verdictBadgeClass(verdict, evaluation.status)} data-testid="report-verdict-badge">
-              {verdict ? verdictLabel : t(statusLabelKey)}
-            </span>
-            <span className="badge mono">
-              {t('report.evalSeqLabel')} #{evaluation.eval_seq}
-            </span>
-            {connectionBadge && (
-              <span className={connectionBadge.cls} data-testid="report-connection-badge">
-                {connectionBadge.text}
-              </span>
-            )}
-          </div>
-          {onRefresh && (
-            <button type="button" className="btn btn-xs" onClick={onRefresh}>
+      <section className="card card-pad" style={{ display: 'grid', gap: '12px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+          <strong>{t('report.title')}</strong>
+          <span className={verdictBadgeClass(verdict, evaluation.status)} data-testid="report-verdict-value">
+            {verdict ? t(`verdicts.${verdict}` as TranslationKey) : isHiddenByPolicy ? t('submissions.hiddenValue') : t(statusLabelKey)}
+          </span>
+          <strong data-testid="report-score-value" className="mono" style={{ fontSize: '20px' }}>
+            {verdict === 'SelfCheck' ? (mixed ? t('groupReport.scored') : t('selfCheck.unscored'))
+              : formatNormalizedScore(normalizedScore)}
+            {showRaw ? ` (${report?.raw_score} / ${report?.raw_max_score})` : ''}
+          </strong>
+          {evaluation.effective_points != null && <strong>{points(evaluation.effective_points)} {t('problems.pointsUnit')}</strong>}
+          <span className="badge mono">#{evaluation.eval_seq}</span>
+          {activeId && <span className={active ? 'badge badge-accent' : 'badge'}>{t(active ? 'report.active' : 'report.inactive')}</span>}
+          {evaluation.rejudge_in_progress && <span className="badge badge-warn">{t('submissions.rejudgingBadge')}</span>}
+          {submission && activeId && !active && (onSelectRun ? (
+            <button type="button" className="btn btn-sm" onClick={() => onSelectRun(activeId)}>{t('report.viewActive')}</button>
+          ) : <Link className="btn btn-sm" to={reportUrl(submission, activeId)}>{t('report.viewActive')}</Link>)}
+          <div style={{ display: 'flex', gap: '6px', marginInlineStart: 'auto' }}>
+            {submission && <button type="button" className="btn btn-sm" aria-expanded={historyOpen}
+              onClick={() => setHistoryOpen(!historyOpen)}>{t('report.history')}</button>}
+            {onRefresh && <button type="button" className="btn btn-sm" onClick={() => { setHistoryOpen(false); onRefresh(); }}>
               {t('report.refreshReport')}
-            </button>
-          )}
-        </div>
-
-        <div className="card-pad">
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))',
-              gap: '12px',
-            }}
-          >
-            <div>
-              <div style={{ fontSize: '12px', color: 'var(--text-soft)' }}>
-                {t('report.statusLabel')}
-              </div>
-              <div style={{ fontWeight: 700 }} data-testid="report-status-value">
-                {t(statusLabelKey)}
-              </div>
-            </div>
-            <div>
-              <div style={{ fontSize: '12px', color: 'var(--text-soft)' }}>
-                {t('report.verdictLabel')}
-              </div>
-              <div style={{ fontWeight: 700 }} data-testid="report-verdict-value">
-                {verdict ? verdictLabel : '-'}
-              </div>
-            </div>
-            <div>
-              <div style={{ fontSize: '12px', color: 'var(--text-soft)' }}>
-                {t('report.scoreLabel')}
-              </div>
-              <div className="mono" style={{ fontWeight: 700 }} data-testid="report-score-value">
-                {verdict === 'SelfCheck' ? t('selfCheck.unscored') : formatNormalizedScore(normalizedScore)}
-                {report?.raw_score != null && report?.raw_max_score != null
-                  ? ` (${report.raw_score} / ${report.raw_max_score})`
-                  : ''}
-              </div>
-            </div>
-            <div>
-              <div style={{ fontSize: '12px', color: 'var(--text-soft)' }}>
-                {t('report.updatedAtLabel')}
-              </div>
-              <div className="mono" style={{ fontSize: '13px' }}>
-                {formatDateTime(evaluation.updated_at, locale)}
-              </div>
-            </div>
+            </button>}
           </div>
-
-          {report?.score_overridden_by && (
-            <div className="alert alert-warn" style={{ marginTop: '12px' }} data-testid="report-override-notice">
-              {t('report.overrideNotice')}
-            </div>
-          )}
-
-          {evaluation.status === 'AwaitingReview' && (
-            <div className="alert" style={{ marginTop: '12px' }} data-testid="report-awaiting-review-notice">
-              {t('report.awaitingReviewNotice')}
-            </div>
-          )}
-
-          {isHiddenByPolicy && (
-            <div className="alert" style={{ marginTop: '12px' }} data-testid="report-hidden-notice">
-              {t('report.hiddenFeedbackNotice')}
-            </div>
-          )}
-
-          {report && !report.self_check && <ReviewFeedback report={report} evaluationId={evaluation.id} />}
-          {(report?.summary || evaluation.summary) && (
-            <div
-              style={{
-                marginTop: '12px',
-                padding: '10px 12px',
-                borderRadius: 'var(--radius-sm)',
-                background: 'var(--surface-subtle)',
-                border: '1px solid var(--border)',
-              }}
-            >
-              <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--text-soft)', marginBottom: '4px' }}>
-                {t('report.summaryTitle')}
-              </div>
-              <div style={{ whiteSpace: 'pre-wrap' }}>{report?.summary || evaluation.summary}</div>
-            </div>
-          )}
         </div>
+        {historyOpen && submission && <EvaluationHistory submission={submission} evaluation={evaluation} onSelect={onSelectRun} />}
+        {report?.score_overridden_by && <div className="alert alert-warn" data-testid="report-override-notice">{t('report.overrideNotice')}</div>}
+        {evaluation.status === 'AwaitingReview' && <div className="alert" data-testid="report-awaiting-review-notice">{t('report.awaitingReviewNotice')}</div>}
+        {isHiddenByPolicy && <div className="alert" data-testid="report-hidden-notice">{t('report.hiddenFeedbackNotice')}</div>}
       </section>
 
       {/* Live Progress card while Pending / Running */}
@@ -354,310 +230,35 @@ export function GradeReportWidget({
         </section>
       )}
 
-      {/* Sandboxed Plugin UI Slot (`report_viewer`) or explicit custom slot */}
-      {customReportSlot ? (
-        <div>{customReportSlot}</div>
-      ) : (
-        descriptor &&
-        reportSlotSpec &&
-        reportSlotPayload && (
-          <PluginSlotFrame
-            slot="report_viewer"
-            pluginId={descriptor.plugin_id}
-            resolvedVersion={descriptor.resolved_version}
-            slotSpec={reportSlotSpec}
-            assetsBaseUrl={descriptor.assets_base_url}
-            mode={slotMode}
-            reportMode={reportSlotSpec.mode ?? 'augment'}
-            payload={reportSlotPayload}
-            submissionId={effectiveSubmissionId}
-            artifacts={report?.artifacts ?? []}
-            onFallbackChange={setReportSlotFallback}
-          />
-        )
-      )}
+      {evaluation.member_evaluations?.length ? (
+        <ProblemGroupGradeReport
+          evaluation={evaluation}
+          submissionId={effectiveSubmissionId}
+          memberEvaluations={evaluation.member_evaluations}
+          submission={submission}
+          groupMembers={groupMembers}
+          memberDescriptors={memberDescriptors}
+          slotMode={slotMode}
+          canRejudgeMembers={canRejudgeMembers}
+          canReviewMembers={canReviewMembers}
+          onRejudgeMember={onRejudgeMember}
+          onReviewMember={onReviewMember}
+          onRefresh={onRefresh}
+        />
+      ) : <ReportDetails key={evaluation.id} evaluation={evaluation} submissionId={effectiveSubmissionId}
+        descriptor={descriptor} slotMode={slotMode} customReportSlot={customReportSlot} customReportSlotMode={customReportSlotMode} />}
 
-      {/* Standard host report body (rendered unless actively replaced by a healthy custom slot) */}
-      {!(
-        (customReportSlot && customReportSlotMode === 'replace') ||
-        (descriptor &&
-          reportSlotSpec &&
-          reportSlotPayload &&
-          reportSlotSpec.mode === 'replace' &&
-          !reportSlotFallback)
-      ) && (
-        <>
-          {/* Diagnostic Summary when Failed */}
-          {evaluation.status === 'Failed' && evaluation.diagnostic_summary && (
-            <section className="card card-pad" data-testid="report-diagnostic-summary">
-              <strong style={{ display: 'block', marginBottom: '8px', color: 'var(--err)' }}>
-                {t('report.diagnosticTitle')}
-              </strong>
-              <DiffLogViewerWidget
-                content={JSON.stringify(evaluation.diagnostic_summary, null, 2)}
-                mode="log"
-                title={t('report.diagnosticTitle')}
-                maxHeight={220}
-              />
-            </section>
-          )}
-
-          {/* Problem Group Member Evaluations Report */}
-          {evaluation.member_evaluations && evaluation.member_evaluations.length > 0 && (
-            <ProblemGroupGradeReport
-              evaluation={evaluation}
-              submissionId={effectiveSubmissionId}
-              memberEvaluations={evaluation.member_evaluations}
-              submission={submission}
-              groupMembers={groupMembers}
-              memberDescriptors={memberDescriptors}
-              slotMode={slotMode}
-              canRejudgeMembers={canRejudgeMembers}
-              canReviewMembers={canReviewMembers}
-              onRejudgeMember={onRejudgeMember}
-              onReviewMember={onReviewMember}
-              onRefresh={onRefresh}
-            />
-          )}
-
-          {/* Visual Objective Grading Card (replaces raw Score Items / Stages tables by default) */}
-          {objectiveMeta ? (
-            <ObjectiveGradeCard
-              meta={objectiveMeta}
-              verdict={verdict}
-              rawScore={report?.raw_score}
-              rawMaxScore={report?.raw_max_score}
-            />
-          ) : (
-            <>
-              {/* Score Items Breakdown */}
-              {report?.score_items && report.score_items.length > 0 && (
-            <section className="card" data-testid="report-score-items">
-              <div className="card-head">
-                <strong>{t('report.scoreItemsTitle')}</strong>
-                <span className="badge mono">{report.score_items.length}</span>
-              </div>
-              <div style={{ overflowX: 'auto' }}>
-                <table className="tbl">
-                  <thead>
-                    <tr>
-                      <th>{t('report.colItemId')}</th>
-                      <th>{t('report.colItemLabel')}</th>
-                      <th>{t('report.colItemScore')}</th>
-                      <th>{t('report.colItemVerdict')}</th>
-                      <th>{t('report.colItemComment')}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {report.score_items.map((item) => (
-                      <tr key={item.id}>
-                        <td className="mono">{item.id}</td>
-                        <td>{item.label || '-'}</td>
-                        <td className="mono">
-                          {item.score != null ? item.score : '-'} / {item.max_score}
-                        </td>
-                        <td>
-                          {item.verdict ? (
-                            <span className={verdictBadgeClass(item.verdict)}>
-                              {t(`verdicts.${item.verdict}` as TranslationKey)}
-                            </span>
-                          ) : (
-                            '-'
-                          )}
-                        </td>
-                        <td style={{ whiteSpace: 'pre-wrap' }}>{item.comment || '-'}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </section>
-          )}
-
-          {/* Stages & Case Runs */}
-          {report?.stages && report.stages.length > 0 && (
-            <section className="card" data-testid="report-stages">
-              <div className="card-head">
-                <strong>{t('report.stagesTitle')}</strong>
-                <span className="badge mono">{report.stages.length}</span>
-              </div>
-              <div className="card-pad" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                {report.stages.map((stage) => (
-                  <div
-                    key={stage.stage_id}
-                    style={{
-                      border: '1px solid var(--border)',
-                      borderRadius: 'var(--radius-sm)',
-                      overflow: 'hidden',
-                    }}
-                  >
-                    <div
-                      style={{
-                        padding: '9px 12px',
-                        background: 'var(--surface-subtle)',
-                        borderBottom: '1px solid var(--border)',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: '8px',
-                      }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <strong className="mono">{stage.stage_id}</strong>
-                        {stage.kind && <span className="badge mono">{stage.kind}</span>}
-                      </div>
-                      {stage.verdict && (
-                        <span className={verdictBadgeClass(stage.verdict)}>
-                          {t(`verdicts.${stage.verdict}` as TranslationKey)}
-                        </span>
-                      )}
-                    </div>
-
-                    {stage.case_runs && stage.case_runs.length > 0 && (
-                      <div style={{ overflowX: 'auto' }}>
-                        <table className="tbl">
-                          <thead>
-                            <tr>
-                              <th>{t('report.colCaseId')}</th>
-                              <th>{t('report.colCaseVerdict')}</th>
-                              <th>{t('report.colCaseMetrics')}</th>
-                              <th>{t('report.colCaseAttempt')}</th>
-                              <th>{t('report.colCaseNote')}</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {stage.case_runs.map((cr: CaseRunReport) => {
-                              const rowKey = `${stage.stage_id}::${cr.case_id}`;
-                              const isOpen = Boolean(expandedCases[rowKey]);
-                              return (
-                                <CaseRunRow
-                                  key={rowKey}
-                                  caseRun={cr}
-                                  isOpen={isOpen}
-                                  onToggle={() => toggleCase(rowKey)}
-                                />
-                              );
-                            })}
-                          </tbody>
-                        </table>
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </section>
-          )}
-            </>
-          )}
-        </>
-      )}
-
-      {/* Artifacts Download List — ALWAYS preserved by host even when custom slot runs */}
-      {report?.artifacts && report.artifacts.length > 0 && (
-        <section className="card" data-testid="report-artifacts">
-          <div className="card-head">
-            <strong>{t('report.artifactsTitle')}</strong>
-            <span className="badge mono">{report.artifacts.length}</span>
-          </div>
-          <div style={{ overflowX: 'auto' }}>
-            <table className="tbl">
-              <thead>
-                <tr>
-                  <th>{t('report.colArtifactName')}</th>
-                  <th>{t('report.colArtifactType')}</th>
-                  <th>{t('report.colArtifactSize')}</th>
-                  <th>{t('report.colArtifactVisibility')}</th>
-                  <th>{t('problems.colAction')}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {report.artifacts.map((art, idx) => (
-                  <tr key={`${art.sha256}-${idx}`}>
-                    <td>
-                      <div className="mono" style={{ fontWeight: 600 }}>
-                        {art.name}
-                      </div>
-                      {art.label && (
-                        <div style={{ fontSize: '12px', color: 'var(--text-soft)' }}>
-                          {art.label}
-                        </div>
-                      )}
-                    </td>
-                    <td className="mono">{art.media_type || 'application/octet-stream'}</td>
-                    <td className="mono">{formatBytes(art.size_bytes)}</td>
-                    <td>
-                      <span className="badge mono">{art.visibility || 'public'}</span>
-                    </td>
-                    <td>
-                      <a
-                        className="btn btn-xs btn-primary"
-                        href={submissionsApi.getArtifactDownloadUrl(
-                          effectiveSubmissionId,
-                          art.sha256,
-                        )}
-                        download={art.name}
-                      >
-                        {t('report.downloadArtifact')}
-                      </a>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      )}
+      <section className="card card-pad" style={{ display: 'grid', gap: '8px', overflowWrap: 'anywhere' }}>
+        <div style={{ display: 'flex', gap: '12px', alignItems: 'center', flexWrap: 'wrap', color: 'var(--text-muted)', fontSize: '13px' }}>
+          <strong>{t('report.evalSeqLabel')} #{evaluation.eval_seq}</strong>
+          <span>{t('report.statusLabel')}: <span data-testid="report-status-value">{t(statusLabelKey)}</span></span>
+          <span>{t('report.updatedAtLabel')} · {formatDateTime(evaluation.updated_at, locale)}</span>
+          {connectionBadge && <span className={connectionBadge.cls} data-testid="report-connection-badge">{connectionBadge.text}</span>}
+        </div>
+        {(report?.summary || evaluation.summary) && <div style={{ whiteSpace: 'pre-wrap' }}>{report?.summary || evaluation.summary}</div>}
+      </section>
+      <ReportDiagnostics evaluation={evaluation} />
     </div>
   );
 }
 
-function CaseRunRow({
-  caseRun,
-  isOpen,
-  onToggle,
-}: {
-  caseRun: CaseRunReport;
-  isOpen: boolean;
-  onToggle: () => void;
-}) {
-  const { t } = useLocale();
-  const hasNote = Boolean(caseRun.note && caseRun.note.trim());
-
-  return (
-    <>
-      <tr>
-        <td className="mono">{caseRun.case_id}</td>
-        <td>
-          <span className={verdictBadgeClass(caseRun.verdict)}>
-            {t(`verdicts.${caseRun.verdict}` as TranslationKey)}
-          </span>
-        </td>
-        <td className="mono" style={{ fontSize: '12.5px' }}>
-          {formatMetrics(caseRun.metrics)}
-        </td>
-        <td className="mono">{caseRun.dispatch_attempt ? `#${caseRun.dispatch_attempt}` : '-'}</td>
-        <td>
-          {hasNote ? (
-            <button type="button" className="btn btn-xs" onClick={onToggle}>
-              {isOpen ? t('report.hideDetail') : t('report.toggleDetail')}
-            </button>
-          ) : (
-            '-'
-          )}
-        </td>
-      </tr>
-      {hasNote && isOpen && (
-        <tr>
-          <td colSpan={5} style={{ background: 'var(--surface-subtle)' }}>
-            <DiffLogViewerWidget
-              content={caseRun.note || ''}
-              title={caseRun.case_id}
-              mode="auto"
-              maxHeight={240}
-            />
-          </td>
-        </tr>
-      )}
-    </>
-  );
-}

@@ -55,6 +55,14 @@ test('A student can revisit a group report after its only publication is archive
       return (await result.json()).evaluation.status;
     }, { timeout: 30_000 }).toBe('Completed');
 
+    const rejudge = await author.request.post(`${baseUrl}/api/v1/submissions/${submission.id}/rejudge`, { headers, data: {} });
+    expect(rejudge.status(), await rejudge.text()).toBe(202);
+    const active = (await rejudge.json()).evaluation.id;
+    await expect.poll(async () => {
+      const result = await page.request.get(`${baseUrl}/api/v1/submissions/${submission.id}`);
+      return (await result.json()).submission.active_evaluation_id;
+    }).toBe(active);
+
     const archived = await author.request.post(`${url}/revisions/${revision.id}/archive`, { headers });
     expect(archived.status(), await archived.text()).toBe(200);
     expect((await page.request.get(`${url}/revisions/${revision.id}?view=solve`)).status()).toBe(404);
@@ -67,6 +75,16 @@ test('A student can revisit a group report after its only publication is archive
     await expect(page.getByTestId('subtab-solve')).toBeDisabled();
     await expect(page.getByRole('button', { name: /重新提交|Resubmit/ })).toHaveCount(0);
     await expect(page.getByTestId('rejudge-member-btn-prime')).toHaveCount(0);
+
+    await page.setViewportSize({ width: 1120, height: 700 });
+    await page.getByTestId('locale-toggle').click();
+    await page.getByTestId('theme-toggle').click();
+    await page.getByRole('button', { name: /运行历史|Run history/ }).press('Enter');
+    await page.getByRole('link', { name: /#1.*40%/ }).press('Enter');
+    await expect(page).toHaveURL(new RegExp('evaluationId=' + evaluation.id));
+    await page.getByRole('link', { name: /查看生效结果|View active result/ }).click();
+    await expect(page).toHaveURL(new RegExp('evaluationId=' + active));
+    await expect(page.getByTestId('group-report-total-points')).toContainText('2 / 5');
 
     await page.getByTestId('subtab-submissions').click();
     const history = page.getByTestId('subpage-submissions');

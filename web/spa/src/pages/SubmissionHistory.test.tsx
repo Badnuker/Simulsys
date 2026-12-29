@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -66,6 +66,38 @@ describe('Historical submission reports', () => {
     window.localStorage.clear();
   });
 
+  it('does not restore withdrawn grades when an earlier filtered request arrives late', async () => {
+    const user = userEvent.setup();
+    const delayed = deferredResponse();
+    let first = true;
+    openPage('/submissions', (url) => {
+      if (!url.startsWith('/api/v1/submissions?')) return json({ problems: [] });
+      if (first) {
+        first = false;
+        return delayed.response;
+      }
+      return json({ submissions: [{ ...submission, effective_verdict: null, effective_normalized_score: null }] });
+    });
+    await user.selectOptions(screen.getByTestId('submissions-status-filter'), 'Completed');
+    const history = await screen.findByTestId('submissions-table');
+    expect(history).toHaveTextContent('Hidden');
+    await act(async () => delayed.json({ submissions: [submission], next_cursor: 'previous' }));
+    expect(history).toHaveTextContent('Hidden');
+    expect(history).not.toHaveTextContent('Accepted');
+    expect(screen.queryByRole('button', { name: 'Load More' })).not.toBeInTheDocument();
+  });
+  it('counts a real zero in the scored portion without scoring self-check members', async () => {
+    openPage('/submissions', (url) => url.startsWith('/api/v1/submissions?') ? json({ submissions: [
+      { ...submission, effective_verdict: 'SelfCheck', effective_normalized_score: null,
+        scored_portion: { earned: 0, maximum: 30, self_check: 70 } },
+      { ...submission, id: 'essay', effective_verdict: 'SelfCheck', effective_normalized_score: null },
+    ] }) : json({ problems: [] }));
+    const row = (await screen.findByTitle('previous')).closest('tr')!;
+    expect(row).toHaveTextContent('Scored portion 0 / 30');
+    expect(row).toHaveTextContent('Self-check coverage 70');
+    expect(row).not.toHaveTextContent('0%');
+    expect(screen.getByTitle('essay').closest('tr')).toHaveTextContent('Not scored');
+  });
   it('opens an archived result and its authorized artifact from My Submissions without access to the paper', async () => {
     const user = userEvent.setup();
     const digest = 'a'.repeat(64);
@@ -134,6 +166,81 @@ describe('Historical submission reports', () => {
     expect(screen.queryByRole('button', { name: 'Resubmit' })).not.toBeInTheDocument();
   });
 
+  it('removes an inaccessible report on refresh and retries without reusing the old grade', async () => {
+    const user = userEvent.setup();
+    let access = true;
+    openPage('/problems/quiz?tab=report&submissionId=previous', (url) => {
+      if (url === '/api/v1/problems/quiz?view=solve') return archived();
+      if (url === '/api/v1/submissions/previous') return json({ submission });
+      if (url === '/api/v1/evaluations/rejudge') return access ? json({ evaluation }) : json({}, 403);
+      return json({}, 404);
+    });
+    await screen.findByText('Accepted on rejudge');
+    access = false;
+    await user.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Grade report not found or access denied.');
+    expect(screen.queryByText('Accepted on rejudge')).not.toBeInTheDocument();
+    expect(screen.queryByText('100%')).not.toBeInTheDocument();
+    access = true;
+    await user.click(screen.getByRole('button', { name: /Retry/i }));
+    expect(await screen.findByText('Accepted on rejudge')).toBeVisible();
+  });
+  it('keeps newly withdrawn feedback hidden when a stale report refresh finishes', async () => {
+    const user = userEvent.setup();
+    const delayed = deferredResponse();
+    let request = 0;
+    openPage('/problems/quiz?tab=report&submissionId=previous', (url) => {
+      if (url === '/api/v1/problems/quiz?view=solve') return archived();
+      if (url.startsWith('/api/v1/submissions?')) return json({ submissions: [submission] });
+      if (url === '/api/v1/submissions/previous') return json({ submission });
+      if (url === '/api/v1/evaluations/rejudge') {
+        request++;
+        if (request === 1) return json({ evaluation });
+        if (request === 2) return delayed.response;
+        return json({ evaluation: { ...evaluation, verdict: null, effective_normalized_score: null, report: null } });
+      }
+      return json({}, 404);
+    });
+    await screen.findByText('Accepted on rejudge');
+    const refresh = screen.getByRole('button', { name: 'Refresh' });
+    await user.click(refresh);
+    await user.click(refresh);
+    await screen.findByText(/hidden by the active assessment/);
+    await act(async () => delayed.json({ evaluation }));
+    expect(screen.queryByText('Accepted on rejudge')).not.toBeInTheDocument();
+    await user.click(screen.getByTestId('subtab-submissions'));
+    expect(screen.getByTestId('subpage-submissions')).toHaveTextContent('Hidden');
+    expect(screen.getByTestId('subpage-submissions')).not.toHaveTextContent('100%');
+  });
+  it('opens an older run from the active report without attributing current points to it', async () => {
+    const user = userEvent.setup();
+    const active = { ...evaluation, active_evaluation_id: evaluation.id, effective_points: 17,
+      effective_normalized_score: 0.85, has_review_record: true,
+      report: { verdict: 'Accepted', normalized_score: 0.85, raw_score: 100, raw_max_score: 100,
+        score_overridden_by: 'review', review_comment: 'Allow for rounding' } };
+    const original = { ...evaluation, id: 'first-run', active_evaluation_id: evaluation.id,
+      eval_seq: 1, trigger_kind: 'initial', verdict: 'WrongAnswer', effective_normalized_score: 0,
+      report: { verdict: 'WrongAnswer', normalized_score: 0, summary: 'Before correction' } };
+    openPage('/problems/quiz?tab=report&submissionId=previous', (url) => {
+      if (url === '/api/v1/problems/quiz?view=solve') return archived();
+      if (url === '/api/v1/submissions/previous') return json({ submission });
+      if (url === '/api/v1/submissions/previous/evaluations') return json({ evaluations: [active, original] });
+      if (url === '/api/v1/evaluations/rejudge') return json({ evaluation: active });
+      if (url === '/api/v1/evaluations/first-run') return json({ evaluation: original });
+      return json({}, 404);
+    });
+    expect(await screen.findByText('Allow for rounding')).toBeVisible();
+    expect(screen.getByTestId('report-score-value')).toHaveTextContent('85%');
+    expect(screen.getByTestId('report-score-value')).not.toHaveTextContent('100 / 100');
+    expect(screen.getByText('17 pts')).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'Run history' }));
+    await user.click(await screen.findByRole('link', { name: /#1.*Wrong Answer/i }));
+    await screen.findByText('Before correction');
+    expect(screen.getByTestId('report-score-value')).toHaveTextContent('0%');
+    expect(screen.queryByText('17 pts')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('link', { name: 'View active result' }));
+    expect(await screen.findByText('Allow for rounding')).toBeVisible();
+  });
   it('uses frozen group member metadata and keeps the active rejudge intact when refreshing an earlier run', async () => {
     const user = userEvent.setup();
     const member = {

@@ -168,6 +168,53 @@ func TestSubmissionsList_PaginationFiltersRoleScopingAndRedaction(t *testing.T) 
 	if len(adminWrong.Submissions) != 2 {
 		t.Fatalf("admin Completed+WrongAnswer: want 2, got %d", len(adminWrong.Submissions))
 	}
+
+	// Closing this activity tightens its policy. No old score, review state,
+	// verdict filter or continuation cursor can reveal the withdrawn result.
+	tight := e.createAssessment(t, e.inst1, map[string]any{"during_assessment": "full_feedback", "after_assessment": "none"})
+	path := "/api/v1/assessments/" + tight
+	item := e.mountItem(t, e.inst1, tight, prob1, 40, nil)
+	startAssessment(t, e.stuA, path)
+	graded := submitAssessment(t, e.stuA, path+"/items/"+item, "4")
+	evalID := graded.Evaluation.ID.String()
+	awaitAssessmentEvaluation(t, e.inst1, evalID)
+	responseJSON(t, e.inst1.DoJSON(t, http.MethodPost, evalRoute+evalID+"/reviews", map[string]any{
+		"kind": "score_override", "normalized_score": 0.25, "comment": "withdrawn",
+	}), http.StatusCreated, nil)
+	filter := "/api/v1/submissions?problem_id=" + prob1 + "&verdict=Accepted&limit=1"
+	before := fetchList(e.stuA, filter)
+	if len(before.Submissions) != 1 || before.Submissions[0].ID != graded.Submission.ID || before.NextCursor == nil {
+		t.Fatalf("missing authorized result before close: %+v", before)
+	}
+	if detail := scheduleEvaluation(t, e.stuA, evalID); detail["effective_points"] != 10.0 || detail["has_review_record"] != true {
+		t.Fatalf("missing reviewed points: %+v", detail)
+	}
+	responseJSON(t, e.inst1.DoJSON(t, http.MethodPost, path+"/close", nil), http.StatusNoContent, nil)
+	after := fetchList(e.stuA, filter)
+	if len(after.Submissions) != 1 || after.Submissions[0].ID != subA1.Submission.ID || after.NextCursor != nil {
+		t.Fatalf("hidden result affected visible practice page: %+v", after)
+	}
+	visible := fetchList(e.stuA, "/api/v1/submissions?assessment_id="+tight)
+	if len(visible.Submissions) != 1 {
+		t.Fatalf("submission must remain reachable: %+v", visible)
+	}
+	for _, view := range []service.SubmissionView{visible.Submissions[0], getAssessmentSubmission(t, e.stuA, graded.Submission.ID.String())} {
+		if view.EffectivePoints != nil || view.EffectiveVerdict != nil || view.EffectiveNormalizedScore != nil || view.HasReviewRecord || view.ScoredPortion != nil {
+			t.Fatalf("withdrawn submission result: %+v", view)
+		}
+	}
+	var history struct {
+		Evaluations []service.EvaluationView `json:"evaluations"`
+	}
+	responseJSON(t, e.stuA.DoJSON(t, http.MethodGet, "/api/v1/submissions/"+graded.Submission.ID.String()+"/evaluations", nil), http.StatusOK, &history)
+	if len(history.Evaluations) != 1 {
+		t.Fatalf("missing run: %+v", history)
+	}
+	for _, run := range []service.EvaluationView{history.Evaluations[0], getAssessmentEvaluation(t, e.stuA.DoJSON(t, http.MethodGet, evalRoute+evalID, nil))} {
+		if run.Verdict != nil || run.EffectiveNormalizedScore != nil || run.AutoNormalizedScore != nil || run.EffectivePoints != nil || run.HasReviewRecord || run.Summary != "" || run.Report != nil {
+			t.Fatalf("withdrawn evaluation result: %+v", run)
+		}
+	}
 }
 
 type sseEvalFrame struct {

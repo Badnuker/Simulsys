@@ -396,6 +396,7 @@ export interface SubmissionView {
   effective_verdict?: Verdict | string | null;
   effective_normalized_score?: number | null;
   effective_points?: number | null;
+  scored_portion?: { earned: number; maximum: number; self_check: number };
   has_review_record: boolean;
   late_waived: boolean;
   created_at: string;
@@ -432,6 +433,10 @@ export interface MemberEvaluationView {
 export interface EvaluationView {
   id: string;
   submission_id: string;
+  active_evaluation_id?: string | null;
+  rejudge_in_progress?: boolean;
+  effective_points?: number | null;
+  has_review_record?: boolean;
   parent_evaluation_id?: string | null;
   group_member_id?: string | null;
   eval_seq: number;

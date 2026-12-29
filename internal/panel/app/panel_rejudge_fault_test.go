@@ -104,6 +104,17 @@ func TestPanel_RejudgeKeepsNewerScoreOnOutOfOrderFailureAndCancel(t *testing.T) 
 	assertActiveRejudge(t, e.stuA, sub, b.ID, "Completed", true, false, &newScore, &newPoints)
 	rejudgeScore(t, e.inst1, path, sub, newPoints, &newScore)
 
+	// The pending run, the old run and the live report all identify the same
+	// effective evaluation; only that run carries the post-penalty points.
+	for _, id := range []string{sub.Evaluation.ID.String(), a.ID.String(), b.ID.String()} {
+		view := scheduleEvaluation(t, e.stuA, id)
+		if view["active_evaluation_id"] != b.ID.String() || view["rejudge_in_progress"] != true {
+			t.Fatalf("run %s cannot distinguish the effective rejudge: %+v", id, view)
+		}
+		if id == b.ID.String() && view["effective_points"] != newPoints || id != b.ID.String() && view["effective_points"] != nil {
+			t.Fatalf("run %s has wrong points: %+v", id, view)
+		}
+	}
 	scheduleReport(t, node, scheduleCompleted(held))
 	f.expectAck(t, held.GetLeaseId(), simulsysv1.AckStatus_ACK_STATUS_ACCEPTED)
 	if got := scheduleEvaluation(t, e.inst1, a.ID.String())["status"]; got != "Completed" {

@@ -556,7 +556,7 @@ test.describe('Assessment entry type matrix', () => {
               allowed_languages: ['cpp'],
               time_limit_ms: 1000,
               memory_limit_mb: 256,
-              cases: [{ id: '1', input: 'cases/1.in', output: 'cases/1.out', points: 100 }],
+              cases: [{ id: '1', input: 'cases/1.in', output: 'cases/1.out', points: 100, visibility: 'public' }],
             },
           });
           const upload = await admin.request.post(
@@ -629,6 +629,13 @@ test.describe('Assessment entry type matrix', () => {
           timeout: 30_000,
         });
         await expect(student.page.getByTestId('report-verdict-value')).toContainText(/Accepted|通过/);
+        if (kind === 'code') {
+          const frame = student.page.frameLocator('[data-testid="plugin-slot-iframe-report_viewer"]');
+          const cases = frame.getByTestId('oi-standard-compact');
+          await cases.locator('summary').press('Enter');
+          await expect(cases.getByRole('row').filter({ hasText: 'Accepted' }).first()).toBeVisible();
+          await expect(student.page.getByTestId('report-stages')).toHaveCount(0);
+        }
       } finally {
         for (const context of contexts) await context.close();
       }

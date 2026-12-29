@@ -33,6 +33,14 @@ type Submission struct {
 	LateWaived               bool
 	CreatedAt                time.Time
 	RejudgeInProgress        bool
+	ScoredPortion            *ScoredPortion
+}
+
+// ScoredPortion describes a mixed practice group, never a whole-group grade.
+type ScoredPortion struct {
+	Earned    float64 `json:"earned"`
+	Maximum   float64 `json:"maximum"`
+	SelfCheck float64 `json:"self_check"`
 }
 
 // SubmissionStore provides typed SQL-first PostgreSQL access to submissions.
@@ -75,9 +83,22 @@ func (s *SubmissionStore) CreateTx(ctx context.Context, tx pgx.Tx, sub Submissio
 	return err
 }
 
-// Read the effective projection and progress hint in the same MVCC snapshot.
-const rejudgeInProgressColumn = `, EXISTS (SELECT 1 FROM evaluations e
-	WHERE e.submission_id=submissions.id AND e.trigger_kind <> 'initial' AND e.status IN ('Pending','Running'))`
+// Keep the projection, progress hint and latest member runs in one MVCC snapshot.
+// Only a mixed practice group has both a SelfCheck verdict and scored members.
+const submissionResultColumns = `, EXISTS (SELECT 1 FROM evaluations e
+	WHERE e.submission_id=submissions.id AND e.trigger_kind <> 'initial' AND e.status IN ('Pending','Running')),
+	CASE WHEN assessment_id IS NULL AND effective_verdict = 'SelfCheck' THEN (
+		SELECT json_build_object(
+			'earned', SUM(member_points * effective_normalized_score),
+			'maximum', SUM(member_points) FILTER (WHERE effective_normalized_score IS NOT NULL),
+			'self_check', SUM(member_points) FILTER (WHERE verdict = 'SelfCheck'))
+		FROM (
+			SELECT DISTINCT ON (group_member_id) member_points, effective_normalized_score, verdict
+			FROM evaluations WHERE parent_evaluation_id = submissions.active_evaluation_id
+			ORDER BY group_member_id, eval_seq DESC
+		) latest
+		HAVING COUNT(effective_normalized_score) > 0
+	) END`
 
 // GetByID fetches a Submission by primary key.
 func (s *SubmissionStore) GetByID(ctx context.Context, id uuid.UUID) (Submission, error) {
@@ -87,7 +108,7 @@ func (s *SubmissionStore) GetByID(ctx context.Context, id uuid.UUID) (Submission
 		       answer_payload_json, is_late, late_penalty_ratio,
 		       active_evaluation_id, next_eval_seq,
 		       effective_status, effective_verdict, effective_normalized_score, effective_points,
-		       has_review_record, late_waived, created_at`+rejudgeInProgressColumn+`
+		       has_review_record, late_waived, created_at`+submissionResultColumns+`
 		FROM submissions
 		WHERE id = $1`, id), true)
 }
@@ -112,7 +133,7 @@ func (s *SubmissionStore) List(ctx context.Context, f SubmissionFilter) ([]Submi
 		       answer_payload_json, is_late, late_penalty_ratio,
 		       active_evaluation_id, next_eval_seq,
 		       effective_status, effective_verdict, effective_normalized_score, effective_points,
-		       has_review_record, late_waived, created_at`+rejudgeInProgressColumn+`
+		       has_review_record, late_waived, created_at`+submissionResultColumns+`
 		FROM submissions
 		WHERE ($1::uuid IS NULL OR user_id = $1)
 		  AND ($2::uuid IS NULL OR problem_id = $2)
@@ -141,7 +162,7 @@ func (s *SubmissionStore) ListAssessment(ctx context.Context, assessmentID uuid.
 		       answer_payload_json, is_late, late_penalty_ratio,
 		       active_evaluation_id, next_eval_seq,
 		       effective_status, effective_verdict, effective_normalized_score, effective_points,
-		       has_review_record, late_waived, created_at`+rejudgeInProgressColumn+`
+		       has_review_record, late_waived, created_at`+submissionResultColumns+`
 		FROM submissions
 		WHERE assessment_id=$1 AND ($2::uuid IS NULL OR submission_order>(
 			SELECT submission_order FROM submissions WHERE id=$2 AND assessment_id=$1))
@@ -249,7 +270,7 @@ func (s *SubmissionStore) IsRevisionReferenced(ctx context.Context, tx pgx.Tx, r
 	return exists, err
 }
 
-func scanSubmission(row rowScanner, includeRejudgeProgress bool) (Submission, error) {
+func scanSubmission(row rowScanner, includeResults bool) (Submission, error) {
 	var sub Submission
 	dest := []any{
 		&sub.ID, &sub.UserID, &sub.ProblemID, &sub.ProblemRevisionID,
@@ -259,8 +280,8 @@ func scanSubmission(row rowScanner, includeRejudgeProgress bool) (Submission, er
 		&sub.EffectiveStatus, &sub.EffectiveVerdict, &sub.EffectiveNormalizedScore, &sub.EffectivePoints,
 		&sub.HasReviewRecord, &sub.LateWaived, &sub.CreatedAt,
 	}
-	if includeRejudgeProgress {
-		dest = append(dest, &sub.RejudgeInProgress)
+	if includeResults {
+		dest = append(dest, &sub.RejudgeInProgress, &sub.ScoredPortion)
 	}
 	err := row.Scan(dest...)
 	if errors.Is(err, pgx.ErrNoRows) {

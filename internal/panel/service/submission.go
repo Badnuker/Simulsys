@@ -74,26 +74,27 @@ type CreateFreePracticeSubmissionInput struct {
 
 // SubmissionView is the JSON view returned for a Submission.
 type SubmissionView struct {
-	ID                       uuid.UUID       `json:"id"`
-	UserID                   uuid.UUID       `json:"user_id"`
-	ProblemID                uuid.UUID       `json:"problem_id"`
-	ProblemRevisionID        uuid.UUID       `json:"problem_revision_id"`
-	AssessmentID             *uuid.UUID      `json:"assessment_id"`
-	AssessmentItemID         *uuid.UUID      `json:"assessment_item_id"`
-	AssessmentAttemptID      *uuid.UUID      `json:"assessment_attempt_id"`
-	AnswerPayload            json.RawMessage `json:"answer_payload"`
-	FileDownloadRestricted   bool            `json:"file_download_restricted,omitempty"`
-	IsLate                   bool            `json:"is_late"`
-	LatePenaltyRatio         float64         `json:"late_penalty_ratio"`
-	ActiveEvaluationID       *uuid.UUID      `json:"active_evaluation_id"`
-	RejudgeInProgress        bool            `json:"rejudge_in_progress"`
-	EffectiveStatus          string          `json:"effective_status"`
-	EffectiveVerdict         *string         `json:"effective_verdict"`
-	EffectiveNormalizedScore *float64        `json:"effective_normalized_score"`
-	EffectivePoints          *float64        `json:"effective_points,omitempty"`
-	HasReviewRecord          bool            `json:"has_review_record"`
-	LateWaived               bool            `json:"late_waived"`
-	CreatedAt                time.Time       `json:"created_at"`
+	ID                       uuid.UUID            `json:"id"`
+	UserID                   uuid.UUID            `json:"user_id"`
+	ProblemID                uuid.UUID            `json:"problem_id"`
+	ProblemRevisionID        uuid.UUID            `json:"problem_revision_id"`
+	AssessmentID             *uuid.UUID           `json:"assessment_id"`
+	AssessmentItemID         *uuid.UUID           `json:"assessment_item_id"`
+	AssessmentAttemptID      *uuid.UUID           `json:"assessment_attempt_id"`
+	AnswerPayload            json.RawMessage      `json:"answer_payload"`
+	FileDownloadRestricted   bool                 `json:"file_download_restricted,omitempty"`
+	IsLate                   bool                 `json:"is_late"`
+	LatePenaltyRatio         float64              `json:"late_penalty_ratio"`
+	ActiveEvaluationID       *uuid.UUID           `json:"active_evaluation_id"`
+	RejudgeInProgress        bool                 `json:"rejudge_in_progress"`
+	EffectiveStatus          string               `json:"effective_status"`
+	EffectiveVerdict         *string              `json:"effective_verdict"`
+	EffectiveNormalizedScore *float64             `json:"effective_normalized_score"`
+	EffectivePoints          *float64             `json:"effective_points,omitempty"`
+	ScoredPortion            *store.ScoredPortion `json:"scored_portion,omitempty"`
+	HasReviewRecord          bool                 `json:"has_review_record"`
+	LateWaived               bool                 `json:"late_waived"`
+	CreatedAt                time.Time            `json:"created_at"`
 }
 
 // EvaluationView is the JSON view returned for an Evaluation, including role-redacted Grade Report
@@ -101,6 +102,10 @@ type SubmissionView struct {
 type EvaluationView struct {
 	ID                       uuid.UUID                       `json:"id"`
 	SubmissionID             uuid.UUID                       `json:"submission_id"`
+	ActiveEvaluationID       *uuid.UUID                      `json:"active_evaluation_id,omitempty"`
+	RejudgeInProgress        bool                            `json:"rejudge_in_progress,omitempty"`
+	EffectivePoints          *float64                        `json:"effective_points,omitempty"`
+	HasReviewRecord          bool                            `json:"has_review_record,omitempty"`
 	ParentEvaluationID       *uuid.UUID                      `json:"parent_evaluation_id,omitempty"`
 	GroupMemberID            *string                         `json:"group_member_id,omitempty"`
 	EvalSeq                  int                             `json:"eval_seq"`
@@ -618,7 +623,7 @@ func (s *SubmissionService) ListSubmissionEvaluations(ctx context.Context, actor
 	}
 	out := make([]EvaluationView, 0, len(evals))
 	for _, ev := range evals {
-		out = append(out, redactEvaluationView(toEvaluationView(ev, nil, nil), visibility, ev.LatestReviewID != nil))
+		out = append(out, visibleRun(sub, ev, visibility, nil, nil))
 	}
 	return out, nil
 }
@@ -916,6 +921,22 @@ func redactEvaluationView(ev EvaluationView, v rbac.VisibilityPolicy, reviewed b
 	return ev
 }
 
+// Points include assessment weighting and late penalties. They are a projection
+// of the active run only, not the raw points of a selected historical run.
+func visibleRun(sub store.Submission, ev store.Evaluation, visibility rbac.VisibilityPolicy, report *gradereport.GradeReport, diagnostic any) EvaluationView {
+	view := redactEvaluationView(toEvaluationView(ev, report, diagnostic), visibility, ev.LatestReviewID != nil)
+	view.ActiveEvaluationID = sub.ActiveEvaluationID
+	view.RejudgeInProgress = sub.RejudgeInProgress
+	if visibility.Level != rbac.VisibilityNone {
+		view.HasReviewRecord = ev.LatestReviewID != nil
+		if sub.ActiveEvaluationID != nil && *sub.ActiveEvaluationID == ev.ID {
+			view.EffectivePoints = sub.EffectivePoints
+			view.HasReviewRecord = sub.HasReviewRecord
+		}
+	}
+	return view
+}
+
 // GetEvaluation returns an Evaluation along with its role- and visibility-redacted Grade Report
 // and 3-tier redacted DiagnosticSummary.
 func (s *SubmissionService) GetEvaluation(ctx context.Context, actor *auth.Principal, evaluationID uuid.UUID) (EvaluationView, error) {
@@ -982,7 +1003,7 @@ func (s *SubmissionService) GetEvaluation(ctx context.Context, actor *auth.Princ
 		diagView = s.loadRedactedDiagnosticSummary(ctx, role, ev.ID)
 	}
 
-	view := redactEvaluationView(toEvaluationView(ev, report, diagView), visibility, ev.LatestReviewID != nil)
+	view := visibleRun(sub, ev, visibility, report, diagView)
 	memberEvals, err := s.loadGroupMemberEvaluations(ctx, role, sub, ev, visibility)
 	if err != nil {
 		return EvaluationView{}, err
@@ -1245,6 +1266,7 @@ func toSubmissionView(sub store.Submission) SubmissionView {
 		EffectiveVerdict:         sub.EffectiveVerdict,
 		EffectiveNormalizedScore: sub.EffectiveNormalizedScore,
 		EffectivePoints:          sub.EffectivePoints,
+		ScoredPortion:            sub.ScoredPortion,
 		HasReviewRecord:          sub.HasReviewRecord,
 		LateWaived:               sub.LateWaived,
 		CreatedAt:                sub.CreatedAt,

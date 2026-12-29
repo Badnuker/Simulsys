@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { problemsApi, type PracticeListItem } from '../api/problems';
 import { submissionsApi } from '../api/submissions';
 import { useLocale } from '../contexts/LocaleContext';
 import type { TranslationKey } from '../i18n';
 import type { EvaluationStatus, SubmissionView, Verdict } from '../types/api';
-import { formatDateTime, formatNormalizedScore, shortId, verdictBadgeClass } from '../utils/format';
+import { reportUrl } from '../components/widgets/EvaluationHistory';
+import { SubmissionResultCells } from '../components/widgets/SubmissionResult';
+import { formatDateTime, shortId } from '../utils/format';
 
 const STATUS_OPTIONS: readonly EvaluationStatus[] = [
   'Pending',
@@ -59,62 +61,52 @@ export function SubmissionsPage() {
     return map;
   }, [problems]);
 
-  const loadFirstPage = useCallback(async () => {
-    setLoading(true);
+  const pending = useRef<AbortController | null>(null);
+  const loadPage = useCallback(async (after?: string) => {
+    pending.current?.abort();
+    const controller = new AbortController();
+    pending.current = controller;
+    const { signal } = controller;
+    setLoading(!after);
+    setLoadingMore(!!after);
     setError(null);
+    if (!after) {
+      setSubmissions([]);
+      setNextCursor(null);
+    }
     try {
       const res = await submissionsApi.list({
         problem_id: problemId || undefined,
         status: status || undefined,
         verdict: verdict || undefined,
+        after,
         limit: 20,
-      });
-      setSubmissions(res.submissions ?? []);
+      }, signal);
+      if (signal.aborted) return;
+      const page = res.submissions ?? [];
+      setSubmissions((prev) => after ? [...prev, ...page] : page);
       setNextCursor(res.next_cursor ?? null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('common.unknownError'));
+      if (!signal.aborted) setError(err instanceof Error ? err.message : t('common.unknownError'));
     } finally {
-      setLoading(false);
+      if (!signal.aborted) {
+        setLoading(false);
+        setLoadingMore(false);
+      }
     }
   }, [problemId, status, t, verdict]);
 
   useEffect(() => {
-    void loadFirstPage();
-  }, [loadFirstPage]);
-
-  async function handleLoadMore() {
-    if (!nextCursor || loadingMore) return;
-    setLoadingMore(true);
-    try {
-      const res = await submissionsApi.list({
-        problem_id: problemId || undefined,
-        status: status || undefined,
-        verdict: verdict || undefined,
-        after: nextCursor,
-        limit: 20,
-      });
-      setSubmissions((prev) => [...prev, ...(res.submissions ?? [])]);
-      setNextCursor(res.next_cursor ?? null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('common.unknownError'));
-    } finally {
-      setLoadingMore(false);
-    }
-  }
+    void loadPage();
+    return () => pending.current?.abort();
+  }, [loadPage]);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
       <div className="page-head">
-        <div>
-          <h1 className="page-title">
-            {t('submissions.title')}
-          </h1>
-          <p style={{ margin: 0, color: 'var(--text-muted)', fontSize: '14px' }}>
-            {t('submissions.subtitle')}
-          </p>
-        </div>
+        <h1 className="page-title">{t('submissions.title')}</h1>
 
-        <button type="button" className="btn btn-sm" onClick={() => void loadFirstPage()}>
+        <button type="button" className="btn btn-sm" onClick={() => void loadPage()}>
           {t('submissions.refresh')}
         </button>
       </div>
@@ -127,6 +119,7 @@ export function SubmissionsPage() {
         <select
           className="input"
           style={{ width: 'auto', minWidth: '200px' }}
+          aria-label={t('submissions.colProblem')}
           value={problemId}
           onChange={(e) => setProblemId(e.target.value)}
           data-testid="submissions-problem-filter"
@@ -142,6 +135,7 @@ export function SubmissionsPage() {
         <select
           className="input"
           style={{ width: 'auto', minWidth: '150px' }}
+          aria-label={t('submissions.colStatus')}
           value={status}
           onChange={(e) => setStatus(e.target.value)}
           data-testid="submissions-status-filter"
@@ -157,6 +151,7 @@ export function SubmissionsPage() {
         <select
           className="input"
           style={{ width: 'auto', minWidth: '160px' }}
+          aria-label={t('submissions.colVerdict')}
           value={verdict}
           onChange={(e) => setVerdict(e.target.value)}
           data-testid="submissions-verdict-filter"
@@ -170,14 +165,14 @@ export function SubmissionsPage() {
         </select>
       </div>
 
-      {error && <div className="alert alert-err">{error}</div>}
+      {error && <div className="alert alert-err" role="alert">{error}</div>}
 
       <section className="card">
         {loading ? (
           <div className="card-pad" style={{ color: 'var(--text-muted)' }}>
             {t('common.loading')}
           </div>
-        ) : submissions.length === 0 ? (
+        ) : error && !submissions.length ? null : submissions.length === 0 ? (
           <div className="card-pad" style={{ color: 'var(--text-muted)' }}>
             {t('submissions.empty')}
           </div>
@@ -198,16 +193,8 @@ export function SubmissionsPage() {
                 </thead>
                 <tbody>
                   {submissions.map((sub) => {
-                    const reportQuery = new URLSearchParams({
-                      tab: 'report',
-                      submissionId: sub.id,
-                    });
-                    if (sub.active_evaluation_id) {
-                      reportQuery.set('evaluationId', sub.active_evaluation_id);
-                    }
                     const problem = problemsById.get(sub.problem_id);
                     const problemHref = `/problems/${sub.problem_id}`;
-                    const reportHref = `${problemHref}?${reportQuery.toString()}`;
                     return (
                       <tr key={sub.id}>
                         <td className="mono" title={sub.id}>{shortId(sub.id)}</td>
@@ -220,52 +207,12 @@ export function SubmissionsPage() {
                             {problem?.title || shortId(sub.problem_id)}
                           </Link>
                         </td>
-                        <td>
-                          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                            <span className="badge">
-                              {t(`statuses.${sub.effective_status}` as TranslationKey)}
-                            </span>
-                            {sub.rejudge_in_progress && (
-                              <span className="badge badge-warn">
-                                {t('submissions.rejudgingBadge')}
-                              </span>
-                            )}
-                            {sub.is_late && (
-                              <span className="badge badge-warn">{t('submissions.lateBadge')}</span>
-                            )}
-                            {sub.has_review_record && (
-                              <span className="badge badge-purple">
-                                {t('submissions.reviewedBadge')}
-                              </span>
-                            )}
-                          </div>
-                        </td>
-                        <td>
-                          {sub.effective_verdict ? (
-                            <span
-                              className={verdictBadgeClass(
-                                sub.effective_verdict,
-                                sub.effective_status,
-                              )}
-                            >
-                              {t(`verdicts.${sub.effective_verdict}` as TranslationKey)}
-                            </span>
-                          ) : (
-                            <span style={{ color: 'var(--text-soft)', fontSize: '13px' }}>
-                              {sub.effective_status === 'Completed'
-                                ? t('submissions.hiddenValue')
-                                : '-'}
-                            </span>
-                          )}
-                        </td>
-                        <td className="mono">
-                          {sub.effective_verdict === 'SelfCheck' ? t('selfCheck.unscored') : formatNormalizedScore(sub.effective_normalized_score)}
-                        </td>
+                        <SubmissionResultCells submission={sub} />
                         <td className="mono" style={{ fontSize: '13px', color: 'var(--text-soft)' }}>
                           {formatDateTime(sub.created_at, locale)}
                         </td>
                         <td>
-                          <Link to={reportHref} className="btn btn-xs btn-primary">
+                          <Link to={reportUrl(sub)} className="btn btn-xs btn-primary">
                             {t('submissions.viewReport')}
                           </Link>
                         </td>
@@ -283,7 +230,7 @@ export function SubmissionsPage() {
                   className="btn btn-sm"
                   data-testid="submissions-load-more"
                   disabled={loadingMore}
-                  onClick={() => void handleLoadMore()}
+                  onClick={() => void loadPage(nextCursor)}
                 >
                   {loadingMore ? t('submissions.loadingMore') : t('submissions.loadMore')}
                 </button>

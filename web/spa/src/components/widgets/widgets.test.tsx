@@ -346,6 +346,26 @@ describe('6 built-in host widgets', () => {
     expect(root.querySelector('.diff-line-hunk')).toBeTruthy();
   });
 
+  it('GradeReportWidget keeps notes but only one coding case matrix and drops it when cases are withheld', () => {
+    const run: EvaluationView = {
+      id: 'compile', submission_id: 'one', eval_seq: 1, trigger_kind: 'initial', status: 'Completed',
+      created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:05Z',
+      verdict: 'WrongAnswer', effective_normalized_score: 0,
+      report: { verdict: 'WrongAnswer', normalized_score: 0,
+        stages: [{ stage_id: 'run', case_runs: [{ case_id: 'trace', verdict: 'WrongAnswer', note: 'Expected output' }] }] },
+    };
+    const descriptor = { plugin_id: 'plugin.oi_coding', requested_version: '1', resolved_version: '1',
+      display_name: 'Coding', execution_mode: 'staged_dag', answer_payload_schema: {},
+      ui_slots: { report_viewer: { mode: 'augment' as const, entry: 'report/index.html' } } };
+    const { rerender } = render(<Providers><GradeReportWidget evaluation={run} descriptor={descriptor} /></Providers>);
+    expect(screen.getByTitle(/plugin.oi_coding/)).toBeInTheDocument();
+    expect(screen.queryByTestId('report-stages')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /trace/ }));
+    expect(screen.getByText('Expected output')).toBeVisible();
+    rerender(<Providers><GradeReportWidget evaluation={{ ...run, report: { verdict: 'WrongAnswer', normalized_score: 0 } }} descriptor={descriptor} /></Providers>);
+    expect(screen.queryByTitle(/plugin.oi_coding/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/trace/)).not.toBeInTheDocument();
+  });
   it('GradeReportWidget renders verdict, score items, stages/cases, override banner, and ArtifactRef downloads', async () => {
     const user = userEvent.setup();
     const evaluation: EvaluationView = {
@@ -411,7 +431,13 @@ describe('6 built-in host widgets', () => {
 
     expect(screen.getByTestId('report-override-notice')).toBeInTheDocument();
     expect(screen.getByTestId('report-score-items')).toHaveTextContent('Good clarity');
-    expect(screen.getByTestId('report-stages')).toHaveTextContent('14 ms');
+    const matrix = screen.getByRole('button', { name: /测试点.*run/ });
+    expect(matrix).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText('case-1')).not.toBeInTheDocument();
+    matrix.focus();
+    await user.keyboard('{Enter}');
+    expect(matrix).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('row', { name: /case-1/ })).toHaveTextContent('14 ms');
     const artifactLink = screen.getByRole('link', { name: '下载' });
     expect(artifactLink).toHaveAttribute(
       'href',

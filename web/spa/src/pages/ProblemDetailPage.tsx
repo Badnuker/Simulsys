@@ -3,6 +3,7 @@ import { Link, useOutletContext, useParams, useSearchParams } from 'react-router
 import { submissionsApi } from '../api/submissions';
 import { AnswerInputSlot } from '../components/plugin/AnswerInputSlot';
 import { GradeReportWidget } from '../components/widgets/GradeReportWidget';
+import { SubmissionResultCells, updateSubmissionResult } from '../components/widgets/SubmissionResult';
 import { ProblemGroupSolver } from '../components/widgets/ProblemGroupSolver';
 import { SafeMarkdown } from '../components/widgets/SafeMarkdown';
 import { SolveSplit } from '../components/widgets/SolveSplit';
@@ -111,17 +112,7 @@ function ProblemDetail({ problemId, user }: { problemId: string; user: User | nu
   const selection = useSubmissionReport(problemId, submissionId, evaluationId, opened, workspace);
   const report = selection.report;
   const handleEvaluationUpdate = useCallback((updatedEval: EvaluationView) => {
-    setSubmissions((prev) => prev.map((sub) => {
-      // Reading a prior evaluation must not overwrite the active rejudge's result.
-      if (sub.id !== updatedEval.submission_id || sub.active_evaluation_id !== updatedEval.id) return sub;
-      return {
-        ...sub,
-        effective_status: updatedEval.status,
-        effective_verdict: updatedEval.verdict,
-        effective_normalized_score: updatedEval.effective_normalized_score,
-        rejudge_in_progress: sub.rejudge_in_progress && !isTerminalEvaluationStatus(updatedEval.status),
-      };
-    }));
+    setSubmissions((prev) => prev.map((sub) => updateSubmissionResult(sub, updatedEval)));
   }, [setSubmissions]);
 
   const tracking = subPage !== 'report' && latestSubmission && !isTerminalEvaluationStatus(latestSubmission.effective_status)
@@ -132,7 +123,8 @@ function ProblemDetail({ problemId, user }: { problemId: string; user: User | nu
     initialEvaluation: report?.evaluation,
     onUpdate: handleEvaluationUpdate,
   });
-  const liveEvaluation = stream.evaluation?.id === streamId &&
+  const reportError = selection.error ?? stream.error;
+  const liveEvaluation = reportError ? null : stream.evaluation?.id === streamId &&
     stream.evaluation.submission_id === (report?.submission ?? tracking)?.id
     ? stream.evaluation : report?.evaluation ?? null;
   const solveInteractive = subPage === 'solve' && !!workspace &&
@@ -331,9 +323,9 @@ function ProblemDetail({ problemId, user }: { problemId: string; user: User | nu
             <Link to="/submissions" className="btn btn-sm">{t('submissions.title')}</Link>
           </div>
 
-          {selection.error ? (
+          {reportError ? (
             <div role="alert" className="alert alert-err">
-              {t(selection.error)} <button type="button" className="btn btn-sm" onClick={selection.retry}>{t('common.retry')}</button>
+              {t(reportError)} <button type="button" className="btn btn-sm" onClick={selection.error ? selection.retry : () => void stream.refresh()}>{t('common.retry')}</button>
             </div>
           ) : selection.loading || (!hasSelection && historyStatus === 'pending') ? (
             <div className="card card-pad">{t('common.loading')}</div>
@@ -353,7 +345,7 @@ function ProblemDetail({ problemId, user }: { problemId: string; user: User | nu
               onRefresh={() => void stream.refresh()}
             />
           )}
-          {report && (liveEvaluation?.report?.self_check
+          {!reportError && report && (liveEvaluation?.report?.self_check
             ? <SelfCheckComparison submission={report.submission} report={liveEvaluation.report} evaluationId={liveEvaluation.id} />
             : <>
               {report.submission.assessment_id && liveEvaluation && <SubmittedAnswer submission={report.submission}
@@ -404,30 +396,7 @@ function ProblemDetail({ problemId, user }: { problemId: string; user: User | nu
                     {submissions.map((sub) => (
                       <tr key={sub.id}>
                         <td className="mono" title={sub.id}>{shortId(sub.id)}</td>
-                        <td>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                            <span className="badge">
-                              {t(`statuses.${sub.effective_status}` as TranslationKey)}
-                            </span>
-                            {sub.rejudge_in_progress && (
-                              <span className="badge badge-warn">
-                                {t('submissions.rejudgingBadge')}
-                              </span>
-                            )}
-                          </div>
-                        </td>
-                        <td>
-                          {sub.effective_verdict ? (
-                            <span className={verdictBadgeClass(sub.effective_verdict, sub.effective_status)}>
-                              {t(`verdicts.${sub.effective_verdict}` as TranslationKey)}
-                            </span>
-                          ) : (
-                            <span style={{ color: 'var(--text-soft)' }}>-</span>
-                          )}
-                        </td>
-                        <td className="mono">
-                          {sub.effective_verdict === 'SelfCheck' ? t('selfCheck.unscored') : formatNormalizedScore(sub.effective_normalized_score)}
-                        </td>
+                        <SubmissionResultCells submission={sub} />
                         <td className="mono" style={{ fontSize: '13px', color: 'var(--text-soft)' }}>
                           {formatDateTime(sub.created_at, locale)}
                         </td>

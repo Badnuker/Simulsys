@@ -6,6 +6,7 @@ import { UnavailablePage } from '../components/layout/UnavailablePage';
 import { problemsApi } from '../api/problems';
 import { AnswerInputSlot } from '../components/plugin/AnswerInputSlot';
 import { GradeReportWidget } from '../components/widgets/GradeReportWidget';
+import { SubmissionResultCells, updateSubmissionResult } from '../components/widgets/SubmissionResult';
 import { AnswerAttachments } from '../components/widgets/AnswerAttachments';
 import { SubmittedAnswer } from '../components/widgets/AnswerMarkdown';
 import { ProblemGroupSolver } from '../components/widgets/ProblemGroupSolver';
@@ -185,11 +186,6 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
     return () => { active = false; };
   }, [assessment, assessmentId, isManager, tab, t]);
 
-  const { evaluation: liveEval, refresh: refreshEval } = useEvaluationLiveStream({
-    evaluationId: activeEvalId,
-    initialEvaluation: initialEval,
-  });
-
   const isClosed = Boolean(assessment?.closed_at);
   const handIn = useAssessmentHandIn(!isClosed && myAttempt?.assessment_id === assessmentId && myAttempt.user_id === user?.id ? myAttempt : null, items);
   const isReadOnly = isClosed || handIn.locked || (Boolean(myAttempt) && countdownExpired);
@@ -203,7 +199,12 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
     userId: user.id,
     assessment: { assessmentId, itemId: selectedItemId, revisionId, attemptId: myAttempt?.id },
   } : null, [assessmentId, selectedItemId, problemId, revisionId, myAttempt?.id, user?.id]);
-  const { workspace, loadError: itemError, reload, submissions: itemSubmissions } = useSolveWorkspace(target, isReadOnly);
+  const { workspace, loadError: itemError, reload, submissions: itemSubmissions, setSubmissions: setItemSubmissions } = useSolveWorkspace(target, isReadOnly);
+  const { evaluation: liveEval, refresh: refreshEval, error: reportError } = useEvaluationLiveStream({
+    evaluationId: solveSubPage === 'report' ? activeEvalId : null,
+    initialEvaluation: initialEval,
+    onUpdate: (run) => setItemSubmissions((rows) => rows.map((sub) => updateSubmissionResult(sub, run))),
+  });
   useLayoutEffect(() => {
     if (myAttempt && workspace) handIn.pending.set(selectedItemId, workspace.deadlineAnswer);
   }, [handIn.pending, selectedItemId, myAttempt, workspace]);
@@ -627,7 +628,7 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
                         type="button"
                         data-testid="subtab-report"
                         className={`btn btn-sm${solveSubPage === 'report' ? ' btn-primary' : ''}`}
-                        onClick={() => setSolveSubPage('report')}
+                        onClick={() => { setInitialEval(null); setSolveSubPage('report'); }}
                       >
                         {t('problems.subReport')}
                       </button>
@@ -762,12 +763,16 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
                             {t('problems.backToSolve')}
                           </button>
                         </div>
-                        {liveEval && activeSubId ? (
+                        {reportError ? (
+                          <div role="alert" className="alert alert-err">
+                            {t(reportError)} <button type="button" className="btn btn-sm" onClick={() => void refreshEval()}>{t('common.retry')}</button>
+                          </div>
+                        ) : liveEval && liveEval.id === activeEvalId && liveEval.submission_id === activeSubId ? (
                           <div className="card card-pad">
                             <ProblemImageSource.Provider value={assessmentImageSource(assessmentId, selectedItemId)}>
-                            <SubmittedAnswer submission={reportSubmission} config={itemRevision.public_problem_config} />
-                            <AnswerAttachments submission={reportSubmission} />
                             <GradeReportWidget
+                              key={liveEval.id}
+                              onSelectRun={(id) => { setInitialEval(null); setActiveEvalId(id); }}
                               evaluation={liveEval}
                               submissionId={activeSubId}
                               submission={reportSubmission}
@@ -779,11 +784,13 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
                               canReviewMembers={isManager || (isGrader && !!reportSubmission && reportSubmission.user_id !== user?.id)}
                               onRefresh={() => void refreshEval()}
                             />
+                            <SubmittedAnswer submission={reportSubmission} config={itemRevision.public_problem_config} />
+                            <AnswerAttachments submission={reportSubmission} />
                             </ProblemImageSource.Provider>
                           </div>
                         ) : (
                           <div className="card card-pad" style={{ color: 'var(--text-soft)' }}>
-                            {t('submissions.empty')}
+                            {activeEvalId ? t('common.loading') : t('submissions.empty')}
                           </div>
                         )}
                       </div>
@@ -822,16 +829,7 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
                                 {itemSubmissions.map((sub) => (
                                   <tr key={sub.id}>
                                     <td className="mono" title={sub.id}>{shortId(sub.id)}</td>
-                                    <td>{sub.effective_status ?? '-'}</td>
-                                    <td>
-                                      <span className={verdictBadgeClass(sub.effective_verdict, sub.effective_status)}>
-                                        {sub.effective_verdict ?? '-'}
-                                      </span>
-                                    </td>
-                                    <td className="mono">
-                                      {formatNormalizedScore(sub.effective_normalized_score)}
-                                      {sub.effective_points != null && ` (${sub.effective_points} / ${selected?.max_points})`}
-                                    </td>
+                                    <SubmissionResultCells submission={sub} maximum={selected?.max_points} />
                                     <td className="mono">{formatDateTime(sub.created_at, locale)}</td>
                                     <td>
                                       {sub.active_evaluation_id && (

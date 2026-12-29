@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { ApiError } from '../api/client';
 import { submissionsApi } from '../api/submissions';
 import type { EvaluationView } from '../types/api';
 import { isTerminalEvaluationStatus } from '../utils/format';
@@ -15,8 +16,8 @@ export interface UseEvaluationLiveStreamOptions {
 export interface UseEvaluationLiveStreamResult {
   evaluation: EvaluationView | null;
   connectionMode: LiveConnectionMode;
-  error: string | null;
-  refresh: () => Promise<void>;
+  error: 'report.unavailable' | 'common.unknownError' | null;
+  refresh: () => Promise<EvaluationView | undefined>;
 }
 
 /**
@@ -34,29 +35,39 @@ export function useEvaluationLiveStream({
     initialEvaluation && initialEvaluation.id === evaluationId ? initialEvaluation : null,
   );
   const [connectionMode, setConnectionMode] = useState<LiveConnectionMode>('idle');
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<UseEvaluationLiveStreamResult['error']>(null);
 
+  const pending = useRef<AbortController | null>(null);
   const onUpdateRef = useRef(onUpdate);
   onUpdateRef.current = onUpdate;
 
   const applyEvaluation = useCallback((next: EvaluationView) => {
+    pending.current?.abort();
+    pending.current = null;
     setEvaluation(next);
     setError(null);
     onUpdateRef.current?.(next);
   }, []);
 
   const refresh = useCallback(async () => {
-    if (!evaluationId) {
-      return;
-    }
+    if (!evaluationId) return;
+    pending.current?.abort();
+    const controller = new AbortController();
+    pending.current = controller;
+    const { signal } = controller;
     try {
-      const res = await submissionsApi.getEvaluation(evaluationId);
-      applyEvaluation(res.evaluation);
-      if (isTerminalEvaluationStatus(res.evaluation.status)) {
-        setConnectionMode('closed');
-      }
+      const { evaluation: next } = await submissionsApi.getEvaluation(evaluationId, signal);
+      if (signal.aborted) return;
+      applyEvaluation(next);
+      if (isTerminalEvaluationStatus(next.status)) setConnectionMode('closed');
+      return next;
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load evaluation');
+      if (signal.aborted) return;
+      const unavailable = err instanceof ApiError && (err.status === 403 || err.status === 404);
+      if (unavailable) setEvaluation(null);
+      setError(unavailable ? 'report.unavailable' : 'common.unknownError');
+    } finally {
+      if (pending.current === controller) pending.current = null;
     }
   }, [applyEvaluation, evaluationId]);
 
@@ -68,31 +79,23 @@ export function useEvaluationLiveStream({
       return;
     }
 
+    setError(null);
     let cancelled = false;
     let eventSource: EventSource | null = null;
     let pollTimer: ReturnType<typeof setTimeout> | null = null;
     let terminalReached = false;
 
     if (initialEvaluation && initialEvaluation.id === evaluationId) {
-      setEvaluation(initialEvaluation);
+      applyEvaluation(initialEvaluation);
       if (isTerminalEvaluationStatus(initialEvaluation.status)) {
         terminalReached = true;
         setConnectionMode('closed');
         setError(null);
-        // Fetch once to ensure complete report/redacted details if initial payload omitted report.
-        if (!initialEvaluation.report && initialEvaluation.status === 'Completed') {
-          void submissionsApi
-            .getEvaluation(evaluationId)
-            .then((res) => {
-              if (!cancelled) {
-                applyEvaluation(res.evaluation);
-              }
-            })
-            .catch(() => {});
+        // A synchronous submission may have completed without a full detail read.
+        if (!initialEvaluation.report && !initialEvaluation.active_evaluation_id && initialEvaluation.status === 'Completed') {
+          void refresh();
         }
-        return () => {
-          cancelled = true;
-        };
+        return () => pending.current?.abort();
       }
     } else {
       setEvaluation(null);
@@ -100,6 +103,7 @@ export function useEvaluationLiveStream({
 
     const cleanup = () => {
       cancelled = true;
+      pending.current?.abort();
       if (eventSource) {
         eventSource.close();
         eventSource = null;
@@ -124,22 +128,8 @@ export function useEvaluationLiveStream({
         if (cancelled || terminalReached) {
           return;
         }
-        try {
-          const res = await submissionsApi.getEvaluation(evaluationId);
-          if (cancelled) {
-            return;
-          }
-          applyEvaluation(res.evaluation);
-          if (isTerminalEvaluationStatus(res.evaluation.status)) {
-            terminalReached = true;
-            setConnectionMode('closed');
-            return;
-          }
-        } catch (err) {
-          if (!cancelled) {
-            setError(err instanceof Error ? err.message : 'Failed to poll evaluation');
-          }
-        }
+        const next = pending.current ? undefined : await refresh();
+        if (next && isTerminalEvaluationStatus(next.status)) terminalReached = true;
         if (!cancelled && !terminalReached) {
           pollTimer = setTimeout(() => {
             void pollOnce();
@@ -213,7 +203,7 @@ export function useEvaluationLiveStream({
     };
 
     return cleanup;
-  }, [applyEvaluation, evaluationId, initialEvaluation, pollIntervalMs]);
+  }, [applyEvaluation, evaluationId, initialEvaluation, pollIntervalMs, refresh]);
 
   return {
     evaluation,

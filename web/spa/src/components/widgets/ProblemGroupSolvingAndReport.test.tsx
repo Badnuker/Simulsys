@@ -353,6 +353,8 @@ describe('ProblemGroupGradeReport via GradeReportWidget', () => {
             verdict: 'Accepted',
             normalized_score: 1,
             summary: 'Waveform verified.',
+            stages: [{ stage_id: 'timing', case_runs: [{ case_id: 'latency', verdict: 'Accepted' }] }],
+            artifacts: [{ sha256: 'a'.repeat(64), name: 'wave.vcd', size_bytes: 64 }],
           },
         },
         {
@@ -388,6 +390,12 @@ describe('ProblemGroupGradeReport via GradeReportWidget', () => {
     expect(screen.getByTestId('group-member-pill-m_sa')).toBeInTheDocument();
     expect(screen.getByTestId('objective-grade-card')).toBeInTheDocument();
     expect(screen.getByTestId('group-member-awaiting-review-m_sa')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /timing/ }));
+    expect(screen.getByRole('row', { name: /latency/ })).toHaveTextContent('Accepted');
+    expect(screen.getByRole('link', { name: 'Download' })).toHaveAttribute(
+      'href', `/data/v1/submissions/sub-1/artifacts/${'a'.repeat(64)}?member_id=m_slot`,
+    );
 
     // Custom report_viewer slot is lazy-mounted on demand with strict sandbox="allow-scripts"
     expect(container.querySelector('iframe')).toBeNull();
