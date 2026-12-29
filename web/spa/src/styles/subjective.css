@@ -65,6 +65,11 @@ body:has(.inline-member-editor[data-full="true"], .subjective-workspace[data-ful
 .rubric-editor, .rubric-item { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .rubric-item [draggable] { cursor: grab; }
 .rubric-points { width: 8rem; }
+.subjective-row > .rubric-editor { flex-basis: 100%; }
+.rubric-import { max-height: 40vh; overflow: auto; }
+.rubric-import table { width: 100%; text-align: start; }
+.rubric-import td { white-space: pre-wrap; }
+.rubric-import .btn { white-space: normal; text-align: start; }
 .md-prose img[src^="/data/v1/"] { max-width: 100%; height: auto; }
 .rubric-level { border-inline-start: 3px solid var(--border); padding-inline-start: 10px; }
 .rubric-level textarea { resize: vertical; min-height: 3.5rem; }

@@ -59,7 +59,7 @@ async function createProblemViaAuthoringUI(
     await page.getByRole('button', { name: /^(OI \/ 交互编程题|OI \/ Interactive Coding)/ }).click();
   } else {
     await expect(page.getByRole('button', { name: /^(主观简答题|Short Answer)/ })).toHaveCount(0);
-    await page.getByRole('button', { name: /^(主观题|Subjective Problems)/ }).click();
+    await page.getByRole('button', { name: /^(空白主观题|Blank subjective problem)/ }).click();
   }
 
   const createResp = await createRespPromise;
@@ -92,8 +92,7 @@ async function createProblemViaAuthoringUI(
   const saved = await saveResponse;
   expect(saved.status()).toBe(200);
   if (!coding) {
-    // Supply the mixed-answer and analytic rules through the public authoring API,
-    // then publish through the same native editor as a newly authored problem.
+    // Start from a saved configuration, then author the rubric in the native editor.
     const { problem } = await saved.json();
     const csrf = (await page.context().cookies(stack.baseUrl)).find(cookie => cookie.name === 'simulsys_csrf');
     if (!csrf) throw new Error('Missing CSRF cookie');
@@ -104,7 +103,6 @@ async function createProblemViaAuthoringUI(
     expect(configured.status()).toBe(200);
     await page.reload();
     await page.getByRole('tab', { name: /答案与评分|Answers and grading/ }).click();
-    await expect(workbench.getByRole('textbox', { name: /评分项名称|Item name/ }).first()).toHaveValue('Correctness');
   }
   return body.problem.id;
 }
@@ -409,26 +407,32 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
           mode: 'analytic',
           rubric_visibility: 'names',
           reference_answer_md: 'Opaque origin equals null so cookies and parent DOM are inaccessible.',
-          rubric: [
-            { id: 'correctness', label: 'Correctness', max_points: 60, grading_notes_md: 'Private **origin** criterion' },
-            { id: 'clarity', label: 'Clarity', max_points: 40 },
-          ],
+          rubric: [],
         },
       },
     });
+    await page.getByRole('button', { name: /粘贴评分项|Paste score items/ }).click();
+    await page.getByRole('textbox', { name: /表格内容|Table contents/ }).fill('Correctness\t12\tPrivate **origin** criterion\nClarity\t8');
+    await page.getByRole('button', { name: /追加评分项|Append items/ }).click();
+    await expect(page.getByRole('textbox', { name: /评分项名称|Item name/ }).first()).toHaveValue('Correctness');
     const enableLevels = page.getByRole('checkbox', { name: /启用评分档位|Enable scoring levels/ });
     await enableLevels.first().check();
     const labels = page.getByRole('textbox', { name: /档位名称|Level name/ });
     const levelScores = page.getByRole('spinbutton', { name: /档位分值|Level score/ });
     await labels.nth(1).fill('Cookie omission');
-    await levelScores.nth(1).fill('45');
+    await levelScores.nth(1).fill('9');
     await page.getByRole('textbox', { name: /判定标准|Level criteria/ }).nth(1).fill('Check **sandbox flags**');
     await page.getByRole('button', { name: /新增档位|Add level/ }).click();
     await labels.last().fill('DOM omission');
-    await levelScores.last().fill('45');
+    await levelScores.last().fill('9');
     await enableLevels.last().check();
     await labels.last().fill('Disabled rationale');
     await enableLevels.last().uncheck();
+    await page.getByRole('button', { name: /更多操作|More actions/ }).click();
+    await page.getByRole('spinbutton', { name: /新总分|New total/ }).fill('100');
+    await page.getByRole('radio', { name: /按原比例|Proportional/ }).check();
+    await page.getByRole('button', { name: /应用调整|Apply changes/ }).click();
+    await expect(levelScores.nth(1)).toHaveValue('45');
     const pubSubjectivePromise = page.waitForResponse(
       (r) => r.url().includes(`/api/v1/problems/${subjectiveProblemId}/publish`) && r.request().method() === 'POST',
     );
@@ -621,11 +625,15 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
     await expect(page.getByTestId('subpage-submissions').locator('tbody tr')).toHaveCount(1);
 
     // 3c. Subjective Problem in unified 3-subpages (split layout)
+    const solve = page.waitForResponse(r => r.url().endsWith(`/api/v1/problems/${subjectiveProblemId}?view=solve`));
     await page.goto(`${stack.baseUrl}/problems/${subjectiveProblemId}`, {
       waitUntil: 'domcontentloaded',
     });
     await expect(page.getByTestId('solve-layout-split')).toBeVisible();
     await expect(page.getByRole('listitem').filter({ hasText: 'Clarity' })).toHaveText('Clarity');
+    const publicProblem = await (await solve).text();
+    expect(publicProblem).toContain('Correctness');
+    expect(publicProblem).not.toMatch(/grading_notes_md|criteria_md|Private \*\*origin\*\* criterion|Cookie omission|DOM omission|sandbox flags|Disabled rationale/);
     const essay = page.getByTestId('markdown-editor-textarea');
     await essay.fill('Draft essay');
     const response = 'Sandboxed iframes without allow-same-origin receive an opaque null origin.';
@@ -778,7 +786,7 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
     expect(evalDetailRaw).toContain('"verdict":"Graded"');
     expect(evalDetailRaw).toContain('0.85');
     expect(evalDetailRaw).not.toContain('SECRET_GRADER_NOTE_DO_NOT_LEAK');
-    expect(evalDetailRaw).not.toMatch(/Cookie omission|DOM omission|sandbox flags|Disabled rationale/);
+    expect(evalDetailRaw).not.toMatch(/Cookie omission|DOM omission|sandbox flags|Disabled rationale|Private \*\*origin\*\* criterion/);
 
     // Staff-only raw review history endpoint MUST reject student access (403 Forbidden).
     const reviewsResp = await page.request.get(

@@ -6,6 +6,8 @@ import type { SubjectiveIssue } from '../../utils/subjectivePublish';
 import { MarkdownField } from './MarkdownField';
 import { ScoringLevelsEditor } from './ScoringLevelsEditor';
 import { CopyScoringLevels } from './CopyScoringLevels';
+import { PasteScoreItems } from './PasteScoreItems';
+import { AdjustRubric } from './AdjustRubric';
 
 interface Props {
   issues: SubjectiveIssue[];
@@ -96,6 +98,16 @@ export function RubricEditor({ grading, issues, onChange }: Props) {
     {hint('max_points')}
     {grading?.mode === 'analytic' && <>
       {hint('rubric_visibility')}
+      <div className="subjective-row">
+        <PasteScoreItems onApply={(imported, replace) => {
+          if (replace) {
+            setDeleted(undefined);
+            setOpen(new Set());
+          }
+          onChange({ rubric: replace ? imported : items.concat(imported) });
+        }} />
+        {!!items.length && <AdjustRubric items={items} onApply={rubric => onChange({ rubric })} />}
+      </div>
       {hint('add-item')}
       {items.map((item, index) => {
         const expanded = open.has(item.id);
