@@ -1,0 +1,47 @@
+.home {
+  display: grid;
+  gap: 22px;
+  max-width: 1240px;
+  margin: 0 auto;
+  grid-template-columns: minmax(0, 1fr);
+}
+.home-actions { display: flex; flex-wrap: wrap; gap: 9px; }
+.home-recent {
+  display: grid;
+  grid-template-columns: minmax(0, 1.65fr) minmax(280px, 1fr);
+  align-items: start;
+  gap: 22px;
+}
+.home-section { overflow: clip; }
+.home-section h2 { font-weight: 600; font-size: 16px; letter-spacing: -.015em; }
+.home-section .card-head { min-height: 58px; }
+.home-section .card-head a, .home-empty a { color: var(--accent); font-size: 13px; font-weight: 550; }
+.home-section .card-head a:hover, .home-empty a:hover { text-decoration: underline; text-underline-offset: 3px; }
+.home-section .ui-error { margin: 16px; }
+.home-section p, .home-empty { color: var(--text-muted); }
+.home-empty { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 2px; border-top: 1px solid var(--border); }
+.home-section table { width: 100%; font-variant-numeric: tabular-nums; border-collapse: collapse; }
+.home-section td { padding: 15px 12px; }
+.home-section tr + tr { border-top: 1px solid var(--border); }
+.home-section td:first-child { padding-left: 20px; width: 100%; }
+.home-section td:last-child { padding-right: 20px; }
+.home-section td.mono { width: 1%; padding-right: 0; color: var(--text-soft); font-size: 13px; }
+.home-section [data-row-link] { font-weight: 550; overflow-wrap: anywhere; }
+.home-section time, .home-section small { display: block; color: var(--text-soft); font-size: 12.5px; white-space: nowrap; }
+.home-section .badge + .badge { margin-top: 4px; }
+.home-score { text-align: end; white-space: nowrap; font-weight: 550; }
+.home-score small { font-weight: 400; }
+.home-section .home-timed:not(:hover, :focus-within) { background: var(--warn-bg); }
+.home-timed td:first-child { box-shadow: inset 3px 0 var(--warn); }
+.home-urgent, .home-countdown { display: inline-flex; gap: 7px; align-items: center; color: var(--warn); font-weight: 600; }
+.home-urgent { font-size: 12px; margin-right: 12px; }
+.home-countdown { font-size: 16px; white-space: nowrap; }
+@container workspace (max-width: 860px) {
+  .home-recent { grid-template-columns: minmax(0, 1fr); }
+}
+@container workspace (max-width: 590px) {
+  .home-section tr { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; padding: 12px; }
+  .home-section tr td { padding: 0; width: auto; }
+  .home-section tr td:first-child { width: 100%; box-shadow: none; padding: 0; }
+  .home-score { text-align: start; }
+}

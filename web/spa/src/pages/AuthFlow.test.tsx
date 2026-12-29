@@ -55,7 +55,7 @@ describe('Auth flows (Login & Controlled Self-Registration)', () => {
     });
   });
 
-  it('shows self-registration link when enabled, registers a new student, and navigates to /login with banner', async () => {
+  it('registers a student and opens actionable empty states on first login', async () => {
     const user = userEvent.setup();
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input.toString();
@@ -65,6 +65,10 @@ describe('Auth flows (Login & Controlled Self-Registration)', () => {
       if (url === '/api/v1/auth/config') {
         return jsonRes({ self_registration_enabled: true });
       }
+      if (url === '/api/v1/auth/login') return jsonRes({ user: { id: 'u-new', username: 'alice', global_role: 'student' } });
+      if (url === '/api/v1/home/assessments') return jsonRes({ assessments: [] });
+      if (url === '/api/v1/home/practice') return jsonRes({ problems: [] });
+      if (url === '/api/v1/home/feedback') return jsonRes({ feedback: [] });
       if (url === '/api/v1/auth/register') {
         return jsonRes(
           {
@@ -101,6 +105,12 @@ describe('Auth flows (Login & Controlled Self-Registration)', () => {
       '/api/v1/auth/register',
       expect.objectContaining({ method: 'POST', credentials: 'include' }),
     );
+    await user.type(screen.getByLabelText('密码'), 'StrongPass123!');
+    await user.click(screen.getByRole('button', { name: '登录' }));
+    await screen.findByRole('heading', { name: '工作台' });
+    expect(await screen.findByText('暂无待办测评')).toBeVisible();
+    expect(screen.getByRole('link', { name: '浏览题库' })).toHaveAttribute('href', '/problems');
+    expect(screen.queryByRole('link', { name: '管理题目' })).not.toBeInTheDocument();
   });
 
   it('offers recovery rather than claiming registration is disabled on a configuration failure', async () => {
@@ -133,7 +143,7 @@ describe('Auth flows (Login & Controlled Self-Registration)', () => {
     expect(screen.queryByRole('button', { name: '创建账号' })).not.toBeInTheDocument();
   });
 
-  it('logs in via POST /api/v1/auth/login and lands inside the authenticated Variant A shell', async () => {
+  it('opens the dashboard after normal login with staff actions instead of student assignments', async () => {
     const user = userEvent.setup();
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input.toString();
@@ -157,9 +167,8 @@ describe('Auth flows (Login & Controlled Self-Registration)', () => {
           expires_at: '2026-12-14T00:00:00Z',
         });
       }
-      if (url === '/api/v1/tokens') {
-        return jsonRes({ api_tokens: [] });
-      }
+      if (url === '/api/v1/home/practice') return jsonRes({ problems: [] });
+      if (url === '/api/v1/home/feedback') return jsonRes({ feedback: [] });
       return jsonRes({}, 404);
     });
 
@@ -170,7 +179,8 @@ describe('Auth flows (Login & Controlled Self-Registration)', () => {
     await user.type(screen.getByLabelText('密码'), 'AdminPass123!');
     await user.click(screen.getByRole('button', { name: '登录' }));
 
-    await screen.findByText('个人中心与安全设置');
-    expect(screen.getByRole('complementary')).toBeInTheDocument();
+    await screen.findByRole('heading', { name: '工作台' });
+    expect(screen.getByRole('link', { name: '管理题目' })).toHaveAttribute('href', '/authoring/problems');
+    expect(screen.queryByRole('heading', { name: '待办测评' })).not.toBeInTheDocument();
   });
 });

@@ -11,7 +11,7 @@ import * as authApi from '../api/auth';
 import { clearCsrfToken, setUnauthorizedHandler } from '../api/client';
 import type { User } from '../types/api';
 
-export type AuthStatus = 'loading' | 'authenticated' | 'unauthenticated';
+export type AuthStatus = 'loading' | 'authenticated' | 'unauthenticated' | 'signed_out';
 
 interface AuthContextValue {
   user: User | null;
@@ -36,10 +36,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const clearLocalSession = useCallback((notice: 'expired' | 'password_changed' | null = null) => {
     clearCsrfToken();
     setUser(null);
-    setStatus('unauthenticated');
-    if (notice !== null) {
-      setSessionNotice(notice);
-    }
+    setStatus(notice === 'expired' ? 'unauthenticated' : 'signed_out');
+    setSessionNotice(notice);
   }, []);
 
   const refreshSession = useCallback(async () => {
@@ -93,10 +91,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback(async () => {
     await authApi.logout();
-    setUser(null);
-    setStatus('unauthenticated');
-    setSessionNotice(null);
-  }, []);
+    clearLocalSession();
+  }, [clearLocalSession]);
 
   const value = useMemo(
     () => ({

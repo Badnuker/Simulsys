@@ -54,7 +54,7 @@ export function EvaluationHistory({ submission, evaluation, onSelect }: Props) {
   </nav>;
 }
 
-export function reportUrl(submission: SubmissionView, evaluationId = submission.active_evaluation_id) {
+export function reportUrl(submission: Pick<SubmissionView, 'id' | 'problem_id' | 'active_evaluation_id'>, evaluationId = submission.active_evaluation_id) {
   const query = new URLSearchParams({ tab: 'report', submissionId: submission.id });
   if (evaluationId) query.set('evaluationId', evaluationId);
   return `/problems/${submission.problem_id}?${query}`;

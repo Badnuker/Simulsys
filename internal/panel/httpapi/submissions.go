@@ -28,6 +28,8 @@ func NewSubmissionHandler(submissions *service.SubmissionService, middleware *Au
 }
 
 func (h *SubmissionHandler) RegisterRoutes(mux *http.ServeMux) {
+	mux.Handle("GET /api/v1/home/practice", h.middleware.RequireAuth(http.HandlerFunc(h.handleRecentPractice)))
+	mux.Handle("GET /api/v1/home/feedback", h.middleware.RequireAuth(http.HandlerFunc(h.handleRecentFeedback)))
 	mux.Handle("POST /api/v1/problems/{problem_id}/submissions", h.middleware.RequireAuth(http.HandlerFunc(h.handleCreateFreePracticeSubmission)))
 	mux.Handle("GET /api/v1/submissions", h.middleware.RequireAuth(http.HandlerFunc(h.handleListSubmissions)))
 	mux.Handle("GET /api/v1/submissions/{submission_id}", h.middleware.RequireAuth(http.HandlerFunc(h.handleGetSubmission)))
@@ -40,6 +42,26 @@ func (h *SubmissionHandler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/evaluations/{evaluation_id}/reviews", h.middleware.RequireAuth(http.HandlerFunc(h.handleListReviews)))
 	mux.Handle("POST /api/v1/evaluations/{evaluation_id}/reviews", h.middleware.RequireAuth(http.HandlerFunc(h.handleCreateReview)))
 	mux.Handle("POST /api/v1/evaluations/{evaluation_id}/cancel", h.middleware.RequireAuth(http.HandlerFunc(h.handleCancelEvaluation)))
+}
+
+func (h *SubmissionHandler) handleRecentFeedback(w http.ResponseWriter, r *http.Request) {
+	actor, _ := auth.PrincipalFromContext(r.Context())
+	feedback, err := h.submissions.RecentFeedback(r.Context(), actor)
+	if err != nil {
+		writeServiceError(w, r, "submission", err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{"feedback": feedback})
+}
+
+func (h *SubmissionHandler) handleRecentPractice(w http.ResponseWriter, r *http.Request) {
+	actor, _ := auth.PrincipalFromContext(r.Context())
+	problems, err := h.submissions.RecentPractice(r.Context(), actor)
+	if err != nil {
+		writeServiceError(w, r, "submission", err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{"problems": problems})
 }
 
 func (h *SubmissionHandler) handleCreateFreePracticeSubmission(w http.ResponseWriter, r *http.Request) {

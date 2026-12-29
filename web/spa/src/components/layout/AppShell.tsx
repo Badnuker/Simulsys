@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from 'react';
-import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
+import { Link, NavLink, useLocation } from 'react-router-dom';
 import type { AssessmentCollaboration } from '../../api/assessments';
 import { useAuth } from '../../contexts/AuthContext';
 import { useLocale } from '../../contexts/LocaleContext';
@@ -9,9 +9,11 @@ import { ClockIcon, KeyIcon, LogoutIcon, ShieldIcon, SunIcon, UserIcon } from '.
 import { ConfirmDialog } from '../ui/Dialog';
 import { Menu, MenuItem, MenuSeparator } from '../ui/Menu';
 import { DisplayControls } from './DisplayControls';
+import { ResourceCrumbContext } from './ResourceCrumb';
 import { getNavGroupsForRole, resolveBreadcrumb } from './navigation';
 
 const navPaths: Record<string, string> = {
+  home: 'M3 3h7v9H3zM14 3h7v6h-7zM14 13h7v8h-7zM3 16h7v5H3z',
   problems: 'M12 6Q8 3 2 5v14q6-2 10 1 4-3 10-1V5q-6-2-10 1v14',
   assessments: 'M9 5H5v16h14V5h-4M9 3h6v4H9zM8 12h8m-8 4h5',
   submissions: 'M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v6l3 2',
@@ -46,12 +48,12 @@ export function AppShell({ children, countdownSlot, collaboration }: AppShellPro
   const { t } = useLocale();
   const location = useLocation();
   const countdown = useCountdown();
-  const navigate = useNavigate();
   const avatar = useRef<HTMLButtonElement>(null);
   const [confirmLogout, setConfirmLogout] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const [logoutFailed, setLogoutFailed] = useState(false);
   const [expanded, setExpanded] = useState(readSidebarExpanded);
+  const [resource, setResource] = useState<{ label: string; problemCode: boolean }>();
 
   if (!user) return null;
 
@@ -75,7 +77,6 @@ export function AppShell({ children, countdownSlot, collaboration }: AppShellPro
     setLogoutFailed(false);
     try {
       await logout();
-      navigate('/login', { replace: true });
     } catch {
       setLogoutFailed(true);
     } finally {
@@ -144,9 +145,14 @@ export function AppShell({ children, countdownSlot, collaboration }: AppShellPro
                 <path d={expanded ? 'm17 9-3 3 3 3' : 'm14 9 3 3-3 3'} />
               </svg>
             </button>
-            <nav aria-label="Breadcrumb" className="va-crumbs">
+            <nav aria-label={t('home.breadcrumb')} className="va-crumbs">
               {breadcrumb.groupLabelKey && <span>{t(breadcrumb.groupLabelKey)}</span>}
-              <strong>{breadcrumb.itemLabelKey ? t(breadcrumb.itemLabelKey) : t('brand.title')}</strong>
+              {resource && breadcrumb.parent && breadcrumb.itemLabelKey ? <>
+                <span><Link to={breadcrumb.parent}>{t(breadcrumb.itemLabelKey)}</Link></span>
+                <strong aria-current="page" title={resource.label} data-problem-code={resource.problemCode || undefined}>
+                  {resource.label}
+                </strong>
+              </> : <strong aria-current="page">{breadcrumb.itemLabelKey ? t(breadcrumb.itemLabelKey) : t('brand.title')}</strong>}
             </nav>
           </div>
           <div className="va-tools">
@@ -163,7 +169,7 @@ export function AppShell({ children, countdownSlot, collaboration }: AppShellPro
             <DisplayControls />
           </div>
         </header>
-        <main className="va-content">{children}</main>
+        <main className="va-content"><ResourceCrumbContext value={setResource}>{children}</ResourceCrumbContext></main>
       </div>
     </div>
   );

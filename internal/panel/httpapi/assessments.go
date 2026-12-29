@@ -70,6 +70,10 @@ func (h *AssessmentHandler) RegisterRoutes(mux *http.ServeMux) {
 		list, next, err := h.assessments.List(r.Context(), p, in)
 		return map[string]any{"assessments": list, "next_cursor": next}, err
 	})
+	register("GET /api/v1/home/assessments", http.StatusOK, false, func(_ http.ResponseWriter, r *http.Request, p *auth.Principal, _, _ uuid.UUID) (any, error) {
+		pending, err := h.assessments.Pending(r.Context(), p)
+		return map[string]any{"assessments": pending}, err
+	})
 	register("GET /api/v1/assessments/collaboration", http.StatusOK, false, func(_ http.ResponseWriter, r *http.Request, p *auth.Principal, _, _ uuid.UUID) (any, error) {
 		return h.assessments.Collaboration(r.Context(), p)
 	})

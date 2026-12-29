@@ -10,6 +10,7 @@ import { CountdownProvider } from './contexts/CountdownContext';
 import { LocaleProvider, useLocale } from './contexts/LocaleContext';
 import { ThemeProvider } from './contexts/ThemeContext';
 import { LoginPage } from './pages/LoginPage';
+import { HomePage } from './pages/HomePage';
 import { AssessmentDetailPage } from './pages/AssessmentDetailPage';
 import { AssessmentsPage } from './pages/AssessmentsPage';
 import { ProblemAuthoringPage } from './pages/ProblemAuthoringPage';
@@ -74,7 +75,9 @@ function RequireAuth({
     return <LoadingScreen />;
   }
   if (status !== 'authenticated' || !user) {
-    return <Navigate to="/login" replace state={{ from: location.pathname + location.search + location.hash }} />;
+    // A deliberate sign-out ends the navigation, even when another user signs in on the same device.
+    const state = status === 'signed_out' ? null : { from: location.pathname + location.search + location.hash };
+    return <Navigate to="/login" replace state={state} />;
   }
 
   const current = grants?.userId === user.id && grants.path === path ? grants : undefined;
@@ -94,7 +97,7 @@ function RequireAuth({
 }
 
 function loginDestination(from: unknown): string {
-  if (from == null) return '/profile';
+  if (from == null) return '/';
   if (typeof from !== 'string' || /[\u0000-\u001f\u007f]/.test(from)) return '/unavailable';
   // Routes contain only fixed segments and opaque IDs. Keep query and fragment bytes intact.
   const path = from.split(/[?#]/, 1)[0];
@@ -276,7 +279,7 @@ export function AppRoutes() {
         }
       />
 
-      <Route path="/" element={<Navigate to="/profile" replace />} />
+      <Route path="/" element={<RequireAuth><HomePage /></RequireAuth>} />
       <Route path="*" element={<RequireAuth><UnavailablePage /></RequireAuth>} />
     </Routes>
   );

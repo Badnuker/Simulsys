@@ -200,7 +200,8 @@ export async function loginViaUI(
   await page.locator('#login-username').fill(username);
   await page.locator('#login-password').fill(password);
   await page.locator('form button[type="submit"]').click();
-  await page.waitForURL((u) => !u.pathname.endsWith('/login'), { timeout: 15_000 });
+  await page.waitForURL((u) => u.pathname === '/', { timeout: 15_000 });
+  await test.expect(page.getByRole('heading', { level: 1, name: /工作台|Dashboard/ })).toBeVisible();
 }
 
 export async function logoutViaUI(page: Page): Promise<void> {

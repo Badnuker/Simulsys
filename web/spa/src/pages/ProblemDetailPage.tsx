@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { Link, useOutletContext, useParams, useSearchParams } from 'react-router-dom';
 import { submissionsApi } from '../api/submissions';
+import { ResourceCrumb } from '../components/layout/ResourceCrumb';
 import { AnswerInputSlot } from '../components/plugin/AnswerInputSlot';
 import { GradeReportWidget } from '../components/widgets/GradeReportWidget';
 import { ResourceRow } from '../components/common/ResourceRow';
@@ -191,6 +192,8 @@ function ProblemDetail({ problemId, user }: { problemId: string; user: User | nu
 
   return (
     <div className="solve-page" data-testid="problem-detail-page" data-solve-focus={focus.focused || undefined}>
+      {subPage === 'report' && report ? <ResourceCrumb label={t('submissions.colSubId') + ' · ' + shortId(report.submission.id)} />
+        : <ResourceCrumb label={problem?.slug} problemCode />}
       <div className="solve-heading">
         <Link to="/problems" className="btn btn-xs">{t('problems.backToList')}</Link>
         {paper === workspace && problem?.slug && <span className="mono solve-code">{problem.slug}</span>}

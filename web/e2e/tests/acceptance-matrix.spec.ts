@@ -1019,6 +1019,65 @@ test('lab report: author, rehearse, grade and revisit the same mixed group in pr
   }
 });
 
+test('learner dashboard: resume a timed attempt, hand in and open released feedback', async ({ browser, page, stack }, info) => {
+  const admin = await apiLogin(browser, stack, stack.adminUser, stack.adminPass);
+  const username = unique('mx_home');
+  try {
+    const ids = await importUsers(admin, stack, [{ username, global_role: 'student' }]);
+    const problem = await createProblem(admin, {
+      title: '电路分析 · 节点电压法', statement_md: objectiveKindCases[0].statement, visibility: 'public',
+      plugin_id: 'builtin.objective', plugin_version: '1.0.0', draft_config: objectiveKindCases[0].config,
+    });
+    await publishProblem(admin, problem);
+    const examTitle = '电路基础 · 随堂测验';
+    const assignedTitle = '第二周作业 · 线性电路';
+    const exam = await createAssessment(admin, examTitle, { duration_seconds: 1800 });
+    const assigned = await createAssessment(admin, assignedTitle, { access_mode: 'roster_only', duration_seconds: null });
+    for (const id of [exam, assigned]) await addAssessmentItem(admin, id, problem);
+    const grant = await admin.request.post('/api/v1/assessments/' + assigned + '/members', {
+      headers: admin.headers, data: { user_id: ids[username], role: 'participant' },
+    });
+    expect(grant.status()).toBe(201);
+    await page.setViewportSize({ width: 1120, height: 640 });
+    await loginViaUI(page, stack.baseUrl, username, PASSWORD);
+    const tasks = page.getByRole('region', { name: '待办测评' });
+    await expect(tasks.getByRole('link', { name: assignedTitle })).toBeVisible();
+    await expect(tasks.getByText(examTitle)).toHaveCount(0);
+    await page.goto(stack.baseUrl + '/problems/' + problem);
+    await answerObjective(page, 'single_choice');
+    await page.getByTestId('submit-answer-button').click();
+    await expect(page.getByTestId('report-verdict-value')).toContainText('通过');
+    await page.goto(stack.baseUrl + '/assessments/' + exam);
+    await startTimedAttempt(page);
+    const dashboard = page.getByRole('complementary').getByRole('link', { name: /工作台|Dashboard/ });
+    await dashboard.click();
+    await expect(tasks.getByRole('row').first()).toContainText(examTitle);
+    await expect(page.getByRole('region', { name: '最近反馈' })).toContainText('100%');
+    await expect(page.getByRole('region', { name: '继续练习' })).toContainText('节点电压法');
+    await page.mouse.move(520, 520);
+    await page.screenshot({ path: info.outputPath('home-light-zh.png'), animations: 'disabled' });
+    await page.setViewportSize({ width: 1440, height: 850 });
+    await page.getByRole('button', { name: '展开侧边栏' }).click();
+    await page.getByTestId('locale-toggle').click();
+    await page.getByTestId('theme-toggle').click();
+    await expect(page.getByRole('heading', { name: 'Pending assessments' })).toBeVisible();
+    await page.mouse.move(520, 520);
+    await page.screenshot({ path: info.outputPath('home-dark-en.png'), animations: 'disabled' });
+    await page.getByRole('timer').click();
+    await expect(page.getByRole('navigation', { name: 'Breadcrumb' })).toContainText(examTitle);
+    await answerObjective(page, 'single_choice');
+    await page.getByTestId('assessment-submit-btn').click();
+    await expect(page.getByTestId('report-verdict-value')).toContainText('Accepted');
+    await dashboard.click();
+    await expect(page.getByRole('region', { name: 'Pending assessments' }).getByRole('row')).toHaveCount(1);
+    const feedback = page.getByRole('region', { name: 'Recent feedback' });
+    await feedback.getByRole('link', { name: examTitle }).click();
+    await expect(page.getByTestId('report-verdict-value')).toContainText('Accepted');
+  } finally {
+    await admin.context.close();
+  }
+});
+
 test('collaboration links: login restores a specific review member, management stays scoped and revocation wins', async ({ browser, stack }) => {
   const admin = await apiLogin(browser, stack, stack.adminUser, stack.adminPass);
   const ta = unique('mx_ta');
@@ -1070,8 +1129,9 @@ test('collaboration links: login restores a specific review member, management s
     await expect(page).toHaveURL(stack.baseUrl + target);
     await expect(page.getByText('Proof for the second claim')).toBeVisible();
     await expect(page.getByTestId('group-member-report-second')).toBeInViewport({ timeout: 3000 });
-    await expect(page.getByRole('link', { name: '人工评阅', exact: true })).toBeVisible();
-    await expect(page.getByRole('link', { name: '活动管理' })).toHaveCount(0);
+    const sidebar = page.getByRole('complementary');
+    await expect(sidebar.getByRole('link', { name: '人工评阅', exact: true })).toBeVisible();
+    await expect(sidebar.getByRole('link', { name: '活动管理' })).toHaveCount(0);
     await grant(managed, 'manager');
     await page.goto('/authoring/assessments');
     await expect(page.getByText('Managed seminar')).toBeVisible();
@@ -1087,7 +1147,8 @@ test('collaboration links: login restores a specific review member, management s
     await expect(page.getByRole('heading', { name: '页面不可用' })).toBeVisible();
     await expect(page.getByText('Proof for the second claim')).toHaveCount(0);
     await page.getByRole('link', { name: '返回首页' }).click();
-    await expect(page).toHaveURL(stack.baseUrl + '/profile');
+    await expect(page).toHaveURL(stack.baseUrl + '/');
+    await expect(page.getByRole('heading', { name: '工作台' })).toBeVisible();
   } finally {
     await Promise.all(contexts.map(ctx => ctx.close()));
   }

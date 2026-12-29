@@ -86,7 +86,7 @@ func (s *SubmissionStore) CreateTx(ctx context.Context, tx pgx.Tx, sub Submissio
 // Keep the projection, progress hint and latest member runs in one MVCC snapshot.
 // Only a mixed practice group has both a SelfCheck verdict and scored members.
 const submissionResultColumns = `, EXISTS (SELECT 1 FROM evaluations e
-	WHERE e.submission_id=submissions.id AND e.trigger_kind <> 'initial' AND e.status IN ('Pending','Running')),
+	WHERE e.submission_id=submissions.id AND e.trigger_kind <> 'initial' AND e.status IN ('Pending','Running')) AS rejudging,
 	CASE WHEN assessment_id IS NULL AND effective_verdict = 'SelfCheck' THEN (
 		SELECT json_build_object(
 			'earned', SUM(member_points * effective_normalized_score),
@@ -98,7 +98,7 @@ const submissionResultColumns = `, EXISTS (SELECT 1 FROM evaluations e
 			ORDER BY group_member_id, eval_seq DESC
 		) latest
 		HAVING COUNT(effective_normalized_score) > 0
-	) END`
+	) END AS portion`
 
 // GetByID fetches a Submission by primary key.
 func (s *SubmissionStore) GetByID(ctx context.Context, id uuid.UUID) (Submission, error) {

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type CSSProperties } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { ApiError } from '../api/client';
 import { UnavailablePage } from '../components/layout/UnavailablePage';
+import { ResourceCrumb } from '../components/layout/ResourceCrumb';
 import { assessmentsApi } from '../api/assessments';
 import { problemsApi } from '../api/problems';
 import { submissionsApi } from '../api/submissions';
@@ -212,6 +213,7 @@ function ReviewWorkbench({ user }: { user: User }) {
   return <div className="review-workspace" data-full={full} onKeyDown={event => {
     if (event.key === 'Escape') setFull(false);
   }}>
+    {authorized && <ResourceCrumb label={detail?.assessment.title} />}
     <header className="card card-pad subjective-row">
       <h1>{t('review.title')}</h1>
       <select className="input" aria-label={t('review.selectAssessment')} disabled={submitting}

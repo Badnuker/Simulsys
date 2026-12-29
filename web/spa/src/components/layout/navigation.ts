@@ -27,6 +27,7 @@ export const NAV_GROUPS: readonly NavGroupDef[] = [
     labelKey: 'nav.groups.learning',
     roles: ALL_ROLES,
     items: [
+      { id: 'home', to: '/', labelKey: 'home.title', roles: ALL_ROLES },
       { id: 'problems', to: '/problems', labelKey: 'nav.items.problems', roles: ALL_ROLES },
       { id: 'assessments', to: '/assessments', labelKey: 'nav.items.assessments', roles: ALL_ROLES },
       { id: 'submissions', to: '/submissions', labelKey: 'nav.items.submissions', roles: ALL_ROLES },
@@ -83,12 +84,14 @@ export function getNavGroupsForRole(role: GlobalRole, collaboration?: Assessment
 export function resolveBreadcrumb(pathname: string): {
   groupLabelKey: TranslationKey | null;
   itemLabelKey: TranslationKey | null;
+  parent?: string;
 } {
   if (pathname === '/profile') return { groupLabelKey: null, itemLabelKey: 'nav.items.profile' };
+  if (pathname === '/admin/plugins') pathname = '/admin/nodes';
   for (const group of NAV_GROUPS) {
     for (const item of group.items) {
       if (pathname === item.to || pathname.startsWith(`${item.to}/`)) {
-        return { groupLabelKey: group.labelKey, itemLabelKey: item.labelKey };
+        return { groupLabelKey: group.labelKey, itemLabelKey: item.labelKey, parent: item.to };
       }
     }
   }

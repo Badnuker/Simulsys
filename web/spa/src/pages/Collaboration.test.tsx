@@ -53,8 +53,43 @@ it.each([
   expect(!!sidebar.queryByRole('link', { name: '人工评阅' })).toBe(review);
   expect(!!sidebar.queryByRole('link', { name: '活动管理' })).toBe(manage);
   await userEvent.click(screen.getByRole('link', { name: '返回首页' }));
-  expect(screen.getByLabelText('Address')).toHaveTextContent('/profile');
+  expect(screen.getByLabelText('Address').textContent).toBe('/');
+  expect(screen.getByRole('heading', { name: '工作台' })).toBeVisible();
 });
+it('keeps timed attempts first and leaves real tasks usable when a section needs retry', async () => {
+  let offline = true;
+  openApp(['/'], url => {
+    switch (url.pathname) {
+      case '/api/v1/home/assessments': return response({ assessments: [
+        { ...assessment, started: true, duration_seconds: 600, deadline: '2030-05-08T15:30:00Z' },
+        { id: 'homework', title: 'Weekly set', started: false, deadline: '2030-05-08T15:00:00Z' },
+      ] });
+      case '/api/v1/home/practice': return response({ problems: [{ id: 'wave', title: 'Waves', slug: 'P2012' }] });
+      case '/api/v1/home/feedback': return offline ? response({}, 503) : response({ feedback: [{
+        title: 'Signals', id: 'attempt', problem_id: 'signal', created_at: '2026-01-01T15:00:00Z',
+        effective_verdict: 'SelfCheck', scored_portion: { earned: 0, maximum: 7, self_check: 3 },
+      }] });
+      case '/api/v1/assessments/alpha': return response({ assessment, items: [], my_roles: ['participant'] });
+    }
+  });
+  const main = within(await screen.findByRole('main'));
+  const exam = await main.findByRole('link', { name: 'Lab seminar' });
+  expect(within(screen.getByRole('complementary')).getAllByRole('link')[0]).toHaveAccessibleName('工作台');
+  expect(main.getAllByRole('row').slice(0, 2).map(row => within(row).getByRole('link').textContent))
+    .toEqual(['Lab seminar', 'Weekly set']);
+  expect(main.getByRole('link', { name: 'Waves' })).toHaveAttribute('href', '/problems/wave');
+  offline = false;
+  await userEvent.click(within(main.getByRole('alert')).getByRole('button', { name: '重试' }));
+  const result = await main.findByRole('link', { name: 'Signals' });
+  expect(result).toHaveAttribute('href', '/problems/signal?tab=report&submissionId=attempt');
+  expect(main.getByText('0 / 7', { exact: false })).toBeVisible();
+  await userEvent.click(exam);
+  expect(await main.findByRole('heading', { name: 'Lab seminar' })).toBeVisible();
+  const crumbs = within(screen.getByRole('navigation', { name: '面包屑' }));
+  expect(crumbs.getByRole('link', { name: '测评活动' })).toHaveAttribute('href', '/assessments');
+  expect(crumbs.getByText('Lab seminar')).toBeVisible();
+});
+
 async function signIn() {
   const user = userEvent.setup();
   await user.type(await screen.findByLabelText('用户名或邮箱'), 'student');

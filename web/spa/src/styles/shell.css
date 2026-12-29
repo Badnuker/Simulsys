@@ -130,7 +130,9 @@
   transform: translateY(-2px) rotate(45deg);
   margin-left: 14px;
 }
-.va-crumbs strong { color: var(--text); font-weight: 550; }
+.va-crumbs span { flex: none; }
+.va-crumbs a:hover { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+.va-crumbs strong { color: var(--text); font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .va-tools { gap: 4px; flex: none; }
 .va-tools [hidden] { display: none; }
 .va-tool {

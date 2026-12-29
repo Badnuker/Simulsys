@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import { assessmentsApi } from '../api/assessments';
 import { ApiError } from '../api/client';
 import { UnavailablePage } from '../components/layout/UnavailablePage';
+import { ResourceCrumb } from '../components/layout/ResourceCrumb';
 import { problemsApi } from '../api/problems';
 import { AnswerInputSlot } from '../components/plugin/AnswerInputSlot';
 import { GradeReportWidget } from '../components/widgets/GradeReportWidget';
@@ -434,6 +435,7 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
 
   return (
     <div className="solve-page" data-solve-focus={focus.focused || undefined}>
+      <ResourceCrumb label={assessment.title} />
       <div className="solve-heading">
         <h1>{assessment.title}</h1>
         <span className="catalog-meta">

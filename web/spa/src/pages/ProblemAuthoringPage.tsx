@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useBeforeUnload, useBlocker, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { authoringApi } from '../api/authoring';
+import { ResourceCrumb } from '../components/layout/ResourceCrumb';
 import { ApiError } from '../api/client';
 import { problemsApi } from '../api/problems';
 import {
@@ -926,6 +927,7 @@ function AuthoringSession() {
   if (detail?.problem_kind === 'group') {
     const latest = revisions.find(r => r.id === detail.latest_revision_id);
     return (
+      <><ResourceCrumb label={detail.slug || detail.title} />
       <ProblemGroupWorkbench
         detail={detail}
         plugins={plugins}
@@ -936,7 +938,7 @@ function AuthoringSession() {
           revisionNo: latest?.revision_no,
           archived: Boolean(latest?.archived_at),
         }}
-      />
+      /></>
     );
   }
 
@@ -968,6 +970,7 @@ function AuthoringSession() {
         </div>
       )}
 
+      <ResourceCrumb label={detail?.slug || detail?.title} />
       {/* Top Workbench Controls */}
       <div
         className="card card-pad subjective-actions"

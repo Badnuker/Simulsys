@@ -862,7 +862,7 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
         <Route path=":problemId" element={<ProblemDetailPage />} />
       </Route></Routes>
     </MemoryRouter></LocaleProvider></ThemeProvider>);
-    await user.click(await screen.findByRole('link', { name: /返回题目列表|Back to/ }));
+    await user.click(await screen.findByRole('link', { name: /返回题库|Back to/ }));
     revalidate = true;
     await user.click(await screen.findByRole('link', { name: 'Essay r1' }));
     const input = await screen.findByTestId('attachment-file-input');
