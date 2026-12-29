@@ -13,7 +13,7 @@ test('an instructor can resume incomplete work, resolve publishing issues and fr
   await loginViaUI(page, stack.baseUrl, 'draft_author', 'InstPass123!');
   await page.goto(`${stack.baseUrl}/authoring/problems`);
   await page.getByTestId('authoring-new-problem-btn').click();
-  await page.getByRole('button', { name: /^主观题/ }).click();
+  await page.getByRole('button', { name: /空白主观题|Blank subjective problem/ }).click();
   const stem = page.getByRole('textbox', { name: '题干', exact: true });
   const title = page.getByRole('textbox', { name: '题目标题', exact: true });
   const maximum = page.getByRole('spinbutton', { name: '整体满分' });

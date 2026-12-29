@@ -127,6 +127,7 @@ export function AuthoringProblemsPage() {
       const res = await authoringApi.createProblem({
         plugin_id: card.pluginId,
         plugin_version: card.version,
+        draft_config: card.createConfig?.(),
         visibility: 'private',
       });
       setShowCreateModal(false);
@@ -448,6 +449,8 @@ export function AuthoringProblemsPage() {
             style={{
               maxWidth: '680px',
               width: '100%',
+              maxHeight: '100%',
+              overflowY: 'auto',
               display: 'flex',
               flexDirection: 'column',
               gap: '16px',
@@ -466,7 +469,7 @@ export function AuthoringProblemsPage() {
             <div
               style={{
                 display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))',
+                gridTemplateColumns: 'repeat(auto-fill, minmax(min(260px, 100%), 1fr))',
                 gap: '12px',
               }}
             >
@@ -499,9 +502,9 @@ export function AuthoringProblemsPage() {
               </button>
               {quickCreateCards.map((card) => (
                 <button
-                  key={card.pluginId}
+                  key={card.key}
                   type="button"
-                  data-testid={`quick-create-card-${card.pluginId}`}
+                  data-testid={`quick-create-card-${card.key}`}
                   className="card"
                   disabled={creating}
                   style={{

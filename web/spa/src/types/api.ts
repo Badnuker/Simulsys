@@ -657,6 +657,7 @@ export interface PluginManifestPayload {
   ui_schema?: UISchema;
   ui_slots?: UISlotsConfig;
   default_scoring?: Record<string, unknown>;
+  default_template?: Record<string, unknown>;
 }
 
 export interface PluginListItem {

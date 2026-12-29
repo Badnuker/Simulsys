@@ -6,8 +6,8 @@ function rubricId() {
   return crypto.getRandomValues(new Uint32Array(4)).join('-');
 }
 
-export function newScoreItem(max_points: number | null = null): SubjectiveRubricItem {
-  return { id: rubricId(), label: '', max_points };
+export function newScoreItem(max_points: number | null = null, label = ''): SubjectiveRubricItem {
+  return { id: rubricId(), label, max_points };
 }
 
 export function newLevel(label = '', score: number | null = null): ScoringLevel {

@@ -1,6 +1,8 @@
 import type { TranslationKey } from '../i18n';
 import type { PluginListItem, PluginManifestPayload, ProblemSummary } from '../types/api';
 import { isCodingPlugin } from './codingAuthoring';
+import { newScoreItem } from './rubric';
+import type { SubjectiveDraft } from './subjectiveAuthoring';
 
 export type PluginTone = 'ok' | 'accent' | 'warn' | 'purple';
 export type PluginIconKind = 'objective' | 'coding' | 'subjective' | 'extension';
@@ -16,7 +18,9 @@ export interface PluginPresentation {
 }
 
 export interface QuickCreatePluginCard extends PluginPresentation {
+  key: string;
   version: string;
+  createConfig?: () => Record<string, unknown>;
 }
 
 export interface PluginFilterTab {
@@ -96,6 +100,19 @@ export function resolvePluginPresentation(
   };
 }
 
+function labReport(defaults: SubjectiveDraft | undefined, t: TranslateFn): SubjectiveDraft {
+  const rubric = [
+    newScoreItem(3, t('authoring.labMethod')),
+    newScoreItem(4, t('authoring.labResults')),
+    newScoreItem(3, t('authoring.labConclusion')),
+  ];
+  return {
+    ...defaults,
+    answer_template_md: rubric.map(item => `## ${item.label}`).join('\n\n') + '\n\n',
+    manual_grading: { ...defaults?.manual_grading, mode: 'analytic', rubric },
+  };
+}
+
 export function buildQuickCreateCards(
   plugins: readonly PluginListItem[],
   t: TranslateFn,
@@ -109,15 +126,40 @@ export function buildQuickCreateCards(
     }
   }
 
-  const cards: QuickCreatePluginCard[] = Array.from(byId.values()).map((pl) => {
-    const pres = resolvePluginPresentation(pl.plugin_id, pl.manifest, t);
-    return {
-      ...pres,
+  const cards: QuickCreatePluginCard[] = [];
+  for (const pl of byId.values()) {
+    const card = {
+      ...resolvePluginPresentation(pl.plugin_id, pl.manifest, t),
+      key: pl.plugin_id,
       version: pl.version,
     };
-  });
+    if (!isSubjectivePlugin(pl.plugin_id)) {
+      cards.push(card);
+      continue;
+    }
+    const defaults = pl.manifest.default_template;
+    cards.push(
+      { ...card, label: t('authoring.blankSubjective') },
+      {
+        ...card, key: `${card.key}-handwritten`,
+        label: t('authoring.handwritten'), description: t('authoring.handwrittenDesc'),
+        createConfig: () => ({ ...defaults, answer_mode: 'mixed', mixed_requirement: 'either' }),
+      },
+      {
+        ...card, key: `${card.key}-report`,
+        label: t('authoring.labReport'), description: t('authoring.labReportDesc'),
+        createConfig: () => labReport(defaults, t),
+      },
+      {
+        ...card, key: `${card.key}-file`,
+        label: t('authoring.fileSubmission'), description: t('authoring.fileSubmissionDesc'),
+        createConfig: () => ({ ...defaults, answer_mode: 'file' }),
+      },
+    );
+  }
 
   cards.sort((a, b) => {
+    if (a.pluginId === b.pluginId) return 0;
     const rankDiff = pluginSortRank(a.pluginId) - pluginSortRank(b.pluginId);
     if (rankDiff !== 0) return rankDiff;
     return a.label.localeCompare(b.label);
