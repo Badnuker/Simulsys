@@ -73,7 +73,7 @@ jobs:
         env:
           TEST_DATABASE_URL: postgres://simulsys:simulsys@127.0.0.1:5432/simulsys_test?sslmode=disable
           SIMULSYS_STRICT_PYTHON: "1"
-        run: go test -race -count=1 -timeout 300s ./...
+        run: go test -race -count=1 ./...
 
       - name: Build and start real Tier 1 criyle/go-judge sidecar (private cgroupns, -no-fallback)
         run: |

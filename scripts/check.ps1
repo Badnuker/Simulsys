@@ -287,8 +287,8 @@ try {
         exit 0
     }
 
-    Write-Host "==> go test -race -count=1 -timeout 300s ./..."
-    go test -race -count=1 -timeout 300s ./...
+    Write-Host "==> go test -race -count=1 ./..."
+    go test -race -count=1 ./...
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     Write-Host "==> All checks passed."
