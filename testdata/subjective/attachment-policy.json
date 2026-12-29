@@ -1,0 +1,66 @@
+{
+  "platform": { "count": 5, "file_bytes": 52428800, "total_bytes": 104857600 },
+  "limits": [
+    {
+      "name": "inherit all platform limits",
+      "config": {},
+      "effective": { "count": 5, "file_bytes": 52428800, "total_bytes": 104857600 }
+    },
+    {
+      "name": "publish exactly at every limit",
+      "config": { "max_attachments": 5, "max_attachment_mb": 50, "max_total_mb": 100 },
+      "effective": { "count": 5, "file_bytes": 52428800, "total_bytes": 104857600 }
+    },
+    {
+      "name": "problem restricts each dimension independently",
+      "config": { "max_attachments": 2, "max_attachment_mb": 10, "max_total_mb": 15 },
+      "effective": { "count": 2, "file_bytes": 10485760, "total_bytes": 15728640 }
+    },
+    {
+      "name": "a smaller total caps a single upload",
+      "config": { "max_total_mb": 10 },
+      "effective": { "count": 5, "file_bytes": 10485760, "total_bytes": 10485760 }
+    },
+    {
+      "name": "cannot raise the platform file cap",
+      "config": { "max_attachment_mb": 100 },
+      "invalid_field": "max_attachment_mb",
+      "effective": { "count": 5, "file_bytes": 52428800, "total_bytes": 104857600 }
+    },
+    {
+      "name": "a lower deployment cap applies to new uploads",
+      "platform": { "count": 5, "file_bytes": 5242880, "total_bytes": 104857600 },
+      "config": { "max_attachment_mb": 10 },
+      "invalid_field": "max_attachment_mb",
+      "effective": { "count": 5, "file_bytes": 5242880, "total_bytes": 104857600 }
+    },
+    {
+      "name": "cannot raise the platform count",
+      "config": { "max_attachments": 6 },
+      "invalid_field": "max_attachments",
+      "effective": { "count": 5, "file_bytes": 52428800, "total_bytes": 104857600 }
+    },
+    {
+      "name": "cannot raise the platform total",
+      "config": { "max_total_mb": 101 },
+      "invalid_field": "max_total_mb",
+      "effective": { "count": 5, "file_bytes": 52428800, "total_bytes": 104857600 }
+    },
+    { "name": "fractional megabytes", "config": { "max_attachment_mb": 1.5 }, "invalid_field": "max_attachment_mb" },
+    { "name": "nonpositive count", "config": { "max_attachments": 0 }, "invalid_field": "max_attachments" },
+    { "name": "extension needs a leading dot", "config": { "allowed_extensions": ["pdf"] }, "invalid_field": "allowed_extensions" }
+  ],
+  "uploads": [
+    { "name": "unrestricted custom file", "config": {}, "files": [{ "name": "board.kicad_pcb", "size": 12 }], "accepted": true },
+    { "name": "case insensitive extension", "config": { "allowed_extensions": [".pdf"] }, "files": [{ "name": "报告.PDF", "size": 12 }], "accepted": true },
+    { "name": "compound extension", "config": { "allowed_extensions": [".tar.gz"] }, "files": [{ "name": "data.tar.GZ", "size": 12 }], "accepted": true },
+    { "name": "only last part of a compound extension", "config": { "allowed_extensions": [".tar.gz"] }, "files": [{ "name": "data.gz", "size": 12 }], "accepted": false },
+    { "name": "misleading double extension", "config": { "allowed_extensions": [".pdf"] }, "files": [{ "name": "report.pdf.txt", "size": 12 }], "accepted": false },
+    { "name": "extension with no stem", "config": { "allowed_extensions": [".pdf"] }, "files": [{ "name": ".pdf", "size": 12 }], "accepted": false },
+    { "name": "one file at its limit", "config": { "max_attachment_mb": 1 }, "files": [{ "name": "a.pdf", "size": 1048576 }], "accepted": true },
+    { "name": "one extra byte", "config": { "max_attachment_mb": 1 }, "files": [{ "name": "a.pdf", "size": 1048577 }], "accepted": false },
+    { "name": "exact count and total", "config": { "max_attachments": 2, "max_total_mb": 1 }, "files": [{ "name": "a.pdf", "size": 524288 }, { "name": "b.pdf", "size": 524288 }], "accepted": true },
+    { "name": "one too many files", "config": { "max_attachments": 1 }, "files": [{ "name": "a.pdf", "size": 1 }, { "name": "b.pdf", "size": 1 }], "accepted": false },
+    { "name": "each fits but total exceeds by one byte", "config": { "max_attachment_mb": 1, "max_total_mb": 1 }, "files": [{ "name": "a.pdf", "size": 524288 }, { "name": "b.pdf", "size": 524289 }], "accepted": false }
+  ]
+}

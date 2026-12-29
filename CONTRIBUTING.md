@@ -50,6 +50,7 @@ pnpm --filter @simulsys/e2e test:e2e
 - **同一工作树的构建顺序**：Vite 会先清理并重写 `internal/panel/webui/dist`，Go 通过 `go:embed` 读取该目录。先等 `pnpm -r build` 成功，再启动涉及面板的 Go 构建、测试、架构检查或 Playwright；运行中不要重建前端。需要并行时使用不同工作树。
 - **插件产物**：修改槽位或桥接 SDK 后，运行 `pnpm -r build`，将生成的插件资源随源码一起提交。提交后运行 `pnpm run check:slots`，它按 `HEAD` 核对两个插件包的生成文件，包含暂存和未跟踪的差异。`pnpm run test:slots` 检查漂移检测和重复构建的一致性。
 - **共享作答行为**：在[浏览器测试](web/e2e/tests/)中按入口选择验收场景。`acceptance-matrix.spec.ts` 覆盖自由练习与测评中的代表性角色和题型组合；试做见 `problem-group-practice.spec.ts`，归档见 `archived-report.spec.ts`。模拟延迟、乱序、失败与取消时，在 Playwright 用 `web/e2e/support/network-gate.ts`，在 Vitest 用 `web/spa/src/test/deferred-response.ts`，按请求到达和完成事件推进。
+- **跨语言判定样例**：[共享用例](testdata/subjective/) 的预期值由业务规则和手算例证给出，不从任一端生成。改动字数、模板、作答完整性、附件策略或评分换算时，同时运行 `go test -count=1 -v -run '^TestSubjectiveContract' ./internal/panel/app` 与 `pnpm --filter @simulsys/spa test src/utils/subjectiveContract.test.tsx`。评分走真实 PostgreSQL 和评阅接口，确认未被跳过；角色权限仍由浏览器验收。
 
 - **主观题跨角色验收**：构建前端并启动测试数据库后，执行 `pnpm --filter @simulsys/e2e exec playwright test acceptance-matrix.spec.ts -g "lab report:"`。该场景使用独立教师、考生和测评评阅人账号，覆盖[实验报告示例](docs/user-guide.md#示例同一份实验报告用于练习和测评)中的试做、测评、自由练习及归档回看。只检查页面可见内容不足以验证权限；用 `go test -v -count=1 ./internal/panel/app -run '^(TestProblemImages|TestSelfCheck_|TestSubjectiveRubric_|TestSubjectiveReview_)'` 核对公开接口的响应、图片权限和评分记录，确认数据库用例实际运行。专项检查不替代完整交付门禁。
 

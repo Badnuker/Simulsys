@@ -1,0 +1,49 @@
+[
+  {
+    "name": "explicit zero completes the rubric",
+    "items": [4, 4, 2], "scores": [4, 4, 0], "rate": 0.8,
+    "points": 25, "earned": 20
+  },
+  {
+    "name": "same rubric on a smaller scale",
+    "items": [4, 4, 2], "scores": [4, 4, 0], "rate": 0.8,
+    "points": 5, "earned": 4
+  },
+  {
+    "name": "retain a repeating fraction until display",
+    "items": [3], "scores": [1], "rate": 0.3333333333333333,
+    "points": 25, "earned": 8.333333333333334
+  },
+  {
+    "name": "fractional item and mark",
+    "items": [2.5], "scores": [1.75], "rate": 0.7,
+    "points": 5, "earned": 3.5
+  },
+  {
+    "name": "accumulate hundredths before converting",
+    "items": [0.1, 0.2, 0.7], "scores": [0.1, 0.2, 0.29], "rate": 0.59,
+    "points": 25, "earned": 14.75
+  },
+  {
+    "name": "missing mark is not zero",
+    "items": [4, 4, 2], "scores": [4, 4, null], "rate": 0.8,
+    "points": 25, "earned": null
+  },
+  {
+    "name": "over one item maximum but within total",
+    "items": [4, 6], "scores": [4.01, 0], "rate": 0.401,
+    "points": 10, "earned": null
+  },
+  {
+    "name": "fractional cent in one item",
+    "items": [1], "scores": [0.001], "rate": 0.001,
+    "points": 10, "earned": null
+  },
+  { "name": "holistic zero", "maximum": 10, "score": 0, "rate": 0, "points": 25, "earned": 0 },
+  { "name": "holistic hundredths", "maximum": 2.5, "score": 1.75, "rate": 0.7, "points": 25, "earned": 17.5 },
+  { "name": "holistic full credit", "maximum": 10, "score": 10, "rate": 1, "points": 5, "earned": 5 },
+  { "name": "empty holistic grade", "maximum": 10, "score": null, "points": 10, "earned": null },
+  { "name": "fractional cent in total", "maximum": 10, "score": 1.001, "points": 10, "earned": null },
+  { "name": "negative total", "maximum": 10, "score": -0.01, "points": 10, "earned": null },
+  { "name": "total above maximum", "maximum": 10, "score": 10.01, "points": 10, "earned": null }
+]

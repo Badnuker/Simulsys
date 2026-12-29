@@ -1,0 +1,57 @@
+[
+  { "name": "cleared template", "config": { "answer_mode": "online", "answer_template_md": "## 结论" }, "text": "", "state": "blank" },
+  { "name": "only a placeholder image", "config": { "answer_mode": "online" }, "text": "![图](diagram.png)", "state": "blank" },
+  { "name": "image without a receipt", "config": { "answer_mode": "online" }, "text": "![图](answer-image:192b3e4c-7939-4653-b1ab-517900002071)", "state": "blank" },
+  {
+    "name": "managed image alone",
+    "config": { "answer_mode": "online" },
+    "text": "![推导](answer-image:192b3e4c-7939-4653-b1ab-517900002071)",
+    "inline_images": { "192b3e4c-7939-4653-b1ab-517900002071": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" },
+    "state": "complete"
+  },
+  {
+    "name": "managed image is content but adds no words",
+    "config": { "answer_mode": "online", "min_words": 1 },
+    "text": "![推导](answer-image:192b3e4c-7939-4653-b1ab-517900002071)",
+    "inline_images": { "192b3e4c-7939-4653-b1ab-517900002071": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" },
+    "state": "partial"
+  },
+  { "name": "below minimum", "config": { "answer_mode": "online", "min_words": 2 }, "text": "TCP", "state": "partial" },
+  { "name": "inclusive word bounds", "config": { "answer_mode": "online", "min_words": 2, "max_words": 2 }, "text": "同意", "state": "complete" },
+  { "name": "above maximum", "config": { "answer_mode": "online", "max_words": 2 }, "text": "不同意", "state": "partial" },
+  { "name": "file mode ignores text", "config": { "answer_mode": "file" }, "text": "Not an attachment", "state": "blank" },
+  { "name": "file mode needs no placeholder", "config": { "answer_mode": "file", "min_words": 5 }, "text": "", "attached": true, "state": "complete" },
+  { "name": "mixed defaults to either", "config": { "answer_mode": "mixed" }, "text": "", "attached": true, "state": "complete" },
+  { "name": "either: neither", "config": { "answer_mode": "mixed", "mixed_requirement": "either" }, "text": "", "state": "blank" },
+  { "name": "either: text", "config": { "answer_mode": "mixed", "mixed_requirement": "either" }, "text": "TCP", "state": "complete" },
+  { "name": "either: file", "config": { "answer_mode": "mixed", "mixed_requirement": "either", "min_words": 2 }, "text": "", "attached": true, "state": "complete" },
+  { "name": "either: both", "config": { "answer_mode": "mixed", "mixed_requirement": "either" }, "text": "TCP", "attached": true, "state": "complete" },
+  { "name": "online required: neither", "config": { "answer_mode": "mixed", "mixed_requirement": "online" }, "text": "", "state": "blank" },
+  { "name": "online required: text", "config": { "answer_mode": "mixed", "mixed_requirement": "online" }, "text": "TCP", "state": "complete" },
+  { "name": "online required: file", "config": { "answer_mode": "mixed", "mixed_requirement": "online" }, "text": "", "attached": true, "state": "partial" },
+  { "name": "online required: both", "config": { "answer_mode": "mixed", "mixed_requirement": "online" }, "text": "TCP", "attached": true, "state": "complete" },
+  { "name": "file required: neither", "config": { "answer_mode": "mixed", "mixed_requirement": "file" }, "text": "", "state": "blank" },
+  { "name": "file required: text", "config": { "answer_mode": "mixed", "mixed_requirement": "file" }, "text": "TCP", "state": "partial" },
+  { "name": "file required: file", "config": { "answer_mode": "mixed", "mixed_requirement": "file" }, "text": "", "attached": true, "state": "complete" },
+  { "name": "file required: both", "config": { "answer_mode": "mixed", "mixed_requirement": "file" }, "text": "TCP", "attached": true, "state": "complete" },
+  { "name": "optional text still has a minimum when attempted", "config": { "answer_mode": "mixed", "mixed_requirement": "file", "min_words": 2 }, "text": "TCP", "attached": true, "state": "partial" },
+  {
+    "name": "inline image does not satisfy the file requirement",
+    "config": { "answer_mode": "mixed", "mixed_requirement": "file" },
+    "text": "![图](answer-image:192b3e4c-7939-4653-b1ab-517900002071)",
+    "inline_images": { "192b3e4c-7939-4653-b1ab-517900002071": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" },
+    "state": "partial"
+  },
+  { "name": "both required: neither", "config": { "answer_mode": "mixed", "mixed_requirement": "both" }, "text": "", "state": "blank" },
+  { "name": "both required: text", "config": { "answer_mode": "mixed", "mixed_requirement": "both" }, "text": "TCP", "state": "partial" },
+  { "name": "both required: file", "config": { "answer_mode": "mixed", "mixed_requirement": "both" }, "text": "", "attached": true, "state": "partial" },
+  { "name": "both required: both", "config": { "answer_mode": "mixed", "mixed_requirement": "both" }, "text": "TCP", "attached": true, "state": "complete" },
+  {
+    "name": "image and one file use one attachment slot",
+    "config": { "answer_mode": "mixed", "mixed_requirement": "both", "max_attachments": 1 },
+    "text": "![图](answer-image:192b3e4c-7939-4653-b1ab-517900002071)",
+    "inline_images": { "192b3e4c-7939-4653-b1ab-517900002071": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" },
+    "attached": true,
+    "state": "complete"
+  }
+]

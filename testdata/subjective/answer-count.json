@@ -1,0 +1,22 @@
+[
+  { "name": "Han characters", "text": "计算机网络", "words": 5 },
+  { "name": "English words", "text": "Computer Network", "words": 2 },
+  { "name": "mixed scripts", "text": "TCP 三次握手", "words": 5 },
+  { "name": "year", "text": "2026", "words": 1 },
+  { "name": "emphasis", "text": "**加粗文字**", "words": 4 },
+  { "name": "spacing and punctuation", "text": " \t，！\n。… — ?　", "words": 0 },
+  { "name": "list markers and formatting", "text": "1. **HTTP** 与 `TCP`\n2. 2026", "words": 4 },
+  { "name": "link labels but not targets or image descriptions", "text": "[推导](https://example.org/a_(b)) ![示意图](/picture.png)", "words": 2 },
+  { "name": "reference link and definition", "text": "[Read more][proof]\n\n[proof]: https://example.org/report", "words": 2 },
+  { "name": "addresses alone", "text": "<https://example.org> www.example.org\n/assets/chart.svg", "words": 0 },
+  { "name": "fence info is not code", "text": "```python\nreturn 2026\n```", "words": 2 },
+  { "name": "unchanged template", "template": "## 起因\n\n## 结论", "text": "## 起因\n\n## 结论", "words": 0 },
+  { "name": "only delete a heading", "template": "## 起因\n\n## 结论", "text": "## 结论", "words": 0 },
+  { "name": "only shorten a heading", "template": "## Observations", "text": "## Observation", "words": 0 },
+  { "name": "only reformat headings", "template": "## 起因\n\n## 结论", "text": "**起 因**\n\n\n  结论!", "words": 0 },
+  { "name": "insert an answer between headings", "template": "## 起因\n\n## 结论", "text": "## 起因\nTCP 三次握手\n## 结论", "words": 5 },
+  { "name": "rewrite one word", "template": "The current rises", "text": "The current falls", "words": 1 },
+  { "name": "reverse the inequality", "template": "甲大于乙", "text": "乙大于甲", "words": 2 },
+  { "name": "move repeated tokens", "template": "red blue red", "text": "red red blue", "words": 1 },
+  { "name": "repeat beyond the template", "template": "A B A", "text": "A B A A", "words": 1 }
+]
