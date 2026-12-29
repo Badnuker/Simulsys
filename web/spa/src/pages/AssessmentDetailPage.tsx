@@ -4,6 +4,7 @@ import { assessmentsApi } from '../api/assessments';
 import { problemsApi } from '../api/problems';
 import { AnswerInputSlot } from '../components/plugin/AnswerInputSlot';
 import { GradeReportWidget } from '../components/widgets/GradeReportWidget';
+import { AnswerAttachments } from '../components/widgets/AnswerAttachments';
 import { ProblemGroupSolver } from '../components/widgets/ProblemGroupSolver';
 import { SafeMarkdown } from '../components/widgets/SafeMarkdown';
 import { assessmentImageSource, ProblemImageSource } from '../contexts/ProblemImages';
@@ -740,6 +741,7 @@ export function AssessmentDetailPage() {
                         </div>
                         {liveEval && activeSubId ? (
                           <div className="card card-pad">
+                            <AnswerAttachments submission={itemSubmissions.find(s => s.id === activeSubId) ?? submissions.find(s => s.id === activeSubId)} />
                             <ProblemImageSource.Provider value={assessmentImageSource(assessmentId, selectedItemId)}>
                             <GradeReportWidget
                               evaluation={liveEval}

@@ -6,6 +6,7 @@ import { GradeReportWidget } from '../components/widgets/GradeReportWidget';
 import { ProblemGroupSolver } from '../components/widgets/ProblemGroupSolver';
 import { SafeMarkdown } from '../components/widgets/SafeMarkdown';
 import { SelfCheckComparison } from '../components/widgets/SelfCheckComparison';
+import { AnswerAttachments } from '../components/widgets/AnswerAttachments';
 import { ProblemImageSource, problemImageSource } from '../contexts/ProblemImages';
 import { useOptionalAuth } from '../contexts/AuthContext';
 import { useLocale } from '../contexts/LocaleContext';
@@ -349,9 +350,9 @@ function ProblemDetail({ problemId, user }: { problemId: string; user: User | nu
               onRefresh={() => void stream.refresh()}
             />
           )}
-          {report && liveEvaluation?.report?.self_check && (
-            <SelfCheckComparison submission={report.submission} report={liveEvaluation.report} evaluationId={liveEvaluation.id} />
-          )}
+          {report && (liveEvaluation?.report?.self_check
+            ? <SelfCheckComparison submission={report.submission} report={liveEvaluation.report} evaluationId={liveEvaluation.id} />
+            : <AnswerAttachments submission={report.submission} />)}
         </div>
       )}
 

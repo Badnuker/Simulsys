@@ -1,7 +1,6 @@
-import { submissionsApi } from '../../api/submissions';
+import { AnswerAttachments } from './AnswerAttachments';
 import { useLocale } from '../../contexts/LocaleContext';
 import type { GradeReport, SubmissionView } from '../../types/api';
-import { formatBytes } from '../../utils/format';
 import { SafeMarkdown } from './SafeMarkdown';
 import { PublicRubric } from './PublicRubric';
 
@@ -33,16 +32,7 @@ export function SelfCheckComparison({ submission, report, evaluationId, memberId
         <section aria-label={ownLabel} className="card card-pad">
           <strong>{ownLabel}</strong>
           {typeof text === 'string' ? <SafeMarkdown content={text} /> : memberId && <p>{t('groupReport.memberUnanswered')}</p>}
-          {!!answer?.attachments?.length && (
-            <ul>
-              {answer.attachments.map((file, index) => (
-                <li key={`${index}:${file.sha256}`}>
-                  <a href={submissionsApi.getArtifactDownloadUrl(submission.id, file.sha256)} download={file.name}>{file.name}</a>
-                  {' '}({formatBytes(file.size_bytes)})
-                </li>
-              ))}
-            </ul>
-          )}
+          {!memberId && <AnswerAttachments submission={submission} />}
         </section>
         <section aria-label={referenceLabel} className="card card-pad">
           <strong>{referenceLabel}</strong>

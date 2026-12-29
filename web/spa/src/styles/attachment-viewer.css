@@ -1,0 +1,48 @@
+.answer-files { min-width: 0; overflow-wrap: anywhere; }
+.answer-files ul { padding: 0; margin: 8px 0; list-style: none; }
+.answer-files li, .attachment-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-block: 6px;
+}
+.answer-files li { border-top: 1px solid var(--border); }
+.answer-files li a { text-decoration: underline; }
+.answer-files li .mono { font-size: 12px; color: var(--text-soft); }
+.attachment-tools { flex-wrap: wrap; justify-content: space-between; }
+.attachment-thumbnail {
+  flex: none;
+  width: 76px;
+  height: 58px;
+  cursor: zoom-in;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+  font-weight: 600;
+  overflow: hidden;
+}
+.attachment-thumbnail img { width: 100%; height: 100%; object-fit: contain; }
+.attachment-viewer[open] {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  padding: 8px 12px;
+  background: var(--surface);
+  color: var(--text);
+  overscroll-behavior: contain;
+}
+.attachment-viewer .attachment-tools { justify-content: center; }
+.attachment-viewer strong { max-height: 3.2em; overflow: auto; }
+.attachment-stage {
+  flex: 1;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--surface-subtle);
+  border-radius: var(--radius-sm);
+}
+.attachment-stage canvas { max-width: 100%; margin: auto; }

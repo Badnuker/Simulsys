@@ -91,6 +91,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /data/v1/assessments/{assessment_id}/items/{item_id}/uploads/attachments", h.handleUploadAttachment)
 	mux.HandleFunc("GET /data/v1/uploads/attachments/{sha256}", h.handleDownloadUpload)
 	mux.HandleFunc("GET /data/v1/submissions/{submission_id}/artifacts/{sha256}", h.handleDownloadSubmissionArtifact)
+	mux.HandleFunc("GET /data/v1/submissions/{submission_id}/attachments.zip", h.handleAttachmentArchive)
 
 	// Dual-auth (scoped node token OR authorized human + Audit Log) dataset endpoints
 	mux.HandleFunc("GET /data/v1/datasets/{dataset_digest}/manifest", h.handleDownloadDatasetManifest)
@@ -278,15 +279,22 @@ func (h *Handler) handleDownloadSubmissionArtifact(w http.ResponseWriter, r *htt
 	h.serveDownloadableArtifact(w, r, digest)
 }
 
-func (h *Handler) serveDownloadableArtifact(w http.ResponseWriter, r *http.Request, digest string) {
+func (h *Handler) allowArtifactContent(w http.ResponseWriter, r *http.Request, digest string) bool {
 	// Overflow reports are reserved for server-side report reconstruction.
 	isOverflow, err := h.blobSvc.IsReportOverflow(r.Context(), digest)
 	if err != nil {
 		httpapi.WriteError(w, r, http.StatusInternalServerError, httpapi.CodeInternalError, "failed to verify artifact visibility", nil)
-		return
+		return false
 	}
 	if isOverflow {
 		httpapi.WriteError(w, r, http.StatusForbidden, httpapi.CodeAccessDenied, "internal report overflow artifacts cannot be downloaded directly", nil)
+		return false
+	}
+	return true
+}
+
+func (h *Handler) serveDownloadableArtifact(w http.ResponseWriter, r *http.Request, digest string) {
+	if !h.allowArtifactContent(w, r, digest) {
 		return
 	}
 	w.Header().Set("Content-Disposition", "attachment")

@@ -386,6 +386,7 @@ export interface SubmissionView {
   assessment_item_id?: string | null;
   assessment_attempt_id?: string | null;
   answer_payload?: AnswerPayload;
+  file_download_restricted?: boolean;
   is_late: boolean;
   late_penalty_ratio: number;
   active_evaluation_id?: string | null;

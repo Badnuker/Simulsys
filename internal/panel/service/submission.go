@@ -81,6 +81,7 @@ type SubmissionView struct {
 	AssessmentItemID         *uuid.UUID      `json:"assessment_item_id"`
 	AssessmentAttemptID      *uuid.UUID      `json:"assessment_attempt_id"`
 	AnswerPayload            json.RawMessage `json:"answer_payload"`
+	FileDownloadRestricted   bool            `json:"file_download_restricted,omitempty"`
 	IsLate                   bool            `json:"is_late"`
 	LatePenaltyRatio         float64         `json:"late_penalty_ratio"`
 	ActiveEvaluationID       *uuid.UUID      `json:"active_evaluation_id"`
@@ -469,6 +470,7 @@ func (s *SubmissionService) ListSubmissions(
 				if err != nil {
 					return nil, nil, err
 				}
+				view.FileDownloadRestricted = !vis.AllowsSubmissionArtifactDownload(rbac.SubmissionRoleOwnerStudent)
 				if vis.Level == rbac.VisibilityNone {
 					if verdict != "" {
 						// Never expose existence of a hidden verdict through ?verdict= filter.
@@ -537,6 +539,7 @@ func (s *SubmissionService) GetSubmission(ctx context.Context, actor *auth.Princ
 	if err != nil {
 		return SubmissionView{}, err
 	}
+	view.FileDownloadRestricted = !visibility.AllowsSubmissionArtifactDownload(role)
 	if visibility.Level == rbac.VisibilityNone {
 		view.EffectiveVerdict = nil
 		view.EffectiveNormalizedScore = nil
@@ -964,41 +967,89 @@ func (s *SubmissionService) GetEvaluation(ctx context.Context, actor *auth.Princ
 	return view, nil
 }
 
-// CanDownloadSubmissionArtifact verifies submission access and the same visibility policy as report reads.
-func (s *SubmissionService) CanDownloadSubmissionArtifact(ctx context.Context, principal *auth.Principal, submissionID, sha256 string) (bool, error) {
+type submissionDownload struct {
+	sub        store.Submission
+	role       rbac.SubmissionRole
+	afterClose bool
+}
+
+func (s *SubmissionService) authorizeDownload(ctx context.Context, principal *auth.Principal, submissionID string) (*submissionDownload, error) {
 	if !principal.AllowsScope(rbac.ScopeSubmissionsRead) {
-		return false, nil
+		return nil, nil
 	}
-	subUUID, err := uuid.Parse(submissionID)
+	id, err := uuid.Parse(submissionID)
 	if err != nil {
-		return false, nil
+		return nil, nil
 	}
-
-	sub, err := s.submissions.GetByID(ctx, subUUID)
+	sub, err := s.submissions.GetByID(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
+	}
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return false, nil
-		}
-		return false, err
+		return nil, err
 	}
-
 	role, err := s.authorizeSubmissionRead(ctx, principal, sub)
-	if err != nil {
-		return false, err
-	}
-	if !role.CanReadSubmission() {
-		return false, nil
+	if err != nil || !role.CanReadSubmission() {
+		return nil, err
 	}
 	visibility, err := s.visibilityFor(ctx, role, sub)
-	if err != nil {
+	if err != nil || !visibility.AllowsSubmissionArtifactDownload(role) {
+		return nil, err
+	}
+	return &submissionDownload{sub, role, visibility.AfterClose}, nil
+}
+
+func (s *SubmissionService) visibleArtifact(ctx context.Context, d *submissionDownload, sha256 string) (bool, error) {
+	return s.blobs.HasVisibleSubmissionArtifact(ctx, d.sub.ID, sha256, s.clk.Now(), d.role.IsStaffViewer(), d.afterClose, d.role == rbac.SubmissionRoleAdmin)
+}
+
+// CanDownloadSubmissionArtifact verifies submission access and the same visibility policy as report reads.
+func (s *SubmissionService) CanDownloadSubmissionArtifact(ctx context.Context, principal *auth.Principal, submissionID, sha256 string) (bool, error) {
+	d, err := s.authorizeDownload(ctx, principal, submissionID)
+	if err != nil || d == nil {
 		return false, err
 	}
+	return s.visibleArtifact(ctx, d, sha256)
+}
 
-	if !visibility.AllowsSubmissionArtifactDownload(role) {
-		return false, nil
+// DownloadableAttachments resolves the whole selection against the frozen answer before any bytes are sent.
+func (s *SubmissionService) DownloadableAttachments(ctx context.Context, principal *auth.Principal, submissionID string, refs []string) ([]AnswerAttachment, error) {
+	d, err := s.authorizeDownload(ctx, principal, submissionID)
+	if err != nil || d == nil {
+		return nil, err
 	}
-	allowDiagnostic := role == rbac.SubmissionRoleAdmin
-	return s.blobs.HasVisibleSubmissionArtifact(ctx, sub.ID, sha256, s.clk.Now(), role.IsStaffViewer(), visibility.AfterClose, allowDiagnostic)
+	var answer struct {
+		Attachments []AnswerAttachment `json:"attachments"`
+	}
+	if err := json.Unmarshal(d.sub.AnswerPayloadJSON, &answer); err != nil {
+		return nil, err
+	}
+	if len(refs) == 0 || len(refs) > len(answer.Attachments) {
+		return nil, nil
+	}
+	selected := make(map[string]bool, len(refs))
+	for _, ref := range refs {
+		if ref == "" || selected[ref] {
+			return nil, nil
+		}
+		selected[ref] = true
+	}
+	files := answer.Attachments[:0]
+	for _, file := range answer.Attachments {
+		if selected[file.ReferenceID] {
+			delete(selected, file.ReferenceID)
+			files = append(files, file)
+		}
+	}
+	if len(selected) != 0 {
+		return nil, nil
+	}
+	for _, file := range files {
+		if allowed, err := s.visibleArtifact(ctx, d, file.SHA256); err != nil || !allowed {
+			return nil, err
+		}
+	}
+	return files, nil
 }
 
 // ValidateAndCanonicalizeAnswerPayload validates the Answer Payload envelope

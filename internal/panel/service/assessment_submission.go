@@ -48,8 +48,8 @@ func (s *SubmissionService) CreateAssessmentSubmission(ctx context.Context, acto
 			return err
 		}
 		// Unanswered groups can finish synchronously, before the first report read.
-		afterClose := assessment.ClosedAt != nil || !now.Before(assessment.EndsAt)
-		visibility := rbac.ResolveVisibility(rbac.SubmissionRoleOwnerStudent, true, policy.DuringAssessment, policy.AfterAssessment, afterClose)
+		visibility := submissionPolicyVisibility(assessment, policy, rbac.SubmissionRoleOwnerStudent, now)
+		result.Submission.FileDownloadRestricted = !visibility.AllowsSubmissionArtifactDownload(rbac.SubmissionRoleOwnerStudent)
 		result.Evaluation = redactEvaluationView(result.Evaluation, visibility, false)
 		if visibility.Level == rbac.VisibilityNone {
 			result.Submission.EffectiveVerdict = nil
@@ -207,6 +207,10 @@ func (s *AssessmentService) submissionVisibility(ctx context.Context, role rbac.
 	if err != nil {
 		return rbac.VisibilityPolicy{}, err
 	}
-	afterClose := a.ClosedAt != nil || !s.clk.Now().Before(a.EndsAt)
-	return rbac.ResolveVisibility(role, true, p.DuringAssessment, p.AfterAssessment, afterClose), nil
+	return submissionPolicyVisibility(a, p, role, s.clk.Now()), nil
+}
+
+func submissionPolicyVisibility(a store.Assessment, p store.AssessmentPolicy, role rbac.SubmissionRole, now time.Time) rbac.VisibilityPolicy {
+	afterClose := a.ClosedAt != nil || !now.Before(a.EndsAt)
+	return rbac.ResolveVisibility(role, true, p.DuringAssessment, p.AfterAssessment, afterClose)
 }

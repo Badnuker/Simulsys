@@ -1,4 +1,5 @@
 import type {
+  AnswerAttachment,
   AnswerPayload,
   CreateSubmissionResponse,
   GetEvaluationResponse,
@@ -91,6 +92,12 @@ export const submissionsApi = {
 
   getArtifactDownloadUrl: (submissionId: string, sha256: string) =>
     `/data/v1/submissions/${encodeURIComponent(submissionId)}/artifacts/${encodeURIComponent(sha256)}`,
+
+  getAttachmentArchiveUrl: (submissionId: string, files: AnswerAttachment[]) => {
+    const query = new URLSearchParams();
+    for (const file of files) query.append('ref', file.reference_id ?? '');
+    return `/data/v1/submissions/${encodeURIComponent(submissionId)}/attachments.zip?${query}`;
+  },
 
   getEvaluationEventsUrl: (evaluationId: string) =>
     `/api/v1/evaluations/${encodeURIComponent(evaluationId)}/events`,

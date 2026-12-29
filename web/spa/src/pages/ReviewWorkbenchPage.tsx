@@ -4,6 +4,7 @@ import { assessmentsApi } from '../api/assessments';
 import { submissionsApi } from '../api/submissions';
 import { problemsApi } from '../api/problems';
 import { GradeReportWidget } from '../components/widgets/GradeReportWidget';
+import { AnswerAttachments } from '../components/widgets/AnswerAttachments';
 import { SafeMarkdown } from '../components/widgets/SafeMarkdown';
 import { assessmentImageSource, ProblemImageSource } from '../contexts/ProblemImages';
 import { useAuth } from '../contexts/AuthContext';
@@ -20,7 +21,7 @@ import type {
   ReviewRecord,
   SubmissionView,
 } from '../types/api';
-import { formatBytes, formatDateTime, formatNormalizedScore, shortId, verdictBadgeClass } from '../utils/format';
+import { formatDateTime, formatNormalizedScore, shortId, verdictBadgeClass } from '../utils/format';
 import { canWaiveLatePenalty, reviewScore, startReviewScore } from '../utils/reviewValidation';
 import type { SubjectiveDraft } from '../utils/subjectiveAuthoring';
 import { ReviewScoreFields } from '../components/widgets/ReviewScoreFields';
@@ -512,22 +513,7 @@ export function ReviewWorkbenchPage() {
                   })()}
                 </div>
 
-                {selectedSub.answer_payload?.attachments &&
-                  selectedSub.answer_payload.attachments.length > 0 && (
-                    <div>
-                      <div style={{ fontWeight: 700, fontSize: '13.5px', marginBottom: '6px' }}>
-                        {t('review.studentAttachmentsTitle')}
-                      </div>
-                      <ul style={{ margin: 0, paddingLeft: '18px', fontSize: '13px' }}>
-                        {selectedSub.answer_payload.attachments.map((att) => (
-                          <li key={att.reference_id ?? att.sha256}>
-                            <a className="mono" download={att.name}
-                              href={submissionsApi.getArtifactDownloadUrl(selectedSub.id, att.sha256)}>{att.name}</a> ({formatBytes(att.size_bytes)})
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
+                <AnswerAttachments submission={selectedSub} />
 
                 <div>
                   <div style={{ fontWeight: 700, fontSize: '13.5px', marginBottom: '6px' }}>

@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"simulsys/internal/panel/auth"
+	"simulsys/internal/panel/service"
 )
 
 // DatasetAccessAuthorizer determines whether a human principal may download raw dataset files
@@ -17,4 +18,5 @@ type DatasetAccessAuthorizer interface {
 // The data plane independently blocks internal report overflow references.
 type SubmissionArtifactAuthorizer interface {
 	CanDownloadSubmissionArtifact(ctx context.Context, principal *auth.Principal, submissionID, sha256 string) (bool, error)
+	DownloadableAttachments(ctx context.Context, principal *auth.Principal, submissionID string, refs []string) ([]service.AnswerAttachment, error)
 }
