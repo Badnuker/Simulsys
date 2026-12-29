@@ -1,9 +1,10 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { assessmentsApi } from '../api/assessments';
 import { submissionsApi } from '../api/submissions';
 import { ProblemGroupGradeReport } from '../components/widgets/ProblemGroupGradeReport';
+import { GradeReportWidget } from '../components/widgets/GradeReportWidget';
 import { LocaleProvider } from '../contexts/LocaleContext';
 import type { EvaluationView, MemberEvaluationView, User } from '../types/api';
 import { ReviewWorkbenchPage } from './ReviewWorkbenchPage';
@@ -109,6 +110,7 @@ const MEMBER_EVALS: MemberEvaluationView[] = [
 const GROUP_EVAL: EvaluationView = {
   id: 'ev-parent',
   submission_id: 'sub-group-1',
+  active_evaluation_id: 'ev-parent',
   eval_seq: 1,
   trigger_kind: 'initial',
   status: 'AwaitingReview',
@@ -332,6 +334,14 @@ describe('Problem Group Review Workbench & Per-Member Report Actions', () => {
     });
   });
 
+  it('shows historical group results without offering writes to the active evaluation', () => {
+    renderWithAuth(<GradeReportWidget evaluation={{ ...GROUP_EVAL, active_evaluation_id: 'newer' }}
+      slotMode="review" canReviewMembers canRejudgeMembers />);
+    expect(screen.getByText('All correct')).toBeVisible();
+    expect(screen.queryByTestId('review-member-btn-m_sa')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('rejudge-member-btn-m_obj')).not.toBeInTheDocument();
+  });
+
   it('gates Rejudge This Member and Manual Review buttons by permission and dispatches targeted member calls', async () => {
     const onRefresh = vi.fn();
     vi.mocked(assessmentsApi.rejudgeSubmission).mockResolvedValue({ evaluation: GROUP_EVAL });
@@ -381,6 +391,12 @@ describe('Problem Group Review Workbench & Per-Member Report Actions', () => {
     );
 
     fireEvent.click(screen.getByTestId('rejudge-member-btn-m_obj'));
+    const confirm = within(screen.getByRole('alertdialog'));
+    expect(confirm.getByText(/Objective Part/)).toHaveTextContent('sub-group-1');
+    fireEvent.click(confirm.getByRole('button', { name: /取消|Cancel/ }));
+    expect(assessmentsApi.rejudgeSubmission).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('rejudge-member-btn-m_obj'));
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: /仅重测此题|Rejudge This Member/ }));
     await waitFor(() => {
       expect(assessmentsApi.rejudgeSubmission).toHaveBeenCalledWith('sub-group-1', {
         member_id: 'm_obj',

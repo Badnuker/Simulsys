@@ -234,21 +234,22 @@ export function GradeReportWidget({
 
       {evaluation.member_evaluations?.length ? (
         <ProblemGroupGradeReport
+          key={evaluation.id + ':' + active}
           evaluation={evaluation}
           submissionId={effectiveSubmissionId}
           memberEvaluations={evaluation.member_evaluations}
           submission={submission}
           groupMembers={groupMembers}
           memberDescriptors={memberDescriptors}
-          slotMode={slotMode}
-          canRejudgeMembers={canRejudgeMembers}
-          canReviewMembers={canReviewMembers}
+          slotMode={active ? slotMode : 'readonly'}
+          canRejudgeMembers={active && canRejudgeMembers}
+          canReviewMembers={active && canReviewMembers}
           onRejudgeMember={onRejudgeMember}
           onReviewMember={onReviewMember}
           onRefresh={onRefresh}
         />
       ) : <ReportDetails key={evaluation.id} evaluation={evaluation} submissionId={effectiveSubmissionId}
-        descriptor={descriptor} slotMode={slotMode} customReportSlot={customReportSlot} customReportSlotMode={customReportSlotMode} />}
+        descriptor={descriptor} slotMode={active ? slotMode : 'readonly'} customReportSlot={customReportSlot} customReportSlotMode={customReportSlotMode} />}
 
       <section className="card card-pad" style={{ display: 'grid', gap: '8px', overflowWrap: 'anywhere' }}>
         <div style={{ display: 'flex', gap: '12px', alignItems: 'center', flexWrap: 'wrap', color: 'var(--text-muted)', fontSize: '13px' }}>

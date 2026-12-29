@@ -181,7 +181,8 @@ function ProblemDetail({ problemId, user }: { problemId: string; user: User | nu
   const paper = hasSelection ? selection.paper : workspace;
   const revision = paper?.revision;
   const canManageGroupEval = user?.global_role === 'admin' || (!report?.submission.assessment_id && !!problem?.is_maintainer);
-  const canResubmit = workspace && (!hasSelection || (report && !report.submission.assessment_id &&
+  const active = liveEvaluation && (liveEvaluation.active_evaluation_id ?? report?.submission.active_evaluation_id) === liveEvaluation.id;
+  const canResubmit = workspace && (!hasSelection || (active && report && !report.submission.assessment_id &&
     report.submission.user_id === user?.id && report.submission.problem_revision_id === workspace.revision.id));
   const selfCheck = liveEvaluation?.report?.self_check;
   const badgeSubmission = hasSelection ? null : latestSubmission;
@@ -293,7 +294,7 @@ function ProblemDetail({ problemId, user }: { problemId: string; user: User | nu
                 {t('problems.backToSolve')}
               </button>
             )}
-            {workspace && selfCheck && report?.submission.user_id === user?.id && <>
+            {workspace && active && selfCheck && report?.submission.user_id === user?.id && <>
               <button type="button" className="btn btn-sm btn-primary" disabled={!workspace.canSubmit}
                 onClick={() => workspace.saveState === 'none' ? startAgain() : setReplaceDraft(true)}>
                 {t('selfCheck.again')}

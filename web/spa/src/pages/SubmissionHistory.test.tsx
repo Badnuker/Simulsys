@@ -298,7 +298,8 @@ describe('Historical submission reports', () => {
     expect(await screen.findByText('Pinned essay viewer')).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Original paper' })).toBeInTheDocument();
     expect(screen.getByTestId('group-member-pill-essay')).toHaveTextContent('Original essay: 5/10');
-    expect(screen.getByTestId('rejudge-member-btn-essay')).toBeEnabled();
+    expect(screen.queryByTestId('rejudge-member-btn-essay')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('review-member-btn-essay')).not.toBeInTheDocument();
     expect(screen.getByTestId('report-score-value')).toHaveTextContent('50%');
     expect(screen.queryByRole('button', { name: 'Resubmit' })).not.toBeInTheDocument();
     refreshed = true;

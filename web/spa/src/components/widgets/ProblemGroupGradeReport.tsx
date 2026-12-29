@@ -1,6 +1,8 @@
 import { useContext, useMemo, useState } from 'react';
 import { ProblemImageSource } from '../../contexts/ProblemImages';
 import { assessmentsApi } from '../../api/assessments';
+import { ConfirmDialog } from '../ui/Dialog';
+import { Toast } from '../ui/Feedback';
 import { useLocale } from '../../contexts/LocaleContext';
 import type { TranslationKey } from '../../i18n';
 import type {
@@ -77,7 +79,8 @@ export function ProblemGroupGradeReport({
   onRefresh,
 }: ProblemGroupGradeReportProps) {
   const { t } = useLocale();
-  const [rejudgingMemberId, setRejudgingMemberId] = useState<string | null>(null);
+  const [rejudgeTarget, setRejudgeTarget] = useState<MemberEvaluationView>();
+  const [rejudging, setRejudging] = useState(false);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -93,22 +96,22 @@ export function ProblemGroupGradeReport({
   const [reviewInternalNote, setReviewInternalNote] = useState('');
   const [reviewSubmitting, setReviewSubmitting] = useState(false);
 
-  async function handleRejudgeClick(member: MemberEvaluationView) {
+  async function confirmRejudge() {
+    if (!canRejudgeMembers || !rejudgeTarget || rejudging) return;
     setActionError(null);
-    setActionNotice(null);
-    if (onRejudgeMember) {
-      await onRejudgeMember(member);
-      return;
-    }
-    setRejudgingMemberId(member.member_id);
+    setRejudging(true);
     try {
-      await assessmentsApi.rejudgeSubmission(submissionId, { member_id: member.member_id });
-      setActionNotice(t('groupReport.memberRejudgeQueued'));
-      onRefresh?.();
+      if (onRejudgeMember) await onRejudgeMember(rejudgeTarget);
+      else {
+        await assessmentsApi.rejudgeSubmission(submissionId, { member_id: rejudgeTarget.member_id });
+        setActionNotice(t('groupReport.memberRejudgeQueued'));
+        onRefresh?.();
+      }
+      setRejudgeTarget(undefined);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : t('common.unknownError'));
     } finally {
-      setRejudgingMemberId(null);
+      setRejudging(false);
     }
   }
 
@@ -127,7 +130,7 @@ export function ProblemGroupGradeReport({
   }
 
   async function handleSubmitMemberReview() {
-    if (!reviewingMember || reviewSubmitting || !result.payload) return;
+    if (!canReviewMembers || !reviewingMember || reviewSubmitting || !result.payload) return;
     setReviewSubmitting(true);
     setActionError(null);
     setActionNotice(null);
@@ -214,12 +217,18 @@ export function ProblemGroupGradeReport({
         </div>
       </section>
 
-      {actionError && (
+      {canRejudgeMembers && rejudgeTarget && <ConfirmDialog open busy={rejudging} error={actionError}
+        title={t('groupReport.rejudgeMemberBtn')} confirmLabel={t('groupReport.rejudgeMemberBtn')}
+        description={t('groupReport.rejudgeMemberRisk', {
+          submission: submissionId, run: evaluation.eval_seq, member: rejudgeTarget.title, ordinal: rejudgeTarget.ordinal,
+        })}
+        onConfirm={confirmRejudge} onClose={() => { setRejudgeTarget(undefined); setActionError(null); }} />}
+      {!rejudgeTarget && actionError && (
         <div className="alert alert-err" role="alert">
           {actionError}
         </div>
       )}
-      {actionNotice && <div className="alert alert-ok">{actionNotice}</div>}
+      {actionNotice && <Toast message={actionNotice} />}
 
       {/* Per-member report cards */}
       {memberEvaluations.map((m, idx) => {
@@ -266,10 +275,10 @@ export function ProblemGroupGradeReport({
                     type="button"
                     className="btn btn-xs"
                     data-testid={`rejudge-member-btn-${m.member_id}`}
-                    disabled={rejudgingMemberId === m.member_id}
-                    onClick={() => void handleRejudgeClick(m)}
+                    disabled={rejudging}
+                    onClick={() => { setActionError(null); setActionNotice(null); setRejudgeTarget(m); }}
                   >
-                    {rejudgingMemberId === m.member_id
+                    {rejudging && rejudgeTarget === m
                       ? t('groupReport.rejudgingMember')
                       : t('groupReport.rejudgeMemberBtn')}
                   </button>
@@ -328,7 +337,7 @@ export function ProblemGroupGradeReport({
       })}
 
       {/* Inline Manual Review / Override Modal */}
-      {reviewingMember && (
+      {canReviewMembers && reviewingMember && (
         <div
           role="dialog"
           aria-modal="true"

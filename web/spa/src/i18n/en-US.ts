@@ -1578,6 +1578,7 @@ export const enUS: TranslationDictionary = {
     memberOverviewTitle: 'Member Evaluation Status',
     loadCustomReport: 'Load Custom Report',
     rejudgeMemberBtn: 'Rejudge This Member',
+    rejudgeMemberRisk: 'Rejudge #{ordinal} “{member}” in active run #{run} of submission {submission}? Other members are unchanged.',
     rejudgingMember: 'Rejudging...',
     reviewMemberBtn: 'Manual Review',
     memberRejudgeQueued: 'Single-member rejudge queued without re-running other members.',

@@ -1573,6 +1573,7 @@ export const zhCN = {
     memberOverviewTitle: '各成员评测状态',
     loadCustomReport: '加载自定义报告',
     rejudgeMemberBtn: '仅重测此题',
+    rejudgeMemberRisk: '将重测提交 {submission} 生效运行 #{run} 中的第 {ordinal} 题「{member}」，其他题目不变。',
     rejudgingMember: '重测中...',
     reviewMemberBtn: '人工改分',
     memberRejudgeQueued: '已发起成员独立重测，其他成员不受影响。',

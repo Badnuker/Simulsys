@@ -184,6 +184,10 @@ function ReviewWorkbench({ user, onUnavailable }: { user: User; onUnavailable: (
         assessmentsApi.getItemRevision(assessment, submission.assessment_item_id, 'review'),
       ]);
       if (!active) return;
+      if (evaluation.id !== run || evaluation.submission_id !== id || (evaluation.active_evaluation_id ?? run) !== run) {
+        setFailed(true);
+        return;
+      }
       setPaper({ submission, evaluation, revision, history: reviews ?? [] });
       if (revision.plugin_id && revision.plugin_version) {
         const descriptor = await problemsApi.getPluginUIDescriptor(revision.plugin_id, revision.plugin_version).catch(() => undefined);
