@@ -20,6 +20,8 @@ export function SubjectivePublishSummary({ config, visibility, issues }: Props) 
       <ul>
         <li>{t('authoring.fieldVisibility')}: {t(visibility === 'public' ? 'problems.visibilityPublic' : 'problems.visibilityPrivate')}</li>
         {config.answer_mode && <li>{t(answerModeLabels[config.answer_mode])}</li>}
+        {config.answer_instructions_md?.trim() && <li>{t('authoring.subjective.instructions')}</li>}
+        {config.answer_template_md?.trim() && <li>{t('authoring.subjective.template')}</li>}
         {(config.min_words != null || config.max_words != null) &&
           <li>{t('problems.wordLimit')}: {config.min_words ?? 0} – {config.max_words ?? '∞'}</li>}
         {config.answer_mode === 'mixed' && config.max_attachments != null &&

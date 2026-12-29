@@ -10,6 +10,7 @@ import {
   isPureObjectiveGroup,
   memberAnswerProgress,
 } from '../../utils/groupSolving';
+import type { SchemaValidationError } from '../../utils/jsonSchemaValidator';
 import { deriveDefaultTitleFromMarkdown } from '../../utils/objectiveAuthoring';
 import { isObjectivePublicConfig } from '../../utils/objectiveProgress';
 import { resolvePluginPresentation } from '../../utils/pluginPresentation';
@@ -36,6 +37,8 @@ export interface ProblemGroupSolverProps {
   readOnly?: boolean;
   draftSavedLocally?: boolean;
   submitError?: string | null;
+  practice?: boolean;
+  invalidAnswer?: SchemaValidationError;
   uploadContext?: AttachmentUploadContext;
   footerMeta?: string;
   preview?: boolean;
@@ -55,6 +58,7 @@ export function ProblemGroupSolver({
   title, statementMd, members, descriptors, answersByMember, flaggedMembers,
   onMemberAnswerChange, onToggleFlag, onRetryMember, canRetryMember, attachments = [], onAttachmentsChange,
   onSubmitGroup, submitting = false, readOnly = false, draftSavedLocally, submitError,
+  practice = false, invalidAnswer,
   uploadContext, footerMeta, preview = false, resetKey = 0, previewIssues, renderMemberFeedback,
 }: ProblemGroupSolverProps) {
   const { t } = useLocale();
@@ -84,12 +88,12 @@ export function ProblemGroupSolver({
   const flagged = useMemo(() => new Set(flaggedMembers), [flaggedMembers]);
   const rows = questions.map((q) => {
     const progress = q.issue ? null : memberAnswerProgress(q.member, answersByMember[q.id], q.descriptor);
-    const state = !progress ? 'failed' : !progress.answered ? 'pending'
-      : progress.answered < progress.total ? 'partial' : 'completed';
-    const status = progress && state === 'partial'
-      ? `${t('groupSolving.partial')} ${progress.answered} / ${progress.total}`
-      : t(`groupSolving.${state}`);
-    return { ...q, state, status, flagged: flagged.has(q.id) };
+    const state = progress?.text?.state ?? (!progress ? 'failed' : !progress.answered ? 'pending'
+      : progress.answered < progress.total ? 'partial' : 'completed');
+    const status = progress?.text?.issue ? `${t(`groupSolving.${state}`)} · ${t(progress.text.issue)}`
+      : progress && state === 'partial' ? `${t('groupSolving.partial')} ${progress.answered} / ${progress.total}`
+        : t(`groupSolving.${state}`);
+    return { ...q, state, status, text: progress?.text, flagged: flagged.has(q.id) };
   });
   const unfinished = rows.filter((row) => row.state !== 'completed');
   const completed = rows.length - unfinished.length;
@@ -103,7 +107,7 @@ export function ProblemGroupSolver({
 
   function submit(confirmed: boolean) {
     if (blocked || preview || !onSubmitGroup) return;
-    if (!confirmed && unfinished.length > 0) {
+    if (!confirmed && unfinished.length > 0 && !(practice && unfinished.some(row => row.text?.issue))) {
       setConfirmOpen(true);
       return;
     }
@@ -149,7 +153,8 @@ export function ProblemGroupSolver({
                           if (descriptor?.ui_slots?.answer_input) {
                             setClears((prev) => ({ ...prev, [id]: (prev[id] ?? 0) + 1 }));
                           }
-                          onMemberAnswerChange(id, buildInitialMemberAnswer(member, descriptor));
+                          onMemberAnswerChange(id, descriptor?.ui_schema?.answer_input?.widget === 'markdown_editor'
+                            ? { text: '' } : buildInitialMemberAnswer(member, descriptor));
                         }}>
                         {t('groupSolving.clear')}
                       </button>
@@ -193,6 +198,7 @@ export function ProblemGroupSolver({
                     <AnswerInputSlot descriptor={descriptor} publicProblemConfig={config} statementMd={member.statement_md}
                       resetKey={resetKey + (clears[id] ?? 0)}
                       showStatement embedded preview={preview} value={answersByMember[id] ?? {}}
+                      errors={invalidAnswer?.path === `/${id}/text` ? [invalidAnswer] : undefined}
                       attachments={attachments} onChange={(answer) => onMemberAnswerChange(id, answer)}
                       onAttachmentsChange={onAttachmentsChange} readOnly={locked} uploadContext={uploadContext} />
                   )}

@@ -147,8 +147,8 @@ export function AnswerInputRenderer({
       <MarkdownEditorWidget
         value={typeof value.text === 'string' ? value.text : ''}
         fieldName="text"
-        minWords={subjectiveConfig?.min_words}
-        maxWords={subjectiveConfig?.max_words}
+        config={subjectiveConfig}
+        hasAttachments={!!attachments?.length}
         errors={errors}
         readOnly={readOnly}
         onChange={(nextText) => onChange({ ...value, text: nextText })}

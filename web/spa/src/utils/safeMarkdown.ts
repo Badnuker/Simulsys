@@ -152,11 +152,3 @@ export function renderSafeMarkdown(source: string, options?: RenderSafeMarkdownO
     FORBID_ATTR: ['onerror', 'onload', 'onclick', 'onmouseover', 'onfocus', 'onblur'],
   });
 }
-
-export function countWords(text: string): number {
-  const trimmed = text.trim();
-  if (!trimmed) {
-    return 0;
-  }
-  return trimmed.split(/\s+/).filter(Boolean).length;
-}

@@ -258,6 +258,11 @@ func (s *SubmissionService) createGroupSubmissionTx(
 
 		rawAns, exists := rawMemberMap[m.MemberID]
 		trimmedAns := bytes.TrimSpace(rawAns)
+		if sub.AssessmentID == nil {
+			if err := checkPracticeAnswer(manifest, childRev, trimmedAns, len(canonicalAttachments) > 0); err != nil {
+				return result, nil, fmt.Errorf("member %s: %w", m.MemberID, err)
+			}
+		}
 		if !exists || len(trimmedAns) == 0 || bytes.Equal(trimmedAns, []byte("null")) {
 			prepared = append(prepared, preparedGroupMember{
 				member:        m,

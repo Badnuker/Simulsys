@@ -4,7 +4,8 @@ import type {
   PluginUIDescriptor,
 } from '../types/api';
 import { computeObjectiveAnswerProgress } from './objectiveProgress';
-import { isObjectivePlugin } from './pluginPresentation';
+import { isObjectivePlugin, isSubjectivePlugin } from './pluginPresentation';
+import { checkSubjectiveAnswer, type AnswerCheck } from './subjectiveAnswer';
 
 export interface GroupDraftState {
   answers: Record<string, Record<string, unknown>>;
@@ -52,7 +53,7 @@ export function buildInitialMemberAnswer(
     };
   }
   if (widget === 'markdown_editor') {
-    return { text: '' };
+    return { text: member.public_problem_config?.answer_template_md ?? '' };
   }
   return {};
 }
@@ -61,7 +62,11 @@ export function memberAnswerProgress(
   member: GroupRevisionMemberPublicView,
   answer: Record<string, unknown> | undefined,
   descriptor: PluginUIDescriptor | null | undefined,
-): { answered: number; total: number } {
+): { answered: number; total: number; text?: AnswerCheck } {
+  if (isSubjectivePlugin(member.plugin_id)) {
+    const text = checkSubjectiveAnswer(member.public_problem_config, answer?.text);
+    return { answered: text.state === 'pending' ? 0 : 1, total: 1, text };
+  }
   if (isObjectivePlugin(member.plugin_id)) {
     return computeObjectiveAnswerProgress(member.public_problem_config, answer);
   }

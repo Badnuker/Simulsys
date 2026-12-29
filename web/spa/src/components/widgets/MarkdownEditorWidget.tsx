@@ -1,15 +1,16 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useLocale } from '../../contexts/LocaleContext';
 import type { SchemaValidationError } from '../../utils/jsonSchemaValidator';
-import { countWords } from '../../utils/safeMarkdown';
+import type { SubjectivePublicConfig } from '../../types/api';
+import { checkSubjectiveAnswer } from '../../utils/subjectiveAnswer';
 import { SafeMarkdown } from './SafeMarkdown';
 
 export interface MarkdownEditorWidgetProps {
   value: string;
   onChange: (next: string) => void;
   fieldName?: string;
-  minWords?: number;
-  maxWords?: number;
+  config?: Partial<SubjectivePublicConfig>;
+  hasAttachments?: boolean;
   errors?: SchemaValidationError[];
   readOnly?: boolean;
 }
@@ -20,18 +21,22 @@ export function MarkdownEditorWidget({
   value,
   onChange,
   fieldName = 'text',
-  minWords,
-  maxWords,
+  config,
+  hasAttachments,
   errors,
   readOnly = false,
 }: MarkdownEditorWidgetProps) {
   const { t } = useLocale();
   const [mode, setMode] = useState<ViewMode>(readOnly ? 'preview' : 'split');
-  const words = countWords(value);
-
+  const { min_words: minWords, max_words: maxWords, answer_template_md: template } = config ?? {};
+  const { words, issue, state } = checkSubjectiveAnswer(config, value, hasAttachments);
   const fieldError = errors?.find((e) => e.field === fieldName || e.path === `/${fieldName}`);
-  const overMax = typeof maxWords === 'number' && maxWords > 0 && words > maxWords;
-  const underMin = typeof minWords === 'number' && minWords > 0 && words < minWords;
+  const editor = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (!fieldError) return;
+    if (mode === 'preview') setMode('edit');
+    else editor.current?.focus();
+  }, [fieldError, mode]);
 
   const effectiveMode: ViewMode = readOnly ? 'preview' : mode;
 
@@ -41,6 +46,10 @@ export function MarkdownEditorWidget({
       data-readonly={readOnly ? 'true' : 'false'}
       style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}
     >
+      {config?.answer_instructions_md && <div>
+        <strong>{t('authoring.subjective.instructions')}</strong>
+        <SafeMarkdown content={config.answer_instructions_md} />
+      </div>}
       <div
         style={{
           display: 'flex',
@@ -71,7 +80,7 @@ export function MarkdownEditorWidget({
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
           <span
-            className={`badge mono ${overMax ? 'badge-err' : underMin ? 'badge-warn' : ''}`}
+            className={`badge mono ${issue ? 'badge-warn' : 'badge-ok'}`}
             data-testid="markdown-word-count"
           >
             {t('widgets.wordCount')}: {words}
@@ -79,6 +88,13 @@ export function MarkdownEditorWidget({
               ? ` (${minWords ?? 0}–${maxWords ?? '∞'})`
               : ''}
           </span>
+          {config?.answer_mode && <span aria-live="polite">
+            {t(`groupSolving.${state}`)}{issue && ` · ${t(issue)}`}
+          </span>}
+          {template && !readOnly && <button type="button" className="btn btn-xs" disabled={value === template}
+            onClick={() => { if (window.confirm(t('answerControl.confirmRestore'))) onChange(template); }}>
+            {t('answerControl.restoreTemplate')}
+          </button>}
         </div>
       </div>
 
@@ -92,6 +108,8 @@ export function MarkdownEditorWidget({
         {effectiveMode !== 'preview' && (
           <textarea
             data-testid="markdown-editor-textarea"
+            ref={editor}
+            aria-label={t('problems.answerAreaTitle')}
             className="input mono"
             rows={12}
             style={{ resize: 'vertical', minHeight: '240px', lineHeight: 1.55 }}

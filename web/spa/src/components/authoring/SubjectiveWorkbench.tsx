@@ -3,6 +3,7 @@ import { useLocale } from '../../contexts/LocaleContext';
 import type { SubjectivePublicConfig } from '../../types/api';
 import { answerModeLabels } from '../../utils/subjectiveAuthoring';
 import type { SubjectiveIssue } from '../../utils/subjectivePublish';
+import { MarkdownEditorWidget } from '../widgets/MarkdownEditorWidget';
 import { SafeMarkdown } from '../widgets/SafeMarkdown';
 import { PublicRubric } from '../widgets/PublicRubric';
 import { SubjectiveEditor, type SubjectiveEditorProps } from './SubjectiveEditor';
@@ -23,6 +24,7 @@ export function SubjectiveWorkbench({ visible, ...editor }: Props) {
   const [width, setWidth] = useState(55);
   const [full, setFull] = useState(false);
   const [target, setTarget] = useState<{ issue: SubjectiveIssue }>();
+  const [trial, setTrial] = useState<string>();
   const resize = (value: number) => setWidth(Math.max(25, Math.min(75, value)));
   return (
     <div className="subjective-workspace" data-full={full} data-layout={layout}
@@ -74,8 +76,8 @@ export function SubjectiveWorkbench({ visible, ...editor }: Props) {
             <SafeMarkdown content={editor.statementMd} />
             <PublicRubric config={visible} />
             {visible.answer_mode && <strong>{t(answerModeLabels[visible.answer_mode])}</strong>}
-            {(visible.min_words != null || visible.max_words != null) &&
-              <p>{t('problems.wordLimit')}: {visible.min_words ?? 0} – {visible.max_words ?? '∞'}</p>}
+            {visible.answer_mode && <MarkdownEditorWidget config={visible}
+              value={trial ?? visible.answer_template_md ?? ''} onChange={setTrial} />}
             {visible.answer_mode === 'mixed' && visible.max_attachments != null &&
               <p>{t('problems.attachmentsAllowed')}: {visible.max_attachments}</p>}
           </div>

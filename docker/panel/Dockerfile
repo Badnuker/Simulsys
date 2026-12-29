@@ -35,6 +35,7 @@ COPY cmd ./cmd
 COPY gen ./gen
 COPY internal ./internal
 COPY oicases ./oicases
+COPY answertext ./answertext
 COPY manualgrading ./manualgrading
 COPY sdk/go ./sdk/go
 COPY plugins ./plugins

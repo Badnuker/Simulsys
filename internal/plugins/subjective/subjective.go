@@ -10,6 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"simulsys/answertext"
 	v1 "simulsys/gen/proto/simulsys/v1"
 	"simulsys/internal/node/pluginhost"
 	"simulsys/internal/shared/builtinmanifests"
@@ -36,8 +37,7 @@ func (*Plugin) GetManifest(context.Context, *v1.GetManifestRequest) (*v1.GetMani
 }
 
 type problemConfig struct {
-	MinWords       int                 `json:"min_words"`
-	MaxWords       *int                `json:"max_words"`
+	answertext.Rules
 	AnswerMode     string              `json:"answer_mode"`
 	MaxAttachments *int                `json:"max_attachments"`
 	Grading        manualgrading.Rules `json:"manual_grading"`
@@ -54,10 +54,10 @@ func validateConfig(raw []byte) (*problemConfig, *v1.ValidationDiagnostic) {
 	if cfg.AnswerMode != "online" && cfg.AnswerMode != "mixed" {
 		return diagnostic("/answer_mode", "Select a supported answer mode.")
 	}
-	if cfg.MinWords < 0 {
-		return diagnostic("/min_words", "min_words must be non-negative.")
+	if cfg.MinWords != nil && *cfg.MinWords < 1 {
+		return diagnostic("/min_words", "min_words must be positive.")
 	}
-	if cfg.MaxWords != nil && (*cfg.MaxWords < 1 || *cfg.MaxWords < cfg.MinWords) {
+	if cfg.MaxWords != nil && (*cfg.MaxWords < 1 || cfg.MinWords != nil && *cfg.MaxWords < *cfg.MinWords) {
 		return diagnostic("/max_words", "max_words must be positive and at least min_words.")
 	}
 	if cfg.AnswerMode == "mixed" && cfg.MaxAttachments != nil && *cfg.MaxAttachments < 0 {
@@ -137,36 +137,36 @@ func (*Plugin) EvaluateSingleShot(ctx context.Context, req *v1.EvaluateSingleSho
 	}
 	payload := req.GetAnswerPayloadJson()
 	var words int
-	var formatOK bool
-	if utf8.Valid(payload) && json.Unmarshal(payload, &answer) == nil && strings.TrimSpace(answer.SchemaVersion) != "" && answer.Content.Text != nil {
-		words, formatOK = validateText(*answer.Content.Text)
-	}
-	if !formatOK {
+	var reviewable bool
+	if !utf8.Valid(payload) || json.Unmarshal(payload, &answer) != nil || strings.TrimSpace(answer.SchemaVersion) == "" || answer.Content.Text == nil || !validText(*answer.Content.Text) {
 		addCheck("format", "The answer must contain valid text.")
 	} else {
 		addCheck("format", "")
-		var failure string
-		if words < cfg.MinWords {
-			failure = fmt.Sprintf("Answer must contain at least %d words.", cfg.MinWords)
-		} else if cfg.MaxWords != nil && words > *cfg.MaxWords {
-			failure = fmt.Sprintf("Answer must contain at most %d words.", *cfg.MaxWords)
-		}
-		addCheck("word_count", failure)
-		addCheck("attachments", checkAttachments(cfg, answer.Attachments))
+		words = cfg.Count(*answer.Content.Text)
+		hasFiles, fileIssue := checkAttachments(cfg, answer.Attachments)
+		addCheck("word_count", cfg.Issue(words, hasFiles))
+		addCheck("attachments", fileIssue)
+		reviewable = fileIssue == "" && (words > 0 || hasFiles)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
-	report := gradereport.GradeReport{Stages: []gradereport.StageReport{{StageID: "preflight", Kind: "run", Verdict: verdict, CaseRuns: checks}}}
+	report := gradereport.GradeReport{
+		Stages:  []gradereport.StageReport{{StageID: "preflight", Kind: "run", Verdict: verdict, CaseRuns: checks}},
+		Metrics: map[string]any{"word_count": words},
+	}
 	mode := v1.CompletionMode_COMPLETION_MODE_AWAITING_REVIEW
-	if verdict == gradereport.VerdictWrongAnswer {
+	if !reviewable {
 		mode = v1.CompletionMode_COMPLETION_MODE_COMPLETED
 		zero := 0.0
 		report.Verdict, report.NormalizedScore = &verdict, &zero
 		report.Summary = "Subjective problem preflight failed."
 	} else {
 		report.Summary = "Subjective problem preflight passed."
+		if verdict == gradereport.VerdictWrongAnswer {
+			report.Summary = "Incomplete answer awaiting review."
+		}
 		if cfg.Grading.Mode == manualgrading.Holistic {
 			report.RawMaxScore = &cfg.Grading.MaxPoints
 		} else {
@@ -183,30 +183,18 @@ func (*Plugin) EvaluateSingleShot(ctx context.Context, req *v1.EvaluateSingleSho
 	return &v1.EvaluateSingleShotResponse{CompletionMode: mode, GradeReportJson: raw}, nil
 }
 
-func validateText(text string) (int, bool) {
-	count, inWord := 0, false
+func validText(text string) bool {
 	for _, r := range text {
 		if unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t' {
-			return 0, false
+			return false
 		}
-		// Han text typically has no word separators; count each ideograph as a unit.
-		if unicode.Is(unicode.Han, r) {
-			count++
-			inWord = false
-			continue
-		}
-		word := !unicode.IsSpace(r)
-		if word && !inWord {
-			count++
-		}
-		inWord = word
 	}
-	return count, true
+	return true
 }
 
 // Panel checks ownership, object size and liveness before it dispatches these managed references.
 // This plugin only consumes text and reference metadata; it never opens attachments or executes them.
-func checkAttachments(cfg *problemConfig, raw json.RawMessage) string {
+func checkAttachments(cfg *problemConfig, raw json.RawMessage) (bool, string) {
 	var refs []struct {
 		Name   string `json:"name"`
 		SHA256 string `json:"sha256"`
@@ -214,23 +202,23 @@ func checkAttachments(cfg *problemConfig, raw json.RawMessage) string {
 		Kind   string `json:"kind"`
 	}
 	if len(raw) != 0 && json.Unmarshal(raw, &refs) != nil {
-		return "Attachment references must be an array of managed attachments."
+		return false, "Attachment references must be an array of managed attachments."
 	}
 	if len(refs) == 0 {
-		return ""
+		return false, ""
 	}
 	if cfg.AnswerMode != "mixed" {
-		return "Attachments are not allowed for this answer."
+		return false, "Attachments are not allowed for this answer."
 	}
 	if cfg.MaxAttachments != nil && len(refs) > *cfg.MaxAttachments {
-		return fmt.Sprintf("At most %d attachments are allowed.", *cfg.MaxAttachments)
+		return false, fmt.Sprintf("At most %d attachments are allowed.", *cfg.MaxAttachments)
 	}
 	for _, ref := range refs {
 		if strings.TrimSpace(ref.Name) == "" || ref.Size == nil || *ref.Size < 0 || (ref.Kind != "" && ref.Kind != "blob") || !validDigest(ref.SHA256) {
-			return "An attachment is not a valid managed reference."
+			return false, "An attachment is not a valid managed reference."
 		}
 	}
-	return ""
+	return true, ""
 }
 
 func validDigest(value string) bool {

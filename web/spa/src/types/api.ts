@@ -530,6 +530,8 @@ export interface SubjectiveRubricItem {
 
 export interface SubjectivePublicConfig {
   manual_grading?: { rubric?: Array<{ label: string; max_points?: number | null }> };
+  answer_instructions_md?: string;
+  answer_template_md?: string;
   min_words?: number;
   max_words?: number;
   answer_mode: 'online' | 'mixed';

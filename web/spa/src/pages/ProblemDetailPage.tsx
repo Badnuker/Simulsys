@@ -182,7 +182,8 @@ function ProblemDetail({ problemId, user }: { problemId: string; user: User | nu
   const badgeStatus = liveEvaluation?.status ?? badgeSubmission?.effective_status;
   const SolveView = workspace?.inline ? InlineSheetSolveView : SplitSolveView;
   async function handleSubmit() {
-    await workspace?.submit(({ submission, evaluation }) => syncSubPage('report', submission, evaluation));
+    await workspace?.submit(({ submission, evaluation }) => syncSubPage('report', submission, evaluation),
+      () => syncSubPage('solve', null));
   }
 
   return (
@@ -307,7 +308,7 @@ function ProblemDetail({ problemId, user }: { problemId: string; user: User | nu
               <button type="button" className="btn btn-sm btn-primary" disabled={!workspace.canSubmit}
                 onClick={() => {
                   if (workspace.draftSaved && !window.confirm(t('selfCheck.replaceDraft'))) return;
-                  workspace.answerProps.onClear?.();
+                  workspace.startAgain();
                   syncSubPage('solve', null);
                 }}>{t('selfCheck.again')}</button>
             )}

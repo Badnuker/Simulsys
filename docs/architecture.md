@@ -82,7 +82,7 @@ stateDiagram-v2
     Pending --> Canceled: 管理员/管理者取消
     Pending --> Failed: 无匹配节点排队超期
     Running --> Completed: 自动评测出分或自主对照 (SelfCheck，不计分)
-    Running --> AwaitingReview: 测评活动预检通过，等待人工评阅
+    Running --> AwaitingReview: 测评活动有实际作答，完整或缺项均等待人工评阅
     Running --> Failed: 不可恢复故障或重试耗尽
     Running --> Canceled: 管理员/管理者取消
     AwaitingReview --> Completed: 写入首次 Review Record (Graded)
@@ -103,6 +103,7 @@ stateDiagram-v2
 ├── proto/simulsys/v1/             # 冻结的 v1 Protobuf 契约（NodeControl / ProblemPlugin / HostService）
 ├── gen/                           # 由 buf generate 生成的 Go Protobuf/gRPC 桩代码
 ├── oicases/                       # 面板与编程题插件共享的测试数据格式
+├── answertext/                    # 面板与测评节点共享的作答文字计数与完整性规则
 ├── manualgrading/                 # 面板与题型插件共享的人工评阅规则
 ├── sdk/
 │   ├── go/pluginsdk/              # 官方 Go 插件 SDK（服务端、HostClient、Checker/Batch/Interactive 助手与 FakeHostService）

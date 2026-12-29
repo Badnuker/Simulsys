@@ -77,7 +77,7 @@ func TestSubjectiveEvaluateSingleShot(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if tt.failedCheck == "" {
+			if tt.failedCheck == "" || tt.failedCheck == "word_count" {
 				if got.GetCompletionMode() != v1.CompletionMode_COMPLETION_MODE_AWAITING_REVIEW || report.Verdict != nil || report.NormalizedScore != nil {
 					t.Fatalf("expected awaiting review without automatic result: %v", got)
 				}
@@ -85,9 +85,10 @@ func TestSubjectiveEvaluateSingleShot(t *testing.T) {
 				if len(items) != 2 || items[0].ID != "a" || items[0].Label != "Accuracy" || items[0].MaxScore != 4 || items[0].Score != nil || items[1].ID != "b" || items[1].MaxScore != 6 || items[1].Score != nil {
 					t.Fatalf("Rubric draft: %s", got.GetGradeReportJson())
 				}
-				return
-			}
-			if got.GetCompletionMode() != v1.CompletionMode_COMPLETION_MODE_COMPLETED || report.Verdict == nil || *report.Verdict != "WrongAnswer" || report.NormalizedScore == nil || *report.NormalizedScore != 0 {
+				if tt.failedCheck == "" {
+					return
+				}
+			} else if got.GetCompletionMode() != v1.CompletionMode_COMPLETION_MODE_COMPLETED || report.Verdict == nil || *report.Verdict != "WrongAnswer" || report.NormalizedScore == nil || *report.NormalizedScore != 0 {
 				t.Fatalf("expected completed WrongAnswer: %v", got)
 			}
 			for _, stage := range report.Stages {

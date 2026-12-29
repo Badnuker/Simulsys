@@ -8,17 +8,42 @@ import { extractAllowedLanguages } from '../components/widgets/AnswerInputRender
 import type { ProblemGroupSolverProps } from '../components/widgets/ProblemGroupSolver';
 import { useLocale } from '../contexts/LocaleContext';
 import type {
+  AnswerPayload,
   CreateSubmissionResponse,
   PluginUIDescriptor,
   ProblemRevisionPublic,
   ProblemSummary,
   SubmissionView,
 } from '../types/api';
-import { clearAnswerDraft, openAnswerDraft, saveAnswerDraft, type AnswerDraft, type DraftScope } from '../utils/answerDraft';
+import { clearAnswerDraft, hasAnswerEdits, openAnswerDraft, saveAnswerDraft, type AnswerDraft, type DraftScope } from '../utils/answerDraft';
 import { isAnswerReady } from '../utils/answerReadiness';
 import { buildGroupSubmissionContent, buildInitialMemberAnswer, descriptorKey, mergePreservedGroupAnswers } from '../utils/groupSolving';
 import { validateAgainstJsonSchema, type SchemaValidationError } from '../utils/jsonSchemaValidator';
 import { notePaperSource } from '../utils/latencyDiagnostics';
+import { isSubjectivePlugin } from '../utils/pluginPresentation';
+import { checkSubjectiveAnswer } from '../utils/subjectiveAnswer';
+
+export interface PendingAnswer {
+  key: string | null;
+  edits: AnswerDraft;
+  saved: boolean;
+  payload: () => AnswerPayload;
+}
+
+// Manual and scheduled submissions share an attempt-scoped lock. Never erase a
+// newer edit or resubmit a saved answer another tab has already handed in.
+export async function submitAssessmentAnswer(assessmentId: string, itemId: string, attemptId: string | undefined,
+  pending: PendingAnswer, scheduled = false): Promise<CreateSubmissionResponse | undefined> {
+  const { key, edits, saved } = pending;
+  async function send() {
+    const stored = key && saved ? JSON.stringify(edits) : null;
+    if (scheduled && key && stored && localStorage.getItem(key) !== stored) return;
+    const result = await assessmentsApi.createSubmission(assessmentId, itemId, pending.payload(), attemptId);
+    if (key && stored) clearAnswerDraft(key, stored);
+    return result;
+  }
+  return key && navigator.locks ? navigator.locks.request(key, send) : send();
+}
 
 interface SolveTarget extends DraftScope {
   recent?: RefObject<RecentPractice | null> | null;
@@ -318,28 +343,50 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
     if (submitError) setSubmitError(null);
   }
 
-  async function submit(onSuccess: (response: CreateSubmissionResponse) => void) {
+  const pendingAnswer: PendingAnswer = {
+    key: active.current?.key ?? null, edits: draft, saved: draftSaved,
+    payload: () => ({
+      schema_version: '1',
+      content: group ? buildGroupSubmissionContent(members, group.answers, memberDescriptors) : content,
+      attachments,
+    }),
+  };
+
+  async function submit(onSuccess: (response: CreateSubmissionResponse) => void, onInvalid?: () => void) {
     if (!canSubmit || !inputs || !currentPaper()) return;
     setSubmitError(null);
+    if (!assessment && group) {
+      for (const member of members) {
+        if (!isSubjectivePlugin(member.plugin_id)) continue;
+        const { issue } = checkSubjectiveAnswer(member.public_problem_config, group.answers[member.member_id]?.text);
+        if (issue) {
+          setValidationErrors([{ field: 'text', path: `/${member.member_id}/text`, message: t(issue), keyword: 'completeness' }]);
+          onInvalid?.();
+          return;
+        }
+      }
+    }
     if (!isGroup) {
       const errors = validateAnswer(inputs, content);
+      if (!assessment && isSubjectivePlugin(revision.plugin_id)) {
+        const { issue } = checkSubjectiveAnswer(revision.public_problem_config, content.text, !!attachments.length);
+        if (issue) errors.push({ field: 'text', path: '/text', message: t(issue), keyword: 'completeness' });
+      }
       setValidationErrors(errors);
-      if (errors.length) return;
+      if (errors.length) {
+        onInvalid?.();
+        return;
+      }
     }
     setSubmitting(true);
     try {
-      const payload = {
-        schema_version: '1',
-        content: group ? buildGroupSubmissionContent(members, group.answers, memberDescriptors) : content,
-        attachments,
-      };
       const result = assessment
-        ? await assessmentsApi.createSubmission(assessment.assessmentId, assessment.itemId, payload, assessment.attemptId)
-        : await submissionsApi.createFreePractice(problemId, payload, revision.id);
+        ? await submitAssessmentAnswer(assessment.assessmentId, assessment.itemId, assessment.attemptId, pendingAnswer)
+        : await submissionsApi.createFreePractice(problemId, pendingAnswer.payload(), revision.id);
       const session = currentPaper();
-      if (!session) return;
-      if (session.key) clearAnswerDraft(session.key);
-      const submitted = { ...result.submission, answer_payload: result.submission.answer_payload ?? payload };
+      if (!session || !result) return;
+      if (!assessment && session.key) clearAnswerDraft(session.key);
+      const submitted = { ...result.submission, answer_payload: result.submission.answer_payload ?? pendingAnswer.payload() };
       session.edits = group ? { group: { answers: {}, flagged: group.flagged } } : {};
       setDraft(session.edits);
       setDraftSaved(false);
@@ -365,6 +412,10 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
   const workspace: SolveWorkspace = {
     revision, problem, descriptor, memberDescriptors, previous, inline, ready, canSubmit, draftSaved, historyStatus: inputs.historyStatus, signal,
     submit, submitError, submitting, validationErrors, retry, retrying, retryFailed,
+    startAgain: () => edit({ content: initial, attachments: [] }),
+    deadlineAnswer: assessment && !submitting && hasAnswerEdits(draft) &&
+      (isSubjectivePlugin(revision.plugin_id) || members.some(member => isSubjectivePlugin(member.plugin_id)))
+      ? pendingAnswer : null,
     answerProps: {
       ...shared,
       descriptor,
@@ -373,7 +424,7 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
       showStatement: inline,
       value: content,
       onChange: (next) => edit({ content: next }),
-      onClear: () => edit({ content: initial, attachments: [] }),
+      onClear: () => edit({ content: isSubjectivePlugin(revision.plugin_id) ? { text: '' } : initial, attachments: [] }),
       errors: validationErrors,
     },
     groupProps: {
@@ -384,6 +435,8 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
       descriptors: memberDescriptors,
       answersByMember: group?.answers ?? {},
       flaggedMembers: group?.flagged ?? [],
+      practice: !assessment,
+      invalidAnswer: validationErrors[0],
       onMemberAnswerChange: (id, next) => {
         const edits = currentPaper()?.edits.group;
         edit({ group: { answers: { ...edits?.answers, [id]: next }, flagged: edits?.flagged ?? [] } });
@@ -408,11 +461,13 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
 }
 
 export interface SolveWorkspace extends Omit<SolveInputs, 'target'> {
+  deadlineAnswer: PendingAnswer | null;
   inline: boolean;
   ready: boolean;
   canSubmit: boolean;
   draftSaved: boolean;
-  submit: (onSuccess: (response: CreateSubmissionResponse) => void) => Promise<void>;
+  startAgain: () => void;
+  submit: (onSuccess: (response: CreateSubmissionResponse) => void, onInvalid?: () => void) => Promise<void>;
   submitError: string | null;
   submitting: boolean;
   validationErrors: SchemaValidationError[];

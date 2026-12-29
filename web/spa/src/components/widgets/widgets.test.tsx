@@ -245,8 +245,7 @@ describe('6 built-in host widgets', () => {
         <MarkdownEditorWidget
           value={dangerousMd}
           onChange={onChange}
-          minWords={2}
-          maxWords={50}
+          config={{ min_words: 2, max_words: 50 }}
         />
       </Providers>,
     );

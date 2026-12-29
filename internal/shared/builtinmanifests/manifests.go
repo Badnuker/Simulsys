@@ -212,7 +212,9 @@ const subjectiveManifestJSON = `{
       "auto_title": {"type":"boolean"},
       "show_reference_in_practice": {"type":"boolean"},
       "answer_mode": {"enum":["online","mixed"], "x-student-visible":true},
-      "min_words": {"type":"integer", "minimum":0, "x-student-visible":true},
+      "answer_instructions_md": {"type":"string", "x-student-visible":true},
+      "answer_template_md": {"type":"string", "x-student-visible":true},
+      "min_words": {"type":"integer", "minimum":1, "x-student-visible":true},
       "max_words": {"type":"integer", "minimum":1, "x-student-visible":true},
       "max_attachments": {"type":"integer", "x-student-visible":true, "x-student-visible-when":{"answer_mode":"mixed"}},
       "manual_grading": {
@@ -244,6 +246,7 @@ const subjectiveManifestJSON = `{
   },
   "answer_payload_schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "x-answer-text": true,
     "type":"object", "required":["text"], "additionalProperties":false,
     "properties": {"text":{"type":"string"}}
   },

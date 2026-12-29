@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"simulsys/answertext"
 	"simulsys/internal/panel/auth"
 	"simulsys/internal/panel/blobstore"
 	"simulsys/internal/panel/evaluation"
@@ -267,6 +268,11 @@ func (s *SubmissionService) createSubmissionTx(ctx context.Context, tx pgx.Tx, s
 	if err != nil {
 		return result, nil, err
 	}
+	if sub.AssessmentID == nil {
+		if err := checkPracticeAnswer(manifest, rev, payload.Content, len(attachments) > 0); err != nil {
+			return result, nil, err
+		}
+	}
 	now := sub.CreatedAt
 	sub.ID = uuidv7.NewAt(now)
 	sub.AnswerPayloadJSON = canonical
@@ -289,6 +295,36 @@ func (s *SubmissionService) createSubmissionTx(ctx context.Context, tx pgx.Tx, s
 	sub.ActiveEvaluationID = &ev.ID
 	sub.NextEvalSeq = ev.EvalSeq
 	return CreateSubmissionResult{Submission: toSubmissionView(sub), Evaluation: toEvaluationView(ev, nil, nil)}, []uuid.UUID{workID}, nil
+}
+
+// The manifest opts into this platform constraint for both atomic and group practice.
+// Assessment submissions keep soft failures for the reviewer instead.
+func checkPracticeAnswer(manifest PluginManifest, rev store.ProblemRevision, content []byte, hasAttachments bool) error {
+	var schema struct {
+		Text bool `json:"x-answer-text"`
+	}
+	if json.Unmarshal(manifest.AnswerPayloadSchema, &schema) != nil || !schema.Text {
+		return nil
+	}
+	var config struct {
+		answertext.Rules
+		AnswerMode string `json:"answer_mode"`
+	}
+	if err := json.Unmarshal(rev.ProblemConfigJSON, &config); err != nil {
+		return err
+	}
+	var answer struct {
+		Text string `json:"text"`
+	}
+	if len(content) != 0 {
+		if err := json.Unmarshal(content, &answer); err != nil {
+			return fmt.Errorf("%w: %v", ErrInvalidInput, err)
+		}
+	}
+	if issue := config.Issue(config.Count(answer.Text), config.AnswerMode == "mixed" && hasAttachments); issue != "" {
+		return fmt.Errorf("%w: %s", ErrInvalidInput, issue)
+	}
+	return nil
 }
 
 func requireActivatedExecutionMode(mode string) error {

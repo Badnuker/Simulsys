@@ -17,13 +17,13 @@ import type {
   PluginUIDescriptor,
   ReviewKind,
   ReviewRecord,
-  ManualGrading,
   SubmissionView,
 } from '../types/api';
 import { formatBytes, formatDateTime, formatNormalizedScore, shortId, verdictBadgeClass } from '../utils/format';
 import { canWaiveLatePenalty, reviewScore, startReviewScore } from '../utils/reviewValidation';
 import type { SubjectiveDraft } from '../utils/subjectiveAuthoring';
 import { ReviewScoreFields } from '../components/widgets/ReviewScoreFields';
+import { checkSubjectiveAnswer } from '../utils/subjectiveAnswer';
 
 export function ReviewWorkbenchPage() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -46,7 +46,8 @@ export function ReviewWorkbenchPage() {
   const [itemGroupMembers, setItemGroupMembers] = useState<GroupRevisionMemberPublicView[]>([]);
   const [selectedMemberId, setSelectedMemberId] = useState<string>('');
   const [reviewHistory, setReviewHistory] = useState<ReviewRecord[]>([]);
-  const [grading, setGrading] = useState<ManualGrading>();
+  const [answerConfig, setAnswerConfig] = useState<SubjectiveDraft>();
+  const grading = answerConfig?.manual_grading;
   const referenceAnswer = grading?.reference_answer_md;
   const [items, setItems] = useState<AssessmentItem[]>([]);
   const [kind, setKind] = useState<ReviewKind>('initial_review');
@@ -126,7 +127,7 @@ export function ReviewWorkbenchPage() {
 
   function selectGrading(config: SubjectiveDraft | undefined, score?: number | null) {
     const rules = config?.manual_grading;
-    setGrading(rules);
+    setAnswerConfig(config);
     setScoreDraft(startReviewScore(rules, score));
   }
 
@@ -139,13 +140,13 @@ export function ReviewWorkbenchPage() {
       setItemGroupMembers([]);
       setSelectedMemberId('');
       setReviewHistory([]);
-      setGrading(undefined);
+      setAnswerConfig(undefined);
       return;
     }
     let active = true;
     async function loadSubmissionDetail() {
       setSelectedEval(null);
-      setGrading(undefined);
+      setAnswerConfig(undefined);
       setError(null);
       setNotice(null);
       try {
@@ -474,6 +475,8 @@ export function ReviewWorkbenchPage() {
                       typeof memberContent === 'object' &&
                       typeof (memberContent as Record<string, unknown>).text === 'string'
                     ) {
+                      const text = (memberContent as { text: string }).text;
+                      const check = checkSubjectiveAnswer(answerConfig, text, !!selectedSub.answer_payload?.attachments?.length);
                       return (
                         <div
                           style={{
@@ -482,9 +485,13 @@ export function ReviewWorkbenchPage() {
                             padding: '10px 12px',
                           }}
                         >
-                          <SafeMarkdown
-                            content={(memberContent as Record<string, unknown>).text as string}
-                          />
+                          {answerConfig?.answer_mode && <>
+                            {answerConfig.answer_instructions_md && <SafeMarkdown content={answerConfig.answer_instructions_md} />}
+                            <p>{t(`groupSolving.${check.state}`)} · {t('widgets.wordCount')}: {check.words}
+                              {check.issue && <strong> · {t(check.issue)}</strong>}
+                            </p>
+                          </>}
+                          <SafeMarkdown content={text} />
                         </div>
                       );
                     }

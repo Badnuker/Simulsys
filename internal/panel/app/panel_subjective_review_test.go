@@ -235,8 +235,13 @@ func TestSubjectiveReview_RealNodePreflightAndInitialReview(t *testing.T) {
 		text, check string
 		attachments []map[string]any
 	}{{"short", "word_count", nil}, {"two words", "attachments", []map[string]any{asset, asset}}} {
-		failed := waitForEvaluationStatus(t, e.inst1, submitSubjective(t, e.stuA, item, scenario.text, scenario.attachments...), "Completed")
-		if failed.Verdict == nil || *failed.Verdict != "WrongAnswer" || failed.EffectiveNormalizedScore == nil || *failed.EffectiveNormalizedScore != 0 || failed.Report == nil {
+		status := "Completed"
+		if scenario.check == "word_count" {
+			status = "AwaitingReview"
+		}
+		failed := waitForEvaluationStatus(t, e.inst1, submitSubjective(t, e.stuA, item, scenario.text, scenario.attachments...), status)
+		if failed.Report == nil || (status == "AwaitingReview" && (failed.Verdict != nil || failed.EffectiveNormalizedScore != nil)) ||
+			(status == "Completed" && (failed.Verdict == nil || *failed.Verdict != "WrongAnswer" || failed.EffectiveNormalizedScore == nil || *failed.EffectiveNormalizedScore != 0)) {
 			t.Fatalf("failed preflight: %+v", failed)
 		}
 		found := false

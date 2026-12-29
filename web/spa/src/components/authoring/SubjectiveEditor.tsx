@@ -99,6 +99,12 @@ export function SubjectiveEditor({
         </details>}
       </div>
       <div role="tabpanel" className="subjective-scroll" hidden={tab !== 'answer'}>
+        <details>
+          <summary>{t('authoring.subjective.instructions')}</summary>
+          <MarkdownField compact label={t('authoring.subjective.instructions')} value={config.answer_instructions_md ?? ''}
+            field="answer_instructions_md" reveal={target?.issue.field === 'answer_instructions_md' ? target : undefined}
+            onChange={answer_instructions_md => onConfigChange({ ...config, answer_instructions_md })} />
+        </details>
         <strong>{t('authoring.subjective.mode')}</strong>
         {!config.answer_mode && <button type="button" className="btn" data-subjective-field="answer_mode"
           onClick={() => onConfigChange({ ...config, answer_mode: 'online' })}>{t('authoring.subjective.online')}</button>}
@@ -106,6 +112,19 @@ export function SubjectiveEditor({
         {config.answer_mode && <div className="card card-pad">
           <strong>{t(answerModeLabels[config.answer_mode])}</strong>
           <p>{t('authoring.subjective.onlineHelp')}</p>
+          <div className="subjective-row">
+            {(['min_words', 'max_words'] as const).map(field => (
+              <label key={field}>{t(field === 'min_words' ? 'authoring.subjective.minimumWords' : 'authoring.subjective.maximumWords')}
+                <input className="input" type="number" min="1" step="1" value={config[field] ?? ''}
+                  data-subjective-field={field} aria-invalid={error(field)} aria-describedby={`${id}-${field}`}
+                  onChange={event => onConfigChange({ ...config, [field]: event.target.value ? event.target.valueAsNumber : undefined })} />
+                {hint(field)}
+              </label>
+            ))}
+          </div>
+          <MarkdownField label={t('authoring.subjective.template')} value={config.answer_template_md ?? ''}
+            field="answer_template_md" reveal={target?.issue.field === 'answer_template_md' ? target : undefined}
+            onChange={answer_template_md => onConfigChange({ ...config, answer_template_md })} />
         </div>}
       </div>
       <div role="tabpanel" className="subjective-scroll" hidden={tab !== 'grading'}>

@@ -1,5 +1,5 @@
 import type { ValidateFunction } from 'ajv';
-import type { AnswerAttachment, ProblemRevisionPublic } from '../types/api';
+import type { AnswerAttachment, AssessmentAttempt, AssessmentItem, ProblemRevisionPublic } from '../types/api';
 import type { GroupDraftState } from './groupSolving';
 import { createAjv } from './jsonSchemaValidator';
 
@@ -48,13 +48,34 @@ function readDraft(key: string, group: boolean, legacy: boolean): AnswerDraft | 
   return validateDraft(draft) ? draft : null;
 }
 
+function draftAddress({ userId, assessment, problemId }: DraftScope, revisionId: string) {
+  const resource = assessment ? `assessment:${assessment.assessmentId}:item:${assessment.itemId}` : `problem:${problemId}`;
+  return `${resource}:rev:${revisionId}:user:${userId}${assessment ? ':' : ''}`;
+}
+
+// Navigation flags by themselves are not a draft to hand in.
+export function hasAnswerEdits(edits: AnswerDraft) {
+  return !!(edits.content || edits.attachments || (edits.group && Object.keys(edits.group.answers).length));
+}
+
+export function savedAssessmentDraft(item: AssessmentItem, attempt: AssessmentAttempt) {
+  const base = draftAddress({ userId: attempt.user_id, problemId: item.problem_id,
+    assessment: { assessmentId: item.assessment_id, itemId: item.id, revisionId: item.problem_revision_id },
+  }, item.problem_revision_id);
+  try {
+    const edits = readDraft(PREFIX + base + attempt.id, false, false) ?? readDraft(PREFIX + base, false, false);
+    return edits && hasAnswerEdits(edits);
+  } catch {
+    // The open workspace still has its in-memory edits if storage is unavailable.
+  }
+}
+
 // Bind an unstarted item's draft exactly once, after the server confirms the item and revision.
 // Existing scoped work wins. No attempt ever reads a different attempt's storage.
 export function openAnswerDraft({ userId, assessment, problemId }: DraftScope, revision: ProblemRevisionPublic) {
   if (!userId) return { key: null, edits: null };
   const group = revision.problem_kind === 'group';
-  const resource = assessment ? `assessment:${assessment.assessmentId}:item:${assessment.itemId}` : `problem:${problemId}`;
-  const base = `${resource}:rev:${revision.id}:user:${userId}${assessment ? ':' : ''}`;
+  const base = draftAddress({ userId, assessment, problemId }, revision.id);
   const address = base + (assessment?.attemptId ?? '');
   const key = PREFIX + address;
   try {
@@ -86,8 +107,9 @@ export function saveAnswerDraft(key: string, edits: AnswerDraft): boolean {
   }
 }
 
-export function clearAnswerDraft(key: string): void {
+export function clearAnswerDraft(key: string, expected?: string): void {
   try {
+    if (expected !== undefined && window.localStorage.getItem(key) !== expected) return;
     window.localStorage.removeItem(key);
   } catch {
     // Storage can be disabled by the browser while an answer is open.

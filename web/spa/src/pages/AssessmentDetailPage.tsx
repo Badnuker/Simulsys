@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { assessmentsApi } from '../api/assessments';
 import { problemsApi } from '../api/problems';
@@ -30,6 +30,9 @@ import {
 } from '../utils/format';
 import { computeObjectiveAnswerProgress, hasNonEmptyAnswerContent } from '../utils/objectiveProgress';
 import { SolveUnavailable, useSolveWorkspace } from './useSolveWorkspace';
+import { checkSubjectiveAnswer, type AnswerCheck } from '../utils/subjectiveAnswer';
+import { isSubjectivePlugin } from '../utils/pluginPresentation';
+import { useAssessmentHandIn } from './useAssessmentHandIn';
 import { markNavigationFailed, markNavigationInteractive } from '../utils/latencyDiagnostics';
 
 type DetailTab = 'solve' | 'manage' | 'members' | 'gradebook';
@@ -157,7 +160,9 @@ export function AssessmentDetailPage() {
   });
 
   const isClosed = Boolean(assessment?.closed_at);
-  const isReadOnly = isClosed || (Boolean(myAttempt) && countdownExpired);
+  const handIn = useAssessmentHandIn(!isClosed && myAttempt?.assessment_id === assessmentId && myAttempt.user_id === user?.id ? myAttempt : null, items);
+  const isReadOnly = isClosed || handIn.locked || (Boolean(myAttempt) && countdownExpired);
+  const [warning, setWarning] = useState<{ item: string; issue: NonNullable<AnswerCheck['issue']> }>();
 
   const selected = items.find((item) => item.id === selectedItemId && item.assessment_id === assessmentId);
   const problemId = selected?.problem_id;
@@ -168,6 +173,12 @@ export function AssessmentDetailPage() {
     assessment: { assessmentId, itemId: selectedItemId, revisionId, attemptId: myAttempt?.id },
   } : null, [assessmentId, selectedItemId, problemId, revisionId, myAttempt?.id, user?.id]);
   const { workspace, loadError: itemError, reload, submissions: itemSubmissions } = useSolveWorkspace(target, isReadOnly);
+  useLayoutEffect(() => {
+    if (myAttempt && workspace) handIn.pending.set(selectedItemId, workspace.deadlineAnswer);
+  }, [handIn.pending, selectedItemId, myAttempt, workspace]);
+  useEffect(() => {
+    if (handIn.result?.submitted.includes(selectedItemId)) reload();
+  }, [handIn.result]);
   const visibleError = error ?? (workspace?.revision.problem_kind === 'group' ? null : workspace?.submitError);
   const solveInteractive = !loading && tab === 'solve' && solveSubPage === 'solve' && !!workspace &&
     (workspace.revision.problem_kind === 'group' || workspace.ready);
@@ -193,8 +204,17 @@ export function AssessmentDetailPage() {
     }
   }
 
-  function handleSubmit() {
+  function handleSubmit(confirmed = false) {
     if (!workspace?.canSubmit) return;
+    const { revision, answerProps } = workspace;
+    if (!confirmed && isSubjectivePlugin(revision.plugin_id)) {
+      const { issue } = checkSubjectiveAnswer(revision.public_problem_config, answerProps.value.text, !!answerProps.attachments?.length);
+      if (issue) {
+        setWarning({ item: selectedItemId, issue });
+        return;
+      }
+    }
+    setWarning(undefined);
     setError(null);
     void workspace.submit(({ submission, evaluation }) => {
       setActiveSubId(submission.id);
@@ -419,6 +439,22 @@ export function AssessmentDetailPage() {
         </div>
       </div>
 
+      {warning?.item === selectedItemId && workspace?.canSubmit && (
+        <div className="group-dialog" role="dialog" aria-modal="true" aria-labelledby="confirm-hand-in"
+          onKeyDown={event => { if (event.key === 'Escape') setWarning(undefined); }}>
+          <div className="card card-pad">
+            <h2 id="confirm-hand-in">{t('groupSolving.unansweredTitle')}</h2>
+            <p>{workspace.revision.title} — {t(warning.issue)}</p>
+            <p>{t('answerControl.handInConsequence')}</p>
+            <div className="group-actions">
+              <button type="button" autoFocus className="btn btn-sm" onClick={() => setWarning(undefined)}>{t('groupSolving.continueEditing')}</button>
+              <button type="button" className="btn btn-sm btn-primary" onClick={() => handleSubmit(true)}>{t('answerControl.submitAnyway')}</button>
+            </div>
+          </div>
+        </div>
+      )}
+      {!!handIn.result?.submitted.length && <div className="alert alert-ok" role="status">{t('assessments.autoSubmitted', { count: handIn.result.submitted.length })}</div>}
+      {!!handIn.result?.failures.length && <div className="alert alert-err" role="alert">{t('assessments.autoFailed', { items: handIn.result.failures.join(', ') })}</div>}
       {/* Expiry / Closed Readonly Banners */}
       {isClosed && (
         <div className="alert alert-warn" data-testid="assessment-closed-banner">
