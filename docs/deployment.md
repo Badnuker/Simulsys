@@ -109,6 +109,9 @@ curl -s -X POST http://127.0.0.1:2077/api/v1/admin/nodes/enrollment-tokens \
 | `--control-addr` | `SIMULSYS_CONTROL_ADDR` | `:2078` | 节点控制面 gRPC 监听地址（支持 `unix://`） |
 | `--ops-addr` | `SIMULSYS_OPS_ADDR` | `127.0.0.1:2079` | 本机运维探针监听地址 |
 | `--storage-dir` | `SIMULSYS_STORAGE_DIR` | `./storage` | 本地文件存储根目录 |
+| `--max-submission-attachments` | — | `5` | 单份作答允许的附件数量上限（正整数） |
+| `--max-submission-attachment-bytes` | — | `52428800` | 单个作答附件的字节上限。设为 `5242880` 并重启面板可收紧为 5 MiB，不改变已提交的文件 |
+| `--max-submission-total-bytes` | — | `52428800` | 单份作答全部附件的合计字节上限 |
 | `--skip-auto-migrate` | `SIMULSYS_SKIP_AUTO_MIGRATE` | `false` | 跳过启动时自动数据库迁移 |
 | `--local-insecure-transport` | `SIMULSYS_LOCAL_INSECURE_TRANSPORT` | `false` | 仅允许在回环/UDS/受控私网使用明文 gRPC |
 | `--control-tls-cert` | `SIMULSYS_CONTROL_TLS_CERT_FILE` | — | 控制面 TLS 服务端证书 PEM 路径 |

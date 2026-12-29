@@ -331,7 +331,7 @@ func (s *SubmissionService) createGroupSubmissionTx(
 	if err := s.submissions.SetActiveEvaluationTx(ctx, tx, sub.ID, parentEval.ID); err != nil {
 		return result, nil, err
 	}
-	if err := s.referenceAttachmentsTx(ctx, tx, sub, canonicalAttachments); err != nil {
+	if err := s.referenceAttachmentsTx(ctx, tx, sub, canonicalAttachments, ""); err != nil {
 		return result, nil, err
 	}
 	sub.ActiveEvaluationID = &parentEval.ID

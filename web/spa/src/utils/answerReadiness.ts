@@ -51,7 +51,7 @@ export function answerReadinessIssue(
   if (!descriptor || descriptor.plugin_id !== pluginId || typeof statementMd !== 'string') return 'missingConfig';
   const input = descriptor.ui_schema?.answer_input;
   if (isSubjectivePlugin(pluginId)) {
-    return input?.widget === 'markdown_editor' && (config?.answer_mode === 'online' || config?.answer_mode === 'mixed')
+    return input?.widget === 'markdown_editor' && (config?.answer_mode === 'online' || config?.answer_mode === 'mixed' || config?.answer_mode === 'file')
       ? null : 'missingConfig';
   }
   if (isCodingPlugin(pluginId)) {

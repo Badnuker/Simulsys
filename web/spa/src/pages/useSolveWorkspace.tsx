@@ -9,6 +9,7 @@ import type { ProblemGroupSolverProps } from '../components/widgets/ProblemGroup
 import { useLocale } from '../contexts/LocaleContext';
 import type {
   AnswerPayload,
+  AnswerAttachment,
   CreateSubmissionResponse,
   PluginUIDescriptor,
   ProblemRevisionPublic,
@@ -44,6 +45,8 @@ export async function submitAssessmentAnswer(assessmentId: string, itemId: strin
   }
   return key && navigator.locks ? navigator.locks.request(key, send) : send();
 }
+
+const noAttachments: AnswerAttachment[] = [];
 
 interface SolveTarget extends DraftScope {
   recent?: RefObject<RecentPractice | null> | null;
@@ -162,10 +165,12 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
   const [validationErrors, setValidationErrors] = useState<SchemaValidationError[]>([]);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [uploading, setUploading] = useState(false);
 
   useEffect(() => {
     if (!target) return;
     const current = target;
+    setUploading(false);
     const controller = new AbortController();
     const signal = controller.signal;
     setFailure(null);
@@ -277,9 +282,9 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
   const members = revision.group_members ?? [];
   const inline = descriptor?.ui_schema?.answer_input?.workspace_layout === 'inline_sheet';
   const content = draft.content ?? previous?.answer_payload?.content ?? initial;
-  const attachments = draft.attachments ?? previous?.answer_payload?.attachments ?? [];
+  const attachments = draft.attachments ?? previous?.answer_payload?.attachments ?? noAttachments;
   const locked = readOnly || submitting;
-  const canSubmit = ready && !locked && inputs.historyStatus !== 'pending';
+  const canSubmit = ready && !locked && !uploading && inputs.historyStatus !== 'pending';
   const { signal } = inputs;
   function currentPaper() {
     return !signal.aborted && active.current?.revisionId === revision.id ? active.current : null;
@@ -347,7 +352,8 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
     key: active.current?.key ?? null, edits: draft, saved: draftSaved,
     payload: () => ({
       schema_version: '1',
-      content: group ? buildGroupSubmissionContent(members, group.answers, memberDescriptors) : content,
+      content: group ? buildGroupSubmissionContent(members, group.answers, memberDescriptors)
+        : revision.public_problem_config?.answer_mode === 'file' ? {} : content,
       attachments,
     }),
   };
@@ -406,7 +412,11 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
       // Ignore uploads that began before a clear or a subsequent attachment edit.
       if (currentPaper()?.edits.attachments === draft.attachments) edit({ attachments: next });
     },
-    uploadContext: assessment && { assessmentId: assessment.assessmentId, itemId: assessment.itemId },
+    uploadContext: {
+      ...(assessment ? { assessmentId: assessment.assessmentId, itemId: assessment.itemId }
+        : isGroup ? {} : { problemId, revisionId: revision.id }),
+      onUploading: (busy: boolean) => { if (!signal.aborted) setUploading(busy); },
+    },
     readOnly: locked,
   };
   const workspace: SolveWorkspace = {

@@ -12,5 +12,6 @@ export function validPoints(points: number): boolean {
 
 export const answerModeLabels = {
   online: 'authoring.subjective.online',
+  file: 'answerFiles.file',
   mixed: 'authoring.subjective.mixed',
 } as const;

@@ -53,6 +53,7 @@ import { projectStudentVisible } from '../utils/studentVisibility';
 import { isObjectivePlugin, isSubjectivePlugin } from '../utils/pluginPresentation';
 import { subjectiveIssues } from '../utils/subjectivePublish';
 import { SubjectivePublishSummary } from '../components/authoring/SubjectivePublishSummary';
+import { allowsFiles, useFileLimits } from '../utils/answerFiles';
 import { firstMarkdownTitle } from '../utils/safeMarkdown';
 
 function extractDiagnostics(err: unknown): ValidationDiagnostic[] {
@@ -316,8 +317,10 @@ function AuthoringSession() {
   const isObjectiveWorkbench = isObjectivePlugin(pluginKey.split('@')[0]);
   const missingObjectiveStem = isObjectiveWorkbench && !statementMd.trim();
   const isSubjectiveWorkbench = isSubjectivePlugin(pluginKey.split('@')[0]);
-  const issues = isSubjectiveWorkbench ? subjectiveIssues(configObj, title, statementMd, visibility) : [];
-  const blocked = issues.some(issue => !issue.warning);
+  const fileMode = isSubjectiveWorkbench && allowsFiles(configObj);
+  const platform = useFileLimits(fileMode);
+  const issues = isSubjectiveWorkbench ? subjectiveIssues(configObj, title, statementMd, visibility, platform) : [];
+  const blocked = issues.some(issue => !issue.warning) || (fileMode && !platform);
   const draft = useMemo(() => ({ title, slug, visibility, statementMd, configObj }),
     [title, slug, visibility, statementMd, configObj]);
   const currentDraft = useRef(draft);
@@ -1155,7 +1158,7 @@ function AuthoringSession() {
                 {title || detail?.title || t('authoring.newProblem')}
               </div>
               {t('authoring.publishConfirmMessage')}
-              {isSubjectiveWorkbench && <SubjectivePublishSummary config={configObj} visibility={visibility} issues={issues} />}
+              {isSubjectiveWorkbench && <SubjectivePublishSummary config={configObj} visibility={visibility} issues={issues} platform={platform} />}
             </div>
             <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
               <button
@@ -1343,6 +1346,7 @@ function AuthoringSession() {
 
       {!loading && detail && isSubjectiveWorkbench && (
         <SubjectiveWorkbench key={detail.id} title={title} statementMd={statementMd} config={configObj} issues={issues}
+          platform={platform}
           visible={studentPreview.projected} onTitleChange={setTitle} onStatementChange={setStatementMd}
           onConfigChange={handleFormConfigChange} properties={
             <div className="subjective-row">

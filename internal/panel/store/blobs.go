@@ -50,14 +50,16 @@ type BlobObject struct {
 
 // BlobReference mirrors a row in blob_references.
 type BlobReference struct {
-	ID         uuid.UUID
-	BlobSHA256 string
-	OwnerType  string
-	OwnerID    string
-	Visibility string
-	ExpiresAt  *time.Time
-	PrunedAt   *time.Time
-	CreatedAt  time.Time
+	UploadScope string
+	UploadName  string
+	ID          uuid.UUID
+	BlobSHA256  string
+	OwnerType   string
+	OwnerID     string
+	Visibility  string
+	ExpiresAt   *time.Time
+	PrunedAt    *time.Time
+	CreatedAt   time.Time
 }
 
 // DatasetManifestRecord mirrors a row in dataset_manifests.
@@ -148,9 +150,9 @@ func (s *BlobStore) TouchObjectCreatedAtTx(ctx context.Context, tx pgx.Tx, sha25
 // InsertReferenceTx inserts a blob_references row inside an existing transaction.
 func (s *BlobStore) InsertReferenceTx(ctx context.Context, tx pgx.Tx, ref BlobReference) error {
 	_, err := tx.Exec(ctx, `
-		INSERT INTO blob_references (id, blob_sha256, owner_type, owner_id, visibility, expires_at, pruned_at, created_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-	`, ref.ID, ref.BlobSHA256, ref.OwnerType, ref.OwnerID, ref.Visibility, ref.ExpiresAt, ref.PrunedAt, ref.CreatedAt)
+		INSERT INTO blob_references (id, blob_sha256, owner_type, owner_id, visibility, expires_at, pruned_at, created_at, upload_scope, upload_name)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+	`, ref.ID, ref.BlobSHA256, ref.OwnerType, ref.OwnerID, ref.Visibility, ref.ExpiresAt, ref.PrunedAt, ref.CreatedAt, ref.UploadScope, ref.UploadName)
 	if err != nil {
 		return fmt.Errorf("insert blob_reference: %w", err)
 	}
@@ -158,19 +160,38 @@ func (s *BlobStore) InsertReferenceTx(ctx context.Context, tx pgx.Tx, ref BlobRe
 }
 
 // HasLiveUpload checks that the user personally uploaded the digest and its reference is still live.
-func (s *BlobStore) HasLiveUpload(ctx context.Context, tx pgx.Tx, userID, digest string, now time.Time) (bool, error) {
+func (s *BlobStore) HasLiveUpload(ctx context.Context, tx pgx.Tx, userID, digest string, now time.Time, scope *string) (bool, error) {
 	const query = `SELECT EXISTS (SELECT 1 FROM blob_references WHERE owner_type='submission_attachment'
 		AND owner_id=$1 AND blob_sha256=$2 AND visibility='public' AND pruned_at IS NULL
-		AND (expires_at IS NULL OR expires_at>$3))`
+		AND (expires_at IS NULL OR expires_at>$3) AND ($4::text IS NULL OR upload_scope=$4))`
 	var row pgx.Row
 	if tx == nil {
-		row = s.pool.QueryRow(ctx, query, userID, digest, now)
+		row = s.pool.QueryRow(ctx, query, userID, digest, now, scope)
 	} else {
-		row = tx.QueryRow(ctx, query, userID, digest, now)
+		row = tx.QueryRow(ctx, query, userID, digest, now, scope)
 	}
 	var found bool
 	err := row.Scan(&found)
 	return found, err
+}
+
+type AnswerUpload struct {
+	ID     uuid.UUID
+	Name   string
+	SHA256 string
+	Size   int64
+}
+
+// AnswerUploads resolves scoped, live uploads independently of any supplied file metadata.
+func AnswerUploads(ctx context.Context, tx pgx.Tx, user uuid.UUID, scope string, ids []uuid.UUID, now time.Time) ([]AnswerUpload, error) {
+	rows, err := tx.Query(ctx, `SELECT r.id,r.upload_name,r.blob_sha256,b.size_bytes
+ FROM blob_references r JOIN blob_objects b ON b.sha256=r.blob_sha256
+ WHERE r.owner_type='submission_attachment' AND r.owner_id=$1 AND r.upload_scope=$2 AND r.id=ANY($3)
+ AND r.pruned_at IS NULL AND (r.expires_at IS NULL OR r.expires_at>$4) AND b.status='active'`, user.String(), scope, ids, now)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[AnswerUpload])
 }
 
 // HasVisibleSubmissionArtifact restricts a digest lookup to this submission and its evaluations.
@@ -207,7 +228,7 @@ func (s *BlobStore) DeleteReferencesByOwnerTx(ctx context.Context, tx pgx.Tx, ow
 // ListReferencesByOwner returns all blob_references rows for a given (owner_type, owner_id).
 func (s *BlobStore) ListReferencesByOwner(ctx context.Context, ownerType, ownerID string) ([]BlobReference, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, blob_sha256, owner_type, owner_id, visibility, expires_at, pruned_at, created_at
+		SELECT id, blob_sha256, owner_type, owner_id, visibility, expires_at, pruned_at, created_at, upload_scope, upload_name
 		FROM blob_references
 		WHERE owner_type = $1 AND owner_id = $2
 		ORDER BY created_at ASC
@@ -222,7 +243,7 @@ func (s *BlobStore) ListReferencesByOwner(ctx context.Context, ownerType, ownerI
 // ListReferencesByBlob returns all blob_references rows for a given blob_sha256.
 func (s *BlobStore) ListReferencesByBlob(ctx context.Context, sha256 string) ([]BlobReference, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, blob_sha256, owner_type, owner_id, visibility, expires_at, pruned_at, created_at
+		SELECT id, blob_sha256, owner_type, owner_id, visibility, expires_at, pruned_at, created_at, upload_scope, upload_name
 		FROM blob_references
 		WHERE blob_sha256 = $1
 		ORDER BY created_at ASC
@@ -570,7 +591,7 @@ func scanBlobReferences(rows pgx.Rows) ([]BlobReference, error) {
 	var out []BlobReference
 	for rows.Next() {
 		var r BlobReference
-		if err := rows.Scan(&r.ID, &r.BlobSHA256, &r.OwnerType, &r.OwnerID, &r.Visibility, &r.ExpiresAt, &r.PrunedAt, &r.CreatedAt); err != nil {
+		if err := rows.Scan(&r.ID, &r.BlobSHA256, &r.OwnerType, &r.OwnerID, &r.Visibility, &r.ExpiresAt, &r.PrunedAt, &r.CreatedAt, &r.UploadScope, &r.UploadName); err != nil {
 			return nil, fmt.Errorf("scan blob_reference: %w", err)
 		}
 		out = append(out, r)

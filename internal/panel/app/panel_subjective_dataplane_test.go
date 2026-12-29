@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -32,7 +33,7 @@ func TestSubjectiveReview_DispatchAttachmentScopeAndRunningCancel(t *testing.T) 
 	path := "/api/v1/assessments/" + aid
 	item := path + "/items/" + e.mountItem(t, e.inst1, aid, p, 30, nil)
 	startAssessment(t, e.stuA, path)
-	asset := uploadSubjectiveAttachment(t, e, e.stuA, "/data/v1/uploads/attachments", "dispatched attachment")
+	asset := uploadSubjectiveAttachment(t, e, e.stuA, strings.Replace(item, "/api/", "/data/", 1)+"/uploads/attachments", "dispatched attachment")
 	unlisted := uploadSubjectiveAttachment(t, e, e.stuA, "/data/v1/uploads/attachments", "undispatched attachment")
 	sub := submitSubjective(t, e.stuA, item, "two words", asset)
 	var dispatch *v1.DispatchWorkUnit

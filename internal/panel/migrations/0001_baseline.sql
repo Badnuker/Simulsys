@@ -112,6 +112,8 @@ CREATE TABLE blob_references (
         'plugin_asset'
     )),
     owner_id    TEXT NOT NULL,
+    upload_scope TEXT NOT NULL DEFAULT '',
+    upload_name TEXT NOT NULL DEFAULT '',
     visibility  TEXT NOT NULL DEFAULT 'hidden' CHECK (visibility IN ('public', 'hidden', 'after_close')),
     expires_at  TIMESTAMPTZ,
     pruned_at   TIMESTAMPTZ,

@@ -24,8 +24,8 @@ import (
 
 const AuditActionDatasetDownloaded = "problem.dataset_downloaded"
 
-type AssessmentUploadAuthorizer interface {
-	CanUploadAssessmentAttachment(context.Context, *auth.Principal, uuid.UUID, uuid.UUID) error
+type AttachmentAuthorizer interface {
+	AuthorizeAttachment(context.Context, *auth.Principal, service.UploadTarget) (service.UploadAllowance, error)
 }
 
 // HandlerConfig supplies all required dependencies for constructing a fully initialized dataplane Handler.
@@ -38,7 +38,7 @@ type HandlerConfig struct {
 	TrustedProxies       []netip.Prefix
 	DatasetAuthorizer    DatasetAccessAuthorizer
 	SubmissionAuthorizer SubmissionArtifactAuthorizer
-	AssessmentUploads    AssessmentUploadAuthorizer
+	AttachmentUploads    AttachmentAuthorizer
 	UploadClock          clock.Clock
 	WorkUnitDataActive   func(nodeID, workUnitID, leaseID uuid.UUID) bool
 	ValidationDataActive func(nodeID uuid.UUID, requestID string) bool
@@ -54,7 +54,7 @@ type Handler struct {
 	trustedProxies       []netip.Prefix
 	datasetAuthz         DatasetAccessAuthorizer
 	submissionAuthz      SubmissionArtifactAuthorizer
-	assessmentUploads    AssessmentUploadAuthorizer
+	attachmentUploads    AttachmentAuthorizer
 	uploadClock          clock.Clock
 	workUnitDataActive   func(nodeID, workUnitID, leaseID uuid.UUID) bool
 	validationDataActive func(nodeID uuid.UUID, requestID string) bool
@@ -71,7 +71,7 @@ func NewHandler(cfg HandlerConfig) *Handler {
 		trustedProxies:       cfg.TrustedProxies,
 		datasetAuthz:         cfg.DatasetAuthorizer,
 		submissionAuthz:      cfg.SubmissionAuthorizer,
-		assessmentUploads:    cfg.AssessmentUploads,
+		attachmentUploads:    cfg.AttachmentUploads,
 		uploadClock:          cfg.UploadClock,
 		workUnitDataActive:   cfg.WorkUnitDataActive,
 		validationDataActive: cfg.ValidationDataActive,
@@ -82,6 +82,12 @@ func NewHandler(cfg HandlerConfig) *Handler {
 func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	// Human data plane endpoints
 	mux.HandleFunc("POST /data/v1/uploads/attachments", h.handleUploadAttachment)
+	mux.HandleFunc("GET /data/v1/uploads/attachment-limits", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := h.authMW.AuthenticateHuman(w, r); ok {
+			httpapi.WriteJSON(w, http.StatusOK, service.AnswerFileLimits(h.blobSvc.Quotas()))
+		}
+	})
+	mux.HandleFunc("POST /data/v1/problems/{problem_id}/revisions/{revision_id}/uploads/attachments", h.handleUploadAttachment)
 	mux.HandleFunc("POST /data/v1/assessments/{assessment_id}/items/{item_id}/uploads/attachments", h.handleUploadAttachment)
 	mux.HandleFunc("GET /data/v1/uploads/attachments/{sha256}", h.handleDownloadUpload)
 	mux.HandleFunc("GET /data/v1/submissions/{submission_id}/artifacts/{sha256}", h.handleDownloadSubmissionArtifact)
@@ -112,35 +118,8 @@ func (h *Handler) handleUploadAttachment(w http.ResponseWriter, r *http.Request)
 		})
 		return
 	}
-	if assessment := r.PathValue("assessment_id"); assessment != "" {
-		assessmentID, aErr := uuid.Parse(assessment)
-		itemID, iErr := uuid.Parse(r.PathValue("item_id"))
-		if aErr != nil || iErr != nil {
-			httpapi.WriteError(w, r, http.StatusBadRequest, httpapi.CodeBadRequest, "invalid assessment or item ID", nil)
-			return
-		}
-		if h.assessmentUploads == nil {
-			httpapi.WriteError(w, r, http.StatusForbidden, httpapi.CodeForbidden, "attachment upload is not permitted", nil)
-			return
-		}
-		err := h.assessmentUploads.CanUploadAssessmentAttachment(r.Context(), principal, assessmentID, itemID)
-		switch {
-		case err == nil:
-		case errors.Is(err, service.ErrForbidden):
-			httpapi.WriteError(w, r, http.StatusForbidden, httpapi.CodeForbidden, "attachment upload is not permitted", nil)
-			return
-		case errors.Is(err, service.ErrNotFound):
-			httpapi.WriteError(w, r, http.StatusNotFound, httpapi.CodeNotFound, "assessment or item not found", nil)
-			return
-		case errors.Is(err, service.ErrConflict):
-			httpapi.WriteError(w, r, http.StatusConflict, httpapi.CodeConflict, err.Error(), nil)
-			return
-		default:
-			httpapi.WriteError(w, r, http.StatusInternalServerError, httpapi.CodeInternalError, "attachment authorization failed", nil)
-			return
-		}
-	}
-
+	query := r.URL.Query()
+	name := query.Get("name")
 	var reader io.Reader = r.Body
 	mediaType := r.Header.Get("Content-Type")
 	if strings.HasPrefix(strings.ToLower(mediaType), "multipart/form-data") {
@@ -156,6 +135,7 @@ func (h *Handler) handleUploadAttachment(w http.ResponseWriter, r *http.Request)
 		}
 		defer part.Close()
 		reader = part
+		name = part.FileName()
 		if ct := part.Header.Get("Content-Type"); ct != "" {
 			mediaType = ct
 		} else {
@@ -163,6 +143,44 @@ func (h *Handler) handleUploadAttachment(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
+	limit := service.UploadAllowance{MaxBytes: h.blobSvc.Quotas().MaxSubmissionAttachment}
+	if r.PathValue("problem_id") != "" || r.PathValue("assessment_id") != "" {
+		target := service.UploadTarget{Name: name, Attached: query["attached"]}
+		for key, dst := range map[string]*uuid.UUID{"assessment_id": &target.AssessmentID, "item_id": &target.ItemID, "problem_id": &target.ProblemID, "revision_id": &target.RevisionID} {
+			if raw := r.PathValue(key); raw != "" {
+				id, err := uuid.Parse(raw)
+				if err != nil || id == uuid.Nil {
+					httpapi.WriteError(w, r, 400, httpapi.CodeBadRequest, "invalid upload target", nil)
+					return
+				}
+				*dst = id
+			}
+		}
+		if h.attachmentUploads == nil {
+			httpapi.WriteError(w, r, http.StatusForbidden, httpapi.CodeForbidden, "attachment upload is not permitted", nil)
+			return
+		}
+		var err error
+		limit, err = h.attachmentUploads.AuthorizeAttachment(r.Context(), principal, target)
+		switch {
+		case err == nil:
+		case errors.Is(err, service.ErrForbidden):
+			httpapi.WriteError(w, r, http.StatusForbidden, httpapi.CodeForbidden, "attachment upload is not permitted", nil)
+			return
+		case errors.Is(err, service.ErrNotFound):
+			httpapi.WriteError(w, r, http.StatusNotFound, httpapi.CodeNotFound, "upload target not found", nil)
+			return
+		case errors.Is(err, service.ErrConflict):
+			httpapi.WriteError(w, r, http.StatusConflict, httpapi.CodeConflict, err.Error(), nil)
+			return
+		case errors.Is(err, service.ErrInvalidInput):
+			httpapi.WriteError(w, r, http.StatusBadRequest, httpapi.CodeValidationError, err.Error(), nil)
+			return
+		default:
+			h.writeBlobError(w, r, err)
+			return
+		}
+	}
 	expectedSHA := strings.TrimSpace(r.Header.Get("X-Content-SHA256"))
 	expectedSize, err := parseOptionalSizeHeader(r.Header.Get("X-Content-Length"))
 	if err != nil {
@@ -173,11 +191,12 @@ func (h *Handler) handleUploadAttachment(w http.ResponseWriter, r *http.Request)
 	res, err := h.blobSvc.PutBlobWithReference(r.Context(), reader, blobstore.PutOptions{
 		ExpectedSHA256: expectedSHA,
 		ExpectedSize:   expectedSize,
-		MaxSize:        h.blobSvc.Quotas().MaxSubmissionAttachment,
+		MaxSize:        limit.MaxBytes,
 		MediaType:      mediaType,
 	}, blobstore.ReferenceSpec{
-		OwnerType:  store.BlobOwnerSubmissionAttachment,
-		OwnerID:    principal.User.ID.String(),
+		OwnerType:   store.BlobOwnerSubmissionAttachment,
+		OwnerID:     principal.User.ID.String(),
+		UploadScope: limit.Scope, UploadName: name,
 		Visibility: store.BlobVisibilityPublic,
 		Permanent:  true,
 	})
@@ -270,6 +289,9 @@ func (h *Handler) serveDownloadableArtifact(w http.ResponseWriter, r *http.Reque
 		httpapi.WriteError(w, r, http.StatusForbidden, httpapi.CodeAccessDenied, "internal report overflow artifacts cannot be downloaded directly", nil)
 		return
 	}
+	w.Header().Set("Content-Disposition", "attachment")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "private, no-store")
 	h.serveBlobWithRange(w, r, digest)
 }
 

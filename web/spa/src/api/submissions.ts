@@ -19,6 +19,9 @@ export interface ListSubmissionsParams {
 }
 
 export interface AttachmentUploadContext {
+  problemId?: string;
+  revisionId?: string;
+  onUploading?: (busy: boolean) => void;
   assessmentId?: string;
   itemId?: string;
 }
@@ -70,14 +73,20 @@ export const submissionsApi = {
       { signal },
     ),
 
-  uploadAttachment: (file: File, ctx?: AttachmentUploadContext) => {
+  uploadAttachment: (file: File, ctx?: AttachmentUploadContext, attached?: AnswerPayload['attachments']) => {
     const form = new FormData();
     form.append('file', file, file.name);
     const path =
       ctx?.assessmentId && ctx?.itemId
         ? `/data/v1/assessments/${encodeURIComponent(ctx.assessmentId)}/items/${encodeURIComponent(ctx.itemId)}/uploads/attachments`
-        : '/data/v1/uploads/attachments';
-    return apiClient.post<UploadAttachmentResponse>(path, form);
+        : ctx?.problemId && ctx.revisionId
+          ? `/data/v1/problems/${encodeURIComponent(ctx.problemId)}/revisions/${encodeURIComponent(ctx.revisionId)}/uploads/attachments`
+          : '/data/v1/uploads/attachments';
+    const query = new URLSearchParams();
+    for (const att of attached ?? []) {
+      if (att.reference_id) query.append('attached', att.reference_id);
+    }
+    return apiClient.post<UploadAttachmentResponse>(query.size ? path + '?' + query : path, form);
   },
 
   getArtifactDownloadUrl: (submissionId: string, sha256: string) =>

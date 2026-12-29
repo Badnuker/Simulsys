@@ -97,6 +97,7 @@ type PluginManifest struct {
 	RequiredCapabilities       []string        `json:"required_capabilities,omitempty"`
 	ProblemConfigSchema        json.RawMessage `json:"problem_config_schema"`
 	AnswerPayloadSchema        json.RawMessage `json:"answer_payload_schema"`
+	AnswerFilePolicy           bool            `json:"answer_file_policy,omitempty"`
 	GradeReportExtensionSchema json.RawMessage `json:"grade_report_extension_schema,omitempty"`
 	DefaultScoring             json.RawMessage `json:"default_scoring,omitempty"`
 	UISchema                   json.RawMessage `json:"ui_schema,omitempty"`

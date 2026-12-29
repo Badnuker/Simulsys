@@ -759,7 +759,7 @@ function PublicConstraintsPanel({ publicConfig }: { publicConfig: Record<string,
   if (subjective.answer_mode) {
     chips.push({
       label: t('problems.attachmentsAllowed'),
-      value: subjective.answer_mode === 'mixed'
+      value: subjective.answer_mode !== 'online'
         ? subjective.max_attachments
           ? `${t('common.active')} (<= ${subjective.max_attachments})`
           : t('common.active')

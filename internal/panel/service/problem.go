@@ -1704,6 +1704,11 @@ func (s *ProblemService) validateProblemOnNode(
 	if err := validateConfigAgainstManifest(manifest, snapshot.DraftConfigJSON); err != nil {
 		return controlplane.ValidateProblemResult{}, err
 	}
+	if manifest.AnswerFilePolicy {
+		if err := checkFileLimits(snapshot.DraftConfigJSON, s.blobSvc.Quotas()); err != nil {
+			return controlplane.ValidateProblemResult{}, err
+		}
+	}
 	var datasetDigest string
 	if snapshot.DraftDatasetDigest != nil {
 		datasetDigest = *snapshot.DraftDatasetDigest

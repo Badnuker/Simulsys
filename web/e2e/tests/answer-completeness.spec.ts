@@ -138,6 +138,31 @@ test('manual hand-in confirms gaps; expiry submits active and switched drafts wi
   }
 });
 
+test('mixed hand-in confirms short text and missing attachments together', async ({ page, browser, stack }) => {
+  const teacher = await teacherSession(page, stack);
+  const { problem } = await teacher.post('problems', {
+    ...essay, visibility: 'public', draft_config: { ...essay.draft_config, answer_mode: 'mixed', mixed_requirement: 'both' },
+  });
+  await teacher.post(`problems/${problem.id}/publish`, {});
+  const assessmentId = await examFor(teacher, [problem.id]);
+  const student = await browser.newPage();
+  try {
+    await loginViaUI(student, stack.baseUrl, teacher.username, teacher.password);
+    await student.goto(`${stack.baseUrl}/assessments/${assessmentId}`);
+    await student.getByTestId('start-attempt-btn').click();
+    const answer = student.getByTestId('markdown-editor-textarea');
+    await expect(answer).toHaveValue(template);
+    await answer.fill(`${template}\nTCP`);
+    await student.getByTestId('assessment-submit-btn').click();
+    const dialog = student.getByRole('dialog');
+    await expect(dialog).toContainText(/未达到最少字数|Below the minimum/);
+    await expect(dialog).toContainText(/请上传附件|Attach a file/);
+    await dialog.getByRole('button', { name: /仍然提交|Submit anyway/i }).click();
+    await expect(student.getByTestId('report-status-value')).toContainText(/AwaitingReview|待人工评阅|待评阅/);
+  } finally {
+    await student.close();
+  }
+});
 test('group flags leave completeness intact; practice locates issues and exams keep partial text for review', async ({ page, browser, stack }) => {
   const teacher = await teacherSession(page, stack);
   const { problem } = await teacher.post('problems', {

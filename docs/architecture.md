@@ -70,6 +70,7 @@ flowchart LR
 - **`Problem` → `Problem Revision`**：发布时固化题目正文、配置与测试数据集摘要，不可变；原子题首次发布分配 `P1000+`，平台级容器 **`Problem Group`** 首次发布分配 `G1000+`（禁止嵌套）并在单事务内冻结各成员的不可变 `child_problem_revision_id`、顺序与分值权重（行内 `group_private` 子题随题组原子校验发布）。
 - **编排与作答**：题库作答读取已发布版本的考生可见内容，不因当前账号具有维护权限而切换到草稿。题组在授权范围内提供各成员冻结版本的题干、选项和空位，不要求考生能独立访问题库源题。工作台的[考生预览](user-guide.md#试做和发布题组)与正式作答共用题目展示，但不会创建提交或评测运行。
 - **`Submission` → `Evaluation`（1:N）与题组插件无关扇出**：一份不可变提交可通过 `Rejudge` 产生多条独立 `Evaluation`，由 `active_evaluation_id` 指向当前生效的结果。对 `Problem Group` 提交，`Panel` 创建顶层 `Evaluation` 并插件无关地按冻结成员扇出子 `Evaluation` 与标准 `Work Unit`，任一子成员推进时事务性重算加权归一化总分并通过 SSE 推送渐进状态，支持单成员独立 `Rejudge` 与 `Review Record`。
+- **作答附件**：上传时根据当前用户、题目版本及测评题项和场次绑定文件。提交时复核实际文件和当前上限，再将文件固定在不可变提交上。相同内容可共用存储，但不共用访问权限。
 - **活动级确定性打乱**：在 `Assessment` / `Assessment Item` 级配置 `shuffle_items` 与 `shuffle_options`，拉取题项与回看报告时按 `(assessment_attempt_id, revision_id, member_id)` 确定性派生展示顺序，评测侧完全不感知显示顺序。
 - **`Grade Report` + `Review Record`**：自动评测产出的 `Grade Report` 落盘后不可原地改写；首次人工评阅与事后改分以追加式 `Review Record` 存储，读取时叠加生成生效视图。
 

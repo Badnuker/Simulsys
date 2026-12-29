@@ -90,9 +90,10 @@ func uploadSubjectiveAttachment(t *testing.T, e *assessEnv, user *testkit.Cookie
 	var result struct {
 		SHA  string `json:"sha256"`
 		Size int64  `json:"size_bytes"`
+		Ref  string `json:"reference_id"`
 	}
-	responseJSON(t, doRawDataReq(t, http.MethodPost, e.h.BaseURL()+path, []byte(text), map[string]string{"Content-Type": "text/plain", httpapi.CSRFHeaderName: user.CSRFToken}, []*http.Cookie{user.SessionCookie, user.CSRFCookie}), http.StatusCreated, &result)
-	return map[string]any{"name": "notes.txt", "sha256": result.SHA, "size_bytes": result.Size, "kind": "blob"}
+	responseJSON(t, doRawDataReq(t, http.MethodPost, e.h.BaseURL()+path+"?name=notes.txt", []byte(text), map[string]string{"Content-Type": "text/plain", httpapi.CSRFHeaderName: user.CSRFToken}, []*http.Cookie{user.SessionCookie, user.CSRFCookie}), http.StatusCreated, &result)
+	return map[string]any{"name": "notes.txt", "sha256": result.SHA, "size_bytes": result.Size, "kind": "blob", "reference_id": result.Ref}
 }
 
 func TestSubjectiveReview_HolisticFrozenScaleAndFeedback(t *testing.T) {
@@ -231,30 +232,20 @@ func TestSubjectiveReview_RealNodePreflightAndInitialReview(t *testing.T) {
 	responseJSON(t, e.stuA.DoJSON(t, http.MethodGet, artifactPath, nil), http.StatusOK, nil)
 	responseJSON(t, e.stuB.DoJSON(t, http.MethodGet, artifactPath, nil), http.StatusForbidden, nil)
 	// The only lightweight slot must immediately run these checks while the first submission still awaits review.
-	for _, scenario := range []struct {
-		text, check string
-		attachments []map[string]any
-	}{{"short", "word_count", nil}, {"two words", "attachments", []map[string]any{asset, asset}}} {
-		status := "Completed"
-		if scenario.check == "word_count" {
-			status = "AwaitingReview"
-		}
-		failed := waitForEvaluationStatus(t, e.inst1, submitSubjective(t, e.stuA, item, scenario.text, scenario.attachments...), status)
-		if failed.Report == nil || (status == "AwaitingReview" && (failed.Verdict != nil || failed.EffectiveNormalizedScore != nil)) ||
-			(status == "Completed" && (failed.Verdict == nil || *failed.Verdict != "WrongAnswer" || failed.EffectiveNormalizedScore == nil || *failed.EffectiveNormalizedScore != 0)) {
-			t.Fatalf("failed preflight: %+v", failed)
-		}
-		found := false
-		for _, stage := range failed.Report.Stages {
-			for _, c := range stage.CaseRuns {
-				if c.CaseID == scenario.check && c.Verdict == "WrongAnswer" && c.Note != "" {
-					found = true
-				}
+	failed := waitForEvaluationStatus(t, e.inst1, submitSubjective(t, e.stuA, item, "short"), "AwaitingReview")
+	if failed.Report == nil || failed.Verdict != nil || failed.EffectiveNormalizedScore != nil {
+		t.Fatalf("failed preflight: %+v", failed)
+	}
+	found := false
+	for _, stage := range failed.Report.Stages {
+		for _, c := range stage.CaseRuns {
+			if c.CaseID == "word_count" && c.Verdict == "WrongAnswer" && c.Note != "" {
+				found = true
 			}
 		}
-		if !found {
-			t.Fatalf("preflight missing %s failure: %+v", scenario.check, failed.Report)
-		}
+	}
+	if !found {
+		t.Fatalf("preflight missing word count failure: %+v", failed.Report)
 	}
 	subID := valid.Submission.ID.String()
 	reviewPath := "/api/v1/evaluations/" + valid.Evaluation.ID.String() + "/reviews"

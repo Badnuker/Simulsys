@@ -32,6 +32,7 @@ COPY internal ./internal
 COPY oicases ./oicases
 COPY answertext ./answertext
 COPY manualgrading ./manualgrading
+COPY answerfiles ./answerfiles
 COPY sdk/go ./sdk/go
 COPY plugins ./plugins
 

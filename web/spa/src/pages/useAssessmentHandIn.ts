@@ -37,7 +37,7 @@ async function restore(item: AssessmentItem, attempt: AssessmentAttempt, signal:
       schema_version: '1',
       content: members.length ? buildGroupSubmissionContent(members,
         mergePreservedGroupAnswers(members, edits.group ?? null, previous?.content, memberDescriptors).answers, memberDescriptors)
-        : edits.content ?? previous?.content ?? { text: '' },
+        : revision.public_problem_config?.answer_mode === 'file' ? {} : edits.content ?? previous?.content ?? { text: '' },
       attachments: edits.attachments ?? previous?.attachments ?? [],
     }),
   };

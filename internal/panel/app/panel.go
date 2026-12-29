@@ -490,7 +490,7 @@ func (p *Panel) Start(ctx context.Context) error {
 		TrustedProxies:       p.trustedProxies,
 		DatasetAuthorizer:    p.problemSvc,
 		SubmissionAuthorizer: p.submissionSvc,
-		AssessmentUploads:    p.assessmentSvc,
+		AttachmentUploads:    p.submissionSvc,
 		UploadClock:          p.clk,
 		WorkUnitDataActive:   p.scheduler.WorkUnitDataActive,
 		ValidationDataActive: p.nodeControl.ValidationDataActive,

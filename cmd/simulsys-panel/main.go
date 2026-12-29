@@ -62,6 +62,10 @@ func runServe(ctx context.Context, args []string, onStarted func(opsAddr string)
 	fs.StringVar(&cfg.ControlAddr, "control-addr", cfg.ControlAddr, "Node control plane gRPC listen address")
 	fs.StringVar(&cfg.OpsAddr, "ops-addr", cfg.OpsAddr, "Local ops probes listen address")
 	fs.StringVar(&cfg.StorageDir, "storage-dir", cfg.StorageDir, "LocalFS BlobStore root directory")
+	quotas := blobstore.DefaultQuotas()
+	fs.IntVar(&quotas.MaxSubmissionAttachments, "max-submission-attachments", quotas.MaxSubmissionAttachments, "Maximum number of answer attachments")
+	fs.Int64Var(&quotas.MaxSubmissionAttachment, "max-submission-attachment-bytes", quotas.MaxSubmissionAttachment, "Maximum bytes per answer attachment")
+	fs.Int64Var(&quotas.MaxSubmissionTotal, "max-submission-total-bytes", quotas.MaxSubmissionTotal, "Maximum total bytes of answer attachments")
 	fs.BoolVar(&cfg.SkipAutoMigrate, "skip-auto-migrate", cfg.SkipAutoMigrate, "Skip automatic embedded migrations at startup")
 	fs.BoolVar(&cfg.LocalInsecureTransport, "local-insecure-transport", cfg.LocalInsecureTransport, "Allow plaintext control-plane gRPC ONLY on loopback/UDS/private network")
 	fs.StringVar(&cfg.ControlTLSCertFile, "control-tls-cert", cfg.ControlTLSCertFile, "Control-plane gRPC TLS certificate PEM file")
@@ -73,7 +77,10 @@ func runServe(ctx context.Context, args []string, onStarted func(opsAddr string)
 		return err
 	}
 
-	panel, err := app.NewPanel(cfg)
+	if quotas.MaxSubmissionAttachments <= 0 || quotas.MaxSubmissionAttachment <= 0 || quotas.MaxSubmissionTotal <= 0 {
+		return errors.New("answer file limits must be positive")
+	}
+	panel, err := app.NewPanel(cfg, app.WithBlobQuotas(quotas))
 	if err != nil {
 		return err
 	}

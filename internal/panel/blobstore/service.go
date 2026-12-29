@@ -41,6 +41,8 @@ type Quotas struct {
 	MaxDatasetFiles                int
 	MaxDatasetTotalBytes           int64
 	MaxSubmissionAttachment        int64
+	MaxSubmissionAttachments       int
+	MaxSubmissionTotal             int64
 	MaxReportAttachment            int64
 	MaxIntermediateArtifact        int64
 	MaxEvaluationIntermediateTotal int64
@@ -52,6 +54,8 @@ func DefaultQuotas() Quotas {
 		MaxDatasetFiles:                DefaultMaxDatasetFiles,
 		MaxDatasetTotalBytes:           DefaultMaxDatasetTotalBytes,
 		MaxSubmissionAttachment:        DefaultMaxSubmissionAttach,
+		MaxSubmissionAttachments:       5,
+		MaxSubmissionTotal:             DefaultMaxSubmissionAttach,
 		MaxReportAttachment:            DefaultMaxReportAttach,
 		MaxIntermediateArtifact:        DefaultMaxIntermediateArtifact,
 		MaxEvaluationIntermediateTotal: DefaultMaxEvaluationIntermediateTotal,
@@ -60,12 +64,14 @@ func DefaultQuotas() Quotas {
 
 // ReferenceSpec describes a blob_references entry to register atomically with a blob write or business tx.
 type ReferenceSpec struct {
-	BlobSHA256 string
-	OwnerType  string
-	OwnerID    string
-	Visibility string
-	ExpiresAt  *time.Time // nil uses DefaultExpiresAt(OwnerType, now) unless Permanent=true
-	Permanent  bool       // explicitly force expires_at = NULL
+	UploadScope string
+	UploadName  string
+	BlobSHA256  string
+	OwnerType   string
+	OwnerID     string
+	Visibility  string
+	ExpiresAt   *time.Time // nil uses DefaultExpiresAt(OwnerType, now) unless Permanent=true
+	Permanent   bool       // explicitly force expires_at = NULL
 }
 
 // StoredBlobResult is returned after uploading or committing a blob through Service.
@@ -126,6 +132,12 @@ func NewService(pool *pgxpool.Pool, backend BlobStore, clk clock.Clock, quotas Q
 	}
 	if quotas.MaxSubmissionAttachment <= 0 {
 		quotas.MaxSubmissionAttachment = DefaultMaxSubmissionAttach
+	}
+	if quotas.MaxSubmissionAttachments <= 0 {
+		quotas.MaxSubmissionAttachments = DefaultQuotas().MaxSubmissionAttachments
+	}
+	if quotas.MaxSubmissionTotal <= 0 {
+		quotas.MaxSubmissionTotal = quotas.MaxSubmissionAttachment
 	}
 	if quotas.MaxReportAttachment <= 0 {
 		quotas.MaxReportAttachment = DefaultMaxReportAttach
@@ -236,7 +248,7 @@ func (s *Service) HasLiveUserUpload(ctx context.Context, userID uuid.UUID, diges
 	if err != nil {
 		return false, err
 	}
-	return s.dbStore.HasLiveUpload(ctx, nil, userID.String(), norm, now.UTC())
+	return s.dbStore.HasLiveUpload(ctx, nil, userID.String(), norm, now.UTC(), nil)
 }
 
 // HasVisibleSubmissionArtifact checks whether digest is an active, visible artifact belonging
@@ -554,6 +566,7 @@ func (s *Service) insertRefLockedTx(ctx context.Context, tx pgx.Tx, spec Referen
 		}
 	}
 	rec := store.BlobReference{
+		UploadScope: spec.UploadScope, UploadName: spec.UploadName,
 		ID:         uuidv7.NewAt(now),
 		BlobSHA256: spec.BlobSHA256,
 		OwnerType:  ownerType,

@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"simulsys/answerfiles"
 	"simulsys/answertext"
 	"simulsys/internal/panel/auth"
 	"simulsys/internal/panel/blobstore"
@@ -47,13 +48,14 @@ type SubmissionConfig struct {
 
 // AnswerAttachment is a single attachment entry inside Answer Payload.
 type AnswerAttachment struct {
-	ArtifactID string `json:"artifact_id,omitempty"`
-	Name       string `json:"name"`
-	SHA256     string `json:"sha256"`
-	SizeBytes  int64  `json:"size_bytes"`
-	Kind       string `json:"kind,omitempty"`
-	MediaType  string `json:"media_type,omitempty"`
-	Label      string `json:"label,omitempty"`
+	ReferenceID string `json:"reference_id,omitempty"`
+	ArtifactID  string `json:"artifact_id,omitempty"`
+	Name        string `json:"name"`
+	SHA256      string `json:"sha256"`
+	SizeBytes   int64  `json:"size_bytes"`
+	Kind        string `json:"kind,omitempty"`
+	MediaType   string `json:"media_type,omitempty"`
+	Label       string `json:"label,omitempty"`
 }
 
 // AnswerPayload is the canonical immutable Answer Payload envelope: { schema_version, content, attachments[] }.
@@ -195,43 +197,9 @@ func (s *SubmissionService) CreateFreePracticeSubmission(
 		return CreateSubmissionResult{}, ErrForbidden
 	}
 
-	prob, err := s.problems.GetProblem(ctx, problemID)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return CreateSubmissionResult{}, ErrNotFound
-		}
-		return CreateSubmissionResult{}, err
-	}
-
-	isAuthor, err := s.isAdminOrProblemMaintainer(ctx, actor, problemID)
+	rev, err := s.practiceRevision(ctx, actor, problemID, in.ProblemRevisionID)
 	if err != nil {
 		return CreateSubmissionResult{}, err
-	}
-	if !isAuthor && (prob.Visibility != store.ProblemVisibilityPublic || prob.VisibilityScope != store.ProblemVisibilityScopeLibrary) {
-		return CreateSubmissionResult{}, ErrForbidden
-	}
-
-	var targetRevID uuid.UUID
-	if in.ProblemRevisionID != nil {
-		targetRevID = *in.ProblemRevisionID
-	} else if prob.LatestRevisionID != nil {
-		targetRevID = *prob.LatestRevisionID
-	} else {
-		return CreateSubmissionResult{}, fmt.Errorf("%w: problem has no published revision", ErrInvalidInput)
-	}
-
-	rev, err := s.problems.GetRevision(ctx, targetRevID)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return CreateSubmissionResult{}, ErrNotFound
-		}
-		return CreateSubmissionResult{}, err
-	}
-	if rev.ProblemID != problemID {
-		return CreateSubmissionResult{}, ErrNotFound
-	}
-	if !isAuthor && rev.ArchivedAt != nil {
-		return CreateSubmissionResult{}, fmt.Errorf("%w: target problem revision is archived", ErrInvalidInput)
 	}
 
 	sub := store.Submission{UserID: actor.User.ID, ProblemID: problemID, ProblemRevisionID: rev.ID, CreatedAt: s.clk.Now().UTC()}
@@ -273,6 +241,11 @@ func (s *SubmissionService) createSubmissionTx(ctx context.Context, tx pgx.Tx, s
 			return result, nil, err
 		}
 	}
+	if manifest.AnswerFilePolicy {
+		if err := s.checkAnswerFiles(ctx, tx, sub, rev, payload); err != nil {
+			return result, nil, err
+		}
+	}
 	now := sub.CreatedAt
 	sub.ID = uuidv7.NewAt(now)
 	sub.AnswerPayloadJSON = canonical
@@ -289,7 +262,11 @@ func (s *SubmissionService) createSubmissionTx(ctx context.Context, tx pgx.Tx, s
 	if err := s.submissions.SetActiveEvaluationTx(ctx, tx, sub.ID, ev.ID); err != nil {
 		return result, nil, err
 	}
-	if err := s.referenceAttachmentsTx(ctx, tx, sub, attachments); err != nil {
+	var scope string
+	if manifest.AnswerFilePolicy {
+		scope = uploadScope(sub)
+	}
+	if err := s.referenceAttachmentsTx(ctx, tx, sub, attachments, scope); err != nil {
 		return result, nil, err
 	}
 	sub.ActiveEvaluationID = &ev.ID
@@ -306,10 +283,7 @@ func checkPracticeAnswer(manifest PluginManifest, rev store.ProblemRevision, con
 	if json.Unmarshal(manifest.AnswerPayloadSchema, &schema) != nil || !schema.Text {
 		return nil
 	}
-	var config struct {
-		answertext.Rules
-		AnswerMode string `json:"answer_mode"`
-	}
+	var config answerfiles.Rules
 	if err := json.Unmarshal(rev.ProblemConfigJSON, &config); err != nil {
 		return err
 	}
@@ -321,7 +295,20 @@ func checkPracticeAnswer(manifest PluginManifest, rev store.ProblemRevision, con
 			return fmt.Errorf("%w: %v", ErrInvalidInput, err)
 		}
 	}
-	if issue := config.Issue(config.Count(answer.Text), config.AnswerMode == "mixed" && hasAttachments); issue != "" {
+	var words int
+	if config.AnswerMode != "file" {
+		var text answertext.Rules
+		if err := json.Unmarshal(rev.ProblemConfigJSON, &text); err != nil {
+			return err
+		}
+		words = text.Count(answer.Text)
+		if words > 0 {
+			if issue := text.Issue(words, hasAttachments); issue != "" {
+				return fmt.Errorf("%w: %s", ErrInvalidInput, issue)
+			}
+		}
+	}
+	if issue := config.RequirementIssue(words > 0, hasAttachments); issue != "" {
 		return fmt.Errorf("%w: %s", ErrInvalidInput, issue)
 	}
 	return nil
@@ -357,13 +344,14 @@ func (s *SubmissionService) createEvaluationTx(ctx context.Context, tx pgx.Tx, e
 	return ev, workID, err
 }
 
-func (s *SubmissionService) referenceAttachmentsTx(ctx context.Context, tx pgx.Tx, sub store.Submission, attachments []AnswerAttachment) error {
+func (s *SubmissionService) referenceAttachmentsTx(ctx context.Context, tx pgx.Tx, sub store.Submission, attachments []AnswerAttachment, scope string) error {
 	if len(attachments) == 0 {
 		return nil
 	}
 	claims := make([]blobstore.SubmissionAttachmentClaim, len(attachments))
 	for i, att := range attachments {
 		claims[i] = blobstore.SubmissionAttachmentClaim{
+			Scope:     scope,
 			SHA256:    att.SHA256,
 			SizeBytes: att.SizeBytes,
 		}

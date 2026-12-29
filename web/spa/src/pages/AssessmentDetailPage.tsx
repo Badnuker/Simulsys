@@ -162,7 +162,7 @@ export function AssessmentDetailPage() {
   const isClosed = Boolean(assessment?.closed_at);
   const handIn = useAssessmentHandIn(!isClosed && myAttempt?.assessment_id === assessmentId && myAttempt.user_id === user?.id ? myAttempt : null, items);
   const isReadOnly = isClosed || handIn.locked || (Boolean(myAttempt) && countdownExpired);
-  const [warning, setWarning] = useState<{ item: string; issue: NonNullable<AnswerCheck['issue']> }>();
+  const [warning, setWarning] = useState<{ item: string; issue: NonNullable<AnswerCheck['issue']>; fileIssue?: AnswerCheck['fileIssue'] }>();
 
   const selected = items.find((item) => item.id === selectedItemId && item.assessment_id === assessmentId);
   const problemId = selected?.problem_id;
@@ -208,9 +208,9 @@ export function AssessmentDetailPage() {
     if (!workspace?.canSubmit) return;
     const { revision, answerProps } = workspace;
     if (!confirmed && isSubjectivePlugin(revision.plugin_id)) {
-      const { issue } = checkSubjectiveAnswer(revision.public_problem_config, answerProps.value.text, !!answerProps.attachments?.length);
+      const { issue, fileIssue } = checkSubjectiveAnswer(revision.public_problem_config, answerProps.value.text, !!answerProps.attachments?.length);
       if (issue) {
-        setWarning({ item: selectedItemId, issue });
+        setWarning({ item: selectedItemId, issue, fileIssue });
         return;
       }
     }
@@ -444,7 +444,7 @@ export function AssessmentDetailPage() {
           onKeyDown={event => { if (event.key === 'Escape') setWarning(undefined); }}>
           <div className="card card-pad">
             <h2 id="confirm-hand-in">{t('groupSolving.unansweredTitle')}</h2>
-            <p>{workspace.revision.title} — {t(warning.issue)}</p>
+            <p>{workspace.revision.title} — {t(warning.issue)}{warning.fileIssue && ` · ${t(warning.fileIssue)}`}</p>
             <p>{t('answerControl.handInConsequence')}</p>
             <div className="group-actions">
               <button type="button" autoFocus className="btn btn-sm" onClick={() => setWarning(undefined)}>{t('groupSolving.continueEditing')}</button>

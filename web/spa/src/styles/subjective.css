@@ -32,6 +32,9 @@ body:has(.subjective-workspace[data-full="true"], .subjective-markdown[data-expa
 .subjective-scroll > * { flex-shrink: 0; }
 .subjective-scroll summary { cursor: pointer; color: var(--accent); }
 .subjective-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.answer-modes label { flex: 1 1 9rem; cursor: pointer; }
+.answer-modes label:has(:checked) { border-color: var(--accent); color: var(--accent); }
+.answer-file-limits label { flex: 1 1 9rem; min-width: 0; }
 .subjective-title { flex: 1; min-width: 160px; }
 .subjective-checks {
   display: flex;

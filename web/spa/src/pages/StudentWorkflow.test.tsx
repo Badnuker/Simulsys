@@ -263,6 +263,7 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
         });
       }
       if (url.startsWith('/api/v1/submissions?')) return jsonResp({ submissions: [] });
+      if (url === '/data/v1/uploads/attachment-limits') return jsonResp({ count: 5, file_bytes: 1024, total_bytes: 1024 });
       if (url === '/data/v1/uploads/attachments') return jsonResp({ sha256: 'abc', size_bytes: 5 });
       if (url === '/api/v1/problems/set/submissions' && init?.method === 'POST') {
         submitted(JSON.parse(String(init.body)));
@@ -277,6 +278,7 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
     fireEvent.change(screen.getByTestId('markdown-editor-textarea'), { target: { value: 'My reasoning' } });
     await user.click(screen.getByTestId('flag-member-text'));
     const flagged = screen.getByTestId('flag-member-text').textContent;
+    await waitFor(() => expect(screen.getByTestId('attachment-file-input')).toBeEnabled());
     fireEvent.change(screen.getByTestId('attachment-file-input'), {
       target: { files: [new File(['notes'], 'notes.txt', { type: 'text/plain' })] },
     });
@@ -658,7 +660,8 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
       const url = String(input);
       if (url === '/api/v1/problems/essay?view=solve') return jsonResp(essayDetail('r1'));
       if (url.startsWith('/api/v1/submissions?')) return jsonResp({ submissions: [previous] });
-      if (url === '/data/v1/uploads/attachments') return jsonResp({ sha256: 'b'.repeat(64), size_bytes: 5 });
+      if (url === '/data/v1/uploads/attachment-limits') return jsonResp({ count: 5, file_bytes: 1024, total_bytes: 1024 });
+      if (url === '/data/v1/problems/essay/revisions/r1/uploads/attachments') return jsonResp({ sha256: 'b'.repeat(64), size_bytes: 5 });
       return jsonResp({}, 404);
     });
     const first = renderProblemDetail('/problems/essay');
@@ -669,6 +672,7 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
     const second = renderProblemDetail('/problems/essay');
     await waitFor(() => expect(screen.getByTestId('markdown-editor-textarea')).toHaveValue('Prior response'));
     expect(screen.queryByTestId('uploaded-attachment-0')).toBeNull();
+    await waitFor(() => expect(screen.getByTestId('attachment-file-input')).toBeEnabled());
     await user.upload(screen.getByTestId('attachment-file-input'), new File(['hello'], 'new.txt'));
     expect(await screen.findByTestId('uploaded-attachment-0')).toHaveTextContent('new.txt');
     second.unmount();
@@ -694,7 +698,8 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
       if (url === '/api/v1/problems?view=solve') return jsonResp({ problems: [essayDetail('r1').problem] });
       if (url === '/api/v1/problems/essay?view=solve') return revalidate ? current.response : jsonResp(essayDetail('r1'));
       if (url.startsWith('/api/v1/submissions?')) return jsonResp({ submissions: [] });
-      if (url === '/data/v1/uploads/attachments') return uploaded.response;
+      if (url === '/data/v1/uploads/attachment-limits') return jsonResp({ count: 5, file_bytes: 1024, total_bytes: 1024 });
+      if (url === '/data/v1/problems/essay/revisions/r1/uploads/attachments') return uploaded.response;
       if (url === '/api/v1/problems/essay/submissions') {
         submitted(JSON.parse(String(init?.body)));
         return jsonResp({ error: { message: 'Rejected' } }, 409);
@@ -710,6 +715,7 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
     revalidate = true;
     await user.click(await screen.findByRole('link', { name: 'Essay r1' }));
     const input = await screen.findByTestId('attachment-file-input');
+    await waitFor(() => expect(input).toBeEnabled());
     await user.upload(input, new File(['old'], 'old.txt'));
     expect(input).toBeDisabled();
     current.resolve(jsonResp(essayDetail('r2')));

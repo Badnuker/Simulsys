@@ -20,6 +20,7 @@ import (
 
 // SubmissionAttachmentClaim describes a single user-uploaded attachment referenced by an Answer Payload.
 type SubmissionAttachmentClaim struct {
+	Scope     string
 	SHA256    string
 	SizeBytes int64
 }
@@ -43,11 +44,14 @@ func (s *Service) BindSubmissionAttachmentsTx(
 		now = s.clk.Now().UTC()
 	}
 
-	remaining := s.quotas.MaxSubmissionAttachment
-	digests := make(map[string]int64, len(attachments))
+	if len(attachments) > s.quotas.MaxSubmissionAttachments {
+		return fmt.Errorf("%w: too many attachments", ErrInvalidSubmissionAttachment)
+	}
+	remaining := s.quotas.MaxSubmissionTotal
+	digests := make(map[string]SubmissionAttachmentClaim, len(attachments))
 	keys := make([]string, 0, len(attachments))
 	for _, att := range attachments {
-		if att.SizeBytes < 0 || att.SizeBytes > remaining {
+		if att.SizeBytes < 0 || att.SizeBytes > s.quotas.MaxSubmissionAttachment || att.SizeBytes > remaining {
 			return fmt.Errorf("%w: submission attachments exceed the total size limit", ErrInvalidSubmissionAttachment)
 		}
 		remaining -= att.SizeBytes
@@ -56,14 +60,14 @@ func (s *Service) BindSubmissionAttachmentsTx(
 		if err != nil {
 			return fmt.Errorf("%w: invalid attachment digest", ErrInvalidSubmissionAttachment)
 		}
-		if size, exists := digests[norm]; exists {
-			if size != att.SizeBytes {
+		if claim, exists := digests[norm]; exists {
+			if claim.SizeBytes != att.SizeBytes || claim.Scope != att.Scope {
 				return fmt.Errorf("%w: conflicting attachment sizes", ErrInvalidSubmissionAttachment)
 			}
 			continue
 		}
 		keys = append(keys, norm)
-		digests[norm] = att.SizeBytes
+		digests[norm] = att
 	}
 
 	// Lock distinct digests in deterministic order across concurrent submissions to prevent deadlocks.
@@ -81,11 +85,12 @@ func (s *Service) BindSubmissionAttachmentsTx(
 		if obj.Status == store.BlobStatusDeleting {
 			return ErrBlobDeleting
 		}
-		owned, err := s.dbStore.HasLiveUpload(ctx, tx, userOwner, digest, now)
+		claim := digests[digest]
+		owned, err := s.dbStore.HasLiveUpload(ctx, tx, userOwner, digest, now, &claim.Scope)
 		if err != nil {
 			return err
 		}
-		if !owned || obj.SizeBytes != digests[digest] {
+		if !owned || obj.SizeBytes != claim.SizeBytes {
 			return fmt.Errorf("%w: attachment is not a live upload of the declared size by this user", ErrInvalidSubmissionAttachment)
 		}
 		if err := s.dbStore.InsertReferenceTx(ctx, tx, store.BlobReference{

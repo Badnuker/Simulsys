@@ -6,6 +6,7 @@ import type {
   SubjectivePublicConfig,
   UISchema,
 } from '../../types/api';
+import { requirementLabels } from '../../utils/answerFiles';
 import { resolvePathValue } from '../../utils/format';
 import type { SchemaValidationError } from '../../utils/jsonSchemaValidator';
 import { AttachmentUploaderWidget } from './AttachmentUploaderWidget';
@@ -104,6 +105,7 @@ export function AnswerInputRenderer({
   readOnly = false,
   uploadContext,
 }: AnswerInputRendererProps) {
+  const { t } = useLocale();
   const inputSpec = uiSchema?.answer_input;
   const widget = inputSpec?.widget || 'form';
 
@@ -142,6 +144,8 @@ export function AnswerInputRenderer({
         }
       />
     );
+  } else if (widget === 'markdown_editor' && subjectiveConfig?.answer_mode === 'file') {
+    control = subjectiveConfig.answer_instructions_md && <SafeMarkdown content={subjectiveConfig.answer_instructions_md} />;
   } else if (widget === 'markdown_editor') {
     control = (
       <MarkdownEditorWidget
@@ -176,13 +180,15 @@ export function AnswerInputRenderer({
       onClear={readOnly || embedded ? undefined : onClear}
     >
       {widget === 'markdown_editor' && <PublicRubric config={subjectiveConfig} />}
+      {showAttachments && subjectiveConfig?.answer_mode === 'mixed' &&
+        <strong>{t(requirementLabels[subjectiveConfig.mixed_requirement ?? 'either'])}</strong>}
       {control}
       {showAttachments && (
         <AttachmentUploaderWidget
           attachments={attachments}
           onChange={onAttachmentsChange}
           uploadContext={uploadContext}
-          maxAttachments={subjectiveConfig?.max_attachments ?? 5}
+          rules={subjectiveConfig?.answer_mode ? subjectiveConfig : undefined}
           readOnly={readOnly}
           preview={preview}
         />

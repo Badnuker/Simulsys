@@ -463,6 +463,10 @@ export function ReviewWorkbenchPage() {
                         typeof rawContent === 'object'
                         ? (rawContent as Record<string, unknown>)[selectedMemberEval.member_id]
                         : rawContent;
+                    if (!isGroupSubmission && answerConfig?.answer_mode === 'file') {
+                      const check = checkSubjectiveAnswer(answerConfig, '', !!selectedSub.answer_payload?.attachments?.length);
+                      return <span>{t('answerFiles.file')} · {t(`groupSolving.${check.state}`)}{check.issue && ` · ${t(check.issue)}`}</span>;
+                    }
                     if (isGroupSubmission && memberContent === undefined) {
                       return (
                         <div style={{ fontSize: '13px', color: 'var(--text-soft)' }}>
@@ -473,9 +477,9 @@ export function ReviewWorkbenchPage() {
                     if (
                       memberContent &&
                       typeof memberContent === 'object' &&
-                      typeof (memberContent as Record<string, unknown>).text === 'string'
+                      (answerConfig?.answer_mode === 'mixed' || typeof (memberContent as Record<string, unknown>).text === 'string')
                     ) {
-                      const text = (memberContent as { text: string }).text;
+                      const text = (memberContent as { text?: string }).text ?? '';
                       const check = checkSubjectiveAnswer(answerConfig, text, !!selectedSub.answer_payload?.attachments?.length);
                       return (
                         <div
@@ -489,6 +493,7 @@ export function ReviewWorkbenchPage() {
                             {answerConfig.answer_instructions_md && <SafeMarkdown content={answerConfig.answer_instructions_md} />}
                             <p>{t(`groupSolving.${check.state}`)} · {t('widgets.wordCount')}: {check.words}
                               {check.issue && <strong> · {t(check.issue)}</strong>}
+                              {check.fileIssue && <strong> · {t(check.fileIssue)}</strong>}
                             </p>
                           </>}
                           <SafeMarkdown content={text} />
@@ -511,8 +516,9 @@ export function ReviewWorkbenchPage() {
                       </div>
                       <ul style={{ margin: 0, paddingLeft: '18px', fontSize: '13px' }}>
                         {selectedSub.answer_payload.attachments.map((att) => (
-                          <li key={att.sha256}>
-                            <span className="mono">{att.name}</span> ({formatBytes(att.size_bytes)})
+                          <li key={att.reference_id ?? att.sha256}>
+                            <a className="mono" download={att.name}
+                              href={submissionsApi.getArtifactDownloadUrl(selectedSub.id, att.sha256)}>{att.name}</a> ({formatBytes(att.size_bytes)})
                           </li>
                         ))}
                       </ul>

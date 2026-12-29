@@ -1,7 +1,9 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { ApiError } from '../../api/client';
 import { submissionsApi, type AttachmentUploadContext } from '../../api/submissions';
 import { useLocale } from '../../contexts/LocaleContext';
-import type { AnswerAttachment } from '../../types/api';
+import type { AnswerAttachment, SubjectivePublicConfig } from '../../types/api';
+import { effectiveLimits, useFileLimits } from '../../utils/answerFiles';
 import { formatBytes } from '../../utils/format';
 
 export interface AttachmentUploaderWidgetProps {
@@ -9,6 +11,7 @@ export interface AttachmentUploaderWidgetProps {
   onChange?: (next: AnswerAttachment[]) => void;
   preview?: boolean;
   uploadContext?: AttachmentUploadContext;
+  rules?: SubjectivePublicConfig;
   maxAttachments?: number;
   maxFileBytes?: number;
   accept?: string;
@@ -35,7 +38,7 @@ function matchesAccept(file: File, accept?: string): boolean {
       return true;
     }
     if (rule.startsWith('.')) {
-      return name.endsWith(rule);
+      return name.length > rule.length && name.endsWith(rule);
     }
     if (rule.endsWith('/*')) {
       const prefix = rule.slice(0, -1);
@@ -49,9 +52,10 @@ export function AttachmentUploaderWidget({
   attachments,
   onChange,
   uploadContext,
-  maxAttachments = 5,
-  maxFileBytes = DEFAULT_MAX_FILE_BYTES,
-  accept,
+  rules,
+  maxAttachments: defaultCount = 5,
+  maxFileBytes: defaultBytes = DEFAULT_MAX_FILE_BYTES,
+  accept: defaultAccept,
   readOnly = false,
   preview = false,
 }: AttachmentUploaderWidgetProps) {
@@ -60,25 +64,42 @@ export function AttachmentUploaderWidget({
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const disabledReason = preview
-    ? t('answerControl.previewUploadsDisabled')
-    : !onChange ? t('answerControl.uploadsDisabled') : undefined;
+  const platform = useFileLimits(Boolean(rules && !preview && onChange && !readOnly));
+  const limits = rules && platform ? effectiveLimits(rules, platform) : null;
+  const maxAttachments = limits?.count ?? defaultCount;
+  const maxFileBytes = limits?.file_bytes ?? defaultBytes;
+  const accept = rules?.allowed_extensions?.join(',') || defaultAccept;
+  const disabledReason = preview ? t('answerControl.previewUploadsDisabled')
+    : !onChange ? t('answerControl.uploadsDisabled')
+    : rules && !platform ? t(platform === null ? 'answerFiles.unavailable' : 'common.loading') : undefined;
+  const pending = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    setError(null);
+    return () => { pending.current?.(); };
+  }, [attachments, readOnly]);
 
   async function handleFiles(files: FileList | null) {
-    if (!files || files.length === 0 || readOnly || preview || !onChange) {
+    if (!files?.length || readOnly || disabledReason || !onChange || pending.current) {
       return;
     }
     setError(null);
 
     const fileArray = Array.from(files);
+    if (inputRef.current) inputRef.current.value = '';
     if (maxAttachments > 0 && attachments.length + fileArray.length > maxAttachments) {
       setError(t('widgets.attachmentMaxReached', { max: maxAttachments }));
       return;
     }
 
+    let total = attachments.reduce((sum, file) => sum + file.size_bytes, 0);
     for (const file of fileArray) {
       if (file.size > maxFileBytes) {
         setError(t('widgets.attachmentTooLarge', { size: formatBytes(maxFileBytes) }));
+        return;
+      }
+      total += file.size;
+      if (limits && total > limits.total_bytes) {
+        setError(t('answerFiles.totalError', { total: formatBytes(limits.total_bytes) }));
         return;
       }
       if (!matchesAccept(file, accept)) {
@@ -87,12 +108,22 @@ export function AttachmentUploaderWidget({
       }
     }
 
+    function finish() {
+      if (pending.current !== finish) return;
+      pending.current = null;
+      setUploading(false);
+      uploadContext?.onUploading?.(false);
+    }
+    pending.current = finish;
+    uploadContext?.onUploading?.(true);
     setUploading(true);
     try {
       const next = [...attachments];
       for (const file of fileArray) {
-        const uploaded = await submissionsApi.uploadAttachment(file, uploadContext);
+        const uploaded = await submissionsApi.uploadAttachment(file, uploadContext, next);
+        if (pending.current !== finish) return;
         next.push({
+          reference_id: uploaded.reference_id,
           name: file.name,
           sha256: uploaded.sha256,
           size_bytes: uploaded.size_bytes,
@@ -102,12 +133,12 @@ export function AttachmentUploaderWidget({
       }
       onChange(next);
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('widgets.attachmentUploadFailed'));
+      if (pending.current !== finish) return;
+      setError(t(err instanceof ApiError && (err.status === 403 || err.status === 409) ? 'answerFiles.denied'
+        : err instanceof ApiError && (err.status === 413 || err.status === 400) ? 'answerFiles.changed'
+        : 'widgets.attachmentUploadFailed'));
     } finally {
-      setUploading(false);
-      if (inputRef.current) {
-        inputRef.current.value = '';
-      }
+      finish();
     }
   }
 
@@ -120,6 +151,12 @@ export function AttachmentUploaderWidget({
   return (
     <div
       data-testid="widget-attachment-uploader"
+      onDragOver={event => event.preventDefault()}
+      onDrop={event => {
+        event.preventDefault();
+        event.stopPropagation();
+        void handleFiles(event.dataTransfer.files);
+      }}
       style={{
         border: '1px solid var(--border)',
         borderRadius: 'var(--radius-sm)',
@@ -142,10 +179,11 @@ export function AttachmentUploaderWidget({
         <div>
           <strong style={{ fontSize: '14px' }}>{t('widgets.attachmentsTitle')}</strong>
           <div style={{ fontSize: '12px', color: 'var(--text-soft)' }}>
-            {disabledReason ?? t('widgets.attachmentLimitHint', {
-              max: maxAttachments,
-              size: formatBytes(maxFileBytes),
-            })}
+            {disabledReason ?? (limits ? t('answerFiles.limits', {
+              count: limits.count, single: formatBytes(limits.file_bytes), total: formatBytes(limits.total_bytes),
+              types: accept || t('answerFiles.any'),
+            }) : t('widgets.attachmentLimitHint', { max: maxAttachments, size: formatBytes(maxFileBytes) }))}
+            {!disabledReason && !readOnly && <div>{t('answerFiles.drop')}</div>}
           </div>
         </div>
 
@@ -174,7 +212,7 @@ export function AttachmentUploaderWidget({
       </div>
 
       {error && (
-        <div className="alert alert-err" data-testid="attachment-error">
+        <div role="alert" className="alert alert-err" data-testid="attachment-error">
           {error}
         </div>
       )}
@@ -209,7 +247,7 @@ export function AttachmentUploaderWidget({
                   {att.sha256.slice(0, 12)}
                 </div>
               </div>
-              {!readOnly && !disabledReason && (
+              {!readOnly && !preview && onChange && (
                 <button
                   type="button"
                   className="btn btn-xs btn-danger"

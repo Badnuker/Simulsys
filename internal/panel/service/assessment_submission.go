@@ -153,21 +153,6 @@ func (s *AssessmentService) checkSubmissionPolicy(ctx context.Context, tx pgx.Tx
 	return
 }
 
-// CanUploadAssessmentAttachment applies the same admission, attempt and time/quota rules as submission creation.
-func (s *AssessmentService) CanUploadAssessmentAttachment(ctx context.Context, actor *auth.Principal, id, itemID uuid.UUID) error {
-	if actor == nil || actor.User.GlobalRole != rbac.RoleStudent || !actor.AllowsScope(rbac.ScopeSubmissionsWrite) {
-		return ErrForbidden
-	}
-	return assessmentError(store.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		a, item, attempt, p, err := s.submissionContext(ctx, tx, actor, id, itemID)
-		if err != nil {
-			return err
-		}
-		_, _, err = s.checkSubmissionPolicy(ctx, tx, a, item, attempt, p, s.clk.Now().UTC())
-		return err
-	}))
-}
-
 func (s *AssessmentService) Gradebook(ctx context.Context, actor *auth.Principal, id uuid.UUID) ([]store.AssessmentItemScore, error) {
 	if err := s.manage(ctx, nil, actor, id, rbac.ScopeAssessmentsRead); err != nil {
 		return nil, err

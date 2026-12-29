@@ -10,6 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"simulsys/answerfiles"
 	"simulsys/answertext"
 	v1 "simulsys/gen/proto/simulsys/v1"
 	"simulsys/internal/node/pluginhost"
@@ -37,10 +38,9 @@ func (*Plugin) GetManifest(context.Context, *v1.GetManifestRequest) (*v1.GetMani
 }
 
 type problemConfig struct {
-	answertext.Rules
-	AnswerMode     string              `json:"answer_mode"`
-	MaxAttachments *int                `json:"max_attachments"`
-	Grading        manualgrading.Rules `json:"manual_grading"`
+	Text answertext.Rules `json:"-"`
+	answerfiles.Rules
+	Grading manualgrading.Rules `json:"manual_grading"`
 }
 
 func validateConfig(raw []byte) (*problemConfig, *v1.ValidationDiagnostic) {
@@ -51,17 +51,17 @@ func validateConfig(raw []byte) (*problemConfig, *v1.ValidationDiagnostic) {
 	if err := json.Unmarshal(raw, &cfg); err != nil || cfg == nil {
 		return diagnostic("", "Subjective problem configuration must be a valid object.")
 	}
-	if cfg.AnswerMode != "online" && cfg.AnswerMode != "mixed" {
-		return diagnostic("/answer_mode", "Select a supported answer mode.")
+	if field := cfg.InvalidField(nil); field != "" {
+		return diagnostic(field, "Select a supported answer mode, valid file extensions and positive integer limits.")
 	}
-	if cfg.MinWords != nil && *cfg.MinWords < 1 {
+	if cfg.AnswerMode != "file" && json.Unmarshal(raw, &cfg.Text) != nil {
+		return diagnostic("", "Word limits must be integers.")
+	}
+	if cfg.Text.MinWords != nil && *cfg.Text.MinWords < 1 {
 		return diagnostic("/min_words", "min_words must be positive.")
 	}
-	if cfg.MaxWords != nil && (*cfg.MaxWords < 1 || cfg.MinWords != nil && *cfg.MaxWords < *cfg.MinWords) {
+	if cfg.Text.MaxWords != nil && (*cfg.Text.MaxWords < 1 || cfg.Text.MinWords != nil && *cfg.Text.MaxWords < *cfg.Text.MinWords) {
 		return diagnostic("/max_words", "max_words must be positive and at least min_words.")
-	}
-	if cfg.AnswerMode == "mixed" && cfg.MaxAttachments != nil && *cfg.MaxAttachments < 0 {
-		return diagnostic("/max_attachments", "max_attachments must be non-negative.")
 	}
 	cfg.Grading = cfg.Grading.Active()
 	switch cfg.Grading.Mode {
@@ -118,7 +118,7 @@ func (*Plugin) EvaluateSingleShot(ctx context.Context, req *v1.EvaluateSingleSho
 		return &v1.EvaluateSingleShotResponse{Error: configError(d)}, nil
 	}
 
-	checks := make([]gradereport.CaseRunReport, 0, 3)
+	checks := make([]gradereport.CaseRunReport, 0, 4)
 	verdict := gradereport.VerdictAccepted
 	addCheck := func(id, failure string) {
 		check := gradereport.CaseRunReport{CaseID: id, Visibility: gradereport.VisibilityPublic, Verdict: gradereport.VerdictAccepted, DispatchAttempt: max(req.GetAttemptNo(), 1), Note: failure}
@@ -131,21 +131,28 @@ func (*Plugin) EvaluateSingleShot(ctx context.Context, req *v1.EvaluateSingleSho
 	var answer struct {
 		SchemaVersion string `json:"schema_version"`
 		Content       struct {
-			Text *string `json:"text"`
+			Text string `json:"text"`
 		} `json:"content"`
-		Attachments json.RawMessage `json:"attachments"`
+		Attachments []attachment `json:"attachments"`
 	}
 	payload := req.GetAnswerPayloadJson()
 	var words int
 	var reviewable bool
-	if !utf8.Valid(payload) || json.Unmarshal(payload, &answer) != nil || strings.TrimSpace(answer.SchemaVersion) == "" || answer.Content.Text == nil || !validText(*answer.Content.Text) {
+	if !utf8.Valid(payload) || json.Unmarshal(payload, &answer) != nil || strings.TrimSpace(answer.SchemaVersion) == "" ||
+		(cfg.AnswerMode != "file" && !validText(answer.Content.Text)) {
 		addCheck("format", "The answer must contain valid text.")
 	} else {
 		addCheck("format", "")
-		words = cfg.Count(*answer.Content.Text)
-		hasFiles, fileIssue := checkAttachments(cfg, answer.Attachments)
-		addCheck("word_count", cfg.Issue(words, hasFiles))
+		hasFiles := len(answer.Attachments) > 0
+		if cfg.AnswerMode != "file" {
+			words = cfg.Text.Count(answer.Content.Text)
+			if words > 0 {
+				addCheck("word_count", cfg.Text.Issue(words, hasFiles))
+			}
+		}
+		fileIssue := checkAttachments(cfg, answer.Attachments)
 		addCheck("attachments", fileIssue)
+		addCheck("requirements", cfg.RequirementIssue(words > 0, hasFiles))
 		reviewable = fileIssue == "" && (words > 0 || hasFiles)
 	}
 	if err := ctx.Err(); err != nil {
@@ -194,31 +201,34 @@ func validText(text string) bool {
 
 // Panel checks ownership, object size and liveness before it dispatches these managed references.
 // This plugin only consumes text and reference metadata; it never opens attachments or executes them.
-func checkAttachments(cfg *problemConfig, raw json.RawMessage) (bool, string) {
-	var refs []struct {
-		Name   string `json:"name"`
-		SHA256 string `json:"sha256"`
-		Size   *int64 `json:"size_bytes"`
-		Kind   string `json:"kind"`
-	}
-	if len(raw) != 0 && json.Unmarshal(raw, &refs) != nil {
-		return false, "Attachment references must be an array of managed attachments."
-	}
+type attachment struct {
+	Name   string `json:"name"`
+	SHA256 string `json:"sha256"`
+	Size   *int64 `json:"size_bytes"`
+	Kind   string `json:"kind"`
+}
+
+func checkAttachments(cfg *problemConfig, refs []attachment) string {
 	if len(refs) == 0 {
-		return false, ""
+		return ""
 	}
-	if cfg.AnswerMode != "mixed" {
-		return false, "Attachments are not allowed for this answer."
+	if cfg.AnswerMode == "online" {
+		return "Attachments are not allowed for this answer."
 	}
-	if cfg.MaxAttachments != nil && len(refs) > *cfg.MaxAttachments {
-		return false, fmt.Sprintf("At most %d attachments are allowed.", *cfg.MaxAttachments)
+	if cfg.MaxAttachments != nil && float64(len(refs)) > *cfg.MaxAttachments {
+		return fmt.Sprintf("At most %g attachments are allowed.", *cfg.MaxAttachments)
 	}
+	limits := cfg.Effective(answerfiles.Limits{Count: math.MaxInt, FileBytes: math.MaxInt64, TotalBytes: math.MaxInt64})
 	for _, ref := range refs {
-		if strings.TrimSpace(ref.Name) == "" || ref.Size == nil || *ref.Size < 0 || (ref.Kind != "" && ref.Kind != "blob") || !validDigest(ref.SHA256) {
-			return false, "An attachment is not a valid managed reference."
+		if !cfg.Allows(ref.Name) || ref.Size == nil || *ref.Size < 0 || (ref.Kind != "" && ref.Kind != "blob") || !validDigest(ref.SHA256) {
+			return "An attachment is not a valid managed reference."
 		}
+		if *ref.Size > limits.FileBytes || *ref.Size > limits.TotalBytes {
+			return "Attachments exceed the size limit."
+		}
+		limits.TotalBytes -= *ref.Size
 	}
-	return true, ""
+	return ""
 }
 
 func validDigest(value string) bool {

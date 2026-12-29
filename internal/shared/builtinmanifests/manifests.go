@@ -202,6 +202,7 @@ const subjectiveManifestJSON = `{
   "plugin_api_version": "v1",
   "execution_mode": "single_shot",
   "display_name": "Subjective Problem",
+  "answer_file_policy": true,
   "base_capabilities": ["` + SubjectiveCapability + `"],
   "problem_config_schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -211,12 +212,16 @@ const subjectiveManifestJSON = `{
     "properties": {
       "auto_title": {"type":"boolean"},
       "show_reference_in_practice": {"type":"boolean"},
-      "answer_mode": {"enum":["online","mixed"], "x-student-visible":true},
+      "answer_mode": {"enum":["online","file","mixed"], "x-student-visible":true},
       "answer_instructions_md": {"type":"string", "x-student-visible":true},
-      "answer_template_md": {"type":"string", "x-student-visible":true},
-      "min_words": {"type":"integer", "minimum":1, "x-student-visible":true},
-      "max_words": {"type":"integer", "minimum":1, "x-student-visible":true},
-      "max_attachments": {"type":"integer", "x-student-visible":true, "x-student-visible-when":{"answer_mode":"mixed"}},
+      "answer_template_md": {"type":"string", "x-student-visible":true, "x-student-visible-when":{"answer_mode":["online","mixed"]}},
+      "mixed_requirement": {"type":"string", "x-student-visible":true, "x-student-visible-when":{"answer_mode":"mixed"}},
+      "min_words": {"type":"number", "x-student-visible":true, "x-student-visible-when":{"answer_mode":["online","mixed"]}},
+      "max_words": {"type":"number", "x-student-visible":true, "x-student-visible-when":{"answer_mode":["online","mixed"]}},
+      "max_attachments": {"type":"number", "x-student-visible":true, "x-student-visible-when":{"answer_mode":["file","mixed"]}},
+      "max_attachment_mb": {"type":"number", "x-student-visible":true, "x-student-visible-when":{"answer_mode":["file","mixed"]}},
+      "max_total_mb": {"type":"number", "x-student-visible":true, "x-student-visible-when":{"answer_mode":["file","mixed"]}},
+      "allowed_extensions": {"type":"array", "items":{"type":"string"}, "x-student-visible":true, "x-student-visible-when":{"answer_mode":["file","mixed"]}},
       "manual_grading": {
         "type":"object", "additionalProperties":false,
         "x-student-visible":true,
@@ -247,7 +252,7 @@ const subjectiveManifestJSON = `{
   "answer_payload_schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "x-answer-text": true,
-    "type":"object", "required":["text"], "additionalProperties":false,
+    "type":"object", "additionalProperties":false,
     "properties": {"text":{"type":"string"}}
   },
   "ui_schema": {

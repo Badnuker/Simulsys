@@ -3,8 +3,10 @@ import { RubricEditor } from './RubricEditor';
 import { useLocale } from '../../contexts/LocaleContext';
 import type { ManualGrading } from '../../types/api';
 import { firstMarkdownTitle } from '../../utils/safeMarkdown';
-import { answerModeLabels, type SubjectiveDraft } from '../../utils/subjectiveAuthoring';
 import type { SubjectiveIssue } from '../../utils/subjectivePublish';
+import type { AttachmentLimits } from '../../utils/answerFiles';
+import type { SubjectiveDraft } from '../../utils/subjectiveAuthoring';
+import { AnswerFileSettings } from './AnswerFileSettings';
 import { MarkdownField } from './MarkdownField';
 
 const tabs = [
@@ -20,13 +22,14 @@ export interface SubjectiveEditorProps {
   issues: SubjectiveIssue[];
   target?: { issue: SubjectiveIssue };
   properties?: ReactNode;
+  platform?: AttachmentLimits | null;
   onTitleChange: (value: string) => void;
   onStatementChange: (value: string) => void;
   onConfigChange: (value: SubjectiveDraft) => void;
 }
 
 export function SubjectiveEditor({
-  title, statementMd, config, issues, target, properties, onTitleChange, onStatementChange, onConfigChange,
+  title, statementMd, config, issues, target, properties, platform, onTitleChange, onStatementChange, onConfigChange,
 }: SubjectiveEditorProps) {
   const { t } = useLocale();
   const [tab, setTab] = useState<typeof tabs[number][0]>('content');
@@ -106,12 +109,8 @@ export function SubjectiveEditor({
             onChange={answer_instructions_md => onConfigChange({ ...config, answer_instructions_md })} />
         </details>
         <strong>{t('authoring.subjective.mode')}</strong>
-        {!config.answer_mode && <button type="button" className="btn" data-subjective-field="answer_mode"
-          onClick={() => onConfigChange({ ...config, answer_mode: 'online' })}>{t('authoring.subjective.online')}</button>}
-        {hint('answer_mode')}
-        {config.answer_mode && <div className="card card-pad">
-          <strong>{t(answerModeLabels[config.answer_mode])}</strong>
-          <p>{t('authoring.subjective.onlineHelp')}</p>
+        <AnswerFileSettings config={config} onChange={onConfigChange} platform={platform} hint={hint} error={error} id={id} />
+        {config.answer_mode && config.answer_mode !== 'file' && <div className="card card-pad">
           <div className="subjective-row">
             {(['min_words', 'max_words'] as const).map(field => (
               <label key={field}>{t(field === 'min_words' ? 'authoring.subjective.minimumWords' : 'authoring.subjective.maximumWords')}

@@ -271,6 +271,7 @@ export interface PluginUIDescriptor {
 }
 
 export interface AnswerAttachment {
+  reference_id?: string;
   artifact_id?: string;
   name: string;
   sha256: string;
@@ -534,8 +535,12 @@ export interface SubjectivePublicConfig {
   answer_template_md?: string;
   min_words?: number;
   max_words?: number;
-  answer_mode: 'online' | 'mixed';
+  answer_mode: 'online' | 'file' | 'mixed';
+  mixed_requirement?: 'either' | 'online' | 'file' | 'both';
   max_attachments?: number;
+  max_attachment_mb?: number;
+  max_total_mb?: number;
+  allowed_extensions?: string[];
 }
 
 export interface ManualGrading {

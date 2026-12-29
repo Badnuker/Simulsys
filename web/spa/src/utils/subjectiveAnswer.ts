@@ -1,4 +1,5 @@
 import type { SubjectivePublicConfig } from '../types/api';
+import { requirementIssue } from './answerFiles';
 
 // Same Markdown exclusions and Unicode boundaries as answertext on the server.
 const markup = /^[ \t]*(?:\[[^\]\n]+\]:[^\n]*|[0-9]+[.)][ \t]+|`{3,}[^\n]*|~{3,}[^\n]*)|(?:!\[[^\]\n]*)?\](?:\((?:[^()\n]|\([^()\n]*\))*\)|\[[^\]\n]*\])|<[^>\n]+>|&(?:[a-z]+|#\d+);|(?:https?:\/\/|ftp:\/\/|www\.|mailto:|data:|blob:|(?:^|\s)\.{0,2}\/)[^\s<>]+/gimu;
@@ -62,21 +63,19 @@ function addedWords(base: string[], words: string[]): number {
 export interface AnswerCheck {
   words: number;
   state: 'pending' | 'partial' | 'completed';
-  issue: 'answerControl.missingText' | 'answerControl.tooShort' | 'answerControl.tooLong' | null;
+  issue: 'answerControl.missingText' | 'answerControl.tooShort' | 'answerControl.tooLong' | ReturnType<typeof requirementIssue>;
+  fileIssue?: NonNullable<ReturnType<typeof requirementIssue>>;
 }
 
 export function checkSubjectiveAnswer(
   config: Partial<SubjectivePublicConfig> | undefined, text: unknown, hasAttachments = false,
 ): AnswerCheck {
-  const words = countWords(typeof text === 'string' ? text : '', config?.answer_template_md);
-  if (!words && !(hasAttachments && config?.answer_mode === 'mixed')) {
-    return { words, state: 'pending', issue: 'answerControl.missingText' } as const;
-  }
-  if (words && config?.min_words != null && words < config.min_words) {
-    return { words, state: 'partial', issue: 'answerControl.tooShort' } as const;
-  }
-  if (config?.max_words != null && words > config.max_words) {
-    return { words, state: 'partial', issue: 'answerControl.tooLong' } as const;
-  }
-  return { words, state: 'completed', issue: null } as const;
+  const words = config?.answer_mode === 'file' ? 0 : countWords(typeof text === 'string' ? text : '', config?.answer_template_md);
+  const files = hasAttachments && (config?.answer_mode === 'file' || config?.answer_mode === 'mixed');
+  const requirement = config && requirementIssue(config, words > 0, files);
+  if (!words && !files) return { words, state: 'pending', issue: requirement ?? 'answerControl.missingText' };
+  const bounds = words && config?.min_words != null && words < config.min_words ? 'answerControl.tooShort'
+    : words && config?.max_words != null && words > config.max_words ? 'answerControl.tooLong' : null;
+  const issue = bounds ?? requirement ?? null;
+  return { words, state: issue ? 'partial' : 'completed', issue, fileIssue: bounds && requirement || undefined };
 }
