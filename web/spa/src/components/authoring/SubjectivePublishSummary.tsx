@@ -18,6 +18,7 @@ export function AnswerRules({ config, platform }: Pick<Props, 'config' | 'platfo
     <li><AnswerFileSummary config={config} platform={platform} /></li>
     {config.answer_instructions_md?.trim() && <li>{t('authoring.subjective.instructions')}</li>}
     {config.answer_mode !== 'file' && config.answer_template_md?.trim() && <li>{t('authoring.subjective.template')}</li>}
+    {config.answer_mode !== 'file' && <li>{t(config.allow_inline_images === false ? 'answerControl.disabledImages' : 'answerControl.allowImages')}</li>}
     {config.answer_mode !== 'file' && (config.min_words != null || config.max_words != null) &&
       <li>{t('problems.wordLimit')}: {config.min_words ?? 0} – {config.max_words ?? '∞'}</li>}
   </>;

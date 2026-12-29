@@ -1,16 +1,21 @@
 import { useEffect, useRef, useState } from 'react';
 import { useLocale } from '../../contexts/LocaleContext';
 import type { SchemaValidationError } from '../../utils/jsonSchemaValidator';
-import type { SubjectivePublicConfig } from '../../types/api';
+import type { AnswerAttachment, SubjectivePublicConfig } from '../../types/api';
+import type { AttachmentUploadContext } from '../../api/submissions';
+import { AnswerMarkdown } from './AnswerMarkdown';
+import { useInlineImageUpload } from './useInlineImageUpload';
 import { checkSubjectiveAnswer } from '../../utils/subjectiveAnswer';
 import { SafeMarkdown } from './SafeMarkdown';
 
 export interface MarkdownEditorWidgetProps {
   value: string;
-  onChange: (next: string) => void;
+  onChange: (next: string, images?: Record<string, string>) => void;
   fieldName?: string;
   config?: Partial<SubjectivePublicConfig>;
-  hasAttachments?: boolean;
+  attachments?: AnswerAttachment[];
+  images?: Record<string, string>;
+  uploadContext?: AttachmentUploadContext;
   errors?: SchemaValidationError[];
   readOnly?: boolean;
 }
@@ -22,16 +27,21 @@ export function MarkdownEditorWidget({
   onChange,
   fieldName = 'text',
   config,
-  hasAttachments,
+  attachments,
+  images,
+  uploadContext,
   errors,
   readOnly = false,
 }: MarkdownEditorWidgetProps) {
   const { t } = useLocale();
   const [mode, setMode] = useState<ViewMode>(readOnly ? 'preview' : 'split');
   const { min_words: minWords, max_words: maxWords, answer_template_md: template } = config ?? {};
-  const { words, issue, state } = checkSubjectiveAnswer(config, value, hasAttachments);
+  const { words, issue, state, fileIssue } = checkSubjectiveAnswer(config, value, !!attachments?.length, images);
   const fieldError = errors?.find((e) => e.field === fieldName || e.path === `/${fieldName}`);
   const editor = useRef<HTMLTextAreaElement>(null);
+  const disabled = config?.allow_inline_images === false;
+  const context = !disabled && !readOnly && config?.answer_mode ? uploadContext : undefined;
+  const upload = useInlineImageUpload({ editor, context, attachments, text: value, onChange });
   useEffect(() => {
     if (!fieldError) return;
     if (mode === 'preview') setMode('edit');
@@ -89,15 +99,20 @@ export function MarkdownEditorWidget({
               : ''}
           </span>
           {config?.answer_mode && <span aria-live="polite">
-            {t(`groupSolving.${state}`)}{issue && ` · ${t(issue)}`}
+            {t(`groupSolving.${state}`)}{issue && ` · ${t(issue)}`}{fileIssue && ` · ${t(fileIssue)}`}
           </span>}
           {template && !readOnly && <button type="button" className="btn btn-xs" disabled={value === template}
-            onClick={() => { if (window.confirm(t('answerControl.confirmRestore'))) onChange(template); }}>
+            onClick={() => { if (window.confirm(t('answerControl.confirmRestore'))) { upload.cancel(); onChange(template); } }}>
             {t('answerControl.restoreTemplate')}
           </button>}
         </div>
       </div>
 
+      {!readOnly && config?.answer_mode && <small>
+        {disabled ? t('answerControl.disabledImages') : upload.uploading ? t('answerControl.imageUploading')
+          : context ? t('answerControl.imageHint') : t('answerControl.allowImages')}
+      </small>}
+      {upload.error && <div role="alert" className="alert alert-err">{upload.error}</div>}
       <div
         style={{
           display: 'grid',
@@ -116,7 +131,22 @@ export function MarkdownEditorWidget({
             placeholder={t('widgets.markdownPlaceholder')}
             value={value}
             disabled={readOnly}
-            onChange={(e) => onChange(e.target.value)}
+            onPaste={event => {
+              if (!event.clipboardData.files.length) return;
+              event.preventDefault();
+              void upload.insert(event.clipboardData.files);
+            }}
+            onDragOver={event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }}
+            onDrop={event => {
+              if (!event.dataTransfer.files.length) return;
+              event.preventDefault();
+              event.stopPropagation();
+              void upload.insert(event.dataTransfer.files);
+            }}
+            onChange={event => {
+              if (!event.target.value) upload.cancel();
+              onChange(event.target.value);
+            }}
           />
         )}
 
@@ -133,7 +163,7 @@ export function MarkdownEditorWidget({
             }}
           >
             {value.trim() ? (
-              <SafeMarkdown content={value} />
+              <AnswerMarkdown text={value} images={images} config={config} />
             ) : (
               <span style={{ color: 'var(--text-soft)', fontSize: '13.5px' }}>
                 {t('widgets.previewEmpty')}

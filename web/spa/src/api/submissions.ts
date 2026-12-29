@@ -23,6 +23,7 @@ export interface AttachmentUploadContext {
   problemId?: string;
   revisionId?: string;
   onUploading?: (busy: boolean) => void;
+  inlineImages?: Record<string, string>;
   assessmentId?: string;
   itemId?: string;
 }
@@ -74,7 +75,7 @@ export const submissionsApi = {
       { signal },
     ),
 
-  uploadAttachment: (file: File, ctx?: AttachmentUploadContext, attached?: AnswerPayload['attachments']) => {
+  uploadAttachment: (file: File, ctx?: AttachmentUploadContext, attached?: AnswerPayload['attachments'], inlineImage = false) => {
     const form = new FormData();
     form.append('file', file, file.name);
     const path =
@@ -84,6 +85,10 @@ export const submissionsApi = {
           ? `/data/v1/problems/${encodeURIComponent(ctx.problemId)}/revisions/${encodeURIComponent(ctx.revisionId)}/uploads/attachments`
           : '/data/v1/uploads/attachments';
     const query = new URLSearchParams();
+    if (inlineImage) query.set('inline_image', '1');
+    if (ctx?.inlineImages) {
+      for (const id of Object.keys(ctx.inlineImages)) query.append('image', id);
+    }
     for (const att of attached ?? []) {
       if (att.reference_id) query.append('attached', att.reference_id);
     }

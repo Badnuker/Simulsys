@@ -1,5 +1,6 @@
 import type { SubjectivePublicConfig } from '../types/api';
 import { requirementIssue } from './answerFiles';
+import { activeAnswerImages } from './safeMarkdown';
 
 // Same Markdown exclusions and Unicode boundaries as answertext on the server.
 const markup = /^[ \t]*(?:\[[^\]\n]+\]:[^\n]*|[0-9]+[.)][ \t]+|`{3,}[^\n]*|~{3,}[^\n]*)|(?:!\[[^\]\n]*)?\](?:\((?:[^()\n]|\([^()\n]*\))*\)|\[[^\]\n]*\])|<[^>\n]+>|&(?:[a-z]+|#\d+);|(?:https?:\/\/|ftp:\/\/|www\.|mailto:|data:|blob:|(?:^|\s)\.{0,2}\/)[^\s<>]+/gimu;
@@ -68,14 +69,16 @@ export interface AnswerCheck {
 }
 
 export function checkSubjectiveAnswer(
-  config: Partial<SubjectivePublicConfig> | undefined, text: unknown, hasAttachments = false,
+  config: Partial<SubjectivePublicConfig> | undefined, text: unknown, hasAttachments = false, images?: unknown,
 ): AnswerCheck {
   const words = config?.answer_mode === 'file' ? 0 : countWords(typeof text === 'string' ? text : '', config?.answer_template_md);
   const files = hasAttachments && (config?.answer_mode === 'file' || config?.answer_mode === 'mixed');
-  const requirement = config && requirementIssue(config, words > 0, files);
-  if (!words && !files) return { words, state: 'pending', issue: requirement ?? 'answerControl.missingText' };
-  const bounds = words && config?.min_words != null && words < config.min_words ? 'answerControl.tooShort'
-    : words && config?.max_words != null && words > config.max_words ? 'answerControl.tooLong' : null;
+  const online = words > 0 || (config?.answer_mode !== 'file' && config?.allow_inline_images !== false &&
+    typeof text === 'string' && !!activeAnswerImages(text, images));
+  const requirement = config && requirementIssue(config, online, files);
+  if (!online && !files) return { words, state: 'pending', issue: requirement ?? 'answerControl.missingText' };
+  const bounds = online && config?.min_words != null && words < config.min_words ? 'answerControl.tooShort'
+    : online && config?.max_words != null && words > config.max_words ? 'answerControl.tooLong' : null;
   const issue = bounds ?? requirement ?? null;
   return { words, state: issue ? 'partial' : 'completed', issue, fileIssue: bounds && requirement || undefined };
 }

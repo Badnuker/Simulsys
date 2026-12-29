@@ -5,11 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
+
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/text"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"simulsys/answerfiles"
+	"simulsys/answertext"
 	"simulsys/internal/panel/auth"
 	"simulsys/internal/panel/blobstore"
 	"simulsys/internal/panel/rbac"
@@ -87,6 +92,8 @@ type UploadTarget struct {
 	ProblemID, RevisionID uuid.UUID
 	Name                  string
 	Attached              []string
+	InlineImage           bool
+	Images                []string
 }
 
 type UploadAllowance struct {
@@ -129,6 +136,9 @@ func (s *SubmissionService) AuthorizeAttachment(ctx context.Context, actor *auth
 		}
 		limit.MaxBytes = s.blobs.Quotas().MaxSubmissionAttachment
 		if rev.ProblemKind == store.ProblemKindGroup {
+			if target.InlineImage {
+				return ErrForbidden
+			}
 			return nil
 		}
 		plugin, manifest, err := decodeStoredPlugin(s.pluginSvc.plugins.GetForSubmissionTx(ctx, tx, rev.PluginID, rev.PluginVersion))
@@ -139,6 +149,9 @@ func (s *SubmissionService) AuthorizeAttachment(ctx context.Context, actor *auth
 			return ErrForbidden
 		}
 		if !manifest.AnswerFilePolicy {
+			if target.InlineImage {
+				return ErrForbidden
+			}
 			return nil
 		}
 		sub.ProblemRevisionID = rev.ID
@@ -147,18 +160,38 @@ func (s *SubmissionService) AuthorizeAttachment(ctx context.Context, actor *auth
 		if err := json.Unmarshal(rev.ProblemConfigJSON, &rules); err != nil {
 			return err
 		}
-		if !rules.Allows(target.Name) {
+		platform := AnswerFileLimits(s.blobs.Quotas())
+		limits := rules.Effective(platform)
+		if target.InlineImage {
+			var online answertext.Rules
+			if !supportsAnswerText(manifest) || rules.AnswerMode == "file" || json.Unmarshal(rev.ProblemConfigJSON, &online) != nil || !online.ImagesAllowed() {
+				return fmt.Errorf("%w: inline images are disabled", ErrInvalidInput)
+			}
+			limit.Scope = imageScope(sub)
+		} else if !rules.Allows(target.Name) {
 			return fmt.Errorf("%w: attachment name or type not allowed", ErrInvalidInput)
 		}
-		limits := rules.Effective(AnswerFileLimits(s.blobs.Quotas()))
-		if len(target.Attached) >= limits.Count {
+		if len(target.Attached) > limits.Count || !target.InlineImage && len(target.Attached) == limits.Count {
 			return fmt.Errorf("%w: too many attachments", ErrInvalidInput)
 		}
 		used, err := checkUploads(ctx, tx, sub, rules, limits, target.Attached, nil)
 		if err != nil {
 			return err
 		}
-		limit.MaxBytes = min(limits.FileBytes, limits.TotalBytes-used)
+		remaining := platform.TotalBytes - used
+		if len(target.Images) != 0 {
+			images, err := scopedUploads(ctx, tx, sub, imageScope(sub), target.Images)
+			if err != nil {
+				return err
+			}
+			for _, image := range images {
+				remaining -= image.Size
+			}
+		}
+		limit.MaxBytes = min(limit.MaxBytes, remaining)
+		if !target.InlineImage {
+			limit.MaxBytes = min(limit.MaxBytes, limits.FileBytes, limits.TotalBytes-used)
+		}
 		if limit.MaxBytes <= 0 {
 			return blobstore.ErrQuotaExceeded
 		}
@@ -188,20 +221,9 @@ func checkUploads(ctx context.Context, tx pgx.Tx, sub store.Submission, rules an
 	if len(refs) == 0 {
 		return 0, nil
 	}
-	ids := make([]uuid.UUID, len(refs))
-	for i, ref := range refs {
-		id, err := uuid.Parse(ref)
-		if err != nil {
-			return 0, fmt.Errorf("%w: invalid attachment reference", ErrInvalidInput)
-		}
-		ids[i] = id
-	}
-	uploads, err := store.AnswerUploads(ctx, tx, sub.UserID, uploadScope(sub), ids, sub.CreatedAt)
+	uploads, err := scopedUploads(ctx, tx, sub, uploadScope(sub), refs)
 	if err != nil {
 		return 0, err
-	}
-	if len(uploads) != len(ids) {
-		return 0, fmt.Errorf("%w: duplicate or unavailable attachment", ErrInvalidInput)
 	}
 	var total int64
 	for _, file := range uploads {
@@ -213,8 +235,8 @@ func checkUploads(ctx context.Context, tx pgx.Tx, sub store.Submission, rules an
 		}
 		total += file.Size
 		if claims != nil {
-			for i, id := range ids {
-				if id == file.ID {
+			for i, ref := range refs {
+				if ref == file.ID.String() {
 					a := claims[i]
 					if a.SHA256 != file.SHA256 || a.Name != file.Name || a.SizeBytes != file.Size || a.Kind != "" && a.Kind != "blob" {
 						return 0, fmt.Errorf("%w: attachment metadata does not match upload", ErrInvalidInput)
@@ -224,4 +246,58 @@ func checkUploads(ctx context.Context, tx pgx.Tx, sub store.Submission, rules an
 		}
 	}
 	return total, nil
+}
+
+func scopedUploads(ctx context.Context, tx pgx.Tx, sub store.Submission, scope string, refs []string) ([]store.AnswerUpload, error) {
+	ids := make([]uuid.UUID, len(refs))
+	for i, ref := range refs {
+		id, err := uuid.Parse(ref)
+		if err != nil || id.String() != ref {
+			return nil, fmt.Errorf("%w: invalid upload reference", ErrInvalidInput)
+		}
+		ids[i] = id
+	}
+	uploads, err := store.AnswerUploads(ctx, tx, sub.UserID, scope, ids, sub.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	if len(uploads) != len(ids) {
+		return nil, fmt.Errorf("%w: duplicate or unavailable upload", ErrInvalidInput)
+	}
+	return uploads, nil
+}
+
+func imageScope(sub store.Submission) string { return uploadScope(sub) + "/inline" }
+
+func checkInlineImages(ctx context.Context, tx pgx.Tx, sub store.Submission, content answertext.Content) ([]blobstore.SubmissionAttachmentClaim, error) {
+	// A reference in a code block, a link, or an unused upload is not an answer.
+	refs := make([]string, 0, len(content.InlineImages))
+	seen := make(map[string]bool, len(content.InlineImages))
+	root := imageMarkdown.Parse(text.NewReader([]byte(content.Text)))
+	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
+		if image, ok := node.(*ast.Image); entering && ok {
+			id, managed := strings.CutPrefix(string(image.Destination), "answer-image:")
+			if managed && !seen[id] && content.InlineImages[id] != "" {
+				seen[id] = true
+				refs = append(refs, id)
+			}
+		}
+		return ast.WalkContinue, nil
+	})
+	if len(refs) != len(content.InlineImages) {
+		return nil, fmt.Errorf("%w: unused inline image", ErrInvalidInput)
+	}
+	scope := imageScope(sub)
+	uploads, err := scopedUploads(ctx, tx, sub, scope, refs)
+	if err != nil {
+		return nil, err
+	}
+	claims := make([]blobstore.SubmissionAttachmentClaim, len(uploads))
+	for i, file := range uploads {
+		if content.InlineImages[file.ID.String()] != file.SHA256 {
+			return nil, fmt.Errorf("%w: inline image does not match upload", ErrInvalidInput)
+		}
+		claims[i] = blobstore.SubmissionAttachmentClaim{Scope: scope, SHA256: file.SHA256, SizeBytes: file.Size, InlineImage: true}
+	}
+	return claims, nil
 }

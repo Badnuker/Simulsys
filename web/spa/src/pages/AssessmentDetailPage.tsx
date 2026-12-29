@@ -5,6 +5,7 @@ import { problemsApi } from '../api/problems';
 import { AnswerInputSlot } from '../components/plugin/AnswerInputSlot';
 import { GradeReportWidget } from '../components/widgets/GradeReportWidget';
 import { AnswerAttachments } from '../components/widgets/AnswerAttachments';
+import { SubmittedAnswer } from '../components/widgets/AnswerMarkdown';
 import { ProblemGroupSolver } from '../components/widgets/ProblemGroupSolver';
 import { SafeMarkdown } from '../components/widgets/SafeMarkdown';
 import { assessmentImageSource, ProblemImageSource } from '../contexts/ProblemImages';
@@ -213,7 +214,7 @@ export function AssessmentDetailPage() {
     if (!workspace?.canSubmit) return;
     const { revision, answerProps } = workspace;
     if (!confirmed && isSubjectivePlugin(revision.plugin_id)) {
-      const { issue, fileIssue } = checkSubjectiveAnswer(revision.public_problem_config, answerProps.value.text, !!answerProps.attachments?.length);
+      const { issue, fileIssue } = checkSubjectiveAnswer(revision.public_problem_config, answerProps.value.text, !!answerProps.attachments?.length, answerProps.value.inline_images);
       if (issue) {
         setWarning({ item: selectedItemId, issue, fileIssue });
         return;
@@ -585,6 +586,7 @@ export function AssessmentDetailPage() {
                 const objectiveProgress = workspace.inline && workspace.ready
                   ? computeObjectiveAnswerProgress(itemRevision.public_problem_config, answerProps.value) : null;
                 const draftSaved = workspace.draftSaved && hasNonEmptyAnswerContent(answerProps.value);
+                const reportSubmission = solveSubPage === 'report' ? itemSubmissions.find(s => s.id === activeSubId) ?? submissions.find(s => s.id === activeSubId) : undefined;
                 return (
                   <>
                     <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
@@ -746,8 +748,9 @@ export function AssessmentDetailPage() {
                         </div>
                         {liveEval && activeSubId ? (
                           <div className="card card-pad">
-                            <AnswerAttachments submission={itemSubmissions.find(s => s.id === activeSubId) ?? submissions.find(s => s.id === activeSubId)} />
                             <ProblemImageSource.Provider value={assessmentImageSource(assessmentId, selectedItemId)}>
+                            <SubmittedAnswer submission={reportSubmission} config={itemRevision.public_problem_config} />
+                            <AnswerAttachments submission={reportSubmission} />
                             <GradeReportWidget
                               evaluation={liveEval}
                               submissionId={activeSubId}

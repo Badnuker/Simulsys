@@ -150,11 +150,9 @@ func (*Plugin) EvaluateSingleShot(ctx context.Context, req *v1.EvaluateSingleSho
 		checks = append(checks, check)
 	}
 	var answer struct {
-		SchemaVersion string `json:"schema_version"`
-		Content       struct {
-			Text string `json:"text"`
-		} `json:"content"`
-		Attachments []attachment `json:"attachments"`
+		SchemaVersion string             `json:"schema_version"`
+		Content       answertext.Content `json:"content"`
+		Attachments   []attachment       `json:"attachments"`
 	}
 	payload := req.GetAnswerPayloadJson()
 	var words int
@@ -165,16 +163,18 @@ func (*Plugin) EvaluateSingleShot(ctx context.Context, req *v1.EvaluateSingleSho
 	} else {
 		addCheck("format", "")
 		hasFiles := len(answer.Attachments) > 0
+		online := false
 		if cfg.AnswerMode != "file" {
 			words = cfg.Text.Count(answer.Content.Text)
-			if words > 0 {
-				addCheck("word_count", cfg.Text.Issue(words, hasFiles))
+			online = words > 0 || cfg.Text.ImagesAllowed() && len(answer.Content.InlineImages) > 0
+			if online {
+				addCheck("word_count", cfg.Text.Issue(words))
 			}
 		}
 		fileIssue := checkAttachments(cfg, answer.Attachments)
 		addCheck("attachments", fileIssue)
-		addCheck("requirements", cfg.RequirementIssue(words > 0, hasFiles))
-		reviewable = fileIssue == "" && (words > 0 || hasFiles)
+		addCheck("requirements", cfg.RequirementIssue(online, hasFiles))
+		reviewable = fileIssue == "" && (online || hasFiles)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err

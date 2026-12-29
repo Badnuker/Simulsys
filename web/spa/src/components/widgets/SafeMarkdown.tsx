@@ -1,17 +1,18 @@
 import { useContext, useMemo } from 'react';
 import { ProblemImageSource } from '../../contexts/ProblemImages';
-import { renderSafeMarkdown } from '../../utils/safeMarkdown';
+import { renderSafeMarkdown, type RenderSafeMarkdownOptions } from '../../utils/safeMarkdown';
 
 interface SafeMarkdownProps {
   content: string;
   className?: string;
+  answer?: RenderSafeMarkdownOptions['answer'];
   problemImages?: string;
 }
 
-export function SafeMarkdown({ content, className, problemImages }: SafeMarkdownProps) {
+export function SafeMarkdown({ content, className, problemImages, answer }: SafeMarkdownProps) {
   const source = useContext(ProblemImageSource);
   const images = problemImages ?? source;
-  const html = useMemo(() => renderSafeMarkdown(content, { problemImages: images }), [content, images]);
+  const html = useMemo(() => renderSafeMarkdown(content, { problemImages: images, answer }), [content, images, answer]);
 
   return (
     <div

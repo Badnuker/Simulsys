@@ -57,18 +57,12 @@ func (h problemImageHandler) upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer temp.Cleanup()
-	file, err := os.Open(temp.Path)
+	media, err := inspectImage(temp.Path, false)
 	if err != nil {
-		httpapi.WriteError(w, r, http.StatusInternalServerError, httpapi.CodeInternalError, "image unavailable", nil)
-		return
-	}
-	config, kind, err := image.DecodeConfig(file)
-	file.Close()
-	if err != nil || config.Width <= 0 || config.Height <= 0 || int64(config.Width)*int64(config.Height) > 40000000 || (kind != "png" && kind != "jpeg" && kind != "gif") {
 		httpapi.WriteError(w, r, http.StatusBadRequest, httpapi.CodeValidationError, "invalid or oversized image", nil)
 		return
 	}
-	if err := h.problems.SaveDraftImage(r.Context(), actor, id, temp, "image/"+kind); err != nil {
+	if err := h.problems.SaveDraftImage(r.Context(), actor, id, temp, media); err != nil {
 		if errors.Is(err, service.ErrForbidden) {
 			httpapi.WriteError(w, r, http.StatusForbidden, httpapi.CodeForbidden, "problem not editable", nil)
 			return
@@ -77,6 +71,27 @@ func (h problemImageHandler) upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpapi.WriteJSON(w, http.StatusCreated, map[string]string{"sha256": temp.SHA256})
+}
+
+func inspectImage(path string, decode bool) (string, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	config, kind, err := image.DecodeConfig(file)
+	if err != nil || config.Width <= 0 || config.Height <= 0 || int64(config.Width)*int64(config.Height) > 40000000 || (kind != "png" && kind != "jpeg" && kind != "gif") {
+		return "", errors.New("invalid or oversized image")
+	}
+	if decode {
+		if _, err := file.Seek(0, io.SeekStart); err != nil {
+			return "", err
+		}
+		if _, _, err := image.Decode(file); err != nil {
+			return "", err
+		}
+	}
+	return "image/" + kind, nil
 }
 
 func (h problemImageHandler) download(w http.ResponseWriter, r *http.Request) {

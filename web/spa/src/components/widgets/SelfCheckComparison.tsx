@@ -2,6 +2,7 @@ import { AnswerAttachments } from './AnswerAttachments';
 import { useLocale } from '../../contexts/LocaleContext';
 import type { GradeReport, SubmissionView } from '../../types/api';
 import { SafeMarkdown } from './SafeMarkdown';
+import { AnswerMarkdown } from './AnswerMarkdown';
 import { PublicRubric } from './PublicRubric';
 
 export function SelfCheckComparison({ submission, report, evaluationId, memberId }: {
@@ -17,7 +18,7 @@ export function SelfCheckComparison({ submission, report, evaluationId, memberId
   const instructions = paper.public_problem_config.answer_instructions_md;
   const answer = submission.answer_payload;
   const content = memberId ? answer?.content[memberId] : answer?.content;
-  const text = content && typeof content === 'object' && 'text' in content ? content.text : undefined;
+  const online = content && typeof content === 'object' ? content as Record<string, unknown> : undefined;
   const ownLabel = t('selfCheck.answer');
   const referenceLabel = t('review.referenceSolutionTitle');
   return (
@@ -31,7 +32,9 @@ export function SelfCheckComparison({ submission, report, evaluationId, memberId
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 340px), 1fr))', gap: '16px', overflowWrap: 'anywhere' }}>
         <section aria-label={ownLabel} className="card card-pad">
           <strong>{ownLabel}</strong>
-          {typeof text === 'string' ? <SafeMarkdown content={text} /> : memberId && <p>{t('groupReport.memberUnanswered')}</p>}
+          {typeof online?.text === 'string' ? <AnswerMarkdown text={online.text} images={online.inline_images}
+            config={paper.public_problem_config} submissionId={submission.id} problemImages={images} />
+            : memberId && <p>{t('groupReport.memberUnanswered')}</p>}
           {!memberId && <AnswerAttachments submission={submission} />}
         </section>
         <section aria-label={referenceLabel} className="card card-pad">

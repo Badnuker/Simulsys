@@ -8,6 +8,7 @@ import { GradeReportWidget } from '../components/widgets/GradeReportWidget';
 import { AnswerAttachments } from '../components/widgets/AnswerAttachments';
 import { PaneSeparator } from '../components/widgets/PaneSeparator';
 import { SafeMarkdown } from '../components/widgets/SafeMarkdown';
+import { AnswerMarkdown } from '../components/widgets/AnswerMarkdown';
 import { useAuth } from '../contexts/AuthContext';
 import { useLocale } from '../contexts/LocaleContext';
 import { assessmentImageSource, ProblemImageSource } from '../contexts/ProblemImages';
@@ -267,8 +268,8 @@ function ReviewAnswer({ paper, member, config }: { paper: Paper; member?: Member
   const payload = submission.answer_payload;
   const content = member ? payload?.content[member.member_id] : payload?.content;
   const text = content && typeof content === 'object' && 'text' in content && typeof content.text === 'string' ? content.text : '';
-  const files = payload?.attachments ?? [];
-  const check = config?.answer_mode && checkSubjectiveAnswer(config, text, !!files.length);
+  const images = content && typeof content === 'object' && 'inline_images' in content ? content.inline_images : undefined;
+  const check = config?.answer_mode && checkSubjectiveAnswer(config, text, !!payload?.attachments?.length, images);
   const limits = useFileLimits(!!config && allowsFiles(config));
   return <div className="subjective-scroll">
     <strong>{revision.title}</strong>
@@ -287,7 +288,8 @@ function ReviewAnswer({ paper, member, config }: { paper: Paper; member?: Member
       {check.issue && <strong> · {t(check.issue)}</strong>}
       {check.fileIssue && <strong> · {t(check.fileIssue)}</strong>}
     </div>}
-    {check || text ? text && <SafeMarkdown content={text} /> : !content ? t('groupReport.memberUnanswered')
+    {check || text ? text && <AnswerMarkdown text={text} images={submission.file_download_restricted ? undefined : images}
+      config={config} submissionId={submission.id} problemImages={source(member?.member_id)} /> : !content ? t('groupReport.memberUnanswered')
       : <pre className="diff-log-box">{JSON.stringify(content, null, 2)}</pre>}
     <AnswerAttachments submission={submission} />
     {member && <section data-testid="review-member-auto-reference">

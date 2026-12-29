@@ -111,6 +111,11 @@ export function replaceMarkdownBlanks(source: string, replacement: string, onlyI
 
 export interface RenderSafeMarkdownOptions {
   problemImages?: string;
+  answer?: {
+    urls: Record<string, string>;
+    template: ReadonlyMap<string, string>;
+    blocked: string;
+  };
   /**
    * When provided, occurrences of `{{blank_id}}` outside code and math spans whose
    * `blank_id` is in this set are rendered as `<span class="fb-inline-slot" data-blank-id="..."></span>`.
@@ -156,17 +161,46 @@ export function problemPictures(source: string) {
   return pictures;
 }
 
+const inlineImage = /^answer-image:([a-f0-9-]{36})$/;
+
+// Keep the upload receipt only for rendered Markdown images, not links,
+// escaped text, code examples or references removed by the student.
+export function activeAnswerImages(source: string, receipts: unknown): Record<string, string> | undefined {
+  if (!receipts || typeof receipts !== 'object' || !source.includes('answer-image:')) return;
+  let active: Record<string, string> | undefined;
+  markdown.walkTokens(markdown.lexer(source), token => {
+    if (token.type !== 'image') return;
+    const id = inlineImage.exec(token.href)?.[1];
+    if (!id) return;
+    const sha = (receipts as Record<string, unknown>)[id];
+    if (typeof sha === 'string' && /^[a-f0-9]{64}$/.test(sha)) (active ??= {})[id] = sha;
+  });
+  return active;
+}
+
 export function renderSafeMarkdown(source: string, options?: RenderSafeMarkdownOptions): string {
   if (!source) return '';
   const blanks = options && source.includes('{{') ? renderBlankSlots(options) : undefined;
   const images = source.includes('problem-image:') && options?.problemImages;
+  const answer = options?.answer;
   const html = markdown.parse(source, {
     async: false,
-    walkTokens: images ? token => {
+    walkTokens: images || answer ? token => {
       blanks?.(token);
+      // Strip raw HTML before parsing into DOM. This includes srcset, SVG,
+      // style URLs and other ways to embed a remote resource without Markdown.
+      if (answer && token.type === 'html') {
+        token.text = /<(img|picture|svg|image)\b/i.test(token.text) ? answer.blocked : '';
+      }
       if (token.type !== 'image') return;
       const match = problemImage.exec(token.href);
-      if (match) token.href = imageURL(images, match[1]);
+      if (images && match && (!answer || answer.template.has(match[1]))) {
+        token.href = imageURL(images, match[1]);
+      } else if (answer) {
+        const id = inlineImage.exec(token.href)?.[1];
+        if (id && answer.urls[id]) token.href = answer.urls[id];
+        else Object.assign(token, { type: 'text', text: answer.blocked, tokens: undefined });
+      }
     } : blanks,
   });
   return DOMPurify.sanitize(html, {

@@ -20,9 +20,10 @@ import (
 
 // SubmissionAttachmentClaim describes a single user-uploaded attachment referenced by an Answer Payload.
 type SubmissionAttachmentClaim struct {
-	Scope     string
-	SHA256    string
-	SizeBytes int64
+	InlineImage bool
+	Scope       string
+	SHA256      string
+	SizeBytes   int64
 }
 
 // BindSubmissionAttachmentsTx validates total attachment quota, locks each distinct digest in
@@ -44,13 +45,17 @@ func (s *Service) BindSubmissionAttachmentsTx(
 		now = s.clk.Now().UTC()
 	}
 
-	if len(attachments) > s.quotas.MaxSubmissionAttachments {
-		return fmt.Errorf("%w: too many attachments", ErrInvalidSubmissionAttachment)
-	}
+	files := 0
 	remaining := s.quotas.MaxSubmissionTotal
 	digests := make(map[string]SubmissionAttachmentClaim, len(attachments))
 	keys := make([]string, 0, len(attachments))
 	for _, att := range attachments {
+		if !att.InlineImage {
+			files++
+			if files > s.quotas.MaxSubmissionAttachments {
+				return fmt.Errorf("%w: too many attachments", ErrInvalidSubmissionAttachment)
+			}
+		}
 		if att.SizeBytes < 0 || att.SizeBytes > s.quotas.MaxSubmissionAttachment || att.SizeBytes > remaining {
 			return fmt.Errorf("%w: submission attachments exceed the total size limit", ErrInvalidSubmissionAttachment)
 		}
@@ -61,7 +66,18 @@ func (s *Service) BindSubmissionAttachmentsTx(
 			return fmt.Errorf("%w: invalid attachment digest", ErrInvalidSubmissionAttachment)
 		}
 		if claim, exists := digests[norm]; exists {
-			if claim.SizeBytes != att.SizeBytes || claim.Scope != att.Scope {
+			// Different references may point to identical bytes. Check each
+			// additional scope, but take only one CAS lock per digest.
+			if claim.Scope != att.Scope {
+				owned, err := s.dbStore.HasLiveUpload(ctx, tx, userID.String(), norm, now, &att.Scope)
+				if err != nil {
+					return err
+				}
+				if !owned {
+					return ErrInvalidSubmissionAttachment
+				}
+			}
+			if claim.SizeBytes != att.SizeBytes {
 				return fmt.Errorf("%w: conflicting attachment sizes", ErrInvalidSubmissionAttachment)
 			}
 			continue

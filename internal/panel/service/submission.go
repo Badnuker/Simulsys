@@ -237,10 +237,9 @@ func (s *SubmissionService) createSubmissionTx(ctx context.Context, tx pgx.Tx, s
 	if err != nil {
 		return result, nil, err
 	}
-	if sub.AssessmentID == nil {
-		if err := checkPracticeAnswer(manifest, rev, payload.Content, len(attachments) > 0); err != nil {
-			return result, nil, err
-		}
+	images, err := checkTextAnswer(ctx, tx, sub, manifest, rev, payload.Content, len(attachments) > 0)
+	if err != nil {
+		return result, nil, err
 	}
 	if manifest.AnswerFilePolicy {
 		if err := s.checkAnswerFiles(ctx, tx, sub, rev, payload); err != nil {
@@ -267,7 +266,7 @@ func (s *SubmissionService) createSubmissionTx(ctx context.Context, tx pgx.Tx, s
 	if manifest.AnswerFilePolicy {
 		scope = uploadScope(sub)
 	}
-	if err := s.referenceAttachmentsTx(ctx, tx, sub, attachments, scope); err != nil {
+	if err := s.referenceAttachmentsTx(ctx, tx, sub, attachments, scope, images); err != nil {
 		return result, nil, err
 	}
 	sub.ActiveEvaluationID = &ev.ID
@@ -275,44 +274,65 @@ func (s *SubmissionService) createSubmissionTx(ctx context.Context, tx pgx.Tx, s
 	return CreateSubmissionResult{Submission: toSubmissionView(sub), Evaluation: toEvaluationView(ev, nil, nil)}, []uuid.UUID{workID}, nil
 }
 
-// The manifest opts into this platform constraint for both atomic and group practice.
-// Assessment submissions keep soft failures for the reviewer instead.
-func checkPracticeAnswer(manifest PluginManifest, rev store.ProblemRevision, content []byte, hasAttachments bool) error {
+func supportsAnswerText(manifest PluginManifest) bool {
 	var schema struct {
 		Text bool `json:"x-answer-text"`
 	}
-	if json.Unmarshal(manifest.AnswerPayloadSchema, &schema) != nil || !schema.Text {
-		return nil
+	return json.Unmarshal(manifest.AnswerPayloadSchema, &schema) == nil && schema.Text
+}
+
+// Assessment submissions keep soft failures for review. Image ownership,
+// unlike a word minimum, is a hard check in every submission context.
+func checkTextAnswer(ctx context.Context, tx pgx.Tx, sub store.Submission, manifest PluginManifest, rev store.ProblemRevision, content []byte, hasAttachments bool) ([]blobstore.SubmissionAttachmentClaim, error) {
+	if !supportsAnswerText(manifest) {
+		return nil, nil
+	}
+	var answer answertext.Content
+	if len(content) != 0 {
+		if err := json.Unmarshal(content, &answer); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+		}
+	}
+	if sub.AssessmentID != nil && len(answer.InlineImages) == 0 {
+		return nil, nil
 	}
 	var config answerfiles.Rules
 	if err := json.Unmarshal(rev.ProblemConfigJSON, &config); err != nil {
-		return err
+		return nil, err
 	}
-	var answer struct {
-		Text string `json:"text"`
-	}
-	if len(content) != 0 {
-		if err := json.Unmarshal(content, &answer); err != nil {
-			return fmt.Errorf("%w: %v", ErrInvalidInput, err)
-		}
-	}
-	var words int
+	var text answertext.Rules
 	if config.AnswerMode != "file" {
-		var text answertext.Rules
 		if err := json.Unmarshal(rev.ProblemConfigJSON, &text); err != nil {
-			return err
+			return nil, err
 		}
-		words = text.Count(answer.Text)
-		if words > 0 {
-			if issue := text.Issue(words, hasAttachments); issue != "" {
-				return fmt.Errorf("%w: %s", ErrInvalidInput, issue)
+	}
+	var images []blobstore.SubmissionAttachmentClaim
+	if len(answer.InlineImages) != 0 {
+		if !manifest.AnswerFilePolicy || config.AnswerMode == "file" || !text.ImagesAllowed() {
+			return nil, fmt.Errorf("%w: inline images are disabled", ErrInvalidInput)
+		}
+		var err error
+		images, err = checkInlineImages(ctx, tx, sub, answer)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if sub.AssessmentID == nil {
+		online := false
+		if config.AnswerMode != "file" {
+			words := text.Count(answer.Text)
+			online = words > 0 || len(images) > 0
+			if online {
+				if issue := text.Issue(words); issue != "" {
+					return nil, fmt.Errorf("%w: %s", ErrInvalidInput, issue)
+				}
 			}
 		}
+		if issue := config.RequirementIssue(online, hasAttachments); issue != "" {
+			return nil, fmt.Errorf("%w: %s", ErrInvalidInput, issue)
+		}
 	}
-	if issue := config.RequirementIssue(words > 0, hasAttachments); issue != "" {
-		return fmt.Errorf("%w: %s", ErrInvalidInput, issue)
-	}
-	return nil
+	return images, nil
 }
 
 func requireActivatedExecutionMode(mode string) error {
@@ -345,17 +365,19 @@ func (s *SubmissionService) createEvaluationTx(ctx context.Context, tx pgx.Tx, e
 	return ev, workID, err
 }
 
-func (s *SubmissionService) referenceAttachmentsTx(ctx context.Context, tx pgx.Tx, sub store.Submission, attachments []AnswerAttachment, scope string) error {
-	if len(attachments) == 0 {
+func (s *SubmissionService) referenceAttachmentsTx(ctx context.Context, tx pgx.Tx, sub store.Submission, attachments []AnswerAttachment, scope string, claims []blobstore.SubmissionAttachmentClaim) error {
+	if len(attachments) == 0 && len(claims) == 0 {
 		return nil
 	}
-	claims := make([]blobstore.SubmissionAttachmentClaim, len(attachments))
-	for i, att := range attachments {
-		claims[i] = blobstore.SubmissionAttachmentClaim{
+	if claims == nil {
+		claims = make([]blobstore.SubmissionAttachmentClaim, 0, len(attachments))
+	}
+	for _, att := range attachments {
+		claims = append(claims, blobstore.SubmissionAttachmentClaim{
 			Scope:     scope,
 			SHA256:    att.SHA256,
 			SizeBytes: att.SizeBytes,
-		}
+		})
 	}
 	if err := s.blobs.BindSubmissionAttachmentsTx(ctx, tx, sub.UserID, sub.ID, claims, sub.CreatedAt); err != nil {
 		if errors.Is(err, blobstore.ErrInvalidSubmissionAttachment) {

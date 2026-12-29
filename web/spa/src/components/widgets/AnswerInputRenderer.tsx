@@ -1,4 +1,5 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
+import { activeAnswerImages } from '../../utils/safeMarkdown';
 import type { AttachmentUploadContext } from '../../api/submissions';
 import { useLocale } from '../../contexts/LocaleContext';
 import type {
@@ -110,6 +111,18 @@ export function AnswerInputRenderer({
   const widget = inputSpec?.widget || 'form';
 
   const subjectiveConfig = publicProblemConfig as SubjectivePublicConfig | undefined;
+  const [uploading, setUploading] = useState<'inline' | 'attachment'>();
+  const inlineImages = value.inline_images as Record<string, string> | undefined;
+  function upload(kind: 'inline' | 'attachment') {
+    return uploadContext && {
+      ...uploadContext,
+      inlineImages,
+      onUploading: (busy: boolean) => {
+        setUploading(busy ? kind : undefined);
+        uploadContext.onUploading?.(busy);
+      },
+    };
+  }
   const showAttachments =
     inputSpec?.attachments_widget === 'attachment_uploader' &&
     subjectiveConfig?.answer_mode !== 'online';
@@ -152,10 +165,16 @@ export function AnswerInputRenderer({
         value={typeof value.text === 'string' ? value.text : ''}
         fieldName="text"
         config={subjectiveConfig}
-        hasAttachments={!!attachments?.length}
+        attachments={attachments}
+        images={inlineImages}
+        uploadContext={!embedded && !preview && uploading !== 'attachment' ? upload('inline') : undefined}
         errors={errors}
         readOnly={readOnly}
-        onChange={(nextText) => onChange({ ...value, text: nextText })}
+        onChange={(text, receipts = inlineImages) => {
+          const next = { ...value, text, inline_images: activeAnswerImages(text, receipts) };
+          if (!next.inline_images) delete next.inline_images;
+          onChange(next);
+        }}
       />
     );
   } else {
@@ -187,9 +206,9 @@ export function AnswerInputRenderer({
         <AttachmentUploaderWidget
           attachments={attachments}
           onChange={onAttachmentsChange}
-          uploadContext={uploadContext}
+          uploadContext={upload('attachment')}
           rules={subjectiveConfig?.answer_mode ? subjectiveConfig : undefined}
-          readOnly={readOnly}
+          readOnly={readOnly || uploading === 'inline'}
           preview={preview}
         />
       )}

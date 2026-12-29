@@ -121,6 +121,11 @@ func (h *Handler) handleUploadAttachment(w http.ResponseWriter, r *http.Request)
 	}
 	query := r.URL.Query()
 	name := query.Get("name")
+	inline := query.Get("inline_image") == "1"
+	if inline && r.PathValue("problem_id") == "" && r.PathValue("assessment_id") == "" {
+		httpapi.WriteError(w, r, 400, httpapi.CodeBadRequest, "inline image requires an upload target", nil)
+		return
+	}
 	var reader io.Reader = r.Body
 	mediaType := r.Header.Get("Content-Type")
 	if strings.HasPrefix(strings.ToLower(mediaType), "multipart/form-data") {
@@ -146,7 +151,7 @@ func (h *Handler) handleUploadAttachment(w http.ResponseWriter, r *http.Request)
 
 	limit := service.UploadAllowance{MaxBytes: h.blobSvc.Quotas().MaxSubmissionAttachment}
 	if r.PathValue("problem_id") != "" || r.PathValue("assessment_id") != "" {
-		target := service.UploadTarget{Name: name, Attached: query["attached"]}
+		target := service.UploadTarget{Name: name, Attached: query["attached"], InlineImage: inline, Images: query["image"]}
 		for key, dst := range map[string]*uuid.UUID{"assessment_id": &target.AssessmentID, "item_id": &target.ItemID, "problem_id": &target.ProblemID, "revision_id": &target.RevisionID} {
 			if raw := r.PathValue(key); raw != "" {
 				id, err := uuid.Parse(raw)
@@ -189,12 +194,25 @@ func (h *Handler) handleUploadAttachment(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	res, err := h.blobSvc.PutBlobWithReference(r.Context(), reader, blobstore.PutOptions{
+	staged, err := h.blobSvc.StageStream(r.Context(), reader, blobstore.PutOptions{
 		ExpectedSHA256: expectedSHA,
 		ExpectedSize:   expectedSize,
 		MaxSize:        limit.MaxBytes,
 		MediaType:      mediaType,
-	}, blobstore.ReferenceSpec{
+	})
+	if err != nil {
+		h.writeBlobError(w, r, err)
+		return
+	}
+	defer staged.Cleanup()
+	if inline {
+		mediaType, err = inspectImage(staged.Path, true)
+		if err != nil {
+			httpapi.WriteError(w, r, 400, httpapi.CodeValidationError, "invalid or oversized image", nil)
+			return
+		}
+	}
+	res, err := h.blobSvc.PutStagedWithReference(r.Context(), staged, mediaType, blobstore.ReferenceSpec{
 		OwnerType:   store.BlobOwnerSubmissionAttachment,
 		OwnerID:     principal.User.ID.String(),
 		UploadScope: limit.Scope, UploadName: name,

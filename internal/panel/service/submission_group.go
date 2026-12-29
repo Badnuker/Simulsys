@@ -260,10 +260,8 @@ func (s *SubmissionService) createGroupSubmissionTx(
 
 		rawAns, exists := rawMemberMap[m.MemberID]
 		trimmedAns := bytes.TrimSpace(rawAns)
-		if sub.AssessmentID == nil {
-			if err := checkPracticeAnswer(manifest, childRev, trimmedAns, len(canonicalAttachments) > 0); err != nil {
-				return result, nil, fmt.Errorf("member %s: %w", m.MemberID, err)
-			}
+		if _, err := checkTextAnswer(ctx, tx, sub, manifest, childRev, trimmedAns, len(canonicalAttachments) > 0); err != nil {
+			return result, nil, fmt.Errorf("member %s: %w", m.MemberID, err)
 		}
 		if !exists || len(trimmedAns) == 0 || bytes.Equal(trimmedAns, []byte("null")) {
 			prepared = append(prepared, preparedGroupMember{
@@ -333,7 +331,7 @@ func (s *SubmissionService) createGroupSubmissionTx(
 	if err := s.submissions.SetActiveEvaluationTx(ctx, tx, sub.ID, parentEval.ID); err != nil {
 		return result, nil, err
 	}
-	if err := s.referenceAttachmentsTx(ctx, tx, sub, canonicalAttachments, ""); err != nil {
+	if err := s.referenceAttachmentsTx(ctx, tx, sub, canonicalAttachments, "", nil); err != nil {
 		return result, nil, err
 	}
 	sub.ActiveEvaluationID = &parentEval.ID

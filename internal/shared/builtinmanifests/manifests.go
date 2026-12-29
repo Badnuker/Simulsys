@@ -215,6 +215,7 @@ const subjectiveManifestJSON = `{
       "answer_mode": {"enum":["online","file","mixed"], "x-student-visible":true},
       "answer_instructions_md": {"type":"string", "x-student-visible":true},
       "answer_template_md": {"type":"string", "x-student-visible":true, "x-student-visible-when":{"answer_mode":["online","mixed"]}},
+      "allow_inline_images": {"type":"boolean", "x-student-visible":true, "x-student-visible-when":{"answer_mode":["online","mixed"]}},
       "mixed_requirement": {"type":"string", "x-student-visible":true, "x-student-visible-when":{"answer_mode":"mixed"}},
       "min_words": {"type":"number", "x-student-visible":true, "x-student-visible-when":{"answer_mode":["online","mixed"]}},
       "max_words": {"type":"number", "x-student-visible":true, "x-student-visible-when":{"answer_mode":["online","mixed"]}},
@@ -266,7 +267,10 @@ const subjectiveManifestJSON = `{
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "x-answer-text": true,
     "type":"object", "additionalProperties":false,
-    "properties": {"text":{"type":"string"}}
+    "properties": {
+      "text":{"type":"string"},
+      "inline_images":{"type":"object","additionalProperties":{"type":"string","pattern":"^[a-f0-9]{64}$"}}
+    }
   },
   "ui_schema": {
     "answer_input": {

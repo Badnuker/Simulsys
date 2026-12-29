@@ -375,7 +375,7 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
     if (!isGroup) {
       const errors = validateAnswer(inputs, content);
       if (!assessment && isSubjectivePlugin(revision.plugin_id)) {
-        const { issue } = checkSubjectiveAnswer(revision.public_problem_config, content.text, !!attachments.length);
+        const { issue } = checkSubjectiveAnswer(revision.public_problem_config, content.text, !!attachments.length, content.inline_images);
         if (issue) errors.push({ field: 'text', path: '/text', message: t(issue), keyword: 'completeness' });
       }
       setValidationErrors(errors);

@@ -7,6 +7,7 @@ import { ProblemGroupSolver } from '../components/widgets/ProblemGroupSolver';
 import { SafeMarkdown } from '../components/widgets/SafeMarkdown';
 import { SelfCheckComparison } from '../components/widgets/SelfCheckComparison';
 import { AnswerAttachments } from '../components/widgets/AnswerAttachments';
+import { SubmittedAnswer } from '../components/widgets/AnswerMarkdown';
 import { ProblemImageSource, problemImageSource } from '../contexts/ProblemImages';
 import { useOptionalAuth } from '../contexts/AuthContext';
 import { useLocale } from '../contexts/LocaleContext';
@@ -352,7 +353,11 @@ function ProblemDetail({ problemId, user }: { problemId: string; user: User | nu
           )}
           {report && (liveEvaluation?.report?.self_check
             ? <SelfCheckComparison submission={report.submission} report={liveEvaluation.report} evaluationId={liveEvaluation.id} />
-            : <AnswerAttachments submission={report.submission} />)}
+            : <>
+              {report.submission.assessment_id && liveEvaluation && <SubmittedAnswer submission={report.submission}
+                config={revision?.public_problem_config} problemImages={`/data/v1/evaluations/${liveEvaluation.id}/problem-images`} />}
+              <AnswerAttachments submission={report.submission} />
+            </>)}
         </div>
       )}
 

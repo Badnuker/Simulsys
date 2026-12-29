@@ -348,6 +348,11 @@ func (s *Service) PutBlobWithReference(ctx context.Context, r io.Reader, opts Pu
 	return s.putBlobInternal(ctx, r, opts, &ref, nil)
 }
 
+// PutStagedWithReference commits a verified upload after format inspection.
+func (s *Service) PutStagedWithReference(ctx context.Context, staged *StagedTemp, media string, ref ReferenceSpec) (StoredBlobResult, error) {
+	return s.persistPreparedBlob(ctx, staged, media, &ref, nil)
+}
+
 // PutLeaseArtifact stages the full request before taking the lease's row lock.
 func (s *Service) PutLeaseArtifact(ctx context.Context, r io.Reader, opts PutOptions, lease LeaseUpload) (StoredBlobResult, error) {
 	return s.putBlobInternal(ctx, r, opts, nil, &lease)

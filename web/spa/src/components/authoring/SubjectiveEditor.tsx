@@ -122,6 +122,11 @@ export function SubjectiveEditor({
               </label>
             ))}
           </div>
+          <label className="subjective-row">
+            <input type="checkbox" checked={config.allow_inline_images !== false}
+              onChange={event => onConfigChange({ ...config, allow_inline_images: event.target.checked })} />
+            {t('answerControl.allowImages')}
+          </label>
           <MarkdownField label={t('authoring.subjective.template')} value={config.answer_template_md ?? ''}
             field="answer_template_md" reveal={target?.issue.field === 'answer_template_md' ? target : undefined}
             onChange={answer_template_md => onConfigChange({ ...config, answer_template_md })} />

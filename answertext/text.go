@@ -10,19 +10,27 @@ import (
 	"unicode"
 )
 
-type Rules struct {
-	Template string `json:"answer_template_md"`
-	MinWords *int   `json:"min_words"`
-	MaxWords *int   `json:"max_words"`
+// InlineImages binds the Markdown answer-image: destinations to verified uploads.
+// Only the Panel can authorize those references and pin their bytes to a submission.
+type Content struct {
+	Text         string            `json:"text"`
+	InlineImages map[string]string `json:"inline_images,omitempty"`
 }
 
-func (r Rules) Issue(words int, hasAttachment bool) string {
-	if words == 0 {
-		if hasAttachment {
-			return ""
-		}
-		return "Unanswered"
-	}
+type Rules struct {
+	Template          string `json:"answer_template_md"`
+	AllowInlineImages *bool  `json:"allow_inline_images"`
+	MinWords          *int   `json:"min_words"`
+	MaxWords          *int   `json:"max_words"`
+}
+
+func (r Rules) ImagesAllowed() bool {
+	return r.AllowInlineImages == nil || *r.AllowInlineImages
+}
+
+// Issue checks only an attempted online answer. Presence (including a valid
+// image with zero words) is distinct from the word limits.
+func (r Rules) Issue(words int) string {
 	if r.MinWords != nil && words < *r.MinWords {
 		return fmt.Sprintf("Answer must contain at least %d words.", *r.MinWords)
 	}

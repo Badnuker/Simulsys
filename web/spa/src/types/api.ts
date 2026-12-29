@@ -543,6 +543,7 @@ export interface SubjectivePublicConfig {
   manual_grading?: { rubric?: Array<{ label: string; max_points?: number | null }> };
   answer_instructions_md?: string;
   answer_template_md?: string;
+  allow_inline_images?: boolean;
   min_words?: number;
   max_words?: number;
   answer_mode: 'online' | 'file' | 'mixed';
