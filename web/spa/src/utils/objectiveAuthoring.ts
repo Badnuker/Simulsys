@@ -501,10 +501,6 @@ export interface SimulatedObjectiveGrade {
   rawMaxScore: number;
 }
 
-function roundScore(val: number): number {
-  return Math.round(val * 10000) / 10000;
-}
-
 export function simulateObjectiveGrade(
   rawConfig: Record<string, unknown>,
   answer: Record<string, unknown>,
@@ -551,10 +547,10 @@ export function simulateObjectiveGrade(
         score = maxScore;
         verdict = 'Accepted';
       } else if (matched > 0 && mode === 'proportional') {
-        score = roundScore((maxScore * matched) / expectedSet.size);
+        score = maxScore * (matched / expectedSet.size);
         verdict = 'Partial';
       } else if (matched > 0 && mode === 'half_credit') {
-        score = roundScore(maxScore * 0.5);
+        score = maxScore * 0.5;
         verdict = 'Partial';
       }
     }
@@ -609,7 +605,7 @@ export function simulateObjectiveGrade(
   let allCorrect = blanks.length > 0;
   const blankDetails: ObjectiveBlankGradeDetail[] = blanks.map((b) => {
     const w = typeof b.weight === 'number' && b.weight > 0 ? b.weight : 1;
-    const blankMax = totalWeight > 0 ? roundScore((maxScore * w) / totalWeight) : 0;
+    const blankMax = maxScore * (w / totalWeight);
     const rawStudent = typeof blankAnswers[b.blank_id] === 'string' ? blankAnswers[b.blank_id] : '';
     const trimWs = b.trim_whitespace !== false;
     const normalize = (s: string) => {
@@ -621,7 +617,7 @@ export function simulateObjectiveGrade(
       rawStudent.length > 0 &&
       b.accepted_answers.some((acc) => acc.length > 0 && normalize(acc) === normStudent);
     const blankScore = matched ? blankMax : 0;
-    earnedTotal = roundScore(earnedTotal + blankScore);
+    earnedTotal += blankScore;
     if (!matched) allCorrect = false;
     return {
       blank_id: b.blank_id,
@@ -637,7 +633,7 @@ export function simulateObjectiveGrade(
   const verdict = allCorrect ? 'Accepted' : earnedTotal > 0 ? 'Partial' : 'WrongAnswer';
   return {
     verdict,
-    rawScore: earnedTotal,
+    rawScore: allCorrect ? maxScore : earnedTotal,
     rawMaxScore: maxScore,
     meta: {
       kind: 'fill_blank',

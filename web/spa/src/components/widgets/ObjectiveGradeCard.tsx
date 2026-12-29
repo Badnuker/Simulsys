@@ -31,11 +31,16 @@ function optionLetter(index: number): string {
   return String(index + 1);
 }
 
+export function displayScore(n: number) {
+  return Math.round(n * 10000) / 10000;
+}
+
 export interface ObjectiveGradeCardProps {
   meta: ObjectiveReportMeta;
   verdict: string | null;
   rawScore?: number | null;
   rawMaxScore?: number | null;
+  preview?: boolean;
 }
 
 export function ObjectiveGradeCard({
@@ -43,9 +48,11 @@ export function ObjectiveGradeCard({
   verdict,
   rawScore,
   rawMaxScore,
+  preview = false,
 }: ObjectiveGradeCardProps) {
   const { t } = useLocale();
   const feedbackRevealed = meta.feedback_revealed === true;
+  const score = (value: number) => preview ? displayScore(value) : value;
 
   const kindLabel =
     meta.kind === 'single_choice'
@@ -93,7 +100,7 @@ export function ObjectiveGradeCard({
         </div>
         {rawScore != null && rawMaxScore != null && (
           <span className="badge mono" data-testid="objective-grade-score">
-            {rawScore} / {rawMaxScore} {t('problems.pointsUnit')}
+            {score(rawScore)} / {score(rawMaxScore)} {t('problems.pointsUnit')}
           </span>
         )}
       </div>
@@ -270,7 +277,7 @@ export function ObjectiveGradeCard({
                         {t(`verdicts.${blank.verdict}` as TranslationKey)}
                       </span>
                       <span className="badge mono">
-                        {blank.score} / {blank.max_score}
+                        {score(blank.score)} / {score(blank.max_score)}
                       </span>
                     </div>
                   </div>

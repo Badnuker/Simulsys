@@ -267,6 +267,17 @@ describe('objectiveAuthoring', () => {
     expect(reorderArray(['a', 'b', 'c'], 2, 0)).toEqual(['c', 'a', 'b']);
   });
 
+  it('keeps fractional blank credits until the final score is displayed', () => {
+    const config = {
+      kind: 'fill_blank', points: 1,
+      blanks: ['a', 'b', 'c'].map((blank_id) => ({ blank_id, accepted_answers: ['yes'] })),
+    };
+    const partial = simulateObjectiveGrade(config, { blank_answers: { a: 'yes', b: 'yes' } });
+    expect(partial?.rawScore).toBeCloseTo(2 / 3, 12);
+    expect(partial?.meta.blanks?.[0].score).toBeCloseTo(1 / 3, 12);
+    expect(simulateObjectiveGrade(config, { blank_answers: { a: 'yes', b: 'yes', c: 'yes' } })?.rawScore).toBe(1);
+  });
+
   it('simulates live graded preview for multi_choice half_credit and fill_blank', () => {
     const mcConfig = {
       kind: 'multi_choice',
