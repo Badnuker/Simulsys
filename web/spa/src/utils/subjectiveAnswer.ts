@@ -74,7 +74,7 @@ export function checkSubjectiveAnswer(
   const words = config?.answer_mode === 'file' ? 0 : countWords(typeof text === 'string' ? text : '', config?.answer_template_md);
   const files = hasAttachments && (config?.answer_mode === 'file' || config?.answer_mode === 'mixed');
   const online = words > 0 || (config?.answer_mode !== 'file' && config?.allow_inline_images !== false &&
-    typeof text === 'string' && !!activeAnswerImages(text, images));
+    typeof text === 'string' && (images instanceof Map ? images.size > 0 : !!activeAnswerImages(text, images)));
   const requirement = config && requirementIssue(config, online, files);
   if (!online && !files) return { words, state: 'pending', issue: requirement ?? 'answerControl.missingText' };
   const bounds = online && config?.min_words != null && words < config.min_words ? 'answerControl.tooShort'

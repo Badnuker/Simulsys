@@ -5,7 +5,7 @@ import type { AnswerAttachment, SubmissionView } from '../../types/api';
 import { formatBytes } from '../../utils/format';
 import { PdfPages } from './PdfPages';
 
-function previewKind(file: AnswerAttachment) {
+function previewKind(file: Pick<AnswerAttachment, 'name'>) {
   if (/\.(png|jpe?g|gif|bmp|webp|avif)$/i.test(file.name)) return 'image';
   if (/\.pdf$/i.test(file.name)) return 'pdf';
 }
@@ -50,16 +50,28 @@ function Gallery({ files, submissionId, restricted }: { files: AnswerAttachment[
   </section>;
 }
 
+export function LocalAttachmentPreview({ file }: { file: File }) {
+  const { t } = useLocale();
+  const [url, setUrl] = useState<string>();
+  useEffect(() => () => { if (url) URL.revokeObjectURL(url); }, [url]);
+  if (!previewKind(file)) return null;
+  return <>
+    <button type="button" className="btn btn-xs" aria-label={t('attachmentViewer.preview', { name: file.name })}
+      onClick={() => setUrl(URL.createObjectURL(file))}>{t('widgets.editorModePreview')}</button>
+    {url && <FileViewer file={file} url={url} onClose={() => setUrl(undefined)} />}
+  </>;
+}
+
 interface ViewerProps {
-  file: AnswerAttachment;
+  file: Pick<AnswerAttachment, 'name' | 'reference_id'>;
   url: string;
-  index: number;
-  count: number;
-  onSelect: (index: number) => void;
+  index?: number;
+  count?: number;
+  onSelect?: (index: number) => void;
   onClose: () => void;
 }
 
-function FileViewer({ file, url, index, count, onSelect, onClose }: ViewerProps) {
+function FileViewer({ file, url, index = 0, count = 1, onSelect, onClose }: ViewerProps) {
   const { t } = useLocale();
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -71,15 +83,15 @@ function FileViewer({ file, url, index, count, onSelect, onClose }: ViewerProps)
     onClose={event => { if (!event.currentTarget.open) onClose(); }}
     onKeyDown={event => {
       event.stopPropagation();
-      if (event.key === 'ArrowLeft' && index > 0) onSelect(index - 1);
-      if (event.key === 'ArrowRight' && index < count - 1) onSelect(index + 1);
+      if (event.key === 'ArrowLeft' && index > 0) onSelect?.(index - 1);
+      if (event.key === 'ArrowRight' && index < count - 1) onSelect?.(index + 1);
     }}>
     <div className="attachment-tools">
       <button className="btn btn-sm" type="button" onClick={() => dialog.current?.close()}>{t('attachmentViewer.close')}</button>
       <strong aria-live="polite">{file.name}</strong>
       <a className="btn btn-sm" href={url} download={file.name}>{t('report.downloadArtifact')}</a>
     </div>
-    {count > 1 && <div className="attachment-tools">
+    {onSelect && count > 1 && <div className="attachment-tools">
       <button className="btn btn-sm" type="button" disabled={!index} onClick={() => onSelect(index - 1)}>{t('attachmentViewer.previous')}</button>
       {index + 1} / {count}
       <button className="btn btn-sm" type="button" disabled={index === count - 1} onClick={() => onSelect(index + 1)}>{t('attachmentViewer.next')}</button>

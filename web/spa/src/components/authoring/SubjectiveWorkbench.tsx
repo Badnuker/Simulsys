@@ -2,10 +2,7 @@ import { useState, type CSSProperties } from 'react';
 import { useLocale } from '../../contexts/LocaleContext';
 import type { SubjectivePublicConfig } from '../../types/api';
 import type { SubjectiveIssue } from '../../utils/subjectivePublish';
-import { MarkdownEditorWidget } from '../widgets/MarkdownEditorWidget';
-import { AnswerFileSummary } from './AnswerFileSettings';
-import { SafeMarkdown } from '../widgets/SafeMarkdown';
-import { PublicRubric } from '../widgets/PublicRubric';
+import { SubjectiveTrial, type TrialAnswer } from './SubjectiveTrial';
 import { PaneSeparator } from '../widgets/PaneSeparator';
 import { SubjectiveEditor, type SubjectiveEditorProps } from './SubjectiveEditor';
 import { SubjectiveChecks } from './SubjectiveChecks';
@@ -26,7 +23,7 @@ export function SubjectiveWorkbench({ visible, ...editor }: Props) {
   const [width, setWidth] = useState(55);
   const [full, setFull] = useState(false);
   const [target, setTarget] = useState<{ issue: SubjectiveIssue }>();
-  const [trial, setTrial] = useState<string>();
+  const [trial, setTrial] = useState<TrialAnswer>({});
   return (
     <div className="subjective-workspace" data-full={full} data-layout={layout}
       onKeyDown={event => { if (event.key === 'Escape') setFull(false); }}>
@@ -51,12 +48,8 @@ export function SubjectiveWorkbench({ visible, ...editor }: Props) {
         <section className="card subjective-pane" aria-label={t('authoring.subjective.preview')}>
           <div className="subjective-scroll">
             <h2>{editor.title}</h2>
-            <SafeMarkdown content={editor.statementMd} />
-            <PublicRubric config={visible} />
-            <AnswerFileSummary config={visible} platform={editor.platform} />
-            {visible.answer_mode === 'file' && visible.answer_instructions_md && <SafeMarkdown content={visible.answer_instructions_md} />}
-            {visible.answer_mode && visible.answer_mode !== 'file' && <MarkdownEditorWidget config={visible}
-              value={trial ?? visible.answer_template_md ?? ''} onChange={setTrial} />}
+            <SubjectiveTrial statement={editor.statementMd} config={visible} platform={editor.platform}
+              value={trial} onChange={setTrial} />
           </div>
         </section>
       </div>

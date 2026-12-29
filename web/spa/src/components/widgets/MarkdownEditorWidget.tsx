@@ -4,7 +4,7 @@ import type { SchemaValidationError } from '../../utils/jsonSchemaValidator';
 import type { AnswerAttachment, SubjectivePublicConfig } from '../../types/api';
 import type { AttachmentUploadContext } from '../../api/submissions';
 import { AnswerMarkdown } from './AnswerMarkdown';
-import { useInlineImageUpload } from './useInlineImageUpload';
+import { useInlineImageUpload, type TrialInput } from './useInlineImageUpload';
 import { checkSubjectiveAnswer } from '../../utils/subjectiveAnswer';
 import { SafeMarkdown } from './SafeMarkdown';
 
@@ -14,6 +14,7 @@ export interface MarkdownEditorWidgetProps {
   fieldName?: string;
   config?: Partial<SubjectivePublicConfig>;
   attachments?: AnswerAttachment[];
+  trial?: TrialInput;
   images?: Record<string, string>;
   uploadContext?: AttachmentUploadContext;
   errors?: SchemaValidationError[];
@@ -28,6 +29,7 @@ export function MarkdownEditorWidget({
   fieldName = 'text',
   config,
   attachments,
+  trial,
   images,
   uploadContext,
   errors,
@@ -36,12 +38,14 @@ export function MarkdownEditorWidget({
   const { t } = useLocale();
   const [mode, setMode] = useState<ViewMode>(readOnly ? 'preview' : 'split');
   const { min_words: minWords, max_words: maxWords, answer_template_md: template } = config ?? {};
-  const { words, issue, state, fileIssue } = checkSubjectiveAnswer(config, value, !!attachments?.length, images);
+  const { words, issue, state, fileIssue } = checkSubjectiveAnswer(config, value,
+    !!(trial?.files ?? attachments)?.length, trial?.images ?? images);
   const fieldError = errors?.find((e) => e.field === fieldName || e.path === `/${fieldName}`);
   const editor = useRef<HTMLTextAreaElement>(null);
   const disabled = config?.allow_inline_images === false;
   const context = !disabled && !readOnly && config?.answer_mode ? uploadContext : undefined;
-  const upload = useInlineImageUpload({ editor, context, attachments, text: value, onChange });
+  const local = !disabled && !readOnly ? trial : undefined;
+  const upload = useInlineImageUpload({ editor, context, trial: local, attachments, text: value, onChange });
   useEffect(() => {
     if (!fieldError) return;
     if (mode === 'preview') setMode('edit');
@@ -99,7 +103,7 @@ export function MarkdownEditorWidget({
               : ''}
           </span>
           {config?.answer_mode && <span aria-live="polite">
-            {t(`groupSolving.${state}`)}{issue && ` · ${t(issue)}`}{fileIssue && ` · ${t(fileIssue)}`}
+            {t(`groupSolving.${trial?.invalid ? 'partial' : state}`)}{issue && ` · ${t(issue)}`}{fileIssue && ` · ${t(fileIssue)}`}
           </span>}
           {template && !readOnly && <button type="button" className="btn btn-xs" disabled={value === template}
             onClick={() => { if (window.confirm(t('answerControl.confirmRestore'))) { upload.cancel(); onChange(template); } }}>
@@ -109,14 +113,14 @@ export function MarkdownEditorWidget({
       </div>
 
       {!readOnly && config?.answer_mode && <small>
-        {disabled ? t('answerControl.disabledImages') : upload.uploading ? t('answerControl.imageUploading')
-          : context ? t('answerControl.imageHint') : t('answerControl.allowImages')}
+        {disabled ? t('answerControl.disabledImages') : upload.uploading && !local ? t('answerControl.imageUploading')
+          : context || local ? t('answerControl.imageHint') : t('answerControl.allowImages')}
       </small>}
       {upload.error && <div role="alert" className="alert alert-err">{upload.error}</div>}
       <div
         style={{
           display: 'grid',
-          gridTemplateColumns: effectiveMode === 'split' ? '1fr 1fr' : '1fr',
+          gridTemplateColumns: effectiveMode === 'split' ? 'repeat(auto-fit, minmax(min(100%, 17rem), 1fr))' : 'minmax(0, 1fr)',
           gap: '12px',
         }}
       >
@@ -163,7 +167,7 @@ export function MarkdownEditorWidget({
             }}
           >
             {value.trim() ? (
-              <AnswerMarkdown text={value} images={images} config={config} />
+              <AnswerMarkdown text={value} images={images} config={config} local={local?.images} />
             ) : (
               <span style={{ color: 'var(--text-soft)', fontSize: '13.5px' }}>
                 {t('widgets.previewEmpty')}

@@ -3,15 +3,22 @@ import { ApiError } from '../../api/client';
 import { submissionsApi, type AttachmentUploadContext } from '../../api/submissions';
 import { useLocale } from '../../contexts/LocaleContext';
 import type { AnswerAttachment, SubjectivePublicConfig } from '../../types/api';
-import { effectiveLimits, useFileLimits } from '../../utils/answerFiles';
+import { effectiveLimits, useFileLimits, type AttachmentLimits } from '../../utils/answerFiles';
+import { LocalAttachmentPreview } from './AnswerAttachments';
 import { formatBytes } from '../../utils/format';
 
 export interface AttachmentUploaderWidgetProps {
-  attachments: AnswerAttachment[];
+  attachments?: AnswerAttachment[];
+  trial?: {
+    files: File[];
+    issues: (string | undefined)[];
+    limits?: AttachmentLimits | null;
+    change: (files: File[]) => void;
+  };
   onChange?: (next: AnswerAttachment[]) => void;
   preview?: boolean;
   uploadContext?: AttachmentUploadContext;
-  rules?: SubjectivePublicConfig;
+  rules?: Partial<SubjectivePublicConfig>;
   maxAttachments?: number;
   maxFileBytes?: number;
   accept?: string;
@@ -48,8 +55,24 @@ function matchesAccept(file: File, accept?: string): boolean {
   });
 }
 
+export function attachmentIssue(
+  file: File, count: number, total: number, limits: AttachmentLimits, accept: string | undefined,
+  t: ReturnType<typeof useLocale>['t'],
+) {
+  if (count > limits.count) return t('widgets.attachmentMaxReached', { max: limits.count });
+  if (file.size > limits.file_bytes) return t('widgets.attachmentTooLarge', { size: formatBytes(limits.file_bytes) });
+  if (total > limits.total_bytes) return t('answerFiles.totalError', { total: formatBytes(limits.total_bytes) });
+  if (!file.name || file.name.trim() !== file.name || /[/\\\r\n\0]/.test(file.name) || /^\.{1,2}$/.test(file.name)) {
+    return t('answerFiles.invalidName');
+  }
+  if (!matchesAccept(file, accept)) return t('widgets.attachmentTypeNotAllowed', { accept: accept ?? '' });
+}
+
+const empty: AnswerAttachment[] = [];
+
 export function AttachmentUploaderWidget({
-  attachments,
+  attachments = empty,
+  trial,
   onChange,
   uploadContext,
   rules,
@@ -64,49 +87,41 @@ export function AttachmentUploaderWidget({
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const platform = useFileLimits(Boolean(rules && !preview && onChange && !readOnly));
-  const limits = rules && platform ? effectiveLimits(rules, platform) : null;
+  const remote = useFileLimits(Boolean(rules && !trial && !preview && onChange && !readOnly));
+  const limits = trial ? trial.limits : rules && remote && effectiveLimits(rules, remote);
   const maxAttachments = limits?.count ?? defaultCount;
   const maxFileBytes = limits?.file_bytes ?? defaultBytes;
+  const listed = trial?.files ?? attachments;
   const accept = rules?.allowed_extensions?.join(',') || defaultAccept;
-  const disabledReason = preview ? t('answerControl.previewUploadsDisabled')
-    : !onChange ? t('answerControl.uploadsDisabled')
-    : rules && !platform ? t(platform === null ? 'answerFiles.unavailable' : 'common.loading') : undefined;
+  const disabledReason = preview && !trial ? t('answerControl.previewUploadsDisabled')
+    : !onChange && !trial ? t('answerControl.uploadsDisabled')
+    : rules && !limits ? t(limits === null ? 'answerFiles.unavailable' : 'common.loading') : undefined;
   const pending = useRef<(() => void) | null>(null);
   useEffect(() => {
     setError(null);
     return () => { pending.current?.(); };
-  }, [attachments, readOnly]);
+  }, [listed, readOnly, accept, maxAttachments, maxFileBytes, limits?.total_bytes]);
 
   async function handleFiles(files: FileList | null) {
-    if (!files?.length || readOnly || disabledReason || !onChange || pending.current) {
+    if (!files?.length || readOnly || disabledReason || pending.current) {
       return;
     }
     setError(null);
 
     const fileArray = Array.from(files);
     if (inputRef.current) inputRef.current.value = '';
-    if (maxAttachments > 0 && attachments.length + fileArray.length > maxAttachments) {
-      setError(t('widgets.attachmentMaxReached', { max: maxAttachments }));
+    const bounds = limits ?? { count: maxAttachments || Infinity, file_bytes: maxFileBytes, total_bytes: Infinity };
+    let total = listed.reduce((sum, file) => sum + ('size_bytes' in file ? file.size_bytes : file.size), 0);
+    for (const file of fileArray) {
+      total += file.size;
+      const issue = attachmentIssue(file, listed.length + fileArray.length, total, bounds, accept, t);
+      if (issue) { setError(issue); return; }
+    }
+    if (trial) {
+      trial.change([...trial.files, ...fileArray]);
       return;
     }
-
-    let total = attachments.reduce((sum, file) => sum + file.size_bytes, 0);
-    for (const file of fileArray) {
-      if (file.size > maxFileBytes) {
-        setError(t('widgets.attachmentTooLarge', { size: formatBytes(maxFileBytes) }));
-        return;
-      }
-      total += file.size;
-      if (limits && total > limits.total_bytes) {
-        setError(t('answerFiles.totalError', { total: formatBytes(limits.total_bytes) }));
-        return;
-      }
-      if (!matchesAccept(file, accept)) {
-        setError(t('widgets.attachmentTypeNotAllowed', { accept: accept ?? '' }));
-        return;
-      }
-    }
+    if (!onChange) return;
 
     function finish() {
       if (pending.current !== finish) return;
@@ -143,9 +158,8 @@ export function AttachmentUploaderWidget({
   }
 
   function handleRemove(index: number) {
-    if (readOnly || preview || !onChange) return;
-    const next = attachments.filter((_, i) => i !== index);
-    onChange(next);
+    if (trial) trial.change(trial.files.filter((_, i) => i !== index));
+    else onChange?.(attachments.filter((_, i) => i !== index));
   }
 
   return (
@@ -202,10 +216,10 @@ export function AttachmentUploaderWidget({
             <button
               type="button"
               className="btn btn-sm"
-              disabled={Boolean(disabledReason) || uploading || (maxAttachments > 0 && attachments.length >= maxAttachments)}
+              disabled={Boolean(disabledReason) || uploading || (maxAttachments > 0 && listed.length >= maxAttachments)}
               onClick={() => inputRef.current?.click()}
             >
-              {uploading ? t('widgets.uploading') : t('widgets.uploadButton')}
+              {trial ? t('answerFiles.choose') : uploading ? t('widgets.uploading') : t('widgets.uploadButton')}
             </button>
           </div>
         )}
@@ -217,15 +231,15 @@ export function AttachmentUploaderWidget({
         </div>
       )}
 
-      {attachments.length === 0 ? (
+      {listed.length === 0 ? (
         <div style={{ fontSize: '13px', color: 'var(--text-soft)' }}>
-          {t('widgets.attachmentEmpty')}
+          {t(trial ? 'answerFiles.noneSelected' : 'widgets.attachmentEmpty')}
         </div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-          {attachments.map((att, idx) => (
+          {listed.map((att, idx) => (
             <div
-              key={`${att.sha256}-${idx}`}
+              key={`${att.name}-${idx}`}
               data-testid={`uploaded-attachment-${idx}`}
               style={{
                 display: 'flex',
@@ -243,11 +257,14 @@ export function AttachmentUploaderWidget({
                   {att.name}
                 </div>
                 <div className="mono" style={{ fontSize: '12px', color: 'var(--text-soft)' }}>
-                  {formatBytes(att.size_bytes)} · {att.media_type || 'application/octet-stream'} ·{' '}
-                  {att.sha256.slice(0, 12)}
+                  {'size_bytes' in att
+                    ? <>{formatBytes(att.size_bytes)} · {att.media_type || 'application/octet-stream'} · {att.sha256.slice(0, 12)}</>
+                    : <>{formatBytes(att.size)} · {att.type || 'application/octet-stream'}</>}
                 </div>
+                {trial?.issues[idx] && <div role="alert" className="subjective-error">{trial.issues[idx]}</div>}
               </div>
-              {!readOnly && !preview && onChange && (
+              {'size' in att && <LocalAttachmentPreview file={att} />}
+              {!readOnly && (trial || (!preview && onChange)) && (
                 <button
                   type="button"
                   className="btn btn-xs btn-danger"

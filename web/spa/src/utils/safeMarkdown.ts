@@ -113,6 +113,7 @@ export interface RenderSafeMarkdownOptions {
   problemImages?: string;
   answer?: {
     urls: Record<string, string>;
+    local?: ReadonlyMap<string, File>;
     template: ReadonlyMap<string, string>;
     blocked: string;
   };
@@ -163,15 +164,31 @@ export function problemPictures(source: string) {
 
 const inlineImage = /^answer-image:([a-f0-9-]{36})$/;
 
-// Keep the upload receipt only for rendered Markdown images, not links,
-// escaped text, code examples or references removed by the student.
-export function activeAnswerImages(source: string, receipts: unknown): Record<string, string> | undefined {
-  if (!receipts || typeof receipts !== 'object' || !source.includes('answer-image:')) return;
-  let active: Record<string, string> | undefined;
+// Only rendered images count. Links, code and deleted references do not
+// retain either uploaded receipts or files from a local trial.
+function visitAnswerImages(source: string, visit: (id: string) => void) {
+  if (!source.includes('answer-image:')) return;
   markdown.walkTokens(markdown.lexer(source), token => {
     if (token.type !== 'image') return;
     const id = inlineImage.exec(token.href)?.[1];
-    if (!id) return;
+    if (id) visit(id);
+  });
+}
+
+export function activeTrialImages(source: string, images?: ReadonlyMap<string, File>) {
+  if (!images?.size) return;
+  const active = new Map<string, File>();
+  visitAnswerImages(source, id => {
+    const file = images.get(id);
+    if (file) active.set(id, file);
+  });
+  return active.size === images.size ? images : active.size ? active : undefined;
+}
+
+export function activeAnswerImages(source: string, receipts: unknown): Record<string, string> | undefined {
+  if (!receipts || typeof receipts !== 'object') return;
+  let active: Record<string, string> | undefined;
+  visitAnswerImages(source, id => {
     const sha = (receipts as Record<string, unknown>)[id];
     if (typeof sha === 'string' && /^[a-f0-9]{64}$/.test(sha)) (active ??= {})[id] = sha;
   });
@@ -198,7 +215,11 @@ export function renderSafeMarkdown(source: string, options?: RenderSafeMarkdownO
         token.href = imageURL(images, match[1]);
       } else if (answer) {
         const id = inlineImage.exec(token.href)?.[1];
-        if (id && answer.urls[id]) token.href = answer.urls[id];
+        if (id && answer.local?.has(id)) {
+          // Only a validated reference ID enters HTML. SafeMarkdown binds
+          // the file after sanitization; Markdown never supplies a blob URL.
+          Object.assign(token, { type: 'html', text: `<img data-trial-image="${id}">` });
+        } else if (id && answer.urls[id]) token.href = answer.urls[id];
         else Object.assign(token, { type: 'text', text: answer.blocked, tokens: undefined });
       }
     } : blanks,

@@ -8,12 +8,13 @@ import { SafeMarkdown } from './SafeMarkdown';
 interface AnswerProps {
   text: string;
   images?: unknown;
+  local?: ReadonlyMap<string, File>;
   config?: Partial<SubjectivePublicConfig>;
   submissionId?: string;
   problemImages?: string;
 }
 
-export function AnswerMarkdown({ text, images, config, submissionId, problemImages }: AnswerProps) {
+export function AnswerMarkdown({ text, images, config, submissionId, problemImages, local }: AnswerProps) {
   const { t } = useLocale();
   const template = config?.answer_template_md;
   const allowed = config?.allow_inline_images !== false && config?.answer_mode !== 'file';
@@ -26,8 +27,8 @@ export function AnswerMarkdown({ text, images, config, submissionId, problemImag
           : `/data/v1/uploads/attachments/${digest}`;
       }
     }
-    return { urls, template: problemPictures(template ?? ''), blocked: t('answerControl.imageBlocked') };
-  }, [allowed, images, text, submissionId, template, t]);
+    return { urls, local: allowed ? local : undefined, template: problemPictures(template ?? ''), blocked: t('answerControl.imageBlocked') };
+  }, [allowed, images, text, submissionId, template, t, local]);
   return <SafeMarkdown content={text} problemImages={problemImages} answer={answer} />;
 }
 

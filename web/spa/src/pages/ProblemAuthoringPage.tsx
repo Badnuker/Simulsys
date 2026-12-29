@@ -319,7 +319,7 @@ function AuthoringSession() {
   const missingObjectiveStem = isObjectiveWorkbench && !statementMd.trim();
   const isSubjectiveWorkbench = isSubjectivePlugin(pluginKey.split('@')[0]);
   const fileMode = isSubjectiveWorkbench && allowsFiles(configObj);
-  const platform = useFileLimits(fileMode);
+  const platform = useFileLimits(isSubjectiveWorkbench);
   const issues = isSubjectiveWorkbench ? subjectiveIssues(configObj, title, statementMd, visibility, platform) : [];
   const blocked = issues.some(issue => !issue.warning) || (fileMode && !platform);
   const draft = useMemo(() => ({ title, slug, visibility, statementMd, configObj }),
