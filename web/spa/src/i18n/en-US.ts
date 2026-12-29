@@ -42,6 +42,10 @@ export const enUS: TranslationDictionary = {
     countdownTitle: 'Assessment countdown timer slot',
   },
   solvePage: {
+    restoring: 'Restoring your previous answers. You can start answering now.',
+    historyFailed: 'Could not load your previous submission. Check your answers before submitting.',
+    unavailable: 'The question could not be loaded in full. Retry to start answering.',
+    retryFailed: 'Could not reload this revision. Your answers are still here. Please retry.',
     objectiveStemRequired: 'Enter a question stem before publishing. You can still save the draft without one.',
   },
   roles: {

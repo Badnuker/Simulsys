@@ -113,9 +113,10 @@ export const assessmentsApi = {
       body,
     ),
 
-  getItemRevision: (assessmentId: string, itemId: string) =>
+  getItemRevision: (assessmentId: string, itemId: string, signal?: AbortSignal) =>
     apiClient.get<AssessmentItemRevisionResponse>(
       `/api/v1/assessments/${encodeURIComponent(assessmentId)}/items/${encodeURIComponent(itemId)}/revision`,
+      { signal },
     ),
 
   join: (assessmentId: string, inviteCode = '') =>

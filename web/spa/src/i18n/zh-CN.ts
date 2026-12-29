@@ -40,6 +40,10 @@ export const zhCN = {
     countdownTitle: '测评活动倒计时预留位',
   },
   solvePage: {
+    restoring: '正在恢复上次提交的答案，可先作答。',
+    historyFailed: '未能读取上次提交。请在提交前核对你的答案。',
+    unavailable: '暂时无法加载完整题目，重试后再作答。',
+    retryFailed: '未能重新加载当前版本的题目。已保留你的作答，请重试。',
     objectiveStemRequired: '发布客观题前请填写题干。题干为空时仍可保存草稿。',
   },
   roles: {

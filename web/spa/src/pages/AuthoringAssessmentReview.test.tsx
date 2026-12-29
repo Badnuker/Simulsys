@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -11,7 +11,6 @@ import { ThemeProvider } from '../contexts/ThemeContext';
 import type { AssessmentRole, GlobalRole } from '../types/api';
 import { canWaiveLatePenalty, validateRubricConsistency } from '../utils/reviewValidation';
 import { projectStudentVisible } from '../utils/studentVisibility';
-import { buildAssessmentDraftKey } from '../utils/objectiveDraftStorage';
 import { AssessmentDetailPage } from './AssessmentDetailPage';
 import { ReviewWorkbenchPage } from './ReviewWorkbenchPage';
 
@@ -310,6 +309,7 @@ describe('AssessmentDetailPage countdown expiry auto-switches to readonly', () =
     vi.useRealTimers();
     vi.restoreAllMocks();
     clearCsrfToken();
+    window.localStorage.clear();
   });
 
   it('locks solving UI to readonly automatically when topbar countdown reaches zero', async () => {
@@ -445,6 +445,164 @@ describe('AssessmentDetailPage countdown expiry auto-switches to readonly', () =
     });
     expect(screen.getByTestId('assessment-submit-btn')).toBeDisabled();
     expect(screen.getByTestId('topbar-countdown-slot').className).toContain('countdown-expired');
+  });
+
+  it('ignores a late item retry and keeps group answers, explicit clears and flags in their own attempt', async () => {
+    const user = userEvent.setup();
+    let attemptId = 'attempt-one';
+    let holdRetry = false;
+    let release!: (value: Response) => void;
+    const delayed = new Promise<Response>((resolve) => { release = resolve; });
+    const firstRevision = {
+      id: 'r1', problem_id: 'p1', title: 'First item', statement_md: 'Old item stem',
+      plugin_id: 'builtin.objective', plugin_version: '1.0.0',
+      problem_config: { kind: 'true_false', points: 5, answer_key: true },
+    };
+    const groupRevision = {
+      id: 'rg', problem_id: 'pg', title: 'Second item', statement_md: '', problem_kind: 'group',
+      plugin_id: '', plugin_version: '', group_members: [{
+        member_id: 'tf', ordinal: 1, points: 5, child_problem_revision_id: 'child-r1',
+        title: 'True or false', statement_md: 'Five is even.', plugin_id: 'builtin.objective', plugin_version: '1.0.0',
+        public_problem_config: { kind: 'true_false', points: 5 },
+      }],
+    };
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/v1/auth/me') return jsonResp({
+        user: { id: 'u-stu', global_role: 'student', is_active: true }, principal_type: 'human_session',
+      });
+      if (url === '/api/v1/assessments/exam') return jsonResp({
+        assessment: { id: 'exam', title: 'Exam', starts_at: '2026-01-01T00:00:00Z', ends_at: '2099-01-01T00:00:00Z' },
+        items: [
+          { id: 'one', assessment_id: 'exam', problem_id: 'p1', problem_revision_id: 'r1', ordinal: 1, max_points: 5 },
+          { id: 'two', assessment_id: 'exam', problem_id: 'pg', problem_revision_id: 'rg', ordinal: 2, max_points: 5 },
+        ],
+        my_roles: ['participant'],
+        my_attempt: { id: attemptId, user_id: 'u-stu', assessment_id: 'exam', effective_deadline: '2099-01-01T00:00:00Z' },
+      });
+      if (url === '/api/v1/assessments/exam/items/one/revision') {
+        return holdRetry ? delayed : jsonResp({ revision: firstRevision });
+      }
+      if (url === '/api/v1/assessments/exam/items/two/revision') return jsonResp({ revision: groupRevision });
+      if (url.startsWith('/api/v1/plugins/builtin.objective/')) return jsonResp({
+        plugin_id: 'builtin.objective', requested_version: '1.0.0', resolved_version: '1.0.0',
+        answer_payload_schema: { type: 'object', properties: { boolean_answer: { type: 'boolean' } } },
+        ui_schema: { answer_input: { widget: 'form', layout: 'objective_item', workspace_layout: 'inline_sheet' } },
+      });
+      if (url.startsWith('/api/v1/submissions?')) return jsonResp({
+        submissions: [
+          {
+            user_id: 'u-stu', problem_id: 'pg', problem_revision_id: 'rg', assessment_id: 'exam', assessment_item_id: 'two',
+            assessment_attempt_id: 'attempt-two', answer_payload: { content: { tf: { boolean_answer: true } } }
+          },
+          {
+            user_id: 'u-stu', problem_id: 'pg', problem_revision_id: 'rg', assessment_id: 'exam', assessment_item_id: 'two',
+            assessment_attempt_id: 'attempt-one', answer_payload: { content: { tf: { boolean_answer: false } } }
+          },
+        ]
+      });
+      return jsonResp({}, 404);
+    });
+    function openExam() {
+      return render(<MemoryRouter initialEntries={['/assessments/exam']}><ThemeProvider><LocaleProvider>
+        <AuthProvider><CountdownProvider><Routes>
+          <Route path="/assessments/:assessmentId" element={<AssessmentDetailPage />} />
+        </Routes></CountdownProvider></AuthProvider>
+      </LocaleProvider></ThemeProvider></MemoryRouter>);
+    }
+    const first = openExam();
+    expect(await screen.findByTestId('assessment-submit-btn')).toBeDisabled();
+    expect(screen.queryByTestId('objective-tf-true')).not.toBeInTheDocument();
+    holdRetry = true;
+    await user.click(screen.getByTestId('retry-answer'));
+    await user.click(screen.getByRole('button', { name: /#2/ }));
+    expect(within(await screen.findByTestId('objective-tf-false')).getByRole('radio')).toBeChecked();
+    await user.click(screen.getByTestId('flag-member-tf'));
+    await user.click(screen.getByTestId('clear-member-tf'));
+    await act(async () => {
+      release(jsonResp({ revision: { ...firstRevision, public_problem_config: { kind: 'true_false', points: 5 } } }));
+    });
+    expect(screen.getByText('Five is even.')).toBeInTheDocument();
+    expect(screen.getByTestId('group-answer-sheet-progress')).toHaveTextContent('0 / 1');
+    first.unmount();
+    holdRetry = false;
+    const restored = openExam();
+    await user.click(await screen.findByRole('button', { name: /#2/ }));
+    expect(await screen.findByTestId('group-answer-sheet-progress')).toHaveTextContent('0 / 1');
+    expect(screen.getByTestId('group-flagged-count')).toHaveTextContent('1');
+    restored.unmount();
+    attemptId = 'attempt-two';
+    openExam();
+    await user.click(await screen.findByRole('button', { name: /#2/ }));
+    expect(within(await screen.findByTestId('objective-tf-true')).getByRole('radio')).toBeChecked();
+    expect(screen.queryByTestId('group-flagged-count')).not.toBeInTheDocument();
+  });
+
+  it('carries pre-start edits on both items into the first attempt only, including false and independent flags', async () => {
+    const user = userEvent.setup();
+    const attempt = { id: 'active', assessment_id: 'exam', user_id: 'sam', effective_deadline: '2099-01-01T00:00:00Z' };
+    const native = { plugin_id: 'builtin.objective', plugin_version: '1.0.0', public_problem_config: { kind: 'true_false' } };
+    const revisions = [
+      { id: 'r1', problem_id: 'p1', title: 'One', statement_md: 'Choose a value.', ...native },
+      {
+        id: 'r2', problem_id: 'p2', title: 'Two', problem_kind: 'group', statement_md: '', group_members: [{
+          member_id: 'm', ordinal: 1, points: 2, title: 'Claim', statement_md: '2 is odd.', ...native,
+        }]
+      },
+    ];
+    let started = false;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/v1/auth/me') return jsonResp({ user: { id: 'sam', global_role: 'student' } });
+      if (url === '/api/v1/assessments/exam') return jsonResp({
+        assessment: { id: 'exam', title: 'Draft exam', starts_at: '2025-01-01T00:00:00Z', ends_at: '2099-01-01T00:00:00Z' },
+        items: revisions.map((r, index) => ({
+          id: `i${index}`, assessment_id: 'exam', problem_id: r.problem_id,
+          problem_revision_id: r.id, ordinal: index + 1, max_points: 2
+        })),
+        my_roles: ['participant'], my_attempt: started ? attempt : null,
+      });
+      if (url === '/api/v1/assessments/exam/attempts') {
+        started = true;
+        return jsonResp({ attempt }, 201);
+      }
+      const match = url.match(/\/items\/i(\d)\/revision$/);
+      if (match) return jsonResp({ revision: revisions[Number(match[1])] });
+      if (url.startsWith('/api/v1/plugins/builtin.objective/')) return jsonResp({
+        plugin_id: 'builtin.objective', requested_version: '1.0.0', resolved_version: '1.0.0',
+        ui_schema: { answer_input: { widget: 'form', layout: 'objective_item', workspace_layout: 'inline_sheet' } },
+      });
+      if (url.startsWith('/api/v1/submissions?')) return jsonResp({ submissions: [] });
+      return jsonResp({}, 404);
+    });
+    function mountExam() {
+      return render(<MemoryRouter initialEntries={['/assessments/exam']}><ThemeProvider><LocaleProvider>
+        <AuthProvider><CountdownProvider><Routes>
+          <Route path="/assessments/:assessmentId" element={<AssessmentDetailPage />} />
+        </Routes></CountdownProvider></AuthProvider>
+      </LocaleProvider></ThemeProvider></MemoryRouter>);
+    }
+    const first = mountExam();
+    await user.click(await screen.findByTestId('objective-tf-true'));
+    await user.click(screen.getByRole('button', { name: /#2/ }));
+    await user.click(await screen.findByTestId('objective-tf-false'));
+    await user.click(screen.getByTestId('flag-member-m'));
+    await user.click(screen.getByTestId('start-attempt-btn'));
+    await waitFor(() => expect(screen.queryByTestId('start-attempt-btn')).toBeNull());
+    expect(within(await screen.findByTestId('objective-tf-false')).getByRole('radio')).toBeChecked();
+    expect(screen.getByTestId('flag-member-m')).toHaveAttribute('aria-pressed', 'true');
+    await user.click(screen.getByRole('button', { name: /#1/ }));
+    expect(within(await screen.findByTestId('objective-tf-true')).getByRole('radio')).toBeChecked();
+    first.unmount();
+    const restored = mountExam();
+    expect(within(await screen.findByTestId('objective-tf-true')).getByRole('radio')).toBeChecked();
+    restored.unmount();
+    attempt.id = 'next';
+    mountExam();
+    expect(within(await screen.findByTestId('objective-tf-true')).getByRole('radio')).not.toBeChecked();
+    await user.click(screen.getByRole('button', { name: /#2/ }));
+    expect(within(await screen.findByTestId('objective-tf-false')).getByRole('radio')).not.toBeChecked();
+    expect(screen.getByTestId('flag-member-m')).toHaveAttribute('aria-pressed', 'false');
   });
 
   it('tracks objective answer-sheet count accurately and clears local draft after assessment submit', async () => {
@@ -626,15 +784,19 @@ describe('AssessmentDetailPage countdown expiry auto-switches to readonly', () =
     });
     expect(screen.getByTestId('assessment-answer-sheet-progress')).toHaveTextContent('0 / 1');
 
-    const draftKey = buildAssessmentDraftKey('a-obj', 'item-obj', 'rev-obj');
     await user.click(screen.getByTestId('objective-option-opt_4'));
     expect(screen.getByTestId('assessment-answer-sheet-progress')).toHaveTextContent('1 / 1');
-    expect(window.localStorage.getItem(draftKey)).not.toBeNull();
+    expect(screen.getByTestId('local-draft-saved-badge')).toBeVisible();
+    await user.click(screen.getByTestId('clear-answer'));
+    expect(screen.getByTestId('assessment-answer-sheet-progress')).toHaveTextContent('0 / 1');
+    expect(within(screen.getByTestId('objective-option-opt_4')).getByRole('radio')).not.toBeChecked();
+    await user.click(screen.getByTestId('objective-option-opt_4'));
 
     await user.click(screen.getByTestId('assessment-submit-btn'));
     await waitFor(() => {
       expect(screen.getByTestId('subpage-report')).toBeInTheDocument();
     });
-    expect(window.localStorage.getItem(draftKey)).toBeNull();
+    await user.click(screen.getByTestId('subtab-solve'));
+    expect(screen.queryByTestId('local-draft-saved-badge')).toBeNull();
   });
 });

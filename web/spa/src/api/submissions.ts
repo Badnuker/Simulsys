@@ -37,7 +37,7 @@ export const submissionsApi = {
       },
     ),
 
-  list: (params: ListSubmissionsParams = {}) => {
+  list: (params: ListSubmissionsParams = {}, signal?: AbortSignal) => {
     const qs = new URLSearchParams();
     if (params.problem_id) qs.set('problem_id', params.problem_id);
     if (params.assessment_id) qs.set('assessment_id', params.assessment_id);
@@ -48,22 +48,26 @@ export const submissionsApi = {
     const query = qs.toString();
     return apiClient.get<ListSubmissionsResponse>(
       `/api/v1/submissions${query ? `?${query}` : ''}`,
+      { signal },
     );
   },
 
-  get: (submissionId: string) =>
+  get: (submissionId: string, signal?: AbortSignal) =>
     apiClient.get<GetSubmissionResponse>(
       `/api/v1/submissions/${encodeURIComponent(submissionId)}`,
+      { signal },
     ),
 
-  listEvaluations: (submissionId: string) =>
+  listEvaluations: (submissionId: string, signal?: AbortSignal) =>
     apiClient.get<ListSubmissionEvaluationsResponse>(
       `/api/v1/submissions/${encodeURIComponent(submissionId)}/evaluations`,
+      { signal },
     ),
 
-  getEvaluation: (evaluationId: string) =>
+  getEvaluation: (evaluationId: string, signal?: AbortSignal) =>
     apiClient.get<GetEvaluationResponse>(
       `/api/v1/evaluations/${encodeURIComponent(evaluationId)}`,
+      { signal },
     ),
 
   uploadAttachment: (file: File, ctx?: AttachmentUploadContext) => {

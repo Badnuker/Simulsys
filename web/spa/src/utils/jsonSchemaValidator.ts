@@ -7,7 +7,7 @@ export interface SchemaValidationError {
   keyword: string;
 }
 
-function createAjv(): Ajv2020 {
+export function createAjv(): Ajv2020 {
   return new Ajv2020({
     allErrors: true,
     strict: false,

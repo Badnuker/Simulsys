@@ -1,0 +1,440 @@
+import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { assessmentsApi } from '../api/assessments';
+import { ApiError } from '../api/client';
+import { problemsApi } from '../api/problems';
+import { submissionsApi } from '../api/submissions';
+import type { AnswerInputSlotProps } from '../components/plugin/AnswerInputSlot';
+import { extractAllowedLanguages } from '../components/widgets/AnswerInputRenderer';
+import type { ProblemGroupSolverProps } from '../components/widgets/ProblemGroupSolver';
+import { useLocale } from '../contexts/LocaleContext';
+import type {
+  CreateSubmissionResponse,
+  PluginUIDescriptor,
+  ProblemRevisionPublic,
+  ProblemSummary,
+  SubmissionView,
+} from '../types/api';
+import { clearAnswerDraft, openAnswerDraft, saveAnswerDraft, type AnswerDraft, type DraftScope } from '../utils/answerDraft';
+import { isAnswerReady } from '../utils/answerReadiness';
+import { buildGroupSubmissionContent, buildInitialMemberAnswer, descriptorKey, mergePreservedGroupAnswers } from '../utils/groupSolving';
+import { validateAgainstJsonSchema, type SchemaValidationError } from '../utils/jsonSchemaValidator';
+
+interface SolveTarget extends DraftScope {
+  recent?: RefObject<RecentPractice | null> | null;
+}
+
+interface SolveInputs {
+  target: SolveTarget;
+  signal: AbortSignal;
+  historyStatus: 'pending' | 'ready' | 'failed';
+  revision: ProblemRevisionPublic;
+  problem: ProblemSummary | null;
+  descriptor: PluginUIDescriptor | null;
+  memberDescriptors: Record<string, PluginUIDescriptor | null>;
+  previous?: SubmissionView;
+}
+
+type Paper = Pick<SolveInputs, 'revision' | 'problem' | 'descriptor' | 'memberDescriptors'>;
+
+export interface RecentPractice {
+  userId: string;
+  paper: Paper;
+  confirmedUntil: number;
+}
+
+async function fetchSnapshot({ problemId, assessment }: SolveTarget, signal: AbortSignal) {
+  if (assessment) {
+    const { revision } = await assessmentsApi.getItemRevision(assessment.assessmentId, assessment.itemId, signal);
+    if (revision?.problem_id !== problemId || revision.id !== assessment.revisionId) return null;
+    return { problem: null, revision, controls: null };
+  }
+  const { problem } = await problemsApi.getForSolve(problemId, signal);
+  const revision = problem.latest_revision;
+  if (problem.id !== problemId || revision?.problem_id !== problemId || revision.id !== problem.latest_revision_id) {
+    return null;
+  }
+  const memberDescriptors: Paper['memberDescriptors'] = {};
+  let descriptor: PluginUIDescriptor | null = null;
+  for (const ui of problem.ui_descriptors) {
+    if (revision.problem_kind === 'group') {
+      memberDescriptors[descriptorKey(ui.plugin_id, ui.requested_version)] = ui;
+    } else if (ui.plugin_id === revision.plugin_id && ui.requested_version === revision.plugin_version) {
+      descriptor = ui;
+    }
+  }
+  return { problem, revision, controls: { descriptor, memberDescriptors } };
+}
+
+type PluginRef = Pick<ProblemRevisionPublic, 'plugin_id' | 'plugin_version'>;
+
+async function fetchDescriptor({ plugin_id, plugin_version }: PluginRef, signal: AbortSignal) {
+  if (!plugin_id || !plugin_version) return null;
+  const result = await problemsApi.getPluginUIDescriptor(plugin_id, plugin_version, signal).catch(() => null);
+  // The server may resolve a compatible newer version; the requested version must match the pin.
+  return result?.plugin_id === plugin_id && result.requested_version === plugin_version ? result : null;
+}
+
+export async function fetchDescriptors(revision: ProblemRevisionPublic, signal: AbortSignal) {
+  const memberDescriptors: SolveInputs['memberDescriptors'] = {};
+  if (revision.problem_kind !== 'group') {
+    return { descriptor: await fetchDescriptor(revision, signal), memberDescriptors };
+  }
+  const requests = new Map<string, Promise<PluginUIDescriptor | null>>();
+  for (const member of revision.group_members ?? []) {
+    const key = descriptorKey(member.plugin_id, member.plugin_version);
+    if (!requests.has(key)) requests.set(key, fetchDescriptor(member, signal));
+  }
+  await Promise.all(Array.from(requests, async ([key, request]) => {
+    memberDescriptors[key] = await request;
+  }));
+  return { descriptor: null, memberDescriptors };
+}
+
+function inputsReady({ revision, descriptor, memberDescriptors }: Paper) {
+  if (revision.problem_kind !== 'group') {
+    return isAnswerReady(revision.plugin_id, descriptor, revision.public_problem_config, revision.statement_md);
+  }
+  // The report tab can resubmit directly, without going through the group solver.
+  return !!revision.group_members?.length && revision.group_members.every((member) =>
+    isAnswerReady(member.plugin_id, memberDescriptors[descriptorKey(member.plugin_id, member.plugin_version)],
+      member.public_problem_config, member.statement_md),
+  );
+}
+
+function validateAnswer(inputs: SolveInputs, content: Record<string, unknown>) {
+  const { descriptor, revision } = inputs;
+  const errors = validateAgainstJsonSchema(descriptor?.answer_payload_schema, content);
+  const spec = descriptor?.ui_schema?.answer_input;
+  if (spec?.widget === 'code_editor') {
+    const field = spec.language_field || 'language';
+    const allowed = extractAllowedLanguages(descriptor?.ui_schema, revision.public_problem_config);
+    const chosen = content[field];
+    if (allowed.length && (typeof chosen !== 'string' || !allowed.includes(chosen))) {
+      errors.push({ field, path: `/${field}`, message: `must be one of: ${allowed.join(', ')}`, keyword: 'enum' });
+    }
+  }
+  return errors;
+}
+
+// A target is stable until the user, problem, assessment item or attempt changes. Only an
+// initial load reads drafts/history. A retry replaces inputs, never the user's live work.
+export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) {
+  const { t } = useLocale();
+  // A cached paper can be replaced without changing the route. Keep the synchronous edit
+  // snapshot bound to that publication; plugin content and files can change in one event.
+  const active = useRef<{ revisionId: string; key: string | null; edits: AnswerDraft } | null>(null);
+  const pending = useRef(new Set<string>());
+  const [inputs, setInputs] = useState<SolveInputs | null>(null);
+  const [failure, setFailure] = useState<{ target: SolveTarget; cause?: unknown } | null>(null);
+  const [reloadCount, setReloadCount] = useState(0);
+  const [retrying, setRetrying] = useState(false);
+  const [retryFailed, setRetryFailed] = useState(false);
+  const [submissions, setSubmissions] = useState<SubmissionView[]>([]);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [draft, setDraft] = useState<AnswerDraft>({});
+  const [draftSaved, setDraftSaved] = useState(false);
+  const [validationErrors, setValidationErrors] = useState<SchemaValidationError[]>([]);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (!target) return;
+    const current = target;
+    const controller = new AbortController();
+    const signal = controller.signal;
+    setFailure(null);
+    setSubmissions([]);
+    setNextCursor(null);
+    setInputs(null);
+    setRetrying(false);
+    setRetryFailed(false);
+    setSubmitting(false);
+    setSubmitError(null);
+    setValidationErrors([]);
+    function show(paper: Paper) {
+      if (active.current?.revisionId !== paper.revision.id) {
+        const { key, edits } = openAnswerDraft(current, paper.revision);
+        active.current = { revisionId: paper.revision.id, key, edits: edits ?? {} };
+        setDraft(active.current.edits);
+        setDraftSaved(Boolean(edits));
+      }
+      setInputs({ target: current, signal, ...paper, historyStatus: 'pending' });
+    }
+
+    async function load() {
+      const { assessment, userId, problemId, recent } = current;
+      const last = recent?.current;
+      const cached = last && last.userId === userId && last.paper.revision.problem_id === problemId &&
+        last.confirmedUntil > performance.now() ? last.paper : null;
+      if (last) last.confirmedUntil = 0;
+      if (cached) show(cached);
+
+      // Recheck access, current revision and enabled UI versions on every entry. The
+      // paper may already be editable, but submission waits for this read and history.
+      const readSignal = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
+      const snapshot = await fetchSnapshot(current, readSignal);
+      if (signal.aborted) return;
+      if (recent) recent.current = null;
+      if (!snapshot || (snapshot.revision.problem_kind === 'group' && !snapshot.revision.group_members?.length)) {
+        active.current = null;
+        setInputs(null);
+        setFailure({ target: current });
+        return;
+      }
+      const { revision, problem } = snapshot;
+      const historyRequest = submissionsApi.list({
+        problem_id: problemId, assessment_id: assessment?.assessmentId, limit: assessment ? 50 : 20,
+      }, readSignal).catch(() => null);
+      const controls = snapshot.controls ?? await fetchDescriptors(revision, readSignal);
+      if (signal.aborted) return;
+      const paper = { revision, problem, ...controls };
+      show(paper);
+      if (recent && userId && inputsReady(paper)) recent.current = { userId, paper, confirmedUntil: 0 };
+
+      // History is not needed to display or edit the paper. Finish restoring untouched
+      // answers before permitting submission, without replacing a concurrent member retry.
+      const history = await historyRequest;
+      if (signal.aborted) return;
+      const rows = history?.submissions ?? [];
+      const list = assessment ? rows.filter((s) => s.assessment_item_id === assessment.itemId) : rows;
+      // Staff can see other participants' submissions. Never seed an editor from their work,
+      // a different publication, or a submission made in another assessment/attempt.
+      const previous = list.find((s) => userId && s.user_id === userId && s.problem_id === problemId &&
+        s.problem_revision_id === revision.id && (s.assessment_id ?? undefined) === assessment?.assessmentId &&
+        (s.assessment_item_id ?? undefined) === assessment?.itemId &&
+        (s.assessment_attempt_id ?? undefined) === assessment?.attemptId);
+      setSubmissions(list);
+      setNextCursor(history?.next_cursor ?? null);
+      setInputs((loaded) => loaded && { ...loaded, previous, historyStatus: history ? 'ready' : 'failed' });
+    }
+    void load().catch((cause: unknown) => {
+      if (!signal.aborted) {
+        if (current.recent) current.recent.current = null;
+        active.current = null;
+        setInputs(null);
+        setFailure({ target: current, cause });
+      }
+    });
+    return () => {
+      controller.abort();
+      active.current = null;
+      pending.current.clear();
+    };
+  }, [target, reloadCount]);
+
+  const ready = useMemo(() => inputs !== null && inputsReady(inputs), [inputs]);
+  const initial = useMemo(() => inputs && inputs.revision.problem_kind !== 'group'
+    ? buildInitialMemberAnswer(inputs.revision, inputs.descriptor) : {}, [inputs]);
+  // Never write the merged view to storage: it contains editor defaults and inherited
+  // answers. A failed history read must not turn an untouched member into a clear.
+  const group = useMemo(() => inputs?.revision.problem_kind === 'group'
+    ? mergePreservedGroupAnswers(inputs.revision.group_members ?? [], draft.group ?? null,
+      inputs.previous?.answer_payload?.content, inputs.memberDescriptors)
+    : null, [inputs, draft.group]);
+  const history = { submissions, setSubmissions, nextCursor, setNextCursor };
+  const reload = () => setReloadCount((n) => n + 1);
+  if (!target || !inputs || inputs.target !== target) {
+    const failed = failure?.target === target;
+    const err = failure?.cause;
+    const code = err instanceof ApiError ? err.code : null;
+    const message = code === 'NO_PUBLISHED_REVISION' ? t('problems.noPublishedRevision')
+      : !target?.assessment && err instanceof ApiError && (err.status === 403 || err.status === 404)
+        ? t('problems.notFound')
+        : err instanceof Error ? err.message : t('solvePage.unavailable');
+    return { ...history, workspace: null, loadError: failed ? { code, message } : null, reload };
+  }
+
+  const { revision, problem, descriptor, memberDescriptors, previous } = inputs;
+  const { assessment, problemId } = target;
+  const isGroup = revision.problem_kind === 'group';
+  const members = revision.group_members ?? [];
+  const inline = descriptor?.ui_schema?.answer_input?.workspace_layout === 'inline_sheet';
+  const content = draft.content ?? previous?.answer_payload?.content ?? initial;
+  const attachments = draft.attachments ?? previous?.answer_payload?.attachments ?? [];
+  const locked = readOnly || submitting;
+  const canSubmit = ready && !locked && inputs.historyStatus !== 'pending';
+  const { signal } = inputs;
+  function currentPaper() {
+    return !signal.aborted && active.current?.revisionId === revision.id ? active.current : null;
+  }
+
+  async function retry(memberId?: string) {
+    const member = memberId ? members.find((m) => m.member_id === memberId) : null;
+    const key = memberId ?? '';
+    if (!target || !currentPaper() || pending.current.has(key) || (isGroup && !member)) return;
+    pending.current.add(key);
+    setRetrying(true);
+    setRetryFailed(false);
+    try {
+      const pin = member ?? revision;
+      const readSignal = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
+      const [fresh, assessmentUI] = await Promise.all([
+        fetchSnapshot(target, readSignal),
+        target.assessment ? fetchDescriptor(pin, readSignal) : null,
+      ]);
+      if (!currentPaper()) return;
+      const desc = fresh?.controls
+        ? member ? fresh.controls.memberDescriptors[descriptorKey(pin.plugin_id, pin.plugin_version)] : fresh.controls.descriptor
+        : assessmentUI;
+      const next = fresh?.revision;
+      const child = member && next?.group_members?.find((m) => m.member_id === memberId);
+      const question = member ? child : next;
+      if (!next || next.id !== revision.id || next.problem_kind !== revision.problem_kind ||
+        (member && child?.child_problem_revision_id !== member.child_problem_revision_id) ||
+        !question || question.plugin_id !== pin.plugin_id || question.plugin_version !== pin.plugin_version ||
+        !isAnswerReady(question.plugin_id, desc, question.public_problem_config, question.statement_md)) {
+        setRetryFailed(true);
+        return;
+      }
+      setInputs((current) => {
+        if (!current || current.target !== target) return current;
+        if (!child) return { ...current, revision: next, descriptor: desc };
+        const updated = current.revision.group_members?.map((m) => m.member_id === memberId ? child : m);
+        return {
+          ...current,
+          revision: { ...current.revision, group_members: updated },
+          memberDescriptors: { ...current.memberDescriptors, [descriptorKey(child.plugin_id, child.plugin_version)]: desc },
+        };
+      });
+    } catch {
+      if (currentPaper()) setRetryFailed(true);
+    } finally {
+      if (!signal.aborted) {
+        pending.current.delete(key);
+        setRetrying(pending.current.size > 0);
+      }
+    }
+  }
+
+  function edit(patch: AnswerDraft) {
+    const session = currentPaper();
+    if (!session || locked) return;
+    session.edits = { ...session.edits, ...patch };
+    setDraft(session.edits);
+    setDraftSaved(Boolean(session.key && saveAnswerDraft(session.key, session.edits)));
+    if (validationErrors.length) setValidationErrors([]);
+    if (submitError) setSubmitError(null);
+  }
+
+  async function submit(onSuccess: (response: CreateSubmissionResponse) => void) {
+    if (!canSubmit || !inputs || !currentPaper()) return;
+    setSubmitError(null);
+    if (!isGroup) {
+      const errors = validateAnswer(inputs, content);
+      setValidationErrors(errors);
+      if (errors.length) return;
+    }
+    setSubmitting(true);
+    try {
+      const payload = {
+        schema_version: '1',
+        content: group ? buildGroupSubmissionContent(members, group.answers, memberDescriptors) : content,
+        attachments,
+      };
+      const result = assessment
+        ? await assessmentsApi.createSubmission(assessment.assessmentId, assessment.itemId, payload, assessment.attemptId)
+        : await submissionsApi.createFreePractice(problemId, payload, revision.id);
+      const session = currentPaper();
+      if (!session) return;
+      if (session.key) clearAnswerDraft(session.key);
+      const submitted = { ...result.submission, answer_payload: result.submission.answer_payload ?? payload };
+      session.edits = group ? { group: { answers: {}, flagged: group.flagged } } : {};
+      setDraft(session.edits);
+      setDraftSaved(false);
+      setSubmissions((prev) => [submitted, ...prev]);
+      setInputs((loaded) => loaded && { ...loaded, previous: submitted, historyStatus: 'ready' });
+      onSuccess(result);
+    } catch (err) {
+      if (currentPaper()) setSubmitError(err instanceof Error ? err.message : t('common.unknownError'));
+    } finally {
+      if (currentPaper()) setSubmitting(false);
+    }
+  }
+
+  const shared = {
+    attachments,
+    onAttachmentsChange: (next: typeof attachments) => {
+      // Ignore uploads that began before a clear or a subsequent attachment edit.
+      if (currentPaper()?.edits.attachments === draft.attachments) edit({ attachments: next });
+    },
+    uploadContext: assessment && { assessmentId: assessment.assessmentId, itemId: assessment.itemId },
+    readOnly: locked,
+  };
+  const workspace: SolveWorkspace = {
+    revision, problem, descriptor, memberDescriptors, previous, inline, ready, canSubmit, draftSaved, historyStatus: inputs.historyStatus, signal,
+    submit, submitError, submitting, validationErrors, retry, retrying, retryFailed,
+    answerProps: {
+      ...shared,
+      descriptor,
+      publicProblemConfig: revision.public_problem_config,
+      statementMd: inline ? revision.statement_md : undefined,
+      showStatement: inline,
+      value: content,
+      onChange: (next) => edit({ content: next }),
+      onClear: () => edit({ content: initial, attachments: [] }),
+      errors: validationErrors,
+    },
+    groupProps: {
+      ...shared,
+      title: revision.title,
+      statementMd: revision.statement_md,
+      members,
+      descriptors: memberDescriptors,
+      answersByMember: group?.answers ?? {},
+      flaggedMembers: group?.flagged ?? [],
+      onMemberAnswerChange: (id, next) => {
+        const edits = currentPaper()?.edits.group;
+        edit({ group: { answers: { ...edits?.answers, [id]: next }, flagged: edits?.flagged ?? [] } });
+      },
+      onToggleFlag: (id) => {
+        const edits = currentPaper()?.edits.group;
+        const flags = edits?.flagged ?? [];
+        edit({
+          group: {
+            answers: edits?.answers ?? {},
+            flagged: flags.includes(id) ? flags.filter((x) => x !== id) : [...flags, id],
+          }
+        });
+      },
+      onRetryMember: retry,
+      submitting,
+      draftSavedLocally: draftSaved,
+      submitError: retryFailed ? t('solvePage.retryFailed') : submitError,
+    },
+  };
+  return { ...history, workspace, loadError: null, reload };
+}
+
+export interface SolveWorkspace extends Omit<SolveInputs, 'target'> {
+  inline: boolean;
+  ready: boolean;
+  canSubmit: boolean;
+  draftSaved: boolean;
+  submit: (onSuccess: (response: CreateSubmissionResponse) => void) => Promise<void>;
+  submitError: string | null;
+  submitting: boolean;
+  validationErrors: SchemaValidationError[];
+  retry: (memberId?: string) => Promise<void>;
+  retrying: boolean;
+  retryFailed: boolean;
+  answerProps: AnswerInputSlotProps;
+  groupProps: Omit<ProblemGroupSolverProps, 'onSubmitGroup'>;
+}
+
+export function SolveUnavailable({ workspace, submitTestId }: { workspace: SolveWorkspace; submitTestId: string }) {
+  const { t } = useLocale();
+  return (
+    <div className="card card-pad">
+      <div className="alert alert-err" role="alert">
+        {t(workspace.retryFailed ? 'solvePage.retryFailed' : 'solvePage.unavailable')}{' '}
+        <button type="button" className="btn btn-sm" data-testid="retry-answer" disabled={workspace.retrying}
+          onClick={() => void workspace.retry()}>
+          {t(workspace.retrying ? 'common.loading' : 'common.retry')}
+        </button>
+      </div>
+      <button type="button" className="btn btn-primary" data-testid={submitTestId} disabled>
+        {t('problems.submitAnswer')}
+      </button>
+    </div>
+  );
+}
