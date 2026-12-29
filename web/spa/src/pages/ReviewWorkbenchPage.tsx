@@ -38,10 +38,15 @@ interface Paper {
 
 export function ReviewWorkbenchPage() {
   const { user } = useAuth();
-  return user && <ReviewWorkbench key={user.id} user={user} />;
+  const location = useLocation();
+  const [unavailable, setUnavailable] = useState(false);
+  const onUnavailable = useCallback(() => setUnavailable(true), []);
+  useEffect(() => setUnavailable(false), [location, user?.id]);
+  if (unavailable) return <UnavailablePage />;
+  return user && <ReviewWorkbench key={user.id} user={user} onUnavailable={onUnavailable} />;
 }
 
-function ReviewWorkbench({ user }: { user: User }) {
+function ReviewWorkbench({ user, onUnavailable }: { user: User; onUnavailable: () => void }) {
   const { t, locale } = useLocale();
   const [params] = useSearchParams();
   const { hash } = useLocation();
@@ -69,11 +74,10 @@ function ReviewWorkbench({ user }: { user: User }) {
   const [submitting, setSubmitting] = useState(false);
   const [failed, setFailed] = useState(false);
   const error = failed ? t('common.unknownError') : null;
-  const [unavailable, setUnavailable] = useState(false);
   const handleError = useCallback((err: unknown) => {
-    if (err instanceof ApiError && [400, 403, 404].includes(err.status)) setUnavailable(true);
+    if (err instanceof ApiError && [400, 403, 404].includes(err.status)) onUnavailable();
     else setFailed(true);
-  }, []);
+  }, [onUnavailable]);
   const [notice, setNotice] = useState(0);
   const [advanceTo, setAdvanceTo] = useState<URLSearchParams>();
   const [preferredMember, setPreferredMember] = useState<string>();
@@ -137,7 +141,7 @@ function ReviewWorkbench({ user }: { user: User }) {
     ]).then(([assessment, list]) => {
       if (!active) return;
       if (user.global_role !== 'admin' && !assessment.my_roles?.some(role => role === 'manager' || role === 'grader')) {
-        setUnavailable(true);
+        onUnavailable();
         return;
       }
       setLoadedScope(scope);
@@ -170,7 +174,7 @@ function ReviewWorkbench({ user }: { user: User }) {
       const { submission } = await submissionsApi.get(id);
       if (!active) return;
       if (submission.assessment_id !== assessment || !submission.assessment_item_id || !submission.active_evaluation_id) {
-        setUnavailable(true);
+        onUnavailable();
         return;
       }
       const run = submission.active_evaluation_id;
@@ -229,7 +233,7 @@ function ReviewWorkbench({ user }: { user: User }) {
     reload();
   }
 
-  if (unavailable || params.get('assessmentId') === '' || selected === '' ||
+  if (params.get('assessmentId') === '' || selected === '' ||
     (selected && !params.get('assessmentId')) || (memberId !== null && (!selected || (current && !member)))) {
     return <UnavailablePage />;
   }
@@ -305,7 +309,7 @@ function ReviewWorkbench({ user }: { user: User }) {
             history={member ? current.history.filter(rec => rec.member_id === member.member_id) : current.history}
             points={member?.points ?? detail.items.find(item => item.id === itemId)?.max_points}
             allowWaive={canWaiveLatePenalty(user.global_role, detail.my_roles)} submitting={submitting}
-            setSubmitting={setSubmitting} saved={saved} reload={reload} onRevoked={() => setUnavailable(true)} />
+            setSubmitting={setSubmitting} saved={saved} reload={reload} onRevoked={onUnavailable} />
         </ProblemImageSource.Provider>
       </div> : selected && !error && <p>{t('common.loading')}</p>}
     </div>

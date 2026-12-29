@@ -215,6 +215,9 @@ it.each([
   await screen.findByRole('heading', { name: '页面不可用' });
   expect(screen.queryByText(/Private essay/)).not.toBeInTheDocument();
   expect(screen.getByLabelText('Address')).toHaveTextContent(link);
+  await userEvent.click(within(screen.getByRole('complementary')).getByRole('link', { name: '人工评阅' }));
+  expect(await screen.findByRole('heading', { name: '人工评阅工作台' })).toBeVisible();
+  await waitFor(() => expect(screen.getByRole('combobox', { name: '选择测评活动' })).toHaveDisplayValue('Lab seminar'));
 });
 it('a student manager stages item changes, can cancel discard and retry the exact edit without starting an attempt', async () => {
   const changes: unknown[] = [];
