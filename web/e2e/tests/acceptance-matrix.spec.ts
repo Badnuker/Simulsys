@@ -899,6 +899,96 @@ test.describe('Network condition matrix', () => {
     }
   });
 
+  test('group results separate automatic points, self-check and pending assessment marks', async ({ browser, stack }) => {
+    const studentName = unique('mx_portion');
+    const admin = await apiLogin(browser, stack, stack.adminUser, stack.adminPass);
+    await importUsers(admin, stack, [{ username: studentName, global_role: 'student' }]);
+    const { context, page } = await uiLogin(browser, stack, studentName, PASSWORD);
+    try {
+      const essay = {
+        member_id: 'essay', title: 'Proof', statement_md: 'Explain the rule.',
+        plugin_id: 'builtin.subjective', plugin_version: '1.0.0', points: 40,
+        draft_config: {
+          answer_mode: 'online', show_reference_in_practice: true,
+          manual_grading: { mode: 'holistic', max_points: 10, reference_answer_md: 'Worked solution' },
+        },
+      };
+      const automatic = [
+        { ...objectiveKindCases[0].config },
+        { ...objectiveKindCases[1].config, partial_credit_mode: 'half_credit' },
+        {
+          kind: 'multi_choice', partial_credit_mode: 'proportional', answer_key: ['a', 'b', 'c', 'd'],
+          options: ['a', 'b', 'c', 'd', 'e'].map(option_id => ({ option_id, content_md: option_id })),
+        },
+      ].map((draft_config, i) => ({
+        member_id: `q${i}`, title: `Question ${i}`, statement_md: `Select the right options for question ${i}.`,
+        plugin_id: 'builtin.objective', plugin_version: '1.0.0', points: i === 2 ? 40 : 10, draft_config,
+      }));
+      async function publishGroup(items: Record<string, unknown>[]) {
+        const id = await createProblem(admin, {
+          title: unique('Portions'), statement_md: 'Read carefully.', visibility: 'public', problem_kind: 'group',
+        });
+        const inline = await admin.request.post(`/api/v1/problems/${id}/group/inline-members`, {
+          headers: admin.headers, data: { expected_draft_version: 1, items },
+        });
+        expect(inline.status(), await inline.text()).toBe(201);
+        await publishProblem(admin, id);
+        return id;
+      }
+      async function answer() {
+        await page.getByTestId('group-member-section-q0').getByTestId('objective-option-opt_b').getByRole('radio').check();
+        await page.getByTestId('group-member-section-q1').getByTestId('objective-option-opt_a').getByRole('checkbox').check();
+      }
+      const proof = page.getByTestId('group-member-section-essay').getByTestId('markdown-editor-textarea');
+      const submit = page.getByTestId('group-submit-btn');
+      const banner = page.getByTestId('group-member-status-pills');
+      const mixed = await publishGroup([...automatic, essay]);
+      await page.goto(`/problems/${mixed}`);
+      await answer();
+      for (const option of ['a', 'b', 'c']) {
+        await page.getByTestId('group-member-section-q2').getByTestId(`objective-option-${option}`).getByRole('checkbox').check();
+      }
+      await proof.fill('My own proof');
+      await submit.click();
+      await expect(banner).toContainText(/自动评测部分|Automatic portion/);
+      await expect(banner).toContainText('45 / 60');
+      await expect(banner).toContainText(/自主对照范围|Self-check coverage/);
+      await expect(banner).toContainText(/40 (分|pts)/);
+      await expect(page.getByTestId('subpage-report')).not.toContainText(/(45|75)\s*\/\s*100|75%/);
+      await page.reload();
+      const comparison = page.getByTestId('group-member-report-essay');
+      await expect(comparison).toContainText('My own proof');
+      await expect(comparison).toContainText('Worked solution');
+      await expect(banner).toContainText('45 / 60');
+
+      const pure = await publishGroup([essay]);
+      await page.goto(`/problems/${pure}`);
+      await proof.fill('Another attempt');
+      await submit.click();
+      await expect(comparison).toContainText('Another attempt');
+      await expect(page.getByTestId('report-verdict-value')).toContainText(/自主对照|Self-check/);
+      await expect(page.getByTestId('report-score-value')).not.toContainText(/\d/);
+      await expect(banner).not.toContainText(/40|\d+\s*\/\s*\d+/);
+
+      const exam = await publishGroup([...automatic.slice(0, 2), { ...essay, points: 80 }]);
+      const assessment = await createAssessment(admin, unique('Progress'));
+      await addAssessmentItem(admin, assessment, exam);
+      const attempt = await page.request.post(`/api/v1/assessments/${assessment}/attempts`, {
+        headers: await csrfHeadersFromPage(page, stack.baseUrl),
+      });
+      expect(attempt.status(), await attempt.text()).toBe(201);
+      await page.goto(`/assessments/${assessment}`);
+      await answer();
+      await proof.fill('Please review');
+      await submit.click();
+      await expect(banner).toContainText('15 / 20');
+      await expect(banner).toContainText(/80 (分|pts)/);
+      await expect(page.getByTestId('report-score-value')).not.toContainText(/\d/);
+    } finally {
+      await context.close();
+      await admin.context.close();
+    }
+  });
   test('assessment group renders only after two out-of-order descriptor responses both complete and then grades', async ({ browser, stack }) => {
     const suffix = randomUUID().slice(0, 8);
     const studentName = `mx_order_${suffix}`;

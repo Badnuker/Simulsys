@@ -2,6 +2,7 @@ package evaluation
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"sync"
@@ -14,6 +15,7 @@ import (
 	"simulsys/internal/panel/blobstore"
 	"simulsys/internal/panel/store"
 	"simulsys/internal/shared/gradereport"
+	"simulsys/manualgrading"
 )
 
 // GradebookProjector is invoked inside the exact same PostgreSQL transaction as Evaluation
@@ -177,6 +179,7 @@ func (l *Lifecycle) RecomputeGroupParentTx(
 		return parent, nil
 	}
 
+	wasScored := parent.EffectiveNormalizedScore != nil
 	agg := AggregateGroupChildren(children, now)
 	if err := l.evaluations.UpdateGroupAggregateTx(
 		ctx, tx, parent.ID,
@@ -218,13 +221,29 @@ func (l *Lifecycle) RecomputeGroupParentTx(
 		sub.EffectiveVerdict = parent.Verdict
 		sub.EffectiveNormalizedScore = parent.EffectiveNormalizedScore
 		sub.EffectivePoints = nil
-		if parentTerminalOrReview || parent.Status == gradereport.StatusFailed || parent.Status == gradereport.StatusCanceled {
+		// A single-member rejudge can reopen a previously scored parent.
+		if wasScored || parentTerminalOrReview || parent.Status == gradereport.StatusFailed || parent.Status == gradereport.StatusCanceled {
 			if err := l.runGradebookProjectorsTx(ctx, tx, sub, parent); err != nil {
 				return store.Evaluation{}, err
 			}
 		}
 	}
 	return parent, nil
+}
+
+// PracticeReport identifies non-scoring practice by the frozen grading contract,
+// including members completed locally without dispatching a work unit.
+func PracticeReport(rev store.ProblemRevision) *gradereport.GradeReport {
+	var cfg struct {
+		Grading struct {
+			Mode string `json:"mode"`
+		} `json:"manual_grading"`
+	}
+	if json.Unmarshal(rev.ProblemConfigJSON, &cfg) != nil || (cfg.Grading.Mode != manualgrading.Holistic && cfg.Grading.Mode != manualgrading.Analytic) {
+		return nil
+	}
+	verdict := gradereport.VerdictSelfCheck
+	return &gradereport.GradeReport{Verdict: &verdict}
 }
 
 // GroupAggregateResult holds the pure deterministic aggregation of Problem Group child Evaluations.
@@ -244,8 +263,8 @@ func AggregateGroupChildren(children []store.Evaluation, now time.Time) GroupAgg
 		totalPoints       float64
 		weightedAuto      float64
 		weightedEffective float64
-		anyAutoScored     bool
-		anyEffScored      bool
+		autoCount         int
+		selfCheck         bool
 		openCount         int
 		awaitingCount     int
 		failedCount       int
@@ -261,11 +280,10 @@ func AggregateGroupChildren(children []store.Evaluation, now time.Time) GroupAgg
 		totalPoints += pts
 		if c.AutoNormalizedScore != nil {
 			weightedAuto += (*c.AutoNormalizedScore) * pts
-			anyAutoScored = true
+			autoCount++
 		}
 		if c.EffectiveNormalizedScore != nil {
 			weightedEffective += (*c.EffectiveNormalizedScore) * pts
-			anyEffScored = true
 		}
 		switch c.Status {
 		case gradereport.StatusPending, gradereport.StatusRunning:
@@ -278,6 +296,9 @@ func AggregateGroupChildren(children []store.Evaluation, now time.Time) GroupAgg
 			canceledCount++
 		case gradereport.StatusCompleted:
 			completedCount++
+			if c.Verdict != nil && *c.Verdict == gradereport.VerdictSelfCheck {
+				selfCheck = true
+			}
 		}
 	}
 
@@ -295,26 +316,14 @@ func AggregateGroupChildren(children []store.Evaluation, now time.Time) GroupAgg
 		return norm
 	}
 
-	var autoScorePtr, effScorePtr *float64
-	if anyAutoScored {
-		v := clampScore(weightedAuto)
-		autoScorePtr = &v
-	}
-	if anyEffScored {
-		v := clampScore(weightedEffective)
-		effScorePtr = &v
-	}
-
 	total := len(children)
 	done := completedCount + awaitingCount
 	if openCount > 0 {
 		return GroupAggregateResult{
-			Status:         gradereport.StatusRunning,
-			Verdict:        nil,
-			AutoScore:      autoScorePtr,
-			EffectiveScore: effScorePtr,
-			Summary:        fmt.Sprintf("%d/%d members evaluated", done, total),
-			FinishedAt:     nil,
+			Status:     gradereport.StatusRunning,
+			Verdict:    nil,
+			Summary:    fmt.Sprintf("%d/%d members evaluated", done, total),
+			FinishedAt: nil,
 		}
 	}
 	if failedCount > 0 {
@@ -339,31 +348,24 @@ func AggregateGroupChildren(children []store.Evaluation, now time.Time) GroupAgg
 		}
 	}
 	if awaitingCount > 0 {
-		zero := 0.0
-		if effScorePtr == nil {
-			effScorePtr = &zero
-		}
-		if autoScorePtr == nil {
-			autoScorePtr = &zero
-		}
 		return GroupAggregateResult{
-			Status:         gradereport.StatusAwaitingReview,
-			Verdict:        nil,
-			AutoScore:      autoScorePtr,
-			EffectiveScore: effScorePtr,
-			Summary:        fmt.Sprintf("%d/%d members awaiting review", awaitingCount, total),
-			FinishedAt:     &now,
+			Status:     gradereport.StatusAwaitingReview,
+			Summary:    fmt.Sprintf("%d/%d members awaiting review", awaitingCount, total),
+			FinishedAt: &now,
 		}
 	}
 
-	finalScore := 0.0
-	if effScorePtr != nil {
-		finalScore = *effScorePtr
-	} else {
-		effScorePtr = &finalScore
+	// A normalized score always describes the entire group. Partial points
+	// remain on the individual members, never scaled to the whole paper.
+	if selfCheck {
+		verdict := gradereport.VerdictSelfCheck
+		return GroupAggregateResult{Status: gradereport.StatusCompleted, Verdict: &verdict, FinishedAt: &now}
 	}
-	if autoScorePtr == nil {
-		autoScorePtr = &finalScore
+	finalScore := clampScore(weightedEffective)
+	var autoScorePtr *float64
+	if autoCount == total {
+		v := clampScore(weightedAuto)
+		autoScorePtr = &v
 	}
 	var verdict string
 	switch {
@@ -378,7 +380,7 @@ func AggregateGroupChildren(children []store.Evaluation, now time.Time) GroupAgg
 		Status:         gradereport.StatusCompleted,
 		Verdict:        &verdict,
 		AutoScore:      autoScorePtr,
-		EffectiveScore: effScorePtr,
+		EffectiveScore: &finalScore,
 		Summary:        fmt.Sprintf("%d/%d members completed", completedCount, total),
 		FinishedAt:     &now,
 	}

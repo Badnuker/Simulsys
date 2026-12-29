@@ -39,7 +39,7 @@ func rejudgeScore(t *testing.T, actor *testkit.CookieClient, path string, sub se
 		t.Fatalf("gradebook should have the one submitted item: %+v", out.Scores)
 	}
 	s := out.Scores[0]
-	if s.SubmissionID == nil || *s.SubmissionID != sub.Submission.ID || s.Points != points || s.SubmissionCount != 1 || !reflect.DeepEqual(s.NormalizedScore, normalized) {
+	if s.SubmissionID == nil || *s.SubmissionID != sub.Submission.ID || (s.Points == nil) != (normalized == nil) || s.Points != nil && *s.Points != points || s.SubmissionCount != 1 || !reflect.DeepEqual(s.NormalizedScore, normalized) {
 		t.Fatalf("gradebook mismatch: %+v, want %v points on %s", s, points, sub.Submission.ID)
 	}
 	return s

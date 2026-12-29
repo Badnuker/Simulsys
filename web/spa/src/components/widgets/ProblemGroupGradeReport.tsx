@@ -8,15 +8,16 @@ import type {
   MemberEvaluationView,
   PluginUIDescriptor,
   ReviewKind,
+  SubmissionView,
 } from '../../types/api';
 import {
-  formatNormalizedScore,
   verdictBadgeClass,
 } from '../../utils/format';
 import { descriptorKey } from '../../utils/groupSolving';
 import { reviewScore, startReviewScore } from '../../utils/reviewValidation';
 import { ReviewScoreFields } from './ReviewScoreFields';
 import { SafeMarkdown } from './SafeMarkdown';
+import { SelfCheckComparison } from './SelfCheckComparison';
 import { ReviewFeedback } from './ReviewFeedback';
 import { PluginSlotFrame } from '../plugin/PluginSlotFrame';
 import { extractObjectiveReportMeta, ObjectiveGradeCard } from './ObjectiveGradeCard';
@@ -24,6 +25,7 @@ import { extractObjectiveReportMeta, ObjectiveGradeCard } from './ObjectiveGrade
 export interface ProblemGroupGradeReportProps {
   evaluation: EvaluationView;
   submissionId: string;
+  submission?: SubmissionView;
   memberEvaluations: MemberEvaluationView[];
   memberDescriptors?: Record<string, PluginUIDescriptor | null>;
   slotMode?: 'readonly' | 'review';
@@ -54,6 +56,7 @@ function isPureObjectiveReport(members: MemberEvaluationView[]): boolean {
 export function ProblemGroupGradeReport({
   evaluation,
   submissionId,
+  submission,
   memberEvaluations,
   memberDescriptors = {},
   slotMode = 'readonly',
@@ -119,7 +122,7 @@ export function ProblemGroupGradeReport({
     setActionError(null);
     setActionNotice(null);
     try {
-      await assessmentsApi.createReview(evaluation.id, {
+      await assessmentsApi.createReview(reviewingMember.evaluation_id, {
         member_id: reviewingMember.member_id,
         expected_review_seq: reviewingMember.next_review_seq ?? 0,
         kind: reviewKind,
@@ -143,28 +146,28 @@ export function ProblemGroupGradeReport({
     [memberEvaluations],
   );
 
-  const totalMaxPoints = useMemo(
-    () => memberEvaluations.reduce((acc, m) => acc + (m.points || 0), 0),
-    [memberEvaluations],
-  );
-  const totalEarnedPoints = useMemo(() => {
-    let any = false;
-    let sum = 0;
-    for (const m of memberEvaluations) {
-      if (m.earned_points != null) {
-        any = true;
-        sum += m.earned_points;
-      }
+  let scored = 0;
+  let earned = 0;
+  let selfCheck = 0;
+  let pending = 0;
+  for (const member of memberEvaluations) {
+    if (member.verdict === 'SelfCheck') {
+      selfCheck += member.points;
+    } else if (member.status === 'Completed' && member.earned_points != null) {
+      scored += member.points;
+      earned += member.earned_points;
+    } else if (member.status === 'Pending' || member.status === 'Running' || member.status === 'AwaitingReview') {
+      pending += member.points;
     }
-    return any ? sum : null;
-  }, [memberEvaluations]);
+  }
+
+  function points(value: number) {
+    return Number(value.toFixed(2));
+  }
 
   function formatMemberPillStatus(m: MemberEvaluationView): string {
     if (m.earned_points != null && m.status === 'Completed') {
-      const earnedStr = Number.isInteger(m.earned_points)
-        ? String(m.earned_points)
-        : m.earned_points.toFixed(1);
-      return `${earnedStr}/${m.points}`;
+      return `${points(m.earned_points)}/${m.points}`;
     }
     if (m.verdict) {
       return t(`verdicts.${m.verdict}` as TranslationKey);
@@ -190,13 +193,17 @@ export function ProblemGroupGradeReport({
           }}
         >
           <strong>{t('groupReport.memberOverviewTitle')}</strong>
-          {totalEarnedPoints != null && (
+          {scored > 0 && (
             <span className="badge badge-accent mono" data-testid="group-report-total-points">
-              {Number.isInteger(totalEarnedPoints)
-                ? totalEarnedPoints
-                : totalEarnedPoints.toFixed(1)}{' '}
-              / {totalMaxPoints} {t('problems.pointsUnit')}
+              {selfCheck > 0 ? `${t('groupReport.automatic')} ` : evaluation.status !== 'Completed' && `${t('groupReport.scored')} `}
+              {points(earned)} / {points(scored)} {t('problems.pointsUnit')}
             </span>
+          )}
+          {selfCheck > 0 && scored > 0 && (
+            <span>{t('groupReport.selfCheck')} {points(selfCheck)} {t('problems.pointsUnit')}</span>
+          )}
+          {pending > 0 && (
+            <span>{t('groupReport.pending')} {points(pending)} {t('problems.pointsUnit')}</span>
           )}
         </div>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
@@ -258,11 +265,11 @@ export function ProblemGroupGradeReport({
                 )}
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                <span className="mono" style={{ fontSize: '13px', fontWeight: 600 }}>
-                  {m.earned_points != null
-                    ? `${Number.isInteger(m.earned_points) ? m.earned_points : m.earned_points.toFixed(1)} / ${m.points} ${t('problems.pointsUnit')}`
-                    : `${formatNormalizedScore(m.effective_normalized_score ?? null)} (${m.points} ${t('problems.pointsUnit')})`}
-                </span>
+                {m.earned_points != null && (
+                  <span className="mono" style={{ fontSize: '13px', fontWeight: 600 }}>
+                    {points(m.earned_points)} / {m.points} {t('problems.pointsUnit')}
+                  </span>
+                )}
                 {canRejudgeMembers && (
                   <button
                     type="button"
@@ -276,7 +283,7 @@ export function ProblemGroupGradeReport({
                       : t('groupReport.rejudgeMemberBtn')}
                   </button>
                 )}
-                {canReviewMembers &&
+                {canReviewMembers && m.verdict !== 'SelfCheck' &&
                   (m.status === 'AwaitingReview' || m.status === 'Completed') && (
                     <button
                       type="button"
@@ -308,6 +315,8 @@ export function ProblemGroupGradeReport({
                 <div className="alert" data-testid={`group-member-awaiting-review-${m.member_id}`}>
                   {t('report.awaitingReviewNotice')}
                 </div>
+              ) : m.report?.self_check && submission ? (
+                <SelfCheckComparison submission={submission} memberId={m.member_id} evaluationId={m.evaluation_id} report={m.report} />
               ) : objMeta && m.report ? (
                 <ObjectiveGradeCard
                   meta={objMeta}

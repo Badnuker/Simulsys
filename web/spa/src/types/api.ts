@@ -858,7 +858,7 @@ export interface AssessmentItemScore {
   assessment_item_id: string;
   best_or_latest_submission_id?: string | null;
   effective_normalized_score?: number | null;
-  effective_points: number;
+  effective_points: number | null;
   effective_verdict?: Verdict | string | null;
   submission_count: number;
   updated_at: string;

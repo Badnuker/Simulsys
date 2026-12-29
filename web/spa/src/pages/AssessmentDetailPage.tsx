@@ -1137,7 +1137,7 @@ export function AssessmentDetailPage() {
                     <tr key={`${s.user_id}-${s.assessment_item_id}`}>
                       <td className="mono">{s.user_id}</td>
                       <td className="mono" title={s.assessment_item_id}>{shortId(s.assessment_item_id)}</td>
-                      <td className="mono">{s.effective_points.toFixed(2)}</td>
+                      <td className="mono">{s.effective_points?.toFixed(2) ?? '—'}</td>
                       <td>
                         {s.effective_verdict ? (
                           <span className={`badge ${verdictBadgeClass(s.effective_verdict)}`}>

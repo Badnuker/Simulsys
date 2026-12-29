@@ -113,8 +113,8 @@ const GROUP_EVAL: EvaluationView = {
   trigger_kind: 'initial',
   status: 'AwaitingReview',
   verdict: null,
-  auto_normalized_score: 0.4,
-  effective_normalized_score: 0.4,
+  auto_normalized_score: null,
+  effective_normalized_score: null,
   summary: '1/2 members awaiting review',
   member_evaluations: MEMBER_EVALS,
   created_at: '2026-01-02T00:00:00Z',
@@ -197,7 +197,7 @@ describe('Problem Group Review Workbench & Per-Member Report Actions', () => {
           active_evaluation_id: 'ev-parent',
           rejudge_in_progress: false,
           effective_status: 'AwaitingReview',
-          effective_normalized_score: 0.4,
+          effective_normalized_score: null,
           has_review_record: false,
           late_waived: false,
           created_at: '2026-01-02T00:00:00Z',
@@ -225,7 +225,7 @@ describe('Problem Group Review Workbench & Per-Member Report Actions', () => {
         active_evaluation_id: 'ev-parent',
         rejudge_in_progress: false,
         effective_status: 'AwaitingReview',
-        effective_normalized_score: 0.4,
+        effective_normalized_score: null,
         has_review_record: false,
         late_waived: false,
         created_at: '2026-01-02T00:00:00Z',
@@ -316,7 +316,7 @@ describe('Problem Group Review Workbench & Per-Member Report Actions', () => {
     fireEvent.click(screen.getByTestId('submit-review-btn'));
 
     await waitFor(() => {
-      expect(assessmentsApi.createReview).toHaveBeenCalledWith('ev-parent', {
+      expect(assessmentsApi.createReview).toHaveBeenCalledWith('ev-m-sa', {
         member_id: 'm_sa',
         expected_review_seq: 0,
         kind: 'initial_review',
@@ -399,7 +399,7 @@ describe('Problem Group Review Workbench & Per-Member Report Actions', () => {
     fireEvent.click(screen.getByTestId('member-review-submit-btn'));
 
     await waitFor(() => {
-      expect(assessmentsApi.createReview).toHaveBeenCalledWith('ev-parent', {
+      expect(assessmentsApi.createReview).toHaveBeenCalledWith('ev-m-sa', {
         member_id: 'm_sa',
         expected_review_seq: 0,
         kind: 'initial_review',

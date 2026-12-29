@@ -143,6 +143,20 @@ func (s *SubmissionService) CreateReview(ctx context.Context, actor *auth.Princi
 		if !role.CanCreateReview(self, input.WaiveLatePenalty) {
 			return ErrForbidden
 		}
+		if ev.ParentEvaluationID != nil {
+			if sub.ActiveEvaluationID == nil || *sub.ActiveEvaluationID != *ev.ParentEvaluationID {
+				return ErrConflict
+			}
+			if meta.ParentEvaluationID != nil {
+				latest, err := s.evaluations.GetLatestChildForUpdateTx(ctx, tx, *ev.ParentEvaluationID, *ev.GroupMemberID)
+				if err != nil {
+					return err
+				}
+				if latest.ID != ev.ID {
+					return ErrConflict
+				}
+			}
+		}
 		if ev.Verdict != nil && *ev.Verdict == gradereport.VerdictSelfCheck {
 			return ErrConflict
 		}

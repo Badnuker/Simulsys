@@ -332,6 +332,20 @@ func TestPanel_ProblemGroup_PureObjective_WeightedScore_Unanswered_AndVisibility
 
 	responseJSON(t, student.DoJSON(t, http.MethodPost, "/api/v1/assessments/"+aid+"/attempts", map[string]any{}), http.StatusCreated, nil)
 
+	// An all-blank group finishes in the submission transaction. That response
+	// must follow the same policy as a later evaluation read.
+	var empty service.CreateSubmissionResult
+	responseJSON(t, student.DoJSON(t, http.MethodPost, "/api/v1/assessments/"+aid+"/items/"+itemID+"/submissions", map[string]any{
+		"answer_payload": map[string]any{"schema_version": "1", "content": map[string]any{}},
+	}), http.StatusCreated, &empty)
+	if empty.Submission.EffectiveNormalizedScore != nil || empty.Evaluation.Verdict != nil || empty.Evaluation.AutoNormalizedScore != nil || empty.Evaluation.EffectiveNormalizedScore != nil {
+		t.Fatalf("hidden zero disclosed when submitting: %+v", empty)
+	}
+	blank := waitForGroupEvalStatus(t, admin, empty.Evaluation.ID.String(), time.Second, gradereport.StatusCompleted)
+	if blank.EffectiveNormalizedScore == nil || *blank.EffectiveNormalizedScore != 0 {
+		t.Fatalf("unanswered assessment must be scored zero: %+v", blank)
+	}
+
 	// Submit all correct inside Assessment.
 	var assessSub service.CreateSubmissionResult
 	responseJSON(t, student.DoJSON(t, http.MethodPost, "/api/v1/assessments/"+aid+"/items/"+itemID+"/submissions", map[string]any{
@@ -359,10 +373,8 @@ func TestPanel_ProblemGroup_PureObjective_WeightedScore_Unanswered_AndVisibility
 	if stuDuring.Evaluation.Verdict != nil || stuDuring.Evaluation.EffectiveNormalizedScore != nil {
 		t.Fatalf("expected redacted top-level verdict/score during assessment, got %+v", stuDuring.Evaluation)
 	}
-	for _, me := range stuDuring.Evaluation.MemberEvaluations {
-		if me.Verdict != nil || me.EffectiveNormalizedScore != nil || me.Report != nil {
-			t.Fatalf("expected redacted member evaluation %s during assessment, got %+v", me.MemberID, me)
-		}
+	if len(stuDuring.Evaluation.MemberEvaluations) != 0 {
+		t.Fatalf("hidden members leaked: %+v", stuDuring.Evaluation.MemberEvaluations)
 	}
 
 	// Close assessment -> student now sees full feedback including m2's explanation_md!
@@ -567,7 +579,7 @@ func TestPanel_ProblemGroup_Heterogeneous_Objective_OICoding_AndSubjective_Progr
 		t.Fatalf("expected both members Completed, got %+v", finalOI.MemberEvaluations)
 	}
 
-	// 3. Heterogeneous Group B: Objective (40 pts) + Subjective Problem (60 pts) => parent reaches AwaitingReview with 0.40 progressive score!
+	// Practice keeps earned points on the automatic portion only.
 	groupSA, _ := createAndPublishProblemGroup(t, admin, "Quiz: Objective + Essay", "Read and answer.", "public", []map[string]any{
 		{"member_id": "m_obj", "source_problem_id": objID, "pinned_source_revision_id": objRev, "points": 40},
 		{"member_id": "m_sa", "source_problem_id": saID, "pinned_source_revision_id": saRev, "points": 60},
@@ -584,12 +596,9 @@ func TestPanel_ProblemGroup_Heterogeneous_Objective_OICoding_AndSubjective_Progr
 		},
 	}), http.StatusCreated, &subSA)
 
-	evSA := waitForGroupEvalStatus(t, student, subSA.Evaluation.ID.String(), 15*time.Second, gradereport.StatusAwaitingReview)
-	if evSA.Verdict != nil {
-		t.Fatalf("expected nil verdict while AwaitingReview, got %v", *evSA.Verdict)
-	}
-	if evSA.EffectiveNormalizedScore == nil || math.Abs(*evSA.EffectiveNormalizedScore-0.40) > 1e-6 {
-		t.Fatalf("expected progressive score 0.40 while subjective awaits review, got %v", evSA.EffectiveNormalizedScore)
+	evSA := waitForGroupEvalStatus(t, student, subSA.Evaluation.ID.String(), 15*time.Second, gradereport.StatusAwaitingReview, gradereport.StatusCompleted)
+	if evSA.Status != gradereport.StatusCompleted || evSA.EffectiveNormalizedScore != nil || evSA.AutoNormalizedScore != nil {
+		t.Fatalf("mixed practice must finish without a whole-group score: %+v", evSA)
 	}
 	if len(evSA.MemberEvaluations) != 2 {
 		t.Fatalf("expected 2 member evaluations, got %d", len(evSA.MemberEvaluations))
@@ -597,7 +606,28 @@ func TestPanel_ProblemGroup_Heterogeneous_Objective_OICoding_AndSubjective_Progr
 	if evSA.MemberEvaluations[0].Status != gradereport.StatusCompleted || evSA.MemberEvaluations[0].EarnedPoints == nil || math.Abs(*evSA.MemberEvaluations[0].EarnedPoints-40) > 1e-6 {
 		t.Fatalf("expected m_obj Completed with 40/40 immediately, got %+v", evSA.MemberEvaluations[0])
 	}
-	if evSA.MemberEvaluations[1].Status != gradereport.StatusAwaitingReview {
-		t.Fatalf("expected m_sa AwaitingReview, got %+v", evSA.MemberEvaluations[1])
+	essay := evSA.MemberEvaluations[1]
+	if essay.Status != gradereport.StatusCompleted || essay.Verdict == nil || *essay.Verdict != gradereport.VerdictSelfCheck || essay.EarnedPoints != nil || essay.Report == nil || essay.Report.SelfCheck == nil {
+		t.Fatalf("expected unscored self-check feedback: %+v", essay)
+	}
+
+	pure, _ := createAndPublishProblemGroup(t, admin, "Independent practice", "", "public", []map[string]any{
+		{"member_id": "essay", "source_problem_id": saID, "pinned_source_revision_id": saRev, "points": 10},
+	})
+	practicePath := "/api/v1/problems/" + pure + "/submissions"
+	responseJSON(t, student.DoJSON(t, http.MethodPost, practicePath, map[string]any{
+		"answer_payload": map[string]any{"schema_version": "1", "content": map[string]any{}},
+	}), http.StatusBadRequest, nil)
+	var written service.CreateSubmissionResult
+	responseJSON(t, student.DoJSON(t, http.MethodPost, practicePath, map[string]any{
+		"answer_payload": map[string]any{"schema_version": "1", "content": map[string]any{
+			"essay": map[string]any{"text": "My detailed response."},
+		}},
+	}), http.StatusCreated, &written)
+	for _, id := range []string{written.Evaluation.ID.String(), rejudgeSubmission(t, admin, written.Submission.ID, nil).ID.String()} {
+		result := waitForGroupEvalStatus(t, student, id, 5*time.Second, gradereport.StatusCompleted)
+		if result.Verdict == nil || *result.Verdict != gradereport.VerdictSelfCheck || result.EffectiveNormalizedScore != nil || len(result.MemberEvaluations) != 1 || result.MemberEvaluations[0].EarnedPoints != nil || result.MemberEvaluations[0].Report.SelfCheck == nil {
+			t.Fatalf("practice essay counted as zero: %+v", result)
+		}
 	}
 }

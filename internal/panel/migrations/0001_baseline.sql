@@ -283,7 +283,8 @@ CREATE TABLE submissions (
     created_at                 TIMESTAMPTZ NOT NULL,
     submission_order           BIGINT GENERATED ALWAYS AS IDENTITY,
     CHECK (effective_verdict IS DISTINCT FROM 'SelfCheck' OR (
-        assessment_id IS NULL AND effective_status = 'Completed' AND NOT has_review_record
+        -- An automatic sibling in a mixed group may have a score override.
+        assessment_id IS NULL AND effective_status = 'Completed'
         AND effective_normalized_score IS NULL AND effective_points IS NULL
     ))
 );
@@ -483,7 +484,7 @@ CREATE TABLE assessment_item_scores (
     assessment_item_id           UUID NOT NULL REFERENCES assessment_items(id) ON DELETE CASCADE,
     best_or_latest_submission_id UUID REFERENCES submissions(id),
     effective_normalized_score   DOUBLE PRECISION,
-    effective_points             DOUBLE PRECISION NOT NULL DEFAULT 0,
+    effective_points             DOUBLE PRECISION,
     effective_verdict            TEXT,
     submission_count             INT NOT NULL DEFAULT 0,
     updated_at                   TIMESTAMPTZ NOT NULL,

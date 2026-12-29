@@ -47,6 +47,15 @@ func (s *SubmissionService) CreateAssessmentSubmission(ctx context.Context, acto
 		if err != nil {
 			return err
 		}
+		// Unanswered groups can finish synchronously, before the first report read.
+		afterClose := assessment.ClosedAt != nil || !now.Before(assessment.EndsAt)
+		visibility := rbac.ResolveVisibility(rbac.SubmissionRoleOwnerStudent, true, policy.DuringAssessment, policy.AfterAssessment, afterClose)
+		result.Evaluation = redactEvaluationView(result.Evaluation, visibility, false)
+		if visibility.Level == rbac.VisibilityNone {
+			result.Submission.EffectiveVerdict = nil
+			result.Submission.EffectiveNormalizedScore = nil
+			result.Submission.EffectivePoints = nil
+		}
 		return a.assessments.ProjectScoresTx(ctx, tx, id, &sub.UserID, &itemID)
 	}))
 	if err == nil && s.enqueuer != nil {

@@ -190,7 +190,7 @@ func TestAssessment_PoliciesAndGradebookRebuild(t *testing.T) {
 		default:
 			t.Fatalf("unexpected item: %+v", score)
 		}
-		if score.SubmissionID == nil || *score.SubmissionID != want.Submission.ID || score.Points != points || score.SubmissionCount != count {
+		if score.SubmissionID == nil || *score.SubmissionID != want.Submission.ID || score.Points == nil || *score.Points != points || score.SubmissionCount != count {
 			t.Fatalf("unexpected score: %+v", score)
 		}
 	}

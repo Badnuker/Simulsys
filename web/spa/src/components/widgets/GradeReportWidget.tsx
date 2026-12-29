@@ -8,6 +8,7 @@ import type {
   EvaluationView,
   MemberEvaluationView,
   PluginUIDescriptor,
+  SubmissionView,
 } from '../../types/api';
 import {
   formatBytes,
@@ -25,6 +26,7 @@ import { ReviewFeedback } from './ReviewFeedback';
 export interface GradeReportWidgetProps {
   evaluation: EvaluationView | null;
   submissionId?: string | null;
+  submission?: SubmissionView;
   connectionMode?: LiveConnectionMode;
   onRefresh?: () => void;
   /** Optional resolved Plugin UI Descriptor for mounting sandboxed `report_viewer` slot. */
@@ -63,6 +65,7 @@ function formatMetrics(metrics?: Record<string, unknown>): string {
 export function GradeReportWidget({
   evaluation,
   submissionId,
+  submission,
   connectionMode = 'idle',
   onRefresh,
   descriptor,
@@ -402,6 +405,7 @@ export function GradeReportWidget({
               evaluation={evaluation}
               submissionId={effectiveSubmissionId}
               memberEvaluations={evaluation.member_evaluations}
+              submission={submission}
               memberDescriptors={memberDescriptors}
               slotMode={slotMode}
               canRejudgeMembers={canRejudgeMembers}

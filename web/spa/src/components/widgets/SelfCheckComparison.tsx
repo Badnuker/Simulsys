@@ -5,10 +5,11 @@ import { formatBytes } from '../../utils/format';
 import { SafeMarkdown } from './SafeMarkdown';
 import { PublicRubric } from './PublicRubric';
 
-export function SelfCheckComparison({ submission, report, evaluationId }: {
+export function SelfCheckComparison({ submission, report, evaluationId, memberId }: {
   submission: SubmissionView;
   report: GradeReport;
   evaluationId: string;
+  memberId?: string;
 }) {
   const { t } = useLocale();
   const paper = report.self_check;
@@ -16,7 +17,8 @@ export function SelfCheckComparison({ submission, report, evaluationId }: {
   const images = `/data/v1/evaluations/${evaluationId}/problem-images`;
   const instructions = paper.public_problem_config.answer_instructions_md;
   const answer = submission.answer_payload;
-  const text = answer?.content.text;
+  const content = memberId ? answer?.content[memberId] : answer?.content;
+  const text = content && typeof content === 'object' && 'text' in content ? content.text : undefined;
   const ownLabel = t('selfCheck.answer');
   const referenceLabel = t('review.referenceSolutionTitle');
   return (
@@ -30,7 +32,7 @@ export function SelfCheckComparison({ submission, report, evaluationId }: {
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 340px), 1fr))', gap: '16px', overflowWrap: 'anywhere' }}>
         <section aria-label={ownLabel} className="card card-pad">
           <strong>{ownLabel}</strong>
-          {typeof text === 'string' && <SafeMarkdown content={text} />}
+          {typeof text === 'string' ? <SafeMarkdown content={text} /> : memberId && <p>{t('groupReport.memberUnanswered')}</p>}
           {!!answer?.attachments?.length && (
             <ul>
               {answer.attachments.map((file, index) => (

@@ -729,7 +729,14 @@ test.describe('Problem Group, 4-Kind Objective, Assessment Shuffling & Security 
       /AwaitingReview|待人工评阅|待评阅/,
       { timeout: 30_000 },
     );
-    await expect(page.getByTestId(`group-member-awaiting-review-${inlineSaMemberId}`)).toBeVisible();
+    await expect(page.getByTestId('group-member-status-pills')).toHaveCount(0);
+    const pending = await page.request.get(`${stack.baseUrl}/api/v1/evaluations/${groupEvalId}`);
+    expect(pending.status()).toBe(200);
+    const { evaluation } = await pending.json();
+    expect(evaluation.status).toBe('AwaitingReview');
+    expect(evaluation.effective_normalized_score).toBeNull();
+    expect(evaluation.auto_normalized_score).toBeNull();
+    expect(evaluation.member_evaluations).toBeUndefined();
 
     // During assessment (score_and_verdict_only): explanation & reference answer MUST be hidden!
     await expect(page.locator('body')).not.toContainText('EXPLANATION_SECRET_HTTP_IS_STATELESS');
@@ -758,6 +765,16 @@ test.describe('Problem Group, 4-Kind Objective, Assessment Shuffling & Security 
     await logoutViaUI(page);
 
     // -------------------------------------------------------------------------
+    await loginViaUI(page, stack.baseUrl, 'stu_pg1', 'StudPass123!');
+    const graded = await page.request.get(`${stack.baseUrl}/api/v1/evaluations/${groupEvalId}`);
+    expect(graded.status()).toBe(200);
+    const total = (await graded.json()).evaluation;
+    expect(total.status).toBe('Completed');
+    expect(total.effective_normalized_score).toBeGreaterThan(0);
+    expect(total.member_evaluations).toBeUndefined();
+    expect(JSON.stringify(total)).not.toContain('Accurate explanation');
+    await logoutViaUI(page);
+
     // 7. Instructor closes Assessment (activating after_assessment = full_feedback)
     // -------------------------------------------------------------------------
     await loginViaUI(page, stack.baseUrl, 'inst_pg', 'InstPass123!');

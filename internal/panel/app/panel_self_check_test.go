@@ -27,7 +27,8 @@ func TestSelfCheck_OnlyAssessmentEntersReview(t *testing.T) {
 	practice := "/api/v1/problems/" + p
 	first := submitSubjective(t, e.stuA, practice, "first proof")
 	second := submitSubjective(t, e.stuA, practice, "second proof")
-	for _, attempt := range []service.CreateSubmissionResult{first, second} {
+	pageBreak := submitSubjective(t, e.stuA, practice, "A\fB")
+	for _, attempt := range []service.CreateSubmissionResult{first, second, pageBreak} {
 		ev := waitForEvaluationStatus(t, e.stuA, attempt, "Completed")
 		if ev.Verdict == nil || *ev.Verdict != "SelfCheck" || ev.AutoNormalizedScore != nil || ev.EffectiveNormalizedScore != nil || ev.Report == nil || ev.Report.Verdict == nil || *ev.Report.Verdict != "SelfCheck" || ev.Report.NormalizedScore != nil || ev.Report.RawScore != nil || ev.Report.RawMaxScore != nil || len(ev.Report.ScoreItems) != 0 {
 			t.Fatalf("practice must complete without scoring: %+v report=%+v", ev, ev.Report)
@@ -54,10 +55,10 @@ func TestSelfCheck_OnlyAssessmentEntersReview(t *testing.T) {
 		}
 	}
 	history := list("verdict=SelfCheck")
-	if len(history) != 2 || history[0].ID != second.Submission.ID || history[1].ID != first.Submission.ID || first.Submission.ID == second.Submission.ID {
+	if len(history) != 3 || history[0].ID != pageBreak.Submission.ID || history[1].ID != second.Submission.ID || history[2].ID != first.Submission.ID || first.Submission.ID == second.Submission.ID {
 		t.Fatalf("wrong practice history: %+v", history)
 	}
-	for i, answer := range []string{"second proof", "first proof"} {
+	for i, answer := range []string{`A\fB`, "second proof", "first proof"} {
 		sub := history[i]
 		if sub.EffectiveStatus != "Completed" || sub.HasReviewRecord || sub.EffectiveNormalizedScore != nil || sub.EffectivePoints != nil || !strings.Contains(string(sub.AnswerPayload), answer) {
 			t.Fatalf("practice changed: %+v", sub)
@@ -74,7 +75,7 @@ func TestSelfCheck_OnlyAssessmentEntersReview(t *testing.T) {
 		Scores []store.AssessmentItemScore `json:"scores"`
 	}
 	responseJSON(t, e.inst1.DoJSON(t, http.MethodGet, path+"/gradebook", nil), http.StatusOK, &book)
-	if len(book.Scores) != 1 || book.Scores[0].SubmissionCount != 1 || book.Scores[0].Points != 15 || book.Scores[0].SubmissionID == nil || *book.Scores[0].SubmissionID != assessed.Submission.ID {
+	if len(book.Scores) != 1 || book.Scores[0].SubmissionCount != 1 || book.Scores[0].Points == nil || *book.Scores[0].Points != 15 || book.Scores[0].SubmissionID == nil || *book.Scores[0].SubmissionID != assessed.Submission.ID {
 		t.Fatalf("practice affected the assessment gradebook: %+v", book.Scores)
 	}
 }

@@ -14,7 +14,7 @@ type AssessmentItemScore struct {
 	AssessmentItemID uuid.UUID  `json:"assessment_item_id"`
 	SubmissionID     *uuid.UUID `json:"best_or_latest_submission_id"`
 	NormalizedScore  *float64   `json:"effective_normalized_score"`
-	Points           float64    `json:"effective_points"`
+	Points           *float64   `json:"effective_points"`
 	Verdict          *string    `json:"effective_verdict"`
 	SubmissionCount  int        `json:"submission_count"`
 	UpdatedAt        time.Time  `json:"updated_at"`
@@ -52,7 +52,9 @@ func (s *AssessmentStore) ProjectScoresTx(ctx context.Context, tx pgx.Tx, id uui
       END AS normalized_score,
  CASE WHEN EXISTS(
         SELECT 1 FROM review_records rr
-        WHERE (rr.evaluation_id=e.id OR rr.evaluation_id IN (SELECT c.id FROM evaluations c WHERE c.parent_evaluation_id=e.id))
+        WHERE (rr.evaluation_id=e.id OR rr.evaluation_id IN (
+          SELECT DISTINCT ON (c.group_member_id) c.id FROM evaluations c
+          WHERE c.parent_evaluation_id=e.id ORDER BY c.group_member_id,c.eval_seq DESC))
           AND rr.waive_late_penalty
       )
       THEN 0 ELSE s.late_penalty_ratio END AS penalty,
@@ -76,7 +78,7 @@ func (s *AssessmentStore) ProjectScoresTx(ctx context.Context, tx pgx.Tx, id uui
  )
  INSERT INTO assessment_item_scores (`+scoreColumns+`)
  SELECT assessment_id,user_id,assessment_item_id,CASE WHEN submission_count>0 THEN id END,
- normalized_score,COALESCE(points,0),CASE WHEN submission_count>0 THEN verdict END,submission_count,updated_at FROM selected
+ normalized_score,points,CASE WHEN submission_count>0 THEN verdict END,submission_count,updated_at FROM selected
  ON CONFLICT (assessment_id,user_id,assessment_item_id) DO UPDATE SET
  (best_or_latest_submission_id,effective_normalized_score,effective_points,effective_verdict,submission_count,updated_at)=
  (excluded.best_or_latest_submission_id,excluded.effective_normalized_score,excluded.effective_points,excluded.effective_verdict,excluded.submission_count,excluded.updated_at)`, id, user, item)

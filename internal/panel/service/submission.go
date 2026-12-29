@@ -856,6 +856,10 @@ func (s *SubmissionService) applyObjectiveFeedbackVisibilityForRevision(
 }
 
 func redactEvaluationView(ev EvaluationView, v rbac.VisibilityPolicy, reviewed bool) EvaluationView {
+	// Child overrides do not set a latest_review_id on the group parent.
+	if v.Level == rbac.VisibilityScoreAndVerdictOnly && ev.AutoNormalizedScore != nil && ev.EffectiveNormalizedScore != nil && *ev.AutoNormalizedScore != *ev.EffectiveNormalizedScore {
+		reviewed = true
+	}
 	redacted := v.RedactEvaluationFields(rbac.EvaluationSummaryFields{
 		Summary:                  ev.Summary,
 		Verdict:                  ev.Verdict,
@@ -903,6 +907,9 @@ func (s *SubmissionService) GetEvaluation(ctx context.Context, actor *auth.Princ
 		return EvaluationView{}, err
 	}
 
+	if ev.ParentEvaluationID != nil && !allowsMemberFeedback(visibility) {
+		return EvaluationView{}, ErrForbidden
+	}
 	var report *gradereport.GradeReport
 	if visibility.AllowsReportLoad() {
 		report, err = s.loadGradeReport(ctx, ev.ID)

@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"simulsys/internal/panel/evaluation"
 	"simulsys/internal/panel/rbac"
 	"simulsys/internal/panel/store"
 	"simulsys/internal/shared/gradereport"
@@ -62,7 +63,8 @@ type groupChildEvaluationInput struct {
 	SubmissionID            uuid.UUID
 	ParentEvaluationID      uuid.UUID
 	MemberID                string
-	ChildProblemRevisionID  uuid.UUID
+	ChildRevision           store.ProblemRevision
+	Practice                bool
 	Points                  float64
 	EvalSeq                 int
 	TriggerKind             string
@@ -77,7 +79,7 @@ type groupChildEvaluationInput struct {
 }
 
 // createGroupChildEvaluationTx creates a single plugin-agnostic child Evaluation for a Problem Group
-// member. Unanswered members are completed immediately with 0 points and an "Unanswered" report;
+// member. Unanswered members finish locally (zero points or an unscored self-check);
 // answered members are queued with an initial Work Unit matching the child plugin's execution mode.
 func (s *SubmissionService) createGroupChildEvaluationTx(
 	ctx context.Context,
@@ -86,13 +88,21 @@ func (s *SubmissionService) createGroupChildEvaluationTx(
 ) (store.Evaluation, *uuid.UUID, error) {
 	childID := uuidv7.NewAt(in.Now)
 	memberID := in.MemberID
-	childRevID := in.ChildProblemRevisionID
+	childRevID := in.ChildRevision.ID
 	pts := in.Points
 	parentID := in.ParentEvaluationID
 
 	if !in.Answered {
 		zero := 0.0
 		verdict := gradereport.VerdictWrongAnswer
+		report := gradereport.GradeReport{
+			Verdict: &verdict, NormalizedScore: &zero, RawScore: &zero, RawMaxScore: &pts, Summary: "Unanswered",
+		}
+		if in.Practice {
+			if selfCheck := evaluation.PracticeReport(in.ChildRevision); selfCheck != nil {
+				report = *selfCheck
+			}
+		}
 		childEval := store.Evaluation{
 			ID:                       childID,
 			SubmissionID:             in.SubmissionID,
@@ -106,10 +116,10 @@ func (s *SubmissionService) createGroupChildEvaluationTx(
 			RejudgeBatchID:           in.RejudgeBatchID,
 			RejudgeReason:            in.RejudgeReason,
 			Status:                   gradereport.StatusCompleted,
-			Verdict:                  &verdict,
-			AutoNormalizedScore:      &zero,
-			EffectiveNormalizedScore: &zero,
-			Summary:                  "Unanswered",
+			Verdict:                  report.Verdict,
+			AutoNormalizedScore:      report.NormalizedScore,
+			EffectiveNormalizedScore: report.NormalizedScore,
+			Summary:                  report.Summary,
 			StartedAt:                &in.Now,
 			FinishedAt:               &in.Now,
 			CreatedAt:                in.Now,
@@ -118,15 +128,7 @@ func (s *SubmissionService) createGroupChildEvaluationTx(
 		if err := s.evaluations.CreateTx(ctx, tx, childEval); err != nil {
 			return store.Evaluation{}, nil, err
 		}
-		rawScore := 0.0
-		rawMax := pts
-		repJSON, err := json.Marshal(gradereport.GradeReport{
-			Verdict:         &verdict,
-			NormalizedScore: &zero,
-			RawScore:        &rawScore,
-			RawMaxScore:     &rawMax,
-			Summary:         "Unanswered",
-		})
+		repJSON, err := json.Marshal(report)
 		if err != nil {
 			return store.Evaluation{}, nil, err
 		}
@@ -347,7 +349,8 @@ func (s *SubmissionService) createGroupSubmissionTx(
 			SubmissionID:            sub.ID,
 			ParentEvaluationID:      parentEval.ID,
 			MemberID:                item.member.MemberID,
-			ChildProblemRevisionID:  item.member.ChildProblemRevisionID,
+			ChildRevision:           item.childRev,
+			Practice:                sub.AssessmentID == nil,
 			Points:                  item.member.Points,
 			EvalSeq:                 1,
 			TriggerKind:             store.EvalTriggerInitial,
@@ -382,6 +385,10 @@ func (s *SubmissionService) createGroupSubmissionTx(
 	}, workIDs, nil
 }
 
+func allowsMemberFeedback(visibility rbac.VisibilityPolicy) bool {
+	return visibility.Level == rbac.VisibilityFullFeedback || visibility.Level == rbac.VisibilityCaseSummary
+}
+
 func (s *SubmissionService) loadGroupMemberEvaluations(
 	ctx context.Context,
 	role rbac.SubmissionRole,
@@ -389,7 +396,7 @@ func (s *SubmissionService) loadGroupMemberEvaluations(
 	parentEval store.Evaluation,
 	visibility rbac.VisibilityPolicy,
 ) ([]MemberEvaluationView, error) {
-	if parentEval.ParentEvaluationID != nil {
+	if parentEval.ParentEvaluationID != nil || !allowsMemberFeedback(visibility) {
 		return nil, nil
 	}
 	children, err := s.evaluations.ListChildrenByParent(ctx, parentEval.ID)
@@ -586,7 +593,8 @@ func (s *SubmissionService) rejudgeGroupMemberTx(
 		SubmissionID:            sub.ID,
 		ParentEvaluationID:      parent.ID,
 		MemberID:                memberID,
-		ChildProblemRevisionID:  *latestChild.ProblemRevisionID,
+		ChildRevision:           childRev,
+		Practice:                sub.AssessmentID == nil,
 		Points:                  *latestChild.MemberPoints,
 		EvalSeq:                 latestChild.EvalSeq + 1,
 		TriggerKind:             store.EvalTriggerSingleRejudge,
@@ -605,6 +613,12 @@ func (s *SubmissionService) rejudgeGroupMemberTx(
 		workIDs = append(workIDs, *workID)
 	}
 
+	if sub.LateWaived && latestChild.LatestReviewID != nil {
+		sub.LateWaived, err = s.submissions.ProjectGroupMemberReviewTx(ctx, tx, sub, parent.ID)
+		if err != nil {
+			return uuid.Nil, store.Evaluation{}, nil, err
+		}
+	}
 	if s.execution.lifecycle != nil {
 		if _, err := s.execution.lifecycle.RecomputeGroupParentTx(ctx, tx, sub, parent.ID, now); err != nil {
 			return uuid.Nil, store.Evaluation{}, nil, err
@@ -724,7 +738,8 @@ func (s *SubmissionService) rejudgeGroupFullTx(
 			SubmissionID:            sub.ID,
 			ParentEvaluationID:      parentEval.ID,
 			MemberID:                item.member.MemberID,
-			ChildProblemRevisionID:  item.member.ChildProblemRevisionID,
+			ChildRevision:           item.childRev,
+			Practice:                sub.AssessmentID == nil,
 			Points:                  item.member.Points,
 			EvalSeq:                 1,
 			TriggerKind:             triggerKind,

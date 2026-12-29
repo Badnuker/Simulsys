@@ -306,7 +306,7 @@ func TestSubjectiveReview_RealNodePreflightAndInitialReview(t *testing.T) {
 			Scores []store.AssessmentItemScore `json:"scores"`
 		}
 		responseJSON(t, e.inst1.DoJSON(t, http.MethodGet, path+"/gradebook", nil), http.StatusOK, &before)
-		if len(before.Scores) != 1 || before.Scores[0].SubmissionID == nil || *before.Scores[0].SubmissionID != valid.Submission.ID || before.Scores[0].Points != points || before.Scores[0].NormalizedScore == nil || *before.Scores[0].NormalizedScore != normalized || before.Scores[0].Verdict == nil || *before.Scores[0].Verdict != "Graded" {
+		if len(before.Scores) != 1 || before.Scores[0].SubmissionID == nil || *before.Scores[0].SubmissionID != valid.Submission.ID || before.Scores[0].Points == nil || *before.Scores[0].Points != points || before.Scores[0].NormalizedScore == nil || *before.Scores[0].NormalizedScore != normalized || before.Scores[0].Verdict == nil || *before.Scores[0].Verdict != "Graded" {
 			t.Fatalf("gradebook projection: %+v", before)
 		}
 		responseJSON(t, e.inst1.DoJSON(t, http.MethodPost, path+"/gradebook/rebuild", nil), http.StatusNoContent, nil)

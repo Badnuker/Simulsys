@@ -129,7 +129,10 @@ func (s *SubmissionStore) ProjectGroupMemberReviewTx(ctx context.Context, tx pgx
 		late_waived=EXISTS(
 			SELECT 1 FROM review_records rr
 			JOIN evaluations e ON e.id = rr.evaluation_id
-			WHERE (e.id=$2 OR e.parent_evaluation_id=$2) AND rr.waive_late_penalty
+			WHERE e.parent_evaluation_id=$2 AND rr.waive_late_penalty
+			  AND NOT EXISTS (SELECT 1 FROM evaluations newer
+			      WHERE newer.parent_evaluation_id=$2 AND newer.group_member_id=e.group_member_id
+			        AND newer.eval_seq>e.eval_seq)
 		)
 		WHERE id=$1
 		RETURNING late_waived`, sub.ID, parentEvalID).Scan(&lateWaived)

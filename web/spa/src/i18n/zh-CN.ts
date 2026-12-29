@@ -1360,6 +1360,10 @@ export const zhCN = {
     lazyWorkspaceHint: '展开作答区查看题目并作答。',
   },
   groupReport: {
+    automatic: '自动评测部分',
+    scored: '已评部分',
+    selfCheck: '自主对照范围',
+    pending: '待定',
     memberOverviewTitle: '各成员评测状态',
     lazyReportHint: '此成员包含自定义评测报告视图，可按需加载查看详情。',
     loadCustomReport: '加载自定义报告',

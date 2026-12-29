@@ -108,6 +108,10 @@ func TestPanel_ProblemGroup_SingleMemberRejudge_DoesNotRerunOtherMembers(t *test
 		t.Fatalf("m2 should point to new child evaluation %s, got %s", redoM2.ID, afterSingle.MemberEvaluations[1].EvaluationID)
 	}
 
+	// An obsolete child is still readable, but cannot receive new reviews.
+	responseJSON(t, admin.DoJSON(t, http.MethodPost, "/api/v1/evaluations/"+m2OrigEvalID.String()+"/reviews", map[string]any{
+		"kind": "score_override", "normalized_score": 1,
+	}), http.StatusConflict, nil)
 	// Verify active evaluation is still parentID (no new top-level evaluation was created).
 	subView := getAssessmentSubmission(t, admin, created.Submission.ID.String())
 	if subView.ActiveEvaluationID == nil || *subView.ActiveEvaluationID != parentID {
@@ -143,6 +147,53 @@ func TestPanel_ProblemGroup_SingleMemberRejudge_DoesNotRerunOtherMembers(t *test
 	})
 }
 
+func TestPanel_ProblemGroup_ReviewOrderAndUnansweredZero(t *testing.T) {
+	e := newAssessEnv(t, false)
+	registerSubjective(t, e)
+	e.h.StartJudgeNode(t, func(cfg *nodeconfig.NodeConfig) { cfg.EnabledPlugins = []string{"builtin.subjective"} })
+	var members []map[string]any
+	for _, id := range []string{"first", "second", "blank"} {
+		problem, revision, _ := createAndPublishAtomicProblem(t, e.inst1, id, "private", "builtin.subjective", map[string]any{
+			"answer_mode": "online", "manual_grading": map[string]any{"mode": "holistic", "max_points": 10},
+		})
+		members = append(members, map[string]any{"member_id": id, "source_problem_id": problem, "pinned_source_revision_id": revision, "points": 20})
+	}
+	groupID, _ := createAndPublishProblemGroup(t, e.inst1, "Three proofs", "", "private", members)
+	aid := e.createAssessment(t, e.inst1, map[string]any{"during_assessment": "none", "after_assessment": "full_feedback"})
+	path := "/api/v1/assessments/" + aid
+	item := e.mountItem(t, e.inst1, aid, groupID, 30, nil)
+	startAssessment(t, e.stuA, path)
+	var sub service.CreateSubmissionResult
+	responseJSON(t, e.stuA.DoJSON(t, http.MethodPost, path+"/items/"+item+"/submissions", map[string]any{
+		"answer_payload": map[string]any{"schema_version": "1", "content": map[string]any{
+			"first": map[string]any{"text": "First answer"}, "second": map[string]any{"text": "Second answer"},
+		}},
+	}), http.StatusCreated, &sub)
+	parent := sub.Evaluation.ID.String()
+	initial := waitForGroupEvalStatus(t, e.inst1, parent, 10*time.Second, "AwaitingReview")
+	blank := initial.MemberEvaluations[2]
+	if blank.EarnedPoints == nil || *blank.EarnedPoints != 0 || blank.Status != "Completed" {
+		t.Fatalf("blank essay should already count as zero: %+v", blank)
+	}
+	reviews := "/api/v1/evaluations/" + parent + "/reviews"
+	postReview(t, e.inst1, reviews, map[string]any{"member_id": "second", "kind": "initial_review", "score": 7.5})
+	hidden := waitForGroupEvalStatus(t, e.stuA, parent, time.Second, "AwaitingReview")
+	if hidden.EffectiveNormalizedScore != nil || len(hidden.MemberEvaluations) != 0 {
+		t.Fatalf("intermediate results disclosed: %+v", hidden)
+	}
+	responseJSON(t, e.stuA.DoJSON(t, http.MethodGet, "/api/v1/evaluations/"+initial.MemberEvaluations[1].EvaluationID.String(), nil), http.StatusForbidden, nil)
+	responseJSON(t, e.inst1.DoJSON(t, http.MethodPost, path+"/close", nil), http.StatusNoContent, nil)
+	partial := waitForGroupEvalStatus(t, e.stuA, parent, time.Second, "AwaitingReview")
+	if partial.EffectiveNormalizedScore != nil || partial.MemberEvaluations[0].EarnedPoints != nil || *partial.MemberEvaluations[1].EarnedPoints != 15 || *partial.MemberEvaluations[2].EarnedPoints != 0 {
+		t.Fatalf("expected 15/40 and 20 pending: %+v", partial)
+	}
+	postReview(t, e.inst1, reviews, map[string]any{"member_id": "first", "kind": "initial_review", "score": 0})
+	postReview(t, e.inst1, reviews, map[string]any{"member_id": "blank", "kind": "score_override", "score": 5})
+	final := getAssessmentSubmission(t, e.stuA, sub.Submission.ID.String())
+	if final.EffectivePoints == nil || *final.EffectivePoints != 12.5 {
+		t.Fatalf("expected (0 + 15 + 10) / 60 scaled to 30: %+v", final)
+	}
+}
 func TestPanel_ProblemGroup_MemberReview_Gradebook_Concurrency_AndProtection(t *testing.T) {
 	e := newAssessEnv(t, false)
 	registerSubjective(t, e)
@@ -239,10 +290,19 @@ func TestPanel_ProblemGroup_MemberReview_Gradebook_Concurrency_AndProtection(t *
 
 	parentID := subA.Evaluation.ID
 	awaiting := waitForGroupEvalStatus(t, e.inst1, parentID.String(), 10*time.Second, "AwaitingReview")
-	if awaiting.EffectiveNormalizedScore == nil || math.Abs(*awaiting.EffectiveNormalizedScore-0.4) > 1e-6 {
-		t.Fatalf("expected partial effective score 0.4 while awaiting review, got %+v", awaiting.EffectiveNormalizedScore)
+	if awaiting.EffectiveNormalizedScore != nil || awaiting.AutoNormalizedScore != nil || len(awaiting.MemberEvaluations) != 2 || awaiting.MemberEvaluations[0].EarnedPoints == nil || *awaiting.MemberEvaluations[0].EarnedPoints != 40 || awaiting.MemberEvaluations[1].EarnedPoints != nil {
+		t.Fatalf("expected only 40/40 scored with the other 60 pending: %+v", awaiting)
 	}
 
+	var pending struct {
+		Scores []struct {
+			Points *float64 `json:"effective_points"`
+		} `json:"scores"`
+	}
+	responseJSON(t, e.inst1.DoJSON(t, http.MethodGet, assessPath+"/gradebook", nil), http.StatusOK, &pending)
+	if len(pending.Scores) != 1 || pending.Scores[0].Points != nil {
+		t.Fatalf("pending group already assigned points: %+v", pending)
+	}
 	reviewsPath := "/api/v1/evaluations/" + parentID.String() + "/reviews"
 	// Missing member_id on Problem Group evaluation -> 400.
 	responseJSON(t, e.stuTA.DoJSON(t, http.MethodPost, reviewsPath, map[string]any{
@@ -398,7 +458,7 @@ func TestPanel_ProblemGroup_MemberReview_Gradebook_Concurrency_AndProtection(t *
 	})
 	// Expected effective normalized score = 0.5*0.4 + 1.0*0.6 = 0.80.
 	// lateRejudgeAssessment sets max_points=40, late penalty waived => 0.80 * 40 = 32.0.
-	assertStuAGradebook := func() {
+	assertStuAGradebook := func(score, points float64) {
 		t.Helper()
 		var gb struct {
 			Scores []store.AssessmentItemScore `json:"scores"`
@@ -411,16 +471,40 @@ func TestPanel_ProblemGroup_MemberReview_Gradebook_Concurrency_AndProtection(t *
 				break
 			}
 		}
-		if found == nil || found.NormalizedScore == nil || math.Abs(*found.NormalizedScore-0.8) > 1e-6 || math.Abs(found.Points-32.0) > 1e-6 {
-			t.Fatalf("expected stuA gradebook score=0.8 points=32.0, got %+v", found)
+		if found == nil || found.NormalizedScore == nil || math.Abs(*found.NormalizedScore-score) > 1e-6 || found.Points == nil || math.Abs(*found.Points-points) > 1e-6 {
+			t.Fatalf("expected stuA gradebook score=%v points=%v, got %+v", score, points, found)
 		}
 	}
-	assertStuAGradebook()
+	assertStuAGradebook(0.8, 32)
 
 	// Gradebook rebuild MUST preserve the exact same score and late waiver.
 	responseJSON(t, e.inst1.DoJSON(t, http.MethodPost, assessPath+"/gradebook/rebuild", nil), http.StatusNoContent, nil)
-	assertStuAGradebook()
+	assertStuAGradebook(0.8, 32)
 
+	// A forced rejudge retires only this member's score and waiver, not its audit trail.
+	redoEssay := rejudgeSubmission(t, e.inst1, subA.Submission.ID, map[string]any{
+		"member_id": "m_sa", "force_override_reviewed": true, "reason": "Fresh review",
+	})
+	waitForGroupEvalStatus(t, e.inst1, redoEssay.ID.String(), 10*time.Second, "AwaitingReview")
+	current := waitForGroupEvalStatus(t, e.inst1, parentID.String(), 5*time.Second, "AwaitingReview")
+	if current.EffectiveNormalizedScore != nil || current.MemberEvaluations[0].EvaluationID != redoObj.ID || *current.MemberEvaluations[0].EarnedPoints != 20 || current.MemberEvaluations[1].EarnedPoints != nil {
+		t.Fatalf("incorrect progress after member rejudge: %+v", current)
+	}
+	postReview(t, e.inst1, "/api/v1/evaluations/"+redoEssay.ID.String()+"/reviews", map[string]any{
+		"kind": "initial_review", "normalized_score": 0.5, "score_item_scores": []map[string]any{
+			{"score_item_id": "a", "score": 0, "max_score": 4}, {"score_item_id": "b", "score": 5, "max_score": 6},
+		},
+	})
+	updated := getAssessmentSubmission(t, e.inst1, subA.Submission.ID.String())
+	if updated.LateWaived || updated.EffectivePoints == nil || *updated.EffectivePoints != 10 {
+		t.Fatalf("expected (0.5 - 0.25) * 40 after rejudge: %+v", updated)
+	}
+	responseJSON(t, e.inst1.DoJSON(t, http.MethodPost, assessPath+"/gradebook/rebuild", nil), http.StatusNoContent, nil)
+	assertStuAGradebook(0.5, 10)
+	prior := waitForGroupEvalStatus(t, e.inst1, rec.EvaluationID.String(), time.Second, "Completed")
+	if prior.EffectiveNormalizedScore == nil || *prior.EffectiveNormalizedScore != 1 || prior.Report == nil || len(prior.Report.ScoreItems) != 2 {
+		t.Fatalf("rejudge destroyed prior review: %+v", prior)
+	}
 	// Verify audit trail captured member_id and parent_evaluation_id.
 	audits := e.auditActions(t, "review_record.created")
 	if len(audits) < 4 {

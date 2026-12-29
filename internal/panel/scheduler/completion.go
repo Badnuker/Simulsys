@@ -18,7 +18,6 @@ import (
 	"simulsys/internal/panel/store"
 	"simulsys/internal/shared/gradereport"
 	"simulsys/internal/shared/redact"
-	"simulsys/manualgrading"
 )
 
 const safeFailureMessage = "An internal evaluation error occurred."
@@ -152,14 +151,14 @@ func (s *Scheduler) commitGradeReportTx(ctx context.Context, tx pgx.Tx, sub stor
 	status := gradereport.StatusCompleted
 	if completed.GetCompletionMode() == simulsysv1.CompletionMode_COMPLETION_MODE_AWAITING_REVIEW {
 		status = gradereport.StatusAwaitingReview
-		if sub.AssessmentID == nil && eval.ParentEvaluationID == nil {
-			rev, err := s.problems.GetRevisionTx(ctx, tx, effectiveRevisionID(sub, eval))
-			if err != nil {
-				return commitEffects{}, err
-			}
-			if selfCheck := practiceReport(rev); selfCheck != nil {
-				status, report = gradereport.StatusCompleted, selfCheck
-			}
+	}
+	if sub.AssessmentID == nil && (status == gradereport.StatusAwaitingReview || report.Verdict != nil && *report.Verdict == gradereport.VerdictWrongAnswer) {
+		rev, err := s.problems.GetRevisionTx(ctx, tx, effectiveRevisionID(sub, eval))
+		if err != nil {
+			return commitEffects{}, err
+		}
+		if selfCheck := evaluation.PracticeReport(rev); selfCheck != nil {
+			status, report = gradereport.StatusCompleted, selfCheck
 		}
 	}
 	// Only Panel may assign the durable attempt number, overflow reference, and review overlay metadata.
@@ -251,21 +250,6 @@ func (s *Scheduler) commitGradeReportTx(ctx context.Context, tx pgx.Tx, sub stor
 		verdict:      verdictLabel,
 		evalDuration: now.Sub(eval.CreatedAt),
 	}, s.lifecycle.FinalizeAutoTx(ctx, tx, sub, eval, status, report.Verdict, report.NormalizedScore, inlineSummary, now)
-}
-
-// Only the frozen manual grading contract opts into practice without a reviewer.
-// A successful preflight is not a correctness verdict or a set of earned points.
-func practiceReport(rev store.ProblemRevision) *gradereport.GradeReport {
-	var cfg struct {
-		Grading struct {
-			Mode string `json:"mode"`
-		} `json:"manual_grading"`
-	}
-	if json.Unmarshal(rev.ProblemConfigJSON, &cfg) != nil || (cfg.Grading.Mode != manualgrading.Holistic && cfg.Grading.Mode != manualgrading.Analytic) {
-		return nil
-	}
-	verdict := gradereport.VerdictSelfCheck
-	return &gradereport.GradeReport{Verdict: &verdict}
 }
 
 func (s *Scheduler) resolvePluginIDForSubmission(ctx context.Context, revisionID uuid.UUID) string {

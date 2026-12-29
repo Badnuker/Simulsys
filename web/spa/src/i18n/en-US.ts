@@ -1370,6 +1370,10 @@ export const enUS: TranslationDictionary = {
     lazyWorkspaceHint: 'Open the workspace to read and answer this question.'
   },
   groupReport: {
+    automatic: 'Automatic portion',
+    scored: 'Scored portion',
+    selfCheck: 'Self-check coverage',
+    pending: 'Pending',
     memberOverviewTitle: 'Member Evaluation Status',
     lazyReportHint: 'This member provides a custom report viewer that loads on demand.',
     loadCustomReport: 'Load Custom Report',

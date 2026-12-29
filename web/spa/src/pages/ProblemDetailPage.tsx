@@ -339,6 +339,7 @@ function ProblemDetail({ problemId, user }: { problemId: string; user: User | nu
               key={liveEvaluation?.id}
               evaluation={liveEvaluation}
               submissionId={report?.submission.id}
+              submission={report?.submission}
               connectionMode={stream.connectionMode}
               descriptor={selection.paper?.descriptor}
               memberDescriptors={selection.paper?.memberDescriptors}

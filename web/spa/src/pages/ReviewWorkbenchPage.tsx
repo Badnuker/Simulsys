@@ -259,7 +259,7 @@ export function ReviewWorkbenchPage() {
     setError(null);
     setNotice(null);
     try {
-      await assessmentsApi.createReview(selectedEval.id, {
+      await assessmentsApi.createReview(selectedMemberEval?.evaluation_id ?? selectedEval.id, {
         member_id: isGroupSubmission && selectedMemberEval ? selectedMemberEval.member_id : undefined,
         expected_review_seq:
           isGroupSubmission && selectedMemberEval
