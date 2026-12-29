@@ -3,6 +3,10 @@ import type { SubjectivePublicConfig } from '../../types/api';
 import { allowsFiles, effectiveLimits, requirementLabels, type AttachmentLimits } from '../../utils/answerFiles';
 import { answerModeLabels } from '../../utils/subjectiveAuthoring';
 import { activeTrialImages } from '../../utils/safeMarkdown';
+import { formatBytes } from '../../utils/format';
+import { checkSubjectiveAnswer } from '../../utils/subjectiveAnswer';
+import { LocalAttachmentPreview } from '../widgets/AnswerAttachments';
+import { AnswerMarkdown } from '../widgets/AnswerMarkdown';
 import { attachmentIssue, AttachmentUploaderWidget } from '../widgets/AttachmentUploaderWidget';
 import { MarkdownEditorWidget } from '../widgets/MarkdownEditorWidget';
 import { PublicRubric } from '../widgets/PublicRubric';
@@ -26,7 +30,9 @@ interface Props {
 
 const empty: File[] = [];
 
-export function SubjectiveTrial({ statement, config, platform, value, onChange }: Props) {
+type TrialProps = Pick<Props, 'config' | 'platform' | 'value'>;
+
+function useTrialFiles({ config, platform, value }: TrialProps) {
   const { t } = useLocale();
   const mode = config.answer_mode;
   const files = allowsFiles(config) ? value.files ?? empty : empty;
@@ -43,7 +49,31 @@ export function SubjectiveTrial({ statement, config, platform, value, onChange }
     if (limits) return attachmentIssue(file, index + 1, total, limits, accept, t);
   });
   const invalid = files.length > 0 && (!limits || issues.some(Boolean));
-  const disabledImages = config.allow_inline_images === false && !!value.images?.size;
+  const disabledImages = mode !== 'file' && config.allow_inline_images === false && !!value.images?.size;
+  return { files, images, limits, issues, invalid: invalid || disabledImages };
+}
+
+export function TrialResponse({ config, platform, value }: TrialProps) {
+  const { t } = useLocale();
+  const { files, images, issues, invalid } = useTrialFiles({ config, platform, value });
+  const text = config.answer_mode === 'file' ? '' : value.text ?? config.answer_template_md ?? '';
+  const { state, issue, fileIssue } = checkSubjectiveAnswer(config, text, !!files.length, images);
+  return <section className="card card-pad rubric-editor">
+    <strong>{t('review.studentAnswerTitle')} · {t(`groupSolving.${invalid ? 'partial' : state}`)}</strong>
+    {issue && <small className="subjective-warning">{t(issue)}{fileIssue && ` · ${t(fileIssue)}`}</small>}
+    {text && <AnswerMarkdown text={text} config={config} local={images} />}
+    {files.map((file, index) => <div className="subjective-row" key={`${file.name}-${index}`}>
+      <span>{file.name} · {formatBytes(file.size)} · {file.type || 'application/octet-stream'}</span>
+      <LocalAttachmentPreview file={file} />
+      {issues[index] && <small className="subjective-error">{issues[index]}</small>}
+    </div>)}
+  </section>;
+}
+
+export function SubjectiveTrial({ statement, config, platform, value, onChange }: Props) {
+  const { t } = useLocale();
+  const mode = config.answer_mode;
+  const { files, images, limits, issues, invalid } = useTrialFiles({ config, platform, value });
   function change(text: string, local = value.images) {
     onChange({ ...value, text, images: activeTrialImages(text, local) });
   }
@@ -62,7 +92,7 @@ export function SubjectiveTrial({ statement, config, platform, value, onChange }
       <span aria-live="polite">{!files.length ? t('answerFiles.missing') : t(invalid ? 'groupSolving.partial' : 'groupSolving.completed')}</span>
     </>}
     {mode && mode !== 'file' && <MarkdownEditorWidget config={config}
-      trial={{ files, invalid: invalid || disabledImages, images, platform, change, edited: value.text !== undefined }}
+      trial={{ files, invalid, images, platform, change, edited: value.text !== undefined }}
       value={value.text ?? config.answer_template_md ?? ''}
       onChange={text => change(text)} />}
     {allowsFiles(config) && <AttachmentUploaderWidget rules={config}

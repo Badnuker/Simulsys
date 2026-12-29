@@ -44,6 +44,13 @@ test('subjective images: a teacher controls disclosure and students retain the a
   }, [...png]);
   await notes.press('ControlOrMeta+v');
   await expect(notes).toHaveValue(/problem-image:.*problem-image:/s);
+  await page.getByRole('tab', { name: /模拟评阅|Mock review/ }).click();
+  const privateImages = page.getByRole('region', { name: /模拟评阅|Mock review/ }).getByRole('img');
+  await expect(privateImages).toHaveCount(3);
+  await expect(privateImages.first()).toHaveJSProperty('naturalWidth', 1);
+  await expect(privateImages.last()).toHaveJSProperty('naturalWidth', 1);
+  await page.getByRole('tab', { name: /考生预览|Student preview/ }).click();
+  await expect(page.getByRole('region', { name: /考生预览|Student preview/ }).getByRole('img')).toHaveCount(0);
   await reference.selectText();
   await reference.press('ControlOrMeta+c');
   await page.getByRole('tab', { name: /题目内容|Problem content/ }).click();

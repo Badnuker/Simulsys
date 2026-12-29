@@ -1,8 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
 import { assessmentsApi } from '../api/assessments';
 import { ApiError } from '../api/client';
-import { ReviewScoreFields, ReviewScoreSummary } from '../components/widgets/ReviewScoreFields';
-import { SafeMarkdown } from '../components/widgets/SafeMarkdown';
+import { ReviewGuidance, ReviewScoreFields, ReviewScoreSummary } from '../components/widgets/ReviewScoreFields';
 import { useLocale } from '../contexts/LocaleContext';
 import type { EvaluationView, ManualGrading, MemberEvaluationView, ReviewRecord, SubmissionView } from '../types/api';
 import { formatNormalizedScore } from '../utils/format';
@@ -99,14 +98,7 @@ export function ReviewForm({ reviewer, submission, evaluation, member, grading, 
       <button type="button" className="btn btn-sm" onClick={() => { discard(); reload(); }}>{t('review.discard')}</button>
     </div>}
     <div className="subjective-scroll">
-      <section>
-        <strong>{t('review.referenceSolutionTitle')}</strong>
-        {grading?.reference_answer_md ? <SafeMarkdown content={grading.reference_answer_md} /> : <p>{t('review.noReferenceSolution')}</p>}
-      </section>
-      {grading?.grading_notes_md && <section>
-        <strong>{t('authoring.subjective.gradingNotes')}</strong>
-        <SafeMarkdown content={grading.grading_notes_md} />
-      </section>}
+      <ReviewGuidance grading={grading} />
       <div className="subjective-row">
         <button type="button" className="btn btn-sm" disabled={disabled} onClick={() => fill('full')}>{t('review.full')}</button>
         <button type="button" className="btn btn-sm" disabled={disabled} onClick={() => fill('zero')}>{t('review.zero')}</button>

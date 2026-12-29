@@ -1,0 +1,62 @@
+import { useMemo, useRef, type ReactNode } from 'react';
+import { useLocale } from '../../contexts/LocaleContext';
+import type { ManualGrading } from '../../types/api';
+import { reviewScore, startReviewScore, type ReviewScoreDraft } from '../../utils/reviewValidation';
+import { ReviewGuidance, ReviewScoreFields, ReviewScoreSummary } from '../widgets/ReviewScoreFields';
+
+interface MockReviewDraft {
+  score: ReviewScoreDraft;
+  comment: string;
+  // A number, not the previous answer: removing a trial file must release it.
+  reviewedRevision: number;
+}
+
+export type MockReviews = Partial<Record<NonNullable<ManualGrading['mode']>, MockReviewDraft>>;
+
+interface Props {
+  grading: ManualGrading;
+  children: ReactNode;
+  revision: number;
+  value?: MockReviewDraft;
+  onChange: (value: MockReviewDraft) => void;
+  onReset: () => void;
+}
+
+export function MockReview({ grading, children, revision, value, onChange, onReset }: Props) {
+  const { t } = useLocale();
+  const fields = useRef<HTMLDivElement>(null);
+  const count = grading.mode === 'analytic' ? grading.rubric?.length ?? 0 : 1;
+  const draft = value ?? { score: startReviewScore(), comment: '', reviewedRevision: revision };
+  const result = useMemo(() => reviewScore(grading, 'initial_review', draft.score), [grading, draft.score]);
+  return <>
+    <div className="subjective-row">
+      <small className="subjective-title">{t('authoring.subjective.mockHint')}</small>
+      <button type="button" className="btn btn-xs" onClick={() => {
+        if (window.confirm(t('authoring.subjective.confirmResetReview'))) onReset();
+      }}>{t('authoring.subjective.resetReview')}</button>
+    </div>
+    {draft.reviewedRevision !== revision && <div className="alert alert-warn subjective-row" role="alert">
+      {t('authoring.subjective.recheck')}
+      <button type="button" className="btn btn-xs" onClick={() => onChange({ ...draft, reviewedRevision: revision })}>
+        {t('authoring.subjective.checked')}
+      </button>
+    </div>}
+    {children}
+    <ReviewGuidance grading={grading} />
+    {count === 0 ? <p>{t('authoring.subjective.needItem')}</p> : <>
+      <div className="rubric-editor" ref={fields}>
+        <ReviewScoreFields grading={grading} kind="initial_review" draft={draft.score} result={result}
+          showSummary={false} onChange={score => onChange({ ...draft, score })} />
+      </div>
+      <div className="subjective-row" aria-live="polite">
+        {grading.mode === 'analytic' && <span>{t('authoring.subjective.coverage', { graded: count - result.issues.size, count })}</span>}
+        <ReviewScoreSummary grading={grading} result={result}
+          locate={() => fields.current?.querySelector<HTMLInputElement>('[data-review-issue]')?.focus()} />
+      </div>
+    </>}
+    <label>{t('review.commentLabel')}
+      <textarea className="input" rows={3} value={draft.comment}
+        onChange={event => onChange({ ...draft, comment: event.target.value })} />
+    </label>
+  </>;
+}

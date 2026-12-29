@@ -17,6 +17,20 @@ interface Props {
   onChange: (draft: ReviewScoreDraft) => void;
 }
 
+export function ReviewGuidance({ grading }: Pick<Props, 'grading'>) {
+  const { t } = useLocale();
+  return <>
+    <section>
+      <strong>{t('review.referenceSolutionTitle')}</strong>
+      {grading?.reference_answer_md ? <SafeMarkdown content={grading.reference_answer_md} /> : <p>{t('review.noReferenceSolution')}</p>}
+    </section>
+    {grading?.grading_notes_md && <section>
+      <strong>{t('authoring.subjective.gradingNotes')}</strong>
+      <SafeMarkdown content={grading.grading_notes_md} />
+    </section>}
+  </>;
+}
+
 export function ReviewScoreFields({ grading, kind, points, disabled, draft, result, onChange, showSummary = true }: Props) {
   const { t } = useLocale();
   const root = useRef<HTMLDivElement>(null);
