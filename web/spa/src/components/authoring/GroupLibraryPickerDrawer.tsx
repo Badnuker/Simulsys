@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useLocale } from '../../contexts/LocaleContext';
+import { DialogClose, Sheet } from '../ui/Dialog';
 import type { PluginListItem, ProblemSummary } from '../../types/api';
 import { getQuestionTypeFromPluginId } from '../../utils/codingAuthoring';
 
@@ -28,7 +29,7 @@ export function GroupLibraryPickerDrawer({
   const eligibleAtomicProblems = useMemo(
     () =>
       problems.filter(
-        (p) => p.problem_kind !== 'group' && Boolean(p.latest_revision_id),
+        p => p.problem_kind !== 'group' && !!p.latest_revision_id && !p.latest_revision?.archived_at,
       ),
     [problems],
   );
@@ -86,54 +87,9 @@ export function GroupLibraryPickerDrawer({
   }
 
   return (
-    <div
-      data-testid="group-library-picker-drawer"
-      style={{
-        position: 'fixed',
-        inset: 0,
-        background: 'rgba(0,0,0,0.45)',
-        display: 'flex',
-        justifyContent: 'flex-end',
-        zIndex: 1000,
-      }}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <div
-        className="card"
-        style={{
-          width: 'min(560px, 96vw)',
-          height: '100%',
-          borderRadius: 0,
-          display: 'flex',
-          flexDirection: 'column',
-          overflow: 'hidden',
-        }}
-      >
-        <div
-          className="card-pad"
-          style={{
-            borderBottom: '1px solid var(--border)',
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'flex-start',
-            gap: '12px',
-          }}
-        >
-          <div>
-            <h2 style={{ margin: '0 0 4px', fontSize: '17px', fontWeight: 700 }}>
-              {t('problemGroup.pickerTitle')}
-            </h2>
-            <p style={{ margin: 0, fontSize: '12.5px', color: 'var(--text-muted)' }}>
-              {t('problemGroup.pickerSubtitle')}
-            </p>
-          </div>
-          <button type="button" className="btn btn-xs" onClick={onClose}>
-            {t('authoring.cancel')}
-          </button>
-        </div>
-
+    <Sheet open title={t('problemGroup.pickerTitle')} description={t('problemGroup.pickerSubtitle')}
+      dirty={!!selectedIds.length || defaultPoints !== '10'} onClose={onClose}>
+      <div className="authoring-library" data-testid="group-library-picker-drawer">
         <div
           className="card-pad"
           style={{
@@ -146,6 +102,7 @@ export function GroupLibraryPickerDrawer({
         >
           <input
             type="search"
+            aria-label={t('problemGroup.pickerSearchPlaceholder')}
             className="input"
             style={{ flex: '1 1 200px' }}
             placeholder={t('problemGroup.pickerSearchPlaceholder')}
@@ -154,6 +111,7 @@ export function GroupLibraryPickerDrawer({
             data-testid="picker-search-input"
           />
           <select
+            aria-label={t('authoring.allTypes')}
             className="input"
             style={{ width: 'auto', minWidth: '150px' }}
             value={pluginFilter}
@@ -244,6 +202,7 @@ export function GroupLibraryPickerDrawer({
             </label>
             <input
               type="number"
+              aria-label={t('problemGroup.defaultPointsLabel')}
               min="0.5"
               step="0.5"
               className="input"
@@ -257,6 +216,7 @@ export function GroupLibraryPickerDrawer({
             <span style={{ fontSize: '13px', color: 'var(--text-muted)' }}>
               {t('problemGroup.pickerSelectedCount', { count: String(selectedIds.length) })}
             </span>
+            <DialogClose type="button" className="btn btn-sm">{t('common.cancel')}</DialogClose>
             <button
               type="button"
               className="btn btn-primary btn-sm"
@@ -269,6 +229,6 @@ export function GroupLibraryPickerDrawer({
           </div>
         </div>
       </div>
-    </div>
+    </Sheet>
   );
 }

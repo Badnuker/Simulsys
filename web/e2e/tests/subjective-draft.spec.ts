@@ -25,6 +25,7 @@ test('an instructor can resume incomplete work, resolve publishing issues and fr
   await expect(title).toHaveValue('');
   await page.getByRole('tab', { name: '答案与评分' }).click();
   await maximum.fill('');
+  await maximum.blur();
   await page.keyboard.press('Control+s');
   await expect(page.getByText('草稿已保存', { exact: true })).toBeVisible();
   await page.reload();
@@ -44,6 +45,7 @@ test('an instructor can resume incomplete work, resolve publishing issues and fr
   await title.fill('Find both roots');
   await page.getByText('题目属性', { exact: true }).click();
   await page.getByRole('combobox', { name: '可见性' }).selectOption('public');
+  await page.getByRole('button', { name: /^(应用|Apply)$/ }).click();
   await expect(issues).toContainText('自由练习未设置参考答案');
   await publish.click();
   const summary = page.getByRole('dialog', { name: '确认发布' });
@@ -55,8 +57,8 @@ test('an instructor can resume incomplete work, resolve publishing issues and fr
   await summary.getByRole('button', { name: '保存并发布' }).click();
   await expect(page.getByRole('button', { name: '版本历史 (1)' })).toBeVisible();
   await stem.fill('Different question');
-  page.once('dialog', dialog => dialog.dismiss());
   await page.getByRole('link', { name: /返回列表/ }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: '取消' }).click();
   await expect(stem).toHaveValue('Different question');
   await page.getByRole('button', { name: '保存草稿' }).click();
   await expect(page.getByText('草稿已保存', { exact: true })).toBeVisible();

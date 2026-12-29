@@ -40,6 +40,7 @@ for (const { label, mode } of starters) {
     await stem.fill('Explain the observed result.');
     await page.getByText(/^(题目属性|Problem properties)$/).click();
     await page.getByRole('combobox', { name: /可见性|Visibility/ }).selectOption('public');
+    await page.getByRole('button', { name: /^(应用|Apply)$/ }).click();
     const saved = page.waitForResponse(r => r.url().endsWith(`/problems/${problem.id}`) && r.request().method() === 'PATCH');
     await page.getByRole('button', { name: /保存草稿|Save draft/i }).click();
     expect((await saved).status()).toBe(200);

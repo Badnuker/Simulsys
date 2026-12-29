@@ -29,6 +29,7 @@ import { CodingTestdataTab } from './coding/CodingTestdataTab';
 import { CodingVisibilityTab } from './coding/CodingVisibilityTab';
 
 export type CodingWorkbenchTab = 'statement' | 'judge' | 'testdata' | 'visibility';
+import { ProblemProperties } from './ProblemProperties';
 
 export interface CodingWorkbenchMetaProps {
   detail: ProblemAuthoringDetail;
@@ -196,7 +197,7 @@ export function CodingProblemWorkbench({
             marginBottom: '12px',
           }}
         >
-          <span className="badge badge-accent mono">{meta.pluginKey}</span>
+
           <span className="badge" data-testid="coding-header-judge-badge">
             {formatJudgeModeBadgeLabel(codingCfg, t)}
           </span>
@@ -224,8 +225,7 @@ export function CodingProblemWorkbench({
         <div
           style={{
             display: 'grid',
-            gridTemplateColumns:
-              'minmax(240px, 2fr) minmax(160px, 1fr) minmax(130px, 0.7fr) minmax(200px, 1.1fr)',
+            gridTemplateColumns: '1fr auto',
             gap: '10px',
             alignItems: 'end',
           }}
@@ -242,38 +242,10 @@ export function CodingProblemWorkbench({
               onChange={(e) => meta.onTitleChange(e.target.value)}
             />
           </label>
-          <label>
-            <div style={{ fontSize: '12px', fontWeight: 600, marginBottom: '4px', color: 'var(--text-muted)' }}>
-              {t('authoring.fieldSlug')}
-            </div>
-            <input
-              className="input mono"
-              aria-label={t('authoring.fieldSlug')}
-              placeholder={t('authoring.fieldSlugPlaceholder')}
-              value={meta.slug}
-              onChange={(e) => meta.onSlugChange(e.target.value)}
-            />
-          </label>
-          <label>
-            <div style={{ fontSize: '12px', fontWeight: 600, marginBottom: '4px', color: 'var(--text-muted)' }}>
-              {t('authoring.fieldVisibility')}
-            </div>
-            <select
-              className="input"
-              aria-label={t('authoring.fieldVisibility')}
-              value={meta.visibility}
-              onChange={(e) => meta.onVisibilityChange(e.target.value as 'public' | 'private')}
-            >
-              <option value="private">{t('problems.visibilityPrivate')}</option>
-              <option value="public">{t('problems.visibilityPublic')}</option>
-            </select>
-          </label>
-          <div>
-            <div style={{ fontSize: '12px', fontWeight: 600, marginBottom: '4px', color: 'var(--text-muted)' }}>
-              {t('authoring.fieldPlugin')}
-            </div>
-            <span className="badge mono">{meta.pluginKey}</span>
-          </div>
+          <ProblemProperties slug={meta.slug} visibility={meta.visibility}
+            onSlugChange={meta.onSlugChange} onVisibilityChange={meta.onVisibilityChange}>
+            {() => <div>{t('authoring.fieldPlugin')} <span className="badge mono">{meta.pluginKey}</span></div>}
+          </ProblemProperties>
         </div>
       </section>
 

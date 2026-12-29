@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
@@ -139,12 +139,12 @@ describe('AuthoringProblemsPage', () => {
     render(<MemoryRouter><LocaleProvider><AuthoringProblemsPage /></LocaleProvider></MemoryRouter>);
     await screen.findByText('Math Single Choice');
     expect(screen.queryByText('Public only')).not.toBeInTheDocument();
-    expect(screen.getAllByRole('link', { name: /进入工作台/i })).toHaveLength(1);
+    expect(screen.getByRole('link', { name: 'Math Single Choice' })).toHaveAttribute('href', '/authoring/problems/prob-2');
   });
 
   it('confirms the appropriate draft action and sends the observed revision', async () => {
     const user = userEvent.setup();
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true);
+
     const fetchMock = vi.mocked(globalThis.fetch);
     fetchMock.mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input instanceof Request ? input.url : '';
@@ -159,23 +159,26 @@ describe('AuthoringProblemsPage', () => {
     render(<MemoryRouter><LocaleProvider><AuthoringProblemsPage /></LocaleProvider></MemoryRouter>);
     await screen.findByText('Two Sum Problem');
     await user.click(screen.getByRole('button', { name: '放弃草稿修改' }));
-    expect(confirm).toHaveBeenCalledWith('确定放弃草稿修改并还原至最新发布版本吗？');
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('还原至最新发布版本');
+    await user.keyboard('{Escape}');
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/draft/discard'))).toBe(false);
     await user.click(screen.getByRole('button', { name: '放弃草稿修改' }));
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '放弃草稿修改' }));
     await waitFor(() => expect(fetchMock.mock.calls.some(([url, init]) =>
       String(url).includes('/prob-1/draft/discard') &&
       JSON.parse(String(init?.body)).latest_revision_id === 'rev-1',
     )).toBe(true));
     await user.click(screen.getAllByRole('button', { name: '删除草稿' })[0]);
-    expect(confirm).toHaveBeenLastCalledWith('确定永久删除这道未发布的题目及其草稿吗？');
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('永久删除');
   });
 
-  it('renders problem list with code/slug, title, type badge, status badge, and open workbench link', async () => {
+  it('opens the editor from a passive cell and orders rows by last edit', async () => {
     render(
       <MemoryRouter initialEntries={['/authoring/problems']}>
         <LocaleProvider>
           <Routes>
             <Route path="/authoring/problems" element={<AuthoringProblemsPage />} />
+            <Route path="/authoring/problems/prob-1" element={<div>Editing Two Sum</div>} />
           </Routes>
         </LocaleProvider>
       </MemoryRouter>,
@@ -193,10 +196,26 @@ describe('AuthoringProblemsPage', () => {
     expect(screen.getByText(/v2/)).toBeInTheDocument();
     expect(screen.getAllByText('未发布草稿').length).toBe(2);
 
-    // Workbench links
-    const workbenchLinks = screen.getAllByRole('link', { name: /进入工作台/i });
-    expect(workbenchLinks.length).toBe(3);
-    expect(workbenchLinks[0]).toHaveAttribute('href', '/authoring/problems/prob-1');
+    expect(screen.getAllByRole('link').map(a => a.textContent)).toEqual([
+      'Explain QuickSort', 'Math Single Choice', 'Two Sum Problem',
+    ]);
+    await userEvent.click(screen.getByText('P1000'));
+    expect(screen.getByText('Editing Two Sum')).toBeVisible();
+  });
+
+  it('keeps archived revisions separate from published problems', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ problems: [{ ...mockProblems[0],
+      latest_revision: { ...mockProblems[0].latest_revision, archived_at: '2026-05-03T12:00:00Z' },
+    }, mockProblems[1]] }));
+    const user = userEvent.setup();
+    render(<MemoryRouter><LocaleProvider><AuthoringProblemsPage /></LocaleProvider></MemoryRouter>);
+    await screen.findByText('已归档 v2');
+    const status = screen.getByRole('combobox', { name: '状态' });
+    await user.selectOptions(status, 'published');
+    expect(screen.queryByText('Two Sum Problem')).not.toBeInTheDocument();
+    await user.selectOptions(status, 'archived');
+    expect(screen.getByText('Two Sum Problem')).toBeVisible();
+    expect(screen.queryByText('Math Single Choice')).not.toBeInTheDocument();
   });
 
   it('filters problems by search keyword, question type, and publish status', async () => {

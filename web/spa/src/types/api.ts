@@ -213,7 +213,7 @@ export interface ProblemSummary {
   plugin_id: string;
   plugin_version: string;
   latest_revision_id?: string | null;
-  latest_revision?: ProblemRevisionPublic | null;
+  latest_revision?: (ProblemRevisionPublic & Pick<ProblemRevisionAuthor, 'archived_at'>) | null;
   group_summary?: GroupSummaryView | null;
   is_maintainer?: boolean;
   created_at: string;

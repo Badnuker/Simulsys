@@ -1,4 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useDraftShortcut } from './useDraftShortcut';
+import { flushSync } from 'react-dom';
+import { ConfirmDialog, Dialog, DialogClose, useUnsavedChanges } from '../ui/Dialog';
+import { PersistentError, Toast } from '../ui/Feedback';
 import { Link, useNavigate } from 'react-router-dom';
 import { authoringApi } from '../../api/authoring';
 import { ApiError } from '../../api/client';
@@ -17,6 +21,7 @@ import {
 import { deriveDefaultTitleFromMarkdown } from '../../utils/objectiveAuthoring';
 import { SafeMarkdown } from '../widgets/SafeMarkdown';
 import { GroupLibraryPickerDrawer } from './GroupLibraryPickerDrawer';
+import { ProblemProperties } from './ProblemProperties';
 import { GroupPublishDialog } from './GroupPublishDialog';
 import { allowsFiles, useFileLimits } from '../../utils/answerFiles';
 import { isSubjectivePlugin } from '../../utils/pluginPresentation';
@@ -70,15 +75,18 @@ function GroupEditor({
   const navigate = useNavigate();
 
   const [title, setTitle] = useState(detail.title || '');
+  const [slug, setSlug] = useState(detail.slug ?? '');
   const [visibility, setVisibility] = useState<'public' | 'private'>(detail.visibility || 'private');
   const [statementMd, setStatementMd] = useState(detail.statement_md || '');
   const [materialExpanded, setMaterialExpanded] = useState(Boolean(detail.statement_md));
   const [members, setMembers] = useState<EditableMember[]>([]);
   const [dirty, setDirty] = useState(false);
+  const savedVersion = useRef(detail.draft_version ?? 1);
 
   const [saving, setSaving] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  const [discardMember, setDiscardMember] = useState<{ member: EditableMember; remove: boolean }>();
   const [locate, setLocate] = useState<{ id: string; issue?: SubjectiveIssue }>();
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -135,7 +143,9 @@ function GroupEditor({
   }, [editing]);
 
   useEffect(() => {
+    savedVersion.current = detail.draft_version ?? 1;
     setTitle(detail.title || '');
+    setSlug(detail.slug ?? '');
     setVisibility(detail.visibility || 'private');
     setStatementMd(detail.statement_md || '');
     setMembers(
@@ -145,7 +155,7 @@ function GroupEditor({
       })),
     );
     setDirty(false);
-  }, [detail.id, detail.draft_version, detail.title, detail.visibility, detail.statement_md, detail.group_members]);
+  }, [detail.id, detail.draft_version, detail.title, detail.slug, detail.visibility, detail.statement_md, detail.group_members]);
 
   useEffect(() => {
     if (!quickCreatePluginKey && plugins.length > 0) {
@@ -293,17 +303,8 @@ function GroupEditor({
     return false;
   }
 
-  const saveShortcutRef = useRef(saveGroup);
-  saveShortcutRef.current = saveGroup;
-  useEffect(() => {
-    const handleShortcut = (event: KeyboardEvent) => {
-      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.key.toLowerCase() !== 's') return;
-      event.preventDefault();
-      if (editing && !saveBusy && !confirming) void saveShortcutRef.current();
-    };
-    window.addEventListener('keydown', handleShortcut);
-    return () => window.removeEventListener('keydown', handleShortcut);
-  }, [editing, saveBusy, confirming]);
+  useUnsavedChanges(dirty || inlineDrafts.size > 0 || saveBusy, undefined, saveBusy);
+  useDraftShortcut(editing && !saveBusy && !confirming && !pickerOpen && !quickCreateOpen && !batchImportOpen, saveGroup);
 
   function formatPluginLabel(pluginId: string): string {
     const qType = getQuestionTypeFromPluginId(pluginId);
@@ -411,14 +412,17 @@ function GroupEditor({
     setError(null);
     setNotice(null);
     try {
-      let draftVersion = detail.draft_version ?? 1;
+      let draftVersion = savedVersion.current;
       const metaRes = await authoringApi.updateDraft(detail.id, {
         title: title.trim() || detail.title,
+        slug: slug.trim() || (detail.slug ? '' : undefined),
         statement_md: statementMd,
         visibility,
         expected_draft_version: draftVersion,
       });
       draftVersion = metaRes.problem.draft_version ?? draftVersion + 1;
+      // The metadata PATCH commits independently of the member replacement.
+      savedVersion.current = draftVersion;
 
       const memRes = await authoringApi.replaceGroupMembers(detail.id, {
         expected_draft_version: draftVersion,
@@ -430,6 +434,7 @@ function GroupEditor({
         })),
       });
       const finalVersion = memRes.problem.draft_version ?? draftVersion + 1;
+      savedVersion.current = finalVersion;
       setDirty(false);
       setNotice(t('problemGroup.membersSaved'));
       await onReload();
@@ -494,39 +499,22 @@ function GroupEditor({
     }
   }
 
-  async function handleDiscard() {
-    const confirmKey = detail.latest_revision_id
-      ? 'authoring.confirmRevertDraft'
-      : 'authoring.confirmDeleteDraft';
-    if (!window.confirm(t(confirmKey))) return;
-    setError(null);
-    try {
-      const res = await authoringApi.discardDraft(detail.id, detail.latest_revision_id ?? null);
-      if (res.deleted) {
-        navigate('/authoring/problems');
-      } else {
-        setInlineEdits({ expanded: null, drafts: new Map() });
-        await onReload();
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('common.unknownError'));
-    }
-  }
 
   async function handleQuickCreateAndAttach() {
     if (quickCreating || !quickCreatePluginKey) return;
     const [pluginId, pluginVersion] = quickCreatePluginKey.split('@');
-    if (!pluginId || !pluginVersion) return;
+    if (!pluginId || !pluginVersion || !checkInlineChanges()) return;
     setQuickCreating(true);
     setError(null);
     try {
+      if (await ensureGroupSavedDraftVersion() === null) return;
       const res = await authoringApi.createProblem({
         title: quickCreateTitle.trim() || undefined,
         plugin_id: pluginId,
         plugin_version: pluginVersion,
         visibility: 'private',
       });
-      setQuickCreateOpen(false);
+      flushSync(() => { setQuickCreating(false); setQuickCreateOpen(false); });
       navigate(`/authoring/problems/${res.problem.id}?attachToGroup=${encodeURIComponent(detail.id)}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : t('common.unknownError'));
@@ -646,17 +634,22 @@ function GroupEditor({
       });
       draftVersion = created.problem.draft_version ?? draftVersion + 1;
 
-      if (mode === 'bank') {
-        for (const memberId of created.created_member_ids) {
-          const promoted = await authoringApi.promoteGroupMember(detail.id, memberId, {
-            expected_draft_version: draftVersion,
-            visibility: 'private',
-          });
-          draftVersion = promoted.problem.draft_version ?? draftVersion + 1;
-        }
-      }
-
       setBatchImportOpen(false);
+      try {
+        if (mode === 'bank') {
+          for (const memberId of created.created_member_ids) {
+            const promoted = await authoringApi.promoteGroupMember(detail.id, memberId, {
+              expected_draft_version: draftVersion,
+              visibility: 'private',
+            });
+            draftVersion = promoted.problem.draft_version ?? draftVersion + 1;
+          }
+        }
+      } catch (err) {
+        await onReload();
+        setError(t('problemGroup.promotionFailed') + ' ' + draftError(err));
+        return;
+      }
       setNotice(
         t('problemGroup.batchImportedNotice', {
           count: String(created.created_member_ids.length),
@@ -693,6 +686,14 @@ function GroupEditor({
 
   return (
     <div data-testid="problem-group-workbench">
+      {discardMember && <ConfirmDialog open title={discardMember.member.source_title || t('authoring.subjective.untitled')}
+        description={t(discardMember.remove ? 'problemGroup.removeRisk' : 'account.discardTitle')}
+        confirmLabel={t(discardMember.remove ? 'problemGroup.removeMember' : 'account.discard')}
+        onClose={() => setDiscardMember(undefined)} onConfirm={() => {
+          if (discardMember.remove) removeMember(members.indexOf(discardMember.member));
+          else clearInlineDraft(discardMember.member.localKey);
+          setDiscardMember(undefined);
+        }} />}
       {confirming && <GroupPublishDialog members={members} visibility={visibility} issues={issues}
         platform={platform} preview={preview} busy={publishing} onCancel={() => setConfirming(false)}
         onLocate={locateMember} onPublish={() => void handlePublish()} />}
@@ -751,6 +752,7 @@ function GroupEditor({
               className="btn btn-sm"
               disabled={saveBusy}
               onClick={() => void saveGroup()}
+              title="Ctrl / ⌘ + S" aria-keyshortcuts="Control+S Meta+S"
               data-testid="group-save-btn"
             >
               {saving ? t('common.loading') : t('problemGroup.saveMembers')}
@@ -764,15 +766,7 @@ function GroupEditor({
             >
               {publishing ? t('common.loading') : t('authoring.publish')}
             </button>
-            <button
-              type="button"
-              className="btn btn-sm"
-              disabled={saveBusy}
-              onClick={() => void handleDiscard()}
-              data-testid="group-discard-btn"
-            >
-              {t(detail.latest_revision_id ? 'authoring.revertDraft' : 'authoring.deleteDraft')}
-            </button>
+
           </div>
         </div>
         {history?.drawer}
@@ -788,30 +782,16 @@ function GroupEditor({
               setDirty(true);
             }}
             data-testid="group-title-input"
+            aria-label={t('problemGroup.groupTitle')}
           />
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <label style={{ fontSize: '13px', color: 'var(--text-muted)' }}>
-              {t('problemGroup.visibilityLabel')}
-            </label>
-            <select
-              className="input"
-              style={{ width: 'auto' }}
-              value={visibility}
-              onChange={(e) => {
-                setVisibility(e.target.value as 'public' | 'private');
-                setDirty(true);
-              }}
-              data-testid="group-visibility-select"
-            >
-              <option value="private">{t('problems.visibilityPrivate')}</option>
-              <option value="public">{t('problems.visibilityPublic')}</option>
-            </select>
-          </div>
+          <ProblemProperties slug={slug} visibility={visibility}
+            onSlugChange={next => { if (slug !== next) { setSlug(next); setDirty(true); } }}
+            onVisibilityChange={next => { if (visibility !== next) { setVisibility(next); setDirty(true); } }} />
         </div>
       </header>
 
-      {error && <div className="alert alert-err" data-testid="group-error-alert">{error}</div>}
-      {notice && <div className="alert alert-ok" data-testid="group-notice-alert">{notice}</div>}
+      {error && !batchImportOpen && !quickCreateOpen && <div data-testid="group-error-alert"><PersistentError message={error} /></div>}
+      {notice && <Toast message={notice} />}
 
       {outdatedMembers.length > 0 && (
         <div
@@ -920,7 +900,7 @@ function GroupEditor({
                     type="button"
                     className="btn btn-sm"
                     disabled={saveBusy}
-                    onClick={() => setBatchImportOpen(true)}
+                    onClick={() => { setError(null); setBatchImportOpen(true); }}
                     data-testid="open-batch-import-btn"
                   >
                     {t('problemGroup.batchImportBtn')}
@@ -930,7 +910,7 @@ function GroupEditor({
                   type="button"
                   className="btn btn-sm"
                   disabled={saveBusy}
-                  onClick={() => setQuickCreateOpen(true)}
+                  onClick={() => { setError(null); setQuickCreateOpen(true); }}
                   data-testid="open-quick-create-attach-btn"
                 >
                   + {t('problemGroup.quickCreateAndAttach')}
@@ -1125,6 +1105,7 @@ function GroupEditor({
                         value={m.points}
                         onChange={(e) => updateMemberPoints(idx, e.target.value)}
                         data-testid={`member-points-input-${idx}`}
+                        aria-label={t('problemGroup.pointsLabel')}
                       />
                       <button type="button" className="btn btn-xs" disabled={saving || publishing}
                         onClick={() => openTrial(m.localKey)}>{t('groupTry.tryMember')}</button>
@@ -1216,7 +1197,8 @@ function GroupEditor({
                       <button
                         type="button"
                         className="btn btn-xs"
-                        onClick={() => removeMember(idx)}
+                        disabled={saveBusy}
+                        onClick={() => setDiscardMember({ member: m, remove: true })}
                         data-testid={`member-remove-${idx}`}
                       >
                         {t('problemGroup.removeMember')}
@@ -1236,7 +1218,7 @@ function GroupEditor({
                             return { ...prev, drafts: new Map(prev.drafts).set(m.localKey, draft) };
                           })}
                           onSave={(submitted) => void saveInlineMember(m, submitted)}
-                          onClose={() => clearInlineDraft(m.localKey)}
+                          onClose={() => inlineDrafts.has(m.localKey) ? setDiscardMember({ member: m, remove: false }) : clearInlineDraft(m.localKey)}
                         />
                       )}
                     {m.has_upstream_update &&
@@ -1460,55 +1442,35 @@ function GroupEditor({
 
       </div>
       {/* Multi-Select Library Picker Drawer */}
-      <GroupLibraryPickerDrawer
-        open={pickerOpen}
+      {pickerOpen && <GroupLibraryPickerDrawer open
         problems={libraryProblems}
         plugins={plugins}
         onClose={() => setPickerOpen(false)}
         onAdd={handleAddFromPicker}
-      />
+      />}
 
       {/* Smart Batch Paste Import Modal */}
-      <SmartBatchImportModal
-        open={batchImportOpen}
+      {batchImportOpen && <SmartBatchImportModal open error={error}
         importing={batchImporting}
         onClose={() => setBatchImportOpen(false)}
         onImport={handleBatchImport}
-      />
+      />}
 
       {/* Quick-Create & Attach Modal */}
       {quickCreateOpen && (
-        <div
-          data-testid="quick-create-attach-modal"
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'rgba(0,0,0,0.45)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 1000,
-            padding: '16px',
-          }}
-          onClick={(e) => {
-            if (e.target === e.currentTarget && !quickCreating) setQuickCreateOpen(false);
-          }}
-        >
-          <div className="card card-pad" style={{ width: 'min(460px, 95vw)', display: 'flex', flexDirection: 'column', gap: '12px' }}>
-            <div>
-              <h2 style={{ margin: '0 0 4px', fontSize: '17px', fontWeight: 700 }}>
-                {t('problemGroup.quickCreateModalTitle')}
-              </h2>
-              <p style={{ margin: 0, fontSize: '12.5px', color: 'var(--text-muted)' }}>
-                {t('problemGroup.quickCreateModalSubtitle')}
-              </p>
-            </div>
+        <Dialog open busy={quickCreating || saving} title={t('problemGroup.quickCreateModalTitle')}
+          description={t('problemGroup.quickCreateModalSubtitle')}
+          dirty={!!quickCreateTitle || quickCreatePluginKey !== plugins[0]?.plugin_id + '@' + plugins[0]?.version}
+          onClose={() => { setQuickCreateTitle(''); setQuickCreatePluginKey(''); setQuickCreateOpen(false); }}>
+          <div data-testid="quick-create-attach-modal" style={{ display: 'grid', gap: 12 }}>
+            <PersistentError message={error} />
             <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
               <label style={{ fontSize: '13px', fontWeight: 600 }}>
                 {t('problemGroup.quickCreateTitleLabel')}
               </label>
               <input
                 type="text"
+                aria-label={t('problemGroup.quickCreateTitleLabel')} disabled={quickCreating}
                 className="input"
                 value={quickCreateTitle}
                 onChange={(e) => setQuickCreateTitle(e.target.value)}
@@ -1520,6 +1482,7 @@ function GroupEditor({
                 {t('problemGroup.quickCreatePluginLabel')}
               </label>
               <select
+                aria-label={t('problemGroup.quickCreatePluginLabel')} disabled={quickCreating}
                 className="input"
                 value={quickCreatePluginKey}
                 onChange={(e) => setQuickCreatePluginKey(e.target.value)}
@@ -1533,14 +1496,7 @@ function GroupEditor({
               </select>
             </div>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '4px' }}>
-              <button
-                type="button"
-                className="btn btn-sm"
-                disabled={quickCreating}
-                onClick={() => setQuickCreateOpen(false)}
-              >
-                {t('authoring.cancel')}
-              </button>
+              <DialogClose type="button" className="btn btn-sm" disabled={quickCreating}>{t('common.cancel')}</DialogClose>
               <button
                 type="button"
                 className="btn btn-primary btn-sm"
@@ -1552,7 +1508,7 @@ function GroupEditor({
               </button>
             </div>
           </div>
-        </div>
+        </Dialog>
       )}
     </div>
   );

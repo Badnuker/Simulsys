@@ -804,7 +804,9 @@ test('lab report: author, rehearse, grade and revisit the same mixed group in pr
     await teacher.getByTestId('authoring-new-problem-btn').click();
     await teacher.getByTestId('quick-create-problem-group').click();
     await teacher.getByTestId('group-title-input').fill('电学实验');
-    await teacher.getByTestId('group-visibility-select').selectOption('public');
+    await teacher.getByRole('button', { name: /题目属性|Problem properties/ }).click();
+    await teacher.getByRole('combobox', { name: /^(可见性|Visibility)$/ }).selectOption('public');
+    await teacher.getByRole('button', { name: /^(应用|Apply)$/ }).click();
     await teacher.getByTestId('open-library-picker-btn').click();
     await teacher.getByTestId('picker-item-' + source.problem_id).click();
     await teacher.getByTestId('picker-confirm-btn').click();
@@ -999,6 +1001,7 @@ test('lab report: author, rehearse, grade and revisit the same mixed group in pr
     await draftTitle.fill('下学期电学实验');
     await teacher.getByRole('button', { name: /Revisions/ }).click();
     await teacher.getByRole('button', { name: 'Archive', exact: true }).click();
+    await teacher.getByRole('alertdialog', { name: 'Archive · v1' }).getByRole('button', { name: 'Archive' }).click();
     await expect(teacher.getByText('Archived', { exact: true })).toBeVisible();
     await expect(teacher.getByTestId('group-publish-status')).toHaveText('Archived v1');
     await expect(draftTitle).toHaveValue('下学期电学实验');
@@ -1090,11 +1093,13 @@ test('collaboration links: login restores a specific review member, management s
       title: unique('Proofs'), statement_md: 'Prove each claim.', visibility: 'public', problem_kind: 'group',
     });
     const inline = await admin.request.post(`/api/v1/problems/${group}/group/inline-members`, {
-      headers: admin.headers, data: { expected_draft_version: 1, items: ['first', 'second'].map(member_id => ({
-        member_id, title: member_id, statement_md: 'Explain the ' + member_id + ' claim.',
-        plugin_id: 'builtin.subjective', plugin_version: '1.0.0', points: 50,
-        draft_config: { answer_mode: 'online', manual_grading: { mode: 'holistic', max_points: 10 } },
-      })) },
+      headers: admin.headers, data: {
+        expected_draft_version: 1, items: ['first', 'second'].map(member_id => ({
+          member_id, title: member_id, statement_md: 'Explain the ' + member_id + ' claim.',
+          plugin_id: 'builtin.subjective', plugin_version: '1.0.0', points: 50,
+          draft_config: { answer_mode: 'online', manual_grading: { mode: 'holistic', max_points: 10 } },
+        }))
+      },
     });
     expect(inline.status(), await inline.text()).toBe(201);
     await publishProblem(admin, group);

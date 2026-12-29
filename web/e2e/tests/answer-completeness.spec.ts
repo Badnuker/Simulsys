@@ -317,6 +317,7 @@ test('editable template and bilingual word limits agree in preview and free prac
   await page.getByRole('textbox', { name: /^(题干|Question stem)$/ }).fill('Explain the handshake.');
   await page.getByText(/^(题目属性|Problem properties)$/).click();
   await page.getByRole('combobox', { name: /可见性|Visibility/ }).selectOption('public');
+  await page.getByRole('button', { name: /^(应用|Apply)$/ }).click();
   await page.getByRole('tab', { name: /作答设置|Answer settings/ }).click();
   const instructions = page.getByRole('textbox', { name: /作答要求|Answer instructions/ });
   await expect(instructions).toBeHidden();

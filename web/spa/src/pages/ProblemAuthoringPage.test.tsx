@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { createMemoryRouter, MemoryRouter, Route, RouterProvider, Routes } from 'react-router-dom';
+import { UnsavedChangesProvider } from '../components/ui/Dialog';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { authoringApi } from '../api/authoring';
 import { problemsApi } from '../api/problems';
@@ -7,8 +8,8 @@ import { LocaleProvider } from '../contexts/LocaleContext';
 import { ProblemAuthoringPage } from './ProblemAuthoringPage';
 
 vi.mock('../api/authoring', () => ({ authoringApi: {
-  listPlugins: vi.fn(), getProblem: vi.fn(), getDatasetSummary: vi.fn(),
-  listRevisions: vi.fn(), listMaintainers: vi.fn(), uploadDatasetFiles: vi.fn(), uploadDatasetArchive: vi.fn(),
+  listPlugins: vi.fn(), getProblem: vi.fn(), getDatasetSummary: vi.fn(), archiveRevision: vi.fn(),
+  listRevisions: vi.fn(), replaceGroupMembers: vi.fn(), uploadDatasetFiles: vi.fn(), uploadDatasetArchive: vi.fn(),
   updateDraft: vi.fn(), publishRevision: vi.fn(), readDatasetFile: vi.fn(), getDatasetDownloadUrl: vi.fn(() => '/download'),
 } }));
 vi.mock('../contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'test-user' } }) }));
@@ -31,7 +32,6 @@ beforeEach(() => {
   vi.mocked(authoringApi.getProblem).mockResolvedValue({ problem });
   vi.mocked(authoringApi.getDatasetSummary).mockResolvedValue(dataset);
   vi.mocked(authoringApi.listRevisions).mockResolvedValue({ revisions: [] });
-  vi.mocked(authoringApi.listMaintainers).mockResolvedValue({ maintainers: [] });
   vi.mocked(authoringApi.uploadDatasetFiles).mockResolvedValue({ dataset, draftVersion: 3, draftConfig: undefined });
   vi.mocked(authoringApi.updateDraft).mockResolvedValue({ problem: { ...problem, draft_version: 4 } });
   vi.mocked(authoringApi.publishRevision).mockResolvedValue({ revision: { revision_no: 1 } } as never);
@@ -48,6 +48,38 @@ async function enterDirectCase() {
 }
 
 describe('direct case data', () => {
+  it('keeps the selected archive available after a failed import and preserves direct edits on cancel', async () => {
+    await enterDirectCase();
+    vi.mocked(authoringApi.uploadDatasetArchive).mockRejectedValueOnce(new Error('Import unavailable'));
+    const file = new File(['archive'], 'samples.zip');
+    fireEvent.change(document.querySelector('input[type=file]')!, { target: { files: [file] } });
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('samples.zip');
+    expect(authoringApi.uploadDatasetArchive).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '导入' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Import unavailable');
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('samples.zip');
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(screen.getByLabelText('直接填写输入数据')).toHaveValue('hello\n');
+  });
+
+  it('requires confirmation and retries archiving without losing local case edits', async () => {
+    const revision = { ...problem, id: 'rev', problem_id: 'p1', revision_no: 3, problem_config: config, published_by: 'u1' };
+    vi.mocked(authoringApi.listRevisions).mockResolvedValue({ revisions: [revision] });
+    vi.mocked(authoringApi.archiveRevision).mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ revision: { ...revision, archived_at: '2026-01-01T00:00:00Z' } });
+    await enterDirectCase();
+    fireEvent.click(screen.getByRole('button', { name: /版本历史/ }));
+    expect(screen.getByRole('dialog')).toHaveTextContent('v3');
+    fireEvent.click(screen.getByRole('button', { name: '归档' }));
+    expect(authoringApi.archiveRevision).not.toHaveBeenCalled();
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('v3');
+    fireEvent.click(screen.getByRole('button', { name: '归档' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('offline');
+    fireEvent.click(screen.getByRole('button', { name: '归档' }));
+    expect(await screen.findByText('已归档')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '关闭' }));
+    expect(screen.getByLabelText('直接填写输入数据')).toHaveValue('hello\n');
+  });
   it('restores unsaved test input and output after closing and reopening the editor', async () => {
     const view = render(<LocaleProvider><MemoryRouter initialEntries={['/authoring/problems/p1']}><Routes>
       <Route path="/authoring/problems/:problemId" element={<ProblemAuthoringPage />} />
@@ -331,6 +363,52 @@ describe('objective authoring workbench integration', () => {
     updated_at: '',
   };
 
+  it('guards unsaved work, defers to text controls and IME, then releases navigation after saving', async () => {
+    vi.mocked(authoringApi.getProblem).mockResolvedValue({ problem: objectiveProblem });
+    vi.mocked(authoringApi.updateDraft).mockResolvedValue({ problem: { ...objectiveProblem, title: 'New stem', statement_md: 'New stem', draft_version: 2 } });
+    const router = createMemoryRouter([
+      { path: '/authoring/problems/:problemId', element: <UnsavedChangesProvider><ProblemAuthoringPage /></UnsavedChangesProvider> },
+      { path: '/authoring/problems', element: <div>List</div> },
+    ], { initialEntries: ['/authoring/problems/p-obj-1'] });
+    render(<LocaleProvider><RouterProvider router={router} /></LocaleProvider>);
+    const stem = await screen.findByTestId('objective-stem-input');
+    fireEvent.change(stem, { target: { value: 'New stem' } });
+    fireEvent.keyDown(stem, { key: 's', ctrlKey: true });
+    fireEvent.keyDown(window, { key: 's', ctrlKey: true, isComposing: true });
+    expect(authoringApi.updateDraft).not.toHaveBeenCalled();
+    const back = screen.getByRole('link', { name: /返回列表/ });
+    fireEvent.click(back);
+    expect(await screen.findByRole('alertdialog')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(stem).toHaveValue('New stem');
+    fireEvent.keyDown(window, { key: 's', metaKey: true });
+    expect(await screen.findByText('草稿已保存')).toBeVisible();
+    const leave = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(leave);
+    expect(leave.defaultPrevented).toBe(false);
+  });
+
+  it('keeps unapplied property changes in the sheet until confirmed or explicitly discarded', async () => {
+    vi.mocked(authoringApi.getProblem).mockResolvedValue({ problem: objectiveProblem });
+    render(<LocaleProvider><MemoryRouter initialEntries={['/authoring/problems/p-obj-1']}><Routes>
+      <Route path="/authoring/problems/:problemId" element={<ProblemAuthoringPage />} />
+    </Routes></MemoryRouter></LocaleProvider>);
+    const properties = await screen.findByRole('button', { name: '题目属性' });
+    fireEvent.click(properties);
+    const code = screen.getByRole('textbox', { name: '短标识' });
+    fireEvent.change(code, { target: { value: 'DraftCode' } });
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(screen.getByRole('alertdialog')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '放弃修改' }));
+    fireEvent.click(properties);
+    expect(screen.getByRole('textbox', { name: '短标识' })).toHaveValue('');
+    fireEvent.change(screen.getByRole('combobox', { name: '可见性' }), { target: { value: 'public' } });
+    fireEvent.click(screen.getByRole('button', { name: '应用' }));
+    fireEvent.click(screen.getByRole('button', { name: '保存草稿' }));
+    expect(await screen.findByText('草稿已保存')).toBeVisible();
+    expect(authoringApi.updateDraft).toHaveBeenCalledWith('p-obj-1', expect.objectContaining({ visibility: 'public' }));
+  });
+
   it('allows an unfinished objective stem in a saved draft, but not at publication', async () => {
     vi.mocked(authoringApi.getProblem).mockResolvedValue({ problem: objectiveProblem });
     vi.mocked(authoringApi.updateDraft).mockResolvedValue({ problem: { ...objectiveProblem, draft_version: 2 } });
@@ -352,14 +430,19 @@ describe('objective authoring workbench integration', () => {
   it('does not let the parent save shortcut overwrite a group being edited', async () => {
     const group = { ...problem, problem_kind: 'group' as const, plugin_id: '', plugin_version: '',
       draft_config: {}, group_members: [], title: 'Previous group title' };
-    vi.mocked(authoringApi.getProblem).mockResolvedValue({ problem: group });
+    const saved = { ...group, title: 'Edited group title', draft_version: 4 };
+    vi.mocked(authoringApi.getProblem).mockResolvedValueOnce({ problem: group }).mockResolvedValue({ problem: saved });
+    vi.mocked(authoringApi.updateDraft).mockResolvedValue({ problem: { ...saved, draft_version: 3 } });
+    vi.mocked(authoringApi.replaceGroupMembers).mockResolvedValue({ problem: saved });
     render(<LocaleProvider><MemoryRouter initialEntries={['/authoring/problems/p1']}><Routes>
       <Route path="/authoring/problems/:problemId" element={<ProblemAuthoringPage />} />
     </Routes></MemoryRouter></LocaleProvider>);
     const title = await screen.findByTestId('group-title-input');
     fireEvent.change(title, { target: { value: 'Edited group title' } });
     fireEvent.keyDown(window, { key: 's', ctrlKey: true });
-    expect(authoringApi.updateDraft).not.toHaveBeenCalledWith('p1', expect.objectContaining({ title: group.title }));
+    expect(await screen.findByText('题组与成员已保存。')).toBeVisible();
+    expect(authoringApi.updateDraft).toHaveBeenCalledTimes(1);
+    expect(authoringApi.updateDraft).toHaveBeenCalledWith('p1', expect.objectContaining({ title: saved.title }));
     expect(title).toHaveValue('Edited group title');
   });
 

@@ -1,4 +1,6 @@
 import { useLocale, type LocaleContextValue } from '../../contexts/LocaleContext';
+import { useState } from 'react';
+import { ConfirmDialog } from '../ui/Dialog';
 import type { SubjectivePublicConfig } from '../../types/api';
 import { allowsFiles, effectiveLimits, requirementLabels, type AttachmentLimits } from '../../utils/answerFiles';
 import { answerModeLabels } from '../../utils/subjectiveAuthoring';
@@ -93,6 +95,7 @@ export function TrialResponse({ config, platform, value, checkedFiles }: TrialPr
 }
 
 export function SubjectiveTrial({ statement, config, platform, value, checkedFiles, onChange }: Props) {
+  const [clear, setClear] = useState(false);
   const { t } = useLocale();
   const mode = config.answer_mode;
   const { files, images, limits, issues, invalid, overBudget } = checkedFiles ?? checkTrialFiles({ config, platform, value }, t);
@@ -102,9 +105,12 @@ export function SubjectiveTrial({ statement, config, platform, value, checkedFil
   return <>
     <small>{t('authoring.subjective.trialHint')}</small>
     <div><button className="btn btn-xs" type="button" disabled={value.text === undefined && !value.files?.length}
-      onClick={() => { if (window.confirm(t('authoring.subjective.confirmClearTrial'))) onChange({}); }}>
+      onClick={() => setClear(true)}>
       {t('authoring.subjective.clearTrial')}
     </button></div>
+    <ConfirmDialog open={clear} title={t('authoring.subjective.clearTrial')}
+      description={t('authoring.subjective.confirmClearTrial')} confirmLabel={t('authoring.subjective.clearTrial')}
+      onClose={() => setClear(false)} onConfirm={() => { setClear(false); onChange({}); }} />
     <SafeMarkdown content={statement} />
     <PublicRubric config={config} />
     {mode && <strong>{t(answerModeLabels[mode])}</strong>}

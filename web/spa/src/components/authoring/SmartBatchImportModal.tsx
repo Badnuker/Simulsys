@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useLocale } from '../../contexts/LocaleContext';
+import { Dialog, DialogClose } from '../ui/Dialog';
+import { PersistentError } from '../ui/Feedback';
 import {
   parseObjectiveBatchText,
   validateParsedObjectiveItem,
@@ -10,6 +12,7 @@ import {
 export interface SmartBatchImportModalProps {
   open: boolean;
   importing: boolean;
+  error: string | null;
   onClose: () => void;
   onImport: (items: ParsedObjectiveItem[], mode: 'inline' | 'bank') => Promise<void>;
 }
@@ -34,6 +37,7 @@ A. HTTP   B. FTP   C. UDP   D. TCP
 export function SmartBatchImportModal({
   open,
   importing,
+  error,
   onClose,
   onImport,
 }: SmartBatchImportModalProps) {
@@ -94,49 +98,10 @@ export function SmartBatchImportModal({
   }
 
   return (
-    <div
-      data-testid="smart-batch-import-modal"
-      style={{
-        position: 'fixed',
-        inset: 0,
-        background: 'rgba(0,0,0,0.48)',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        zIndex: 1050,
-        padding: '16px',
-      }}
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !importing) onClose();
-      }}
-    >
-      <div
-        className="card card-pad"
-        style={{
-          width: 'min(1080px, 96vw)',
-          maxHeight: '90vh',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: '12px',
-          overflow: 'hidden',
-        }}
-      >
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '12px' }}>
-          <div>
-            <h2 style={{ margin: '0 0 4px', fontSize: '17px', fontWeight: 700 }}>
-              {t('problemGroup.batchImportTitle')}
-            </h2>
-          </div>
-          <button
-            type="button"
-            className="btn btn-xs"
-            disabled={importing}
-            onClick={onClose}
-          >
-            {t('authoring.cancel')}
-          </button>
-        </div>
-
+    <Dialog open busy={importing} title={t('problemGroup.batchImportTitle')}
+      dirty={!!rawText || defaultPoints !== '5' || targetMode !== 'inline'} onClose={onClose}>
+      <div className="authoring-batch" data-testid="smart-batch-import-modal">
+        <PersistentError message={error} />
         <div
           style={{
             display: 'grid',
@@ -155,6 +120,7 @@ export function SmartBatchImportModal({
               </label>
               <button
                 type="button"
+                disabled={importing || !!rawText}
                 className="btn btn-xs"
                 onClick={() => setRawText(SAMPLE_BATCH_TEXT)}
                 data-testid="batch-import-fill-sample"
@@ -163,6 +129,7 @@ export function SmartBatchImportModal({
               </button>
             </div>
             <textarea
+              aria-label={t('problemGroup.batchImportInputLabel')}
               className="input mono"
               style={{ flex: 1, minHeight: '260px', resize: 'none', fontSize: '12.5px' }}
               placeholder={t('problemGroup.batchImportPlaceholder')}
@@ -408,14 +375,7 @@ export function SmartBatchImportModal({
         </div>
 
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', borderTop: '1px solid var(--border)', paddingTop: '10px' }}>
-          <button
-            type="button"
-            className="btn btn-sm"
-            disabled={importing}
-            onClick={onClose}
-          >
-            {t('authoring.cancel')}
-          </button>
+          <DialogClose type="button" className="btn btn-sm" disabled={importing}>{t('common.cancel')}</DialogClose>
           <button
             type="button"
             className="btn btn-primary btn-sm"
@@ -429,6 +389,6 @@ export function SmartBatchImportModal({
           </button>
         </div>
       </div>
-    </div>
+    </Dialog>
   );
 }

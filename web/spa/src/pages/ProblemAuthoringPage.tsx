@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useBeforeUnload, useBlocker, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { flushSync } from 'react-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { useDraftShortcut } from '../components/authoring/useDraftShortcut';
+import { ConfirmDialog, Dialog, DialogClose, useUnsavedChanges } from '../components/ui/Dialog';
+import { PersistentError, Toast } from '../components/ui/Feedback';
 import { authoringApi } from '../api/authoring';
 import { ResourceCrumb } from '../components/layout/ResourceCrumb';
 import { ApiError } from '../api/client';
-import { problemsApi } from '../api/problems';
+import { ProblemManagement } from '../components/authoring/ProblemManagement';
 import {
   CodingProblemWorkbench,
   type CodingWorkbenchTab,
@@ -13,6 +17,7 @@ import { ObjectiveProblemWorkbench } from '../components/authoring/ObjectiveProb
 import { SubjectiveWorkbench } from '../components/authoring/SubjectiveWorkbench';
 import { DraftImages } from '../components/authoring/DraftImages';
 import { QuickAddDatasetFileForm } from '../components/authoring/QuickAddDatasetFileForm';
+import { ProblemProperties } from '../components/authoring/ProblemProperties';
 import { StudentVisibilityPanel } from '../components/authoring/StudentVisibilityPanel';
 import { PluginSlotFrame } from '../components/plugin/PluginSlotFrame';
 import { FormWidget } from '../components/widgets/FormWidget';
@@ -23,7 +28,7 @@ import type {
   DatasetSummaryView,
   PluginListItem,
   ProblemAuthoringDetail,
-  ProblemMaintainer,
+
   ProblemRevisionAuthor,
   ValidationDiagnostic,
 } from '../types/api';
@@ -46,7 +51,7 @@ import {
   type CaseReorderCheckpoint,
 } from '../utils/authoringRecovery';
 import { undoCaseReorder } from '../utils/undoCaseReorder';
-import { formatBytes, formatDateTime, shortId } from '../utils/format';
+import { formatBytes } from '../utils/format';
 import {
   validateAgainstJsonSchema,
   type SchemaValidationError,
@@ -74,16 +79,6 @@ function extractDiagnostics(err: unknown): ValidationDiagnostic[] {
     }));
 }
 
-function UnsavedDraftGuard({ discarded }: { discarded: { current: boolean } }) {
-  const { t } = useLocale();
-  useBeforeUnload(event => {
-    event.preventDefault();
-    event.returnValue = true;
-  });
-  useBlocker(({ currentLocation, nextLocation }) => !discarded.current &&
-    currentLocation.pathname !== nextLocation.pathname && !window.confirm(t('authoring.subjective.leave')));
-  return null;
-}
 
 export function ProblemAuthoringPage() {
   const { problemId } = useParams();
@@ -97,16 +92,15 @@ function AuthoringSession() {
   const attachToGroupId = searchParams.get('attachToGroup');
   const [attachingToGroup, setAttachingToGroup] = useState(false);
   const navigate = useNavigate();
-  const { locale, t } = useLocale();
+  const { t } = useLocale();
   const userId = useAuth().user?.id;
   const archiveInputRef = useRef<HTMLInputElement | null>(null);
 
   const [plugins, setPlugins] = useState<PluginListItem[]>([]);
-  const [selectedId, setSelectedId] = useState<string>(routeProblemId || '');
+  const selectedId = routeProblemId;
   const [detail, setDetail] = useState<ProblemAuthoringDetail | null>(null);
   const [dataset, setDataset] = useState<DatasetSummaryView | null>(null);
-  const [maintainers, setMaintainers] = useState<ProblemMaintainer[]>([]);
-  const [revisions, setRevisions] = useState<ProblemRevisionAuthor[]>([]);
+  const [revisions, setRevisions] = useState<ProblemRevisionAuthor[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -128,7 +122,7 @@ function AuthoringSession() {
   const [recoveryConflict, setRecoveryConflict] = useState<AuthoringRecovery | null>(null);
   const [recoveryUnavailable, setRecoveryUnavailable] = useState(false);
   const backupWriter = useRef<((data: AuthoringRecovery | null) => boolean) | null>(null);
-  const discarded = useRef(false);
+
   const detailRequest = useRef(0);
   const [configMode, setConfigMode] = useState<'slot' | 'form' | 'json'>('form');
   const [codingTab, setCodingTab] = useState<CodingWorkbenchTab>('statement');
@@ -141,44 +135,23 @@ function AuthoringSession() {
   const [diagnostics, setDiagnostics] = useState<ValidationDiagnostic[]>([]);
   const [uploadingDataset, setUploadingDataset] = useState(false);
   const [showQuickFile, setShowQuickFile] = useState(false);
+  const [archive, setArchive] = useState<File>();
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [recoveryAction, setRecoveryAction] = useState<'restore' | 'dismiss'>();
   const [showPublishConfirm, setShowPublishConfirm] = useState(false);
 
-  // Drawers / modals
-  const [activeDrawer, setActiveDrawer] = useState<'none' | 'maintainers' | 'revisions' | 'create'>(
-    'none',
-  );
-  const [newMaintainerUserId, setNewMaintainerUserId] = useState('');
-  const [createTitle, setCreateTitle] = useState('');
-  const [createSlug, setCreateSlug] = useState('');
-  const [createVisibility, setCreateVisibility] = useState<'public' | 'private'>('private');
-  const [createPluginKey, setCreatePluginKey] = useState('');
-  const [createStatement, setCreateStatement] = useState('');
-  const [createUseDefaultTemplate, setCreateUseDefaultTemplate] = useState(true);
-  const [createConfigText, setCreateConfigText] = useState('{}');
-
-  // Load maintainable problems and enabled plugins on mount.
   const loadLists = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [probRes, plugRes] = await Promise.all([
-        problemsApi.list(),
-        authoringApi.listPlugins(true),
-      ]);
-      const maintainable = (probRes.problems ?? []).filter((p) => p.is_maintainer === true);
-      const plugList = plugRes.plugins ?? [];
-      setPlugins(plugList);
-      if (routeProblemId) {
-        setSelectedId(routeProblemId);
-      } else if (!selectedId && maintainable.length > 0) {
-        setSelectedId(maintainable[0].id);
-      }
+      const result = await authoringApi.listPlugins(true);
+      setPlugins(result.plugins ?? []);
     } catch (err) {
       setError(err instanceof Error ? err.message : t('common.unknownError'));
     } finally {
       setLoading(false);
     }
-  }, [createPluginKey, routeProblemId, selectedId, t]);
+  }, [t]);
 
   useEffect(() => {
     void loadLists();
@@ -235,14 +208,14 @@ function AuthoringSession() {
       setNotice(null);
       setDiagnostics([]);
       try {
-        const [probRes, dsRes, revRes, maintRes] = await Promise.all([
+        const [probRes, dsRes, revRes] = await Promise.all([
           authoringApi.getProblem(id),
           authoringApi.getDatasetSummary(id).catch(() => null),
-          authoringApi.listRevisions(id).catch(() => ({ revisions: [] })),
-          authoringApi.listMaintainers(id).catch(() => ({ maintainers: [] })),
+          authoringApi.listRevisions(id).catch(() => null),
         ]);
         if (request !== detailRequest.current) return;
         const p = probRes.problem;
+        if (p.draft_version === undefined) throw new Error(t('common.accessDeniedTitle'));
         let cached: AuthoringRecovery | null = null;
         try {
           const recovery = userId ? readAuthoringRecovery(userId, p.id) : null;
@@ -258,8 +231,7 @@ function AuthoringSession() {
         setRecoveryUnavailable(false);
         setDetail(p);
         setDataset(dsRes && (p.draft_dataset_digest ?? '') === dsRes.dataset_digest ? dsRes : null);
-        setRevisions(revRes.revisions ?? []);
-        setMaintainers(maintRes.maintainers ?? []);
+        setRevisions(revRes ? revRes.revisions ?? [] : null);
 
         setTitle(recovered?.title ?? (isSubjectivePlugin(p.plugin_id) && p.draft_config?.auto_title
           ? firstMarkdownTitle(p.statement_md ?? '') : p.title ?? ''));
@@ -289,7 +261,9 @@ function AuthoringSession() {
     if (selectedId) {
       void loadProblemDetail(selectedId);
     }
-  }, [selectedId, loadProblemDetail]);
+    // A language switch must not reload over local edits.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedId]);
 
   const backup = useMemo(() => {
     if (!detail || detail.id !== selectedId) return null;
@@ -509,7 +483,7 @@ function AuthoringSession() {
     const [pid, ver] = pluginKey.split('@');
     const res = await authoringApi.updateDraft(detail.id, {
       title: title.trim(),
-      slug: slug.trim() || (isSubjectiveWorkbench && detail.slug ? '' : undefined),
+      slug: slug.trim() || (detail.slug ? '' : undefined),
       visibility,
       plugin_id: pid || detail.plugin_id,
       plugin_version: ver || detail.plugin_version,
@@ -521,10 +495,8 @@ function AuthoringSession() {
     });
     directBaseline.current = directData;
     setDetail(res.problem);
-    if (isSubjectiveWorkbench) {
-      setTitle(value => value === title ? res.problem.title : value);
-      setSlug(value => value === slug ? res.problem.slug ?? '' : value);
-    }
+    setTitle(value => value === title ? res.problem.title : value);
+    setSlug(value => value === slug ? res.problem.slug ?? '' : value);
     if (files.length || caseSources) {
       setCaseSources(null);
       setReorderCheckpoint(null);
@@ -591,7 +563,7 @@ function AuthoringSession() {
     setNotice(null);
     try {
       await saveDraft();
-      setNotice(t(isSubjectiveWorkbench && currentDraft.current !== draft
+      setNotice(t(currentDraft.current !== draft
         ? 'authoring.subjective.newerChanges' : 'authoring.draftSaved'));
 
     } catch (err) {
@@ -601,20 +573,12 @@ function AuthoringSession() {
     }
   }
 
-  const saveShortcutRef = useRef(handleSaveDraft);
-  saveShortcutRef.current = handleSaveDraft;
-
-  useEffect(() => {
-    if (detail?.problem_kind === 'group') return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 's') {
-        e.preventDefault();
-        void saveShortcutRef.current();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [detail?.problem_kind]);
+  const editing = !!detail && detail.problem_kind !== 'group';
+  const busy = saving || publishing || uploadingDataset;
+  useUnsavedChanges(editing && (!!backup || busy), () => {
+    if (!recoveryConflict) backupWriter.current?.(null);
+  }, busy);
+  useDraftShortcut(editing && !busy, handleSaveDraft);
 
   async function handlePublish() {
     if (!detail || blocked || missingObjectiveStem || publishing || uploadingDataset || jsonError || isCodingWorkbench && !dataset) return;
@@ -667,7 +631,7 @@ function AuthoringSession() {
         setDetail(prev => prev && ({ ...prev, latest_revision_id: res.revision.id,
           draft_version: res.draft_version, slug: res.slug }));
         setSlug(value => value.trim() === slug.trim() ? res.slug ?? '' : value);
-        setRevisions(prev => [res.revision, ...prev]);
+        setRevisions(prev => prev && [res.revision, ...prev]);
       } else {
         await loadProblemDetail(detail.id, false);
       }
@@ -689,9 +653,15 @@ function AuthoringSession() {
   }
 
 
-  async function handleUploadArchive(file: File | undefined) {
-    if (!detail || !file || saving || publishing || uploadingDataset) return;
-    if (isCodingWorkbench && (!dataset || jsonError || !window.confirm(t('authoring.coding.replaceConfirm')))) return;
+  async function selectArchive(file: File | undefined) {
+    if (!file || busy || (isCodingWorkbench && (!dataset || jsonError))) return;
+    setUploadError(null);
+    setArchive(file);
+    if (archiveInputRef.current) archiveInputRef.current.value = '';
+  }
+
+  async function handleUploadArchive(file: File) {
+    if (!detail || busy) return;
 
     setUploadingDataset(true);
     setError(null);
@@ -721,12 +691,13 @@ function AuthoringSession() {
         setNotice(t('authoring.coding.imported'));
       } else {
         datasetChanged(result.draftVersion, result.dataset);
+        setNotice(t('authoring.datasetUpdated'));
       }
+      setArchive(undefined);
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('common.unknownError'));
+      setUploadError(draftError(err));
     } finally {
       setUploadingDataset(false);
-      if (archiveInputRef.current) archiveInputRef.current.value = '';
     }
   }
 
@@ -740,115 +711,24 @@ function AuthoringSession() {
         { path: path.trim(), content, mode: '0644' },
       ]);
       datasetChanged(draftVersion, { ...nextDataset, directories: dataset?.directories });
+      setNotice(t('authoring.datasetUpdated'));
       return true;
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('common.unknownError'));
+      setUploadError(draftError(err));
       return false;
     } finally {
       setUploadingDataset(false);
     }
   }
 
-  async function handleGrantMaintainer() {
-    if (!detail || !newMaintainerUserId.trim()) return;
-    setError(null);
-    try {
-      await authoringApi.grantMaintainer(detail.id, newMaintainerUserId.trim());
-      setNewMaintainerUserId('');
-      const res = await authoringApi.listMaintainers(detail.id);
-      setMaintainers(res.maintainers ?? []);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('common.unknownError'));
-    }
-  }
-
-  async function handleRevokeMaintainer(userId: string) {
-    if (!detail) return;
-    setError(null);
-    try {
-      await authoringApi.revokeMaintainer(detail.id, userId);
-      const res = await authoringApi.listMaintainers(detail.id);
-      setMaintainers(res.maintainers ?? []);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('common.unknownError'));
-    }
-  }
-
-  async function handleArchiveRevision(revId: string) {
-    if (!detail) return;
-    setError(null);
-    try {
-      await authoringApi.archiveRevision(detail.id, revId);
-      const res = await authoringApi.listRevisions(detail.id);
-      setRevisions(res.revisions ?? []);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('common.unknownError'));
-    }
-  }
-
-  async function handleDeleteRevision(revId: string) {
-    if (!detail) return;
-    setError(null);
-    try {
-      const request = detailRequest.current;
-      await authoringApi.deleteRevision(detail.id, revId);
-      const res = await authoringApi.listRevisions(detail.id);
-      if (request !== detailRequest.current) return;
-      const latest = res.revisions?.[0];
-      setRevisions(res.revisions ?? []);
-      setDetail(current => current?.latest_revision_id === revId
-        ? { ...current, latest_revision_id: latest?.id ?? null, latest_revision: null }
-        : current);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('common.unknownError'));
-    }
-  }
-
-  async function handleCreateProblem() {
-    if (!createTitle.trim() || !createPluginKey) return;
-    setError(null);
-    try {
-      const [pid, ver] = createPluginKey.split('@');
-      const res = await authoringApi.createProblem({
-        title: createTitle.trim(),
-        slug: createSlug.trim() || undefined,
-        visibility: createVisibility,
-        plugin_id: pid,
-        plugin_version: ver,
-        statement_md: createStatement,
-        draft_config: createUseDefaultTemplate
-          ? undefined
-          : (JSON.parse(createConfigText) as Record<string, unknown>),
-      });
-      setActiveDrawer('none');
-      setCreateTitle('');
-      setCreateSlug('');
-      setCreateStatement('');
-      setCreateUseDefaultTemplate(true);
-      setCreateConfigText('{}');
-      setSelectedId(res.problem.id);
-      navigate(`/authoring/problems/${res.problem.id}`, { replace: true });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('common.unknownError'));
-    }
-  }
-
-  async function handleDiscardDraft() {
-    if (!detail || saving || publishing || uploadingDataset ||
-        !window.confirm(t(detail.latest_revision_id ? 'authoring.confirmRevertDraft' : 'authoring.confirmDeleteDraft'))) return;
-    setError(null);
-    try {
-      const result = await authoringApi.discardDraft(detail.id, detail.latest_revision_id ?? null);
-      backupWriter.current?.(null);
-      if (result.deleted) {
-        discarded.current = true;
-        navigate('/authoring/problems');
-      } else {
-        await loadProblemDetail(detail.id, false);
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('common.unknownError'));
-    }
+  function restoreBackup(copy: AuthoringRecovery) {
+    setTitle(copy.title);
+    setSlug(copy.slug);
+    setVisibility(copy.visibility);
+    setStatementMd(copy.statement);
+    handleFormConfigChange(copy.config);
+    setRecoveryConflict(null);
+    setNotice(t('authoring.recoveryRestored'));
   }
 
   async function handleAttachAndReturn() {
@@ -877,55 +757,22 @@ function AuthoringSession() {
     }
   }
 
-  const revisionsButton = (
-    <button type="button" className="btn btn-sm" aria-expanded={activeDrawer === 'revisions'}
-      onClick={() => setActiveDrawer(activeDrawer === 'revisions' ? 'none' : 'revisions')}>
-      {t('authoring.revisionsBtn')} ({revisions.length})
-    </button>
-  );
-  const revisionsDrawer = activeDrawer === 'revisions' && detail && (
-    <section className="card card-pad" aria-label={t('authoring.revisionsTitle')} style={{ overflowX: 'auto' }}>
-      <strong>{t('authoring.revisionsTitle')}</strong>
-      <table className="tbl">
-        <thead>
-          <tr>
-            <th>{t('authoring.revisionNo')}</th>
-            <th>{t('authoring.revisionStatus')}</th>
-            <th>{t('authoring.revisionPublishedAt')}</th>
-            <th />
-          </tr>
-        </thead>
-        <tbody>
-          {revisions.map((r) => (
-            <tr key={r.id}>
-              <td className="mono" title={r.id}>
-                v{r.revision_no} ({shortId(r.id)})
-              </td>
-              <td>
-                <span className={`badge ${r.archived_at ? 'badge-warn' : 'badge-ok'}`}>
-                  {r.archived_at ? t('authoring.revisionArchived') : t('authoring.revisionActive')}
-                </span>
-              </td>
-              <td>{formatDateTime(r.created_at, locale)}</td>
-              <td style={{ display: 'flex', gap: '6px' }}>
-                {!r.archived_at && (
-                  <button type="button" className="btn btn-sm" onClick={() => void handleArchiveRevision(r.id)}>
-                    {t('authoring.archiveRevision')}
-                  </button>
-                )}
-                <button type="button" className="btn btn-sm" onClick={() => void handleDeleteRevision(r.id)}>
-                  {t('authoring.deleteRevision')}
-                </button>
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </section>
-  );
+  const management = detail && <ProblemManagement problem={detail} revisions={revisions}
+    onRevisions={next => {
+      setRevisions(next);
+      if (detail.latest_revision_id && !next.some(r => r.id === detail.latest_revision_id)) {
+        setDetail({ ...detail, latest_revision_id: next[0]?.id ?? null, latest_revision: null });
+      }
+    }}
+    onDiscard={deleted => {
+      backupWriter.current?.(null);
+      flushSync(() => setDetail(null));
+      if (deleted) navigate('/authoring/problems');
+      else void loadProblemDetail(detail.id, false).then(() => setNotice(t('authoring.reverted')));
+    }} />;
 
   if (detail?.problem_kind === 'group') {
-    const latest = revisions.find(r => r.id === detail.latest_revision_id);
+    const latest = revisions?.find(r => r.id === detail.latest_revision_id);
     return (
       <><ResourceCrumb label={detail.slug || detail.title} />
       <ProblemGroupWorkbench
@@ -933,8 +780,8 @@ function AuthoringSession() {
         plugins={plugins}
         onReload={() => loadProblemDetail(detail.id, false)}
         history={{
-          button: revisionsButton,
-          drawer: <>{error && <div className="alert alert-err" role="alert">{error}</div>}{revisionsDrawer}</>,
+          button: management,
+          drawer: <><PersistentError message={error} />{notice && <Toast message={notice} />}</>,
           revisionNo: latest?.revision_no,
           archived: Boolean(latest?.archived_at),
         }}
@@ -944,7 +791,7 @@ function AuthoringSession() {
 
   return (
     <div className={isSubjectiveWorkbench ? 'subjective-page' : undefined} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-      {isSubjectiveWorkbench && backup && <UnsavedDraftGuard discarded={discarded} />}
+
       {attachToGroupId && detail && (
         <div
           className="alert alert-ok"
@@ -999,22 +846,11 @@ function AuthoringSession() {
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
           {detail && (
             <>
+              {management}
               <button
                 type="button"
                 className="btn btn-sm"
-                onClick={() =>
-                  setActiveDrawer(activeDrawer === 'maintainers' ? 'none' : 'maintainers')
-                }
-              >
-                {t('authoring.maintainersBtn')} ({maintainers.length})
-              </button>
-              {revisionsButton}
-              <button type="button" className="btn btn-sm" disabled={saving || publishing || uploadingDataset} onClick={() => void handleDiscardDraft()}>
-                {t(detail.latest_revision_id ? 'authoring.revertDraft' : 'authoring.deleteDraft')}
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm"
+                title="Ctrl / ⌘ + S" aria-keyshortcuts="Control+S Meta+S"
                 onClick={() => void handleSaveDraft()}
                 disabled={saving || publishing || uploadingDataset || Boolean(jsonError) || isCodingWorkbench && !dataset}
               >
@@ -1039,35 +875,33 @@ function AuthoringSession() {
           {t('solvePage.objectiveStemRequired')}
         </div>
       )}
-      {error && (
-        <div className="alert alert-err" role="alert">
-          {error}
-        </div>
-      )}
+      <PersistentError message={error} />
       {caseSources ? <div className="alert alert-warn" role="status">
         {t('authoring.coding.pendingReorder')}{' '}
         <button type="button" className="btn btn-xs" disabled={saving || publishing || uploadingDataset || Boolean(jsonError)}
           onClick={cancelCaseReorder}>{t('authoring.coding.cancelReorder')}</button>
-      </div> : notice && <div className="alert alert-ok">{notice}</div>}
+      </div> : notice && <Toast message={notice} />}
       {recoveryUnavailable && <div className="alert alert-warn" role="alert">{t('authoring.recoveryUnavailable')}</div>}
       {recoveryConflict && <div className="alert alert-warn" role="alert">
         {t('authoring.recoveryConflict')}{' '}
         <button type="button" className="btn btn-xs" onClick={() => downloadAuthoringRecovery(recoveryConflict)}>
           {t('authoring.recoveryDownload')}
         </button>{' '}
-        {isSubjectiveWorkbench && <button type="button" className="btn btn-xs" disabled={saving || publishing} onClick={() => {
-          if (backup && !window.confirm(t('authoring.subjective.replaceEdits'))) return;
-          setTitle(recoveryConflict.title);
-          setSlug(recoveryConflict.slug);
-          setVisibility(recoveryConflict.visibility);
-          setStatementMd(recoveryConflict.statement);
-          handleFormConfigChange(recoveryConflict.config);
-          setRecoveryConflict(null);
-          setNotice(t('authoring.recoveryRestored'));
-        }}>{t('authoring.subjective.restoreBackup')}</button>}
-        <button type="button" className="btn btn-xs" onClick={() => setRecoveryConflict(null)}>
+        {isSubjectiveWorkbench && <button type="button" className="btn btn-xs" disabled={busy}
+          onClick={() => backup ? setRecoveryAction('restore') : restoreBackup(recoveryConflict)}>
+          {t('authoring.subjective.restoreBackup')}
+        </button>}
+        <button type="button" className="btn btn-xs" disabled={busy} onClick={() => setRecoveryAction('dismiss')}>
           {t('authoring.recoveryDismiss')}
         </button>
+        {recoveryAction && <ConfirmDialog open title={t('authoring.properties')}
+          description={t(recoveryAction === 'restore' ? 'authoring.subjective.replaceEdits' : 'authoring.discardRecovery')}
+          confirmLabel={t(recoveryAction === 'restore' ? 'authoring.subjective.restoreBackup' : 'authoring.recoveryDismiss')}
+          onClose={() => setRecoveryAction(undefined)} onConfirm={() => {
+            if (recoveryAction === 'restore') restoreBackup(recoveryConflict);
+            else setRecoveryConflict(null);
+            setRecoveryAction(undefined);
+          }} />}
       </div>}
 
       {/* Structured ValidateProblem Diagnostics */}
@@ -1085,204 +919,23 @@ function AuthoringSession() {
         </div>
       )}
 
-      {/* Create Draft Drawer */}
-      {activeDrawer === 'create' && (
-        <div className="card card-pad" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-          <div style={{ fontWeight: 700, fontSize: '15px' }}>{t('authoring.createModalTitle')}</div>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '10px' }}>
-            <label>
-              <div style={{ fontSize: '12.5px', fontWeight: 600, marginBottom: '4px' }}>{t('authoring.fieldTitle')}</div>
-              <input className="input" value={createTitle} onChange={(e) => setCreateTitle(e.target.value)} />
-            </label>
-            <label>
-              <div style={{ fontSize: '12.5px', fontWeight: 600, marginBottom: '4px' }}>{t('authoring.fieldSlug')}</div>
-              <input className="input mono" placeholder={t('authoring.fieldSlugPlaceholder')} value={createSlug} onChange={(e) => setCreateSlug(e.target.value)} />
-            </label>
-            <label>
-              <div style={{ fontSize: '12.5px', fontWeight: 600, marginBottom: '4px' }}>{t('authoring.fieldVisibility')}</div>
-              <select
-                className="input"
-                value={createVisibility}
-                onChange={(e) => setCreateVisibility(e.target.value as 'public' | 'private')}
-              >
-                <option value="private">{t('problems.visibilityPrivate')}</option>
-                <option value="public">{t('problems.visibilityPublic')}</option>
-              </select>
-            </label>
-            <label>
-              <div style={{ fontSize: '12.5px', fontWeight: 600, marginBottom: '4px' }}>{t('authoring.fieldPlugin')}</div>
-              <select
-                className="input mono"
-                value={createPluginKey}
-                onChange={(e) => setCreatePluginKey(e.target.value)}
-              >
-                {plugins.map((p) => {
-                  const key = `${p.plugin_id}@${p.version}`;
-                  return (
-                    <option key={key} value={key}>
-                      {key}
-                    </option>
-                  );
-                })}
-              </select>
-            </label>
-          </div>
-          <label>
-            <div style={{ fontSize: '12.5px', fontWeight: 600, marginBottom: '4px' }}>{t('authoring.fieldStatement')}</div>
-            <textarea
-              className="input mono"
-              rows={3}
-              value={createStatement}
-              onChange={(e) => setCreateStatement(e.target.value)}
-            />
-          </label>
-          <div>
-            <div style={{ fontSize: '12.5px', fontWeight: 600, marginBottom: '6px' }}>
-              {t('authoring.configSourceLabel')}
-            </div>
-            <label style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '6px' }}>
-              <input
-                type="radio"
-                checked={createUseDefaultTemplate}
-                onChange={() => setCreateUseDefaultTemplate(true)}
-              />
-              <span style={{ fontSize: '14px' }}>{t('authoring.configSourceTemplate')}</span>
-            </label>
-            <label style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <input
-                type="radio"
-                checked={!createUseDefaultTemplate}
-                onChange={() => setCreateUseDefaultTemplate(false)}
-              />
-              <span style={{ fontSize: '14px' }}>{t('authoring.configSourceBlank')}</span>
-            </label>
-          </div>
-          {!createUseDefaultTemplate && (
-            <label>
-              <div style={{ fontSize: '12.5px', fontWeight: 600, marginBottom: '4px' }}>draft_config (JSON)</div>
-              <textarea
-                className="input mono"
-                rows={4}
-                value={createConfigText}
-                onChange={(e) => setCreateConfigText(e.target.value)}
-              />
-            </label>
-          )}
-          <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
-            <button type="button" className="btn btn-sm" onClick={() => setActiveDrawer('none')}>
-              {t('authoring.cancel')}
-            </button>
-            <button type="button" className="btn btn-sm btn-primary" onClick={() => void handleCreateProblem()}>
-              {t('authoring.createSubmit')}
-            </button>
-          </div>
+      <Dialog open={showPublishConfirm} title={t('authoring.publishConfirmTitle')}
+        busy={saving || publishing} onClose={() => setShowPublishConfirm(false)}>
+        <strong>{title || detail?.title || t('authoring.newProblem')}</strong>
+        <p>{t('authoring.publishConfirmMessage')}</p>
+        {isSubjectiveWorkbench && <SubjectivePublishSummary config={configObj} visibility={visibility} issues={issues} platform={platform} />}
+        <div className="ui-actions">
+          <DialogClose type="button" className="btn" disabled={saving || publishing}>{t('common.cancel')}</DialogClose>
+          <button type="button" className="btn btn-primary" disabled={saving || publishing}
+            onClick={() => void handleConfirmPublish()}>
+            {saving || publishing ? t('authoring.publishing') : t('authoring.publishConfirmBtn')}
+          </button>
         </div>
-      )}
-
-
-      {/* Publish Confirmation Modal */}
-      {showPublishConfirm && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(0, 0, 0, 0.5)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 1000,
-          }}
-          onClick={(e) => {
-            if (!saving && !publishing && e.target === e.currentTarget) setShowPublishConfirm(false);
-          }}
-        >
-          <div
-            className="card card-pad" role="dialog" aria-modal="true" aria-label={t('authoring.publishConfirmTitle')}
-            style={{
-              maxWidth: '500px', maxHeight: '90dvh', overflow: 'auto',
-              width: '90%',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '14px',
-            }}
-          >
-            <div style={{ fontWeight: 700, fontSize: '16px' }}>
-              {t('authoring.publishConfirmTitle')}
-            </div>
-            <div style={{ fontSize: '14px', lineHeight: '1.5' }}>
-              <div style={{ marginBottom: '8px', fontWeight: 600 }}>
-                {title || detail?.title || t('authoring.newProblem')}
-              </div>
-              {t('authoring.publishConfirmMessage')}
-              {isSubjectiveWorkbench && <SubjectivePublishSummary config={configObj} visibility={visibility} issues={issues} platform={platform} />}
-            </div>
-            <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => setShowPublishConfirm(false)}
-                disabled={saving || publishing}
-              >
-                {t('authoring.cancel')}
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm btn-primary"
-                onClick={() => void handleConfirmPublish()}
-                disabled={saving || publishing}
-              >
-                {saving || publishing ? t('authoring.publishing') : t('authoring.publishConfirmBtn')}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Maintainers Drawer */}
-      {activeDrawer === 'maintainers' && detail && (
-        <div className="card card-pad" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-          <div style={{ fontWeight: 700 }}>{t('authoring.maintainersTitle')}</div>
-          <div style={{ display: 'flex', gap: '8px', maxWidth: '460px' }}>
-            <input
-              className="input mono"
-              placeholder={t('authoring.maintainerUserIdPlaceholder')}
-              value={newMaintainerUserId}
-              onChange={(e) => setNewMaintainerUserId(e.target.value)}
-            />
-            <button type="button" className="btn btn-sm btn-primary" onClick={() => void handleGrantMaintainer()}>
-              {t('authoring.grantMaintainer')}
-            </button>
-          </div>
-          <table className="tbl">
-            <thead>
-              <tr>
-                <th>user_id</th>
-                <th>created_at</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {maintainers.map((m) => (
-                <tr key={m.user_id}>
-                  <td className="mono">{m.user_id}</td>
-                  <td>{formatDateTime(m.created_at, locale)}</td>
-                  <td>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => void handleRevokeMaintainer(m.user_id)}
-                    >
-                      {t('authoring.revokeMaintainer')}
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-
-      {revisionsDrawer}
+      </Dialog>
+      {archive && <ConfirmDialog open title={archive.name} busy={uploadingDataset} error={uploadError}
+        description={t(isCodingWorkbench ? 'authoring.coding.replaceConfirm' : 'authoring.replaceDataset')}
+        confirmLabel={t('authoring.importArchive')} onClose={() => setArchive(undefined)}
+        onConfirm={() => void handleUploadArchive(archive)} />}
       {loading && <div className="card card-pad">{t('common.loading')}</div>}
 
       {/* Authoring Workbench: LibreOJ Multi-Tab Workbench for plugin.oi_coding, 3-Column Workbench for other plugins */}
@@ -1326,7 +979,7 @@ function AuthoringSession() {
             uploadBlocked: Boolean(jsonError) || !dataset,
             onRetry: !dataset ? () => void reloadDataset() : undefined,
             caseSources,
-            onUploadArchive: handleUploadArchive,
+            onUploadArchive: selectArchive,
           }}
           activeTab={codingTab}
           onTabChange={setCodingTab}
@@ -1357,17 +1010,7 @@ function AuthoringSession() {
           platform={platform}
           visible={studentPreview.projected} onTitleChange={setTitle} onStatementChange={setStatementMd}
           onConfigChange={handleFormConfigChange} properties={
-            <div className="subjective-row">
-              <label>{t('authoring.fieldSlug')}
-                <input className="input mono" value={slug} onChange={event => setSlug(event.target.value)} />
-              </label>
-              <label>{t('authoring.fieldVisibility')}
-                <select className="input" value={visibility} onChange={event => setVisibility(event.target.value as 'public' | 'private')}>
-                  <option value="private">{t('problems.visibilityPrivate')}</option>
-                  <option value="public">{t('problems.visibilityPublic')}</option>
-                </select>
-              </label>
-            </div>
+            <ProblemProperties slug={slug} visibility={visibility} onSlugChange={setSlug} onVisibilityChange={setVisibility} />
           } />
         </DraftImages>
       )}
@@ -1430,6 +1073,8 @@ function AuthoringSession() {
               {showQuickFile && (
                 <QuickAddDatasetFileForm
                   uploading={uploadingDataset}
+                  error={uploadError}
+                  exists={path => !!dataset?.files.some(file => file.path === path)}
                   onSubmit={uploadQuickFile}
                   onCancel={() => setShowQuickFile(false)}
                 />
@@ -1441,13 +1086,13 @@ function AuthoringSession() {
                 type="file"
                 accept=".tar,.tar.gz,.tgz,.zip"
                 style={{ display: 'none' }}
-                onChange={(e) => void handleUploadArchive(e.target.files?.[0])}
+                onChange={(e) => void selectArchive(e.target.files?.[0])}
               />
               <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
                 <button
                   type="button"
                   className="btn btn-sm"
-                  disabled={uploadingDataset}
+                  disabled={busy}
                   onClick={() => archiveInputRef.current?.click()}
                 >
                   {t('authoring.datasetUploadArchive')}
@@ -1455,7 +1100,8 @@ function AuthoringSession() {
                 <button
                   type="button"
                   className="btn btn-sm"
-                  onClick={() => setShowQuickFile((v) => !v)}
+                  disabled={busy || !dataset}
+                  onClick={() => { setUploadError(null); setShowQuickFile(true); }}
                 >
                   {t('authoring.datasetUploadText')}
                 </button>
@@ -1506,39 +1152,16 @@ function AuthoringSession() {
               </div>
             </div>
             <div className="va-pane-body" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-              <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr', gap: '10px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', alignItems: 'end', gap: '10px' }}>
                 <label>
                   <div style={{ fontSize: '12.5px', fontWeight: 600, marginBottom: '4px' }}>
                     {t('authoring.fieldTitle')}
                   </div>
                   <input className="input" value={title} onChange={(e) => setTitle(e.target.value)} />
                 </label>
-                <label>
-                  <div style={{ fontSize: '12.5px', fontWeight: 600, marginBottom: '4px' }}>
-                    {t('authoring.fieldSlug')}
-                  </div>
-                  <input className="input mono" aria-label={t('authoring.fieldSlug')} placeholder={t('authoring.fieldSlugPlaceholder')} value={slug} onChange={(e) => setSlug(e.target.value)} />
-                </label>
-                <label>
-                  <div style={{ fontSize: '12.5px', fontWeight: 600, marginBottom: '4px' }}>
-                    {t('authoring.fieldVisibility')}
-                  </div>
-                  <select
-                    className="input"
-                    value={visibility}
-                    onChange={(e) => setVisibility(e.target.value as 'public' | 'private')}
-                  >
-                    <option value="private">{t('problems.visibilityPrivate')}</option>
-                    <option value="public">{t('problems.visibilityPublic')}</option>
-                  </select>
-                </label>
-              </div>
-
-              <div>
-                <div style={{ fontSize: '12.5px', fontWeight: 600, marginBottom: '4px' }}>
-                  {t('authoring.fieldPlugin')}
-                </div>
-                <span className="badge mono">{pluginKey}</span>
+                <ProblemProperties slug={slug} visibility={visibility} onSlugChange={setSlug} onVisibilityChange={setVisibility}>
+                  {() => <div>{t('authoring.fieldPlugin')} <span className="badge mono">{pluginKey}</span></div>}
+                </ProblemProperties>
               </div>
 
               <label>

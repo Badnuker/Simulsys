@@ -74,9 +74,9 @@ async function createProblemViaAuthoringUI(
   await titleInput.fill(opts.title);
 
   // Update visibility to public
-  if (!coding) await workbench.getByText(/题目属性|Problem properties/).click();
-  const visSelect = workbench.getByRole('combobox', { name: /^(可见性|Visibility)$/ });
-  await visSelect.selectOption('public');
+  await workbench.getByRole('button', { name: /题目属性|Problem properties/ }).click();
+  await page.getByRole('combobox', { name: /^(可见性|Visibility)$/ }).selectOption('public');
+  await page.getByRole('button', { name: /^(应用|Apply)$/ }).click();
 
   if (coding) {
     await workbench.getByRole('button', { name: /^(源码编辑|Markdown Source)$/ }).click();
@@ -217,7 +217,6 @@ test('OI archive imports scoring and atomically replaces the old test set', asyn
   const fileInput = page.locator('input[type="file"][accept=".tar,.tar.gz,.tgz,.zip"]');
   const upload = async (files: Record<string, string>, status: number, gzip = false) => {
     await tab.click();
-    page.once('dialog', (dialog) => dialog.accept());
     const response = page.waitForResponse((r) =>
       r.request().method() === 'POST' && r.url().includes(`/api/v1/problems/${id}/dataset?expected_draft_version=`));
     const tar = buildTarArchive(files);
@@ -226,7 +225,12 @@ test('OI archive imports scoring and atomically replaces the old test set', asyn
       mimeType: gzip ? 'application/gzip' : 'application/x-tar',
       buffer: gzip ? gzipSync(tar) : tar,
     });
+    await page.getByRole('alertdialog').getByRole('button', { name: /^(导入|Import)$/ }).click();
     expect((await response).status()).toBe(status);
+    if (status === 400) {
+      await expect(page.getByRole('alertdialog').getByRole('alert')).toBeVisible();
+      await page.keyboard.press('Escape');
+    }
   };
   await tab.click();
   await page.getByText('数据包格式说明', { exact: true }).click();
@@ -298,10 +302,10 @@ test('OI archive imports scoring and atomically replaces the old test set', asyn
   await expect(page.getByRole('textbox', { name: 'dataset.json' })).toHaveValue('{}');
 
   for (const archive of archives) {
-    page.once('dialog', (dialog) => dialog.accept());
     const reimport = page.waitForResponse((r) =>
       r.request().method() === 'POST' && r.url().includes(`/api/v1/problems/${id}/dataset?expected_draft_version=`));
     await fileInput.setInputFiles(archive);
+    await page.getByRole('alertdialog').getByRole('button', { name: /^(导入|Import)$/ }).click();
     expect((await reimport).status()).toBe(201);
     await expect(page.getByRole('textbox', { name: 'dataset.json' })).toHaveValue(/"points": 77/);
   }
@@ -386,8 +390,9 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
     await objWb.getByTestId('objective-explanation-toggle').click();
     await objWb.getByTestId('objective-explanation-input').fill('2 + 2 equals 4.');
     await objWb.getByTestId('objective-show-explanation-toggle').check();
-    await objWb.getByTestId('objective-advanced-drawer-toggle').click();
-    await objWb.getByTestId('objective-advanced-drawer').locator('select').first().selectOption('public');
+    await objWb.getByRole('button', { name: /题目属性|Problem properties/ }).click();
+    await page.getByRole('combobox', { name: /^(可见性|Visibility)$/ }).selectOption('public');
+    await page.getByRole('button', { name: /^(应用|Apply)$/ }).click();
 
     const pubObjPromise = page.waitForResponse(
       (r) => r.url().includes(`/api/v1/problems/${objectiveProblemId}/publish`) && r.request().method() === 'POST',
@@ -485,12 +490,12 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
     const uploadDatasetPromise = page.waitForResponse(
       (r) => r.url().includes(`/api/v1/problems/${oiProblemId}/dataset`) && r.request().method() === 'POST',
     );
-    page.once('dialog', (dialog) => dialog.accept());
     await page.locator('input[type="file"][accept=".tar,.tar.gz,.tgz,.zip"]').setInputFiles({
       name: 'interactive-dataset.tar',
       mimeType: 'application/x-tar',
       buffer: tarBuf,
     });
+    await page.getByRole('alertdialog').getByRole('button', { name: /^(导入|Import)$/ }).click();
     expect((await uploadDatasetPromise).status()).toBe(201);
     await expect(workbench.getByRole('button', { name: 'interactor.cpp', exact: true })).toBeVisible();
     await workbench.getByRole('button', { name: 'cases/', exact: true }).click();

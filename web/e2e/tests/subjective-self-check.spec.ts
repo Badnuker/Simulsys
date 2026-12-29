@@ -23,6 +23,7 @@ test('free practice compares immutable answers on desktop and mobile without ass
     await teacher.getByRole('textbox', { name: /^(题干|Question stem)$/ }).fill('Explain how rainbows form.');
     await teacher.getByText(/^(题目属性|Problem properties)$/).click();
     await teacher.getByRole('combobox', { name: /可见性|Visibility/ }).selectOption('public');
+    await teacher.getByRole('button', { name: /^(应用|Apply)$/ }).click();
     await teacher.getByRole('tab', { name: /答案与评分|Answers and grading/ }).click();
     const open = teacher.getByRole('checkbox', { name: /自由练习提交后公开参考答案|Show the reference answer after practice/ });
     await open.check();

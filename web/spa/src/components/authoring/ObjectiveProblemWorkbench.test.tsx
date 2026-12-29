@@ -293,7 +293,7 @@ describe('ObjectiveProblemWorkbench', () => {
     expect(screen.getByTestId('objective-blank-config-prompt')).toBeInTheDocument();
 
     // Open secondary metadata & debug JSON drawer
-    fireEvent.click(screen.getByTestId('objective-advanced-drawer-toggle'));
+    fireEvent.click(screen.getByRole('button', { name: '题目属性' }));
     expect(screen.getByTestId('objective-debug-json')).toHaveTextContent('{}');
   });
 });

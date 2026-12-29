@@ -220,6 +220,7 @@ describe('Problem Group student and grading previews', () => {
     await user.upload(input, new File(['1'], 'extra.pdf'));
     expect(first.getByRole('alert')).toHaveTextContent(/count|group file limit/i);
     await user.click(first.getByRole('button', { name: 'Reset this question' }));
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Reset this question' }));
     expect(second.getByTestId('uploaded-attachment-0')).toHaveTextContent('two.pdf');
     await user.upload(other, new File(['12345678'], 'fits.pdf'));
     expect(second.getByTestId('uploaded-attachment-1')).toHaveTextContent('fits.pdf');

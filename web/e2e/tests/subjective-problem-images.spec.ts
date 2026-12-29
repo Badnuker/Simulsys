@@ -77,6 +77,7 @@ test('subjective images: a teacher controls disclosure and students retain the a
   await page.getByRole('textbox', { name: /^(题目标题|Title)$/ }).fill('Diagram only');
   await page.getByText(/题目属性|Problem properties/).click();
   await page.getByRole('combobox', { name: /可见性|Visibility/i }).selectOption('public');
+  await page.getByRole('button', { name: /^(应用|Apply)$/ }).click();
   await publish.click();
   const published = page.waitForResponse(r => r.url().endsWith('/publish') && r.request().method() === 'POST');
   await page.getByRole('button', { name: /保存并发布|Save & Publish/ }).click();

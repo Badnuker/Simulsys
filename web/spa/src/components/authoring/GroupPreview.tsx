@@ -11,6 +11,7 @@ import { formatBytes } from '../../utils/format';
 import { useLocale } from '../../contexts/LocaleContext';
 import { buildInitialMemberAnswer, descriptorKey } from '../../utils/groupSolving';
 import { extractBlankIdsFromMarkdown, simulateObjectiveGrade, type SimulatedObjectiveGrade } from '../../utils/objectiveAuthoring';
+import { ConfirmDialog } from '../ui/Dialog';
 import { isObjectivePublicConfig } from '../../utils/objectiveProgress';
 import { FillBlankStaticStem, getUnreferencedBlanks } from '../widgets/FillBlankInlineStem';
 import { displayScore, ObjectiveGradeCard } from '../widgets/ObjectiveGradeCard';
@@ -158,6 +159,7 @@ export function GroupTryView({
   const { responses, trials } = session;
   const reviewCursor = useRef<string>(undefined);
   const [resetKey, setResetKey] = useState(0);
+  const [clear, setClear] = useState<{ id?: string }>();
   const [target, setTarget] = useState(initialMember ? { id: initialMember, review: false } : undefined);
   const identities = useMemo(() => new Map(questions.map((m) => [m.member_id, answerIdentity(m)])), [questions]);
   const flagged = useMemo(() => session.flagged.filter(id => identities.has(id)), [session.flagged, identities]);
@@ -375,12 +377,20 @@ export function GroupTryView({
               {t('groupTry.grade')}
             </button>
           </div>
-          <button type="button" className="btn btn-sm" data-testid="group-try-clear" onClick={() => {
-            setSession({ responses: new Map(), trials: new Map(), flagged: [] });
-            setTarget(undefined);
-            setResetKey((key) => key + 1);
-            onGrade(false);
-          }}>{t('groupTry.clear')}</button>
+          <button type="button" className="btn btn-sm" data-testid="group-try-clear" onClick={() => setClear({})}>
+            {t('groupTry.clear')}
+          </button>
+          {clear && <ConfirmDialog open title={t(clear.id ? 'groupTry.resetMember' : 'groupTry.clear')}
+            description={t(clear.id ? 'groupTry.memberRisk' : 'groupTry.clearRisk')}
+            confirmLabel={t(clear.id ? 'groupTry.resetMember' : 'groupTry.clear')}
+            onClose={() => setClear(undefined)} onConfirm={() => {
+              setClear(undefined);
+              if (clear.id) return resetMember(clear.id);
+              setSession({ responses: new Map(), trials: new Map(), flagged: [] });
+              setTarget(undefined);
+              setResetKey(key => key + 1);
+              onGrade(false);
+            }} />}
         </div>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
           <ShuffleControls preview={preview} />
@@ -434,7 +444,7 @@ export function GroupTryView({
         previewAnswers={previewAnswers}
         footerMeta={platform && essays.size ? t('groupSolving.fileLimits', { count: platform.count, total: formatBytes(platform.total_bytes) }) : undefined}
         previewTarget={preview.loading ? undefined : target}
-        onResetMember={resetMember}
+        onResetMember={id => setClear({ id })}
         onRetryMember={preview.retry}
         canRetryMember={(id) => preview.retryable.has(id)}
         renderMemberFeedback={grading ? feedback : undefined}

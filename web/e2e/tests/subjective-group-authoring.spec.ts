@@ -8,7 +8,9 @@ test('a group author can repair an incomplete private essay, check disclosure an
   await page.getByTestId('authoring-new-problem-btn').click();
   await page.getByTestId('quick-create-problem-group').click();
   await page.getByTestId('group-title-input').fill('Laboratory report');
-  await page.getByTestId('group-visibility-select').selectOption('public');
+  await page.getByRole('button', { name: /题目属性|Problem properties/ }).click();
+  await page.getByRole('combobox', { name: /^(可见性|Visibility)$/ }).selectOption('public');
+  await page.getByRole('button', { name: /^(应用|Apply)$/ }).click();
   const save = page.getByRole('button', { name: /保存行内子题|Save Inline Item/ });
   await page.getByTestId('create-inline-btn-builtin.objective').click();
   await page.getByPlaceholder(/在此输入题干|Enter question stem/i).fill('Water is a compound.');
@@ -104,14 +106,19 @@ test('a group author can repair an incomplete private essay, check disclosure an
   const draftTitle = page.getByTestId('group-title-input');
   await draftTitle.fill('Unsaved title');
   await page.getByRole('button', { name: /版本历史|Revisions/ }).click();
-  const remove = (version: number) => page.getByRole('row').filter({ hasText: `v${version} (` })
-    .getByRole('button', { name: /删除未引用版本|Delete Unreferenced/ }).click();
+  const remove = async (version: number) => {
+    await page.getByRole('article').filter({ hasText: `v${version} (` })
+      .getByRole('button', { name: /删除未引用版本|Delete Unreferenced/ }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: /删除未引用版本|Delete Unreferenced/ }).click();
+  };
   await remove(2);
   await expect(status).toContainText('v1', { timeout: 3000 });
   await expect(draftTitle).toHaveValue('Unsaved title');
   await remove(1);
   await expect(status).toHaveText(/未发布草稿|Unpublished Draft/);
-  await expect(page.getByRole('button', { name: /删除草稿|Delete Draft/ })).toBeVisible();
+  await page.getByRole('dialog').getByRole('button', { name: /关闭|Close/ }).click();
+  await page.getByRole('button', { name: /^(更多|More)$/ }).click();
+  await expect(page.getByRole('menuitem', { name: /删除草稿|Delete Draft/ })).toBeVisible();
   await expect(draftTitle).toHaveValue('Unsaved title');
 });
 
@@ -311,6 +318,7 @@ test('mixed grading preview keeps local answers and reviews by member and exclud
   await proof.getByRole('button', { name: '已复核' }).click();
   await expect(score).toContainText('34 / 40');
   await diagram.getByRole('button', { name: '重置此题' }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: '重置此题' }).click();
   await expect(diagram).toContainText('未作答 · 计 0 分');
   await expect(score).toContainText('14 / 40');
   await expect(holistic).toHaveValue('8');
@@ -320,6 +328,7 @@ test('mixed grading preview keeps local answers and reviews by member and exclud
   await trial.getByTestId('group-try-grade').click();
   await expect(logic).toHaveValue('');
   await trial.getByTestId('group-try-clear').click();
+  await page.getByRole('alertdialog').getByRole('button', { name: /重置整组试做与评分|Reset all answers and scores/ }).click();
   await expect(answer).toHaveValue('');
   await expect(proof.getByRole('img')).toHaveCount(0);
   await expect(trial).not.toContainText('again.png');

@@ -1,4 +1,5 @@
-import { useMemo, useRef, type ReactNode } from 'react';
+import { useMemo, useRef, useState, type ReactNode } from 'react';
+import { ConfirmDialog } from '../ui/Dialog';
 import { useLocale } from '../../contexts/LocaleContext';
 import type { ManualGrading } from '../../types/api';
 import { reviewScore, startReviewScore, type ReviewScoreDraft, type ReviewScoreResult } from '../../utils/reviewValidation';
@@ -27,15 +28,17 @@ interface Props {
 export function MockReview({ grading, children, revision, value, onChange, onReset, points, result: checked }: Props) {
   const { t } = useLocale();
   const fields = useRef<HTMLDivElement>(null);
+  const [reset, setReset] = useState(false);
   const count = grading.mode === 'analytic' ? grading.rubric?.length ?? 0 : 1;
   const draft = value ?? { score: startReviewScore(), comment: '', reviewedRevision: revision };
   const result = useMemo(() => checked ?? reviewScore(grading, 'initial_review', draft.score), [checked, grading, draft.score]);
   return <>
     <div className="subjective-row">
       <small className="subjective-title">{t('authoring.subjective.mockHint')}</small>
-      <button type="button" className="btn btn-xs" onClick={() => {
-        if (window.confirm(t('authoring.subjective.confirmResetReview'))) onReset();
-      }}>{t('authoring.subjective.resetReview')}</button>
+      <button type="button" className="btn btn-xs" onClick={() => setReset(true)}>{t('authoring.subjective.resetReview')}</button>
+      <ConfirmDialog open={reset} title={t('authoring.subjective.resetReview')}
+        description={t('authoring.subjective.confirmResetReview')} confirmLabel={t('authoring.subjective.resetReview')}
+        onClose={() => setReset(false)} onConfirm={() => { setReset(false); onReset(); }} />
     </div>
     {draft.reviewedRevision !== revision && <div className="alert alert-warn subjective-row" role="alert">
       {t('authoring.subjective.recheck')}

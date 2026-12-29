@@ -240,6 +240,21 @@ describe('ProblemGroupWorkbench & Library Integration', () => {
     });
   });
 
+  it('retries with the committed metadata version after the member save fails', async () => {
+    const user = userEvent.setup();
+    vi.mocked(authoringApi.replaceGroupMembers).mockRejectedValueOnce(new Error('offline'));
+    render(workbench([]));
+    const title = screen.getByTestId('group-title-input');
+    fireEvent.change(title, { target: { value: 'Material' } });
+    await user.click(screen.getByTestId('group-save-btn'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('offline');
+    expect(title).toHaveValue('Material');
+    await user.click(screen.getByTestId('group-save-btn'));
+    expect(authoringApi.updateDraft).toHaveBeenLastCalledWith('group-1', expect.objectContaining({
+      title: 'Material', expected_draft_version: 2,
+    }));
+  });
+
   it('picks published atomic problems (auto-filtering other groups), supports reorder, batch scoring, save, and publish', async () => {
     const user = userEvent.setup();
     const onReload = vi.fn().mockResolvedValue(undefined);
@@ -257,6 +272,10 @@ describe('ProblemGroupWorkbench & Library Integration', () => {
     );
 
     // Open library picker drawer
+    await user.click(screen.getByRole('button', { name: '题目属性' }));
+    await user.type(screen.getByRole('textbox', { name: '短标识' }), 'G2381');
+    await user.selectOptions(screen.getByRole('combobox', { name: '可见性' }), 'public');
+    await user.click(screen.getByRole('button', { name: '应用' }));
     await user.click(screen.getByTestId('open-library-picker-btn'));
     expect(await screen.findByTestId('group-library-picker-drawer')).toBeInTheDocument();
 
@@ -290,6 +309,9 @@ describe('ProblemGroupWorkbench & Library Integration', () => {
     await user.click(screen.getByTestId('group-publish-btn'));
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: /保存并发布|Save & Publish/ }));
     await waitFor(() => {
+      expect(authoringApi.updateDraft).toHaveBeenCalledWith('group-1', expect.objectContaining({
+        slug: 'G2381', visibility: 'public',
+      }));
       expect(authoringApi.replaceGroupMembers).toHaveBeenCalledWith(
         'group-1',
         expect.objectContaining({
@@ -354,6 +376,10 @@ describe('ProblemGroupWorkbench & Library Integration', () => {
     expect(within(screen.getAllByTestId('objective-option-beta')[0]).getByRole('radio')).toBeChecked();
     expect(within(screen.getAllByTestId('objective-option-alpha')[1]).getByRole('radio')).toBeChecked();
     await user.click(screen.getByTestId('group-try-clear'));
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '取消' }));
+    expect(within(screen.getAllByTestId('objective-option-alpha')[1]).getByRole('radio')).toBeChecked();
+    await user.click(screen.getByTestId('group-try-clear'));
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '重置整组试做与评分' }));
     expect(screen.getByTestId('group-answer-sheet-progress')).toHaveTextContent('0 / 2');
     expect(authoringApi.updateDraft).not.toHaveBeenCalled();
     expect(authoringApi.replaceGroupMembers).not.toHaveBeenCalled();
@@ -492,6 +518,7 @@ describe('ProblemGroupWorkbench & Library Integration', () => {
     await user.click(screen.getByTestId('member-edit-inline-1'));
     fireEvent.change(stem(), { target: { value: 'Discard me' } });
     await user.click(screen.getByRole('button', { name: /^(取消|Cancel)$/ }));
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '放弃修改' }));
     expect(screen.getByTestId('preview-member-second')).toHaveTextContent('Second answer');
     await user.click(screen.getByTestId('group-save-btn'));
     expect(stem()).toHaveValue('Still writing');
@@ -944,6 +971,12 @@ describe('ProblemGroupWorkbench & Library Integration', () => {
     // Fix answer inline by clicking option B
     await user.click(screen.getByTestId('batch-item-opt-0-opt_b'));
     expect(screen.queryByTestId('batch-item-issue-0-missing_answer')).not.toBeInTheDocument();
+    expect(screen.getByTestId('batch-import-confirm-btn')).toBeEnabled();
+
+    await user.keyboard('{Escape}');
+    const discard = await screen.findByRole('alertdialog');
+    await user.click(within(discard).getByRole('button', { name: '取消' }));
+    expect(textarea).toHaveValue('1. What is 2+2?\nA. 3\nB. 4');
     expect(screen.getByTestId('batch-import-confirm-btn')).toBeEnabled();
 
     await user.click(screen.getByTestId('batch-import-confirm-btn'));

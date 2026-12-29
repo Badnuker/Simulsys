@@ -73,7 +73,7 @@ it('keeps newer edits after shortcut save, warns on leave, and never overwrites 
   const editor = await openDraft();
   editor.edit('First');
   expect(authoringApi.updateDraft).not.toHaveBeenCalled();
-  fireEvent.keyDown(editor.stem, { metaKey: true, key: 's' });
+  fireEvent.keyDown(window, { metaKey: true, key: 's' });
   editor.edit('Still typing');
   save.resolve({ problem: { ...draft, statement_md: 'First', draft_version: 3 } });
   expect(await screen.findByText(/仍有新修改未保存/)).toBeVisible();
@@ -95,7 +95,7 @@ it('keeps newer edits after shortcut save, warns on leave, and never overwrites 
   expect(reopened.stem).toHaveValue('Still typing');
   expect(authoringApi.updateDraft).toHaveBeenCalledTimes(2);
   vi.mocked(authoringApi.updateDraft).mockRejectedValueOnce(new Error('offline'));
-  fireEvent.keyDown(reopened.stem, { ctrlKey: true, key: 's' });
+  fireEvent.keyDown(window, { ctrlKey: true, key: 's' });
   expect(await screen.findByText('offline')).toBeVisible();
   reopened.unmount();
   expect((await openDraft()).stem).toHaveValue('Still typing');

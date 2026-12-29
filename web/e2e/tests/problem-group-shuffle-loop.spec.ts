@@ -257,7 +257,9 @@ test.describe('Problem Group, 4-Kind Objective, Assessment Shuffling & Security 
     const grpWb = page.getByTestId('problem-group-workbench');
     await expect(grpWb).toBeVisible();
     await grpWb.getByTestId('group-title-input').fill('Comprehensive Mixed Exam Group');
-    await grpWb.getByTestId('group-visibility-select').selectOption('public');
+    await grpWb.getByRole('button', { name: /题目属性|Problem properties/ }).click();
+    await page.getByRole('combobox', { name: /^(可见性|Visibility)$/ }).selectOption('public');
+    await page.getByRole('button', { name: /^(应用|Apply)$/ }).click();
     await grpWb.getByTestId('toggle-shared-material-btn').click();
     await grpWb
       .getByTestId('group-shared-material-input')
@@ -432,7 +434,7 @@ test.describe('Problem Group, 4-Kind Objective, Assessment Shuffling & Security 
       (r) => r.url().includes(`/api/v1/problems/${groupId}/publish`) && r.request().method() === 'POST',
     );
     await grpWb.getByTestId('group-publish-btn').click();
-    await grpWb.getByRole('dialog').getByRole('button', { name: /保存并发布|Save & Publish/ }).click();
+    await page.getByRole('dialog').getByRole('button', { name: /保存并发布|Save & Publish/ }).click();
     const pubGrpResp = await pubGrpPromise;
     expect(pubGrpResp.status()).toBe(201);
     const pubGrpJson = (await pubGrpResp.json()) as { problem?: { slug?: string } };

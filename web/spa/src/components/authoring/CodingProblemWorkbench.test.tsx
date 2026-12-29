@@ -445,7 +445,8 @@ describe('CodingProblemWorkbench (LibreOJ Variant A)', () => {
 
   it('shows the selected plugin without a plugin selector', () => {
     render(<WorkbenchHarness initialConfig={{}} />);
-    expect(screen.getAllByText('plugin.oi_coding@1.0.0').length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole('button', { name: '题目属性' }));
+    expect(screen.getByText('plugin.oi_coding@1.0.0')).toBeVisible();
     expect(screen.queryByRole('combobox', { name: '题型插件' })).not.toBeInTheDocument();
   });
 

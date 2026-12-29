@@ -30,6 +30,7 @@ import { AnswerInputRenderer } from '../widgets/AnswerInputRenderer';
 import { FillBlankStaticStem } from '../widgets/FillBlankInlineStem';
 import { ObjectiveGradeCard } from '../widgets/ObjectiveGradeCard';
 import { SafeMarkdown } from '../widgets/SafeMarkdown';
+import { ProblemProperties } from './ProblemProperties';
 
 export interface ObjectiveProblemWorkbenchProps {
   title: string;
@@ -98,7 +99,7 @@ export function ObjectiveProblemWorkbench({
   const [explanationOpen, setExplanationOpen] = useState<boolean>(
     Boolean(cfg.explanation_md && cfg.explanation_md.trim().length > 0),
   );
-  const [advancedOpen, setAdvancedOpen] = useState(false);
+
   const [dragOptionIndex, setDragOptionIndex] = useState<number | null>(null);
   const [blankChipDrafts, setBlankChipDrafts] = useState<Record<string, string>>({});
 
@@ -371,9 +372,20 @@ export function ObjectiveProblemWorkbench({
                 </button>
               ))}
             </div>
-            <span style={{ fontSize: '12px', color: 'var(--text-soft)' }}>
-              {t('authoring.objective.shortcutSaveHint')}
-            </span>
+            <ProblemProperties slug={slug} visibility={visibility} onSlugChange={onSlugChange} onVisibilityChange={onVisibilityChange}>
+              {() => <>
+              <details style={{ minWidth: 0 }}>
+                <summary>{t('authoring.objective.debugConfigJson')}</summary>
+                <pre data-testid="objective-debug-json" className="mono" style={{ overflow: 'auto' }}>{configJsonText}</pre>
+              </details>
+              <details style={{ minWidth: 0 }}>
+                <summary>{t('authoring.objective.debugStudentVisibleJson')}</summary>
+                <pre data-testid="objective-debug-student-json" className="mono" style={{ overflow: 'auto' }}>
+                  {JSON.stringify(studentPreview.projected, null, 2)}
+                </pre>
+              </details>
+              </>}
+            </ProblemProperties>
           </div>
 
           <div className="card-pad" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
@@ -402,12 +414,10 @@ export function ObjectiveProblemWorkbench({
                   type="text"
                   className="input"
                   data-testid="objective-title-input"
+                  title={t('authoring.objective.titleAutoHint')}
                   value={title}
                   onChange={(e) => handleTitleInputChange(e.target.value)}
                 />
-                <div style={{ fontSize: '11.5px', color: 'var(--text-soft)', marginTop: '3px' }}>
-                  {t('authoring.objective.titleAutoHint')}
-                </div>
               </label>
 
               <label>
@@ -498,11 +508,7 @@ export function ObjectiveProblemWorkbench({
                   <div style={{ fontSize: '13px', fontWeight: 700 }}>
                     {t('authoring.objective.optionsTitle')}
                   </div>
-                  <span style={{ fontSize: '12px', color: 'var(--text-soft)' }}>
-                    {cfg.kind === 'single_choice'
-                      ? t('authoring.objective.optionsHintSingle')
-                      : t('authoring.objective.optionsHintMulti')}
-                  </span>
+
                 </div>
 
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
@@ -559,10 +565,11 @@ export function ObjectiveProblemWorkbench({
                           className="input"
                           data-testid={`objective-option-input-${opt.option_id}`}
                           placeholder={t('authoring.objective.optionPlaceholder', { letter })}
+                          title={t('authoring.objective.optionShortcut')}
                           value={opt.content_md}
                           onChange={(e) => handleUpdateOptionText(opt.option_id, e.target.value)}
                           onKeyDown={(e) => {
-                            if (e.key === 'Enter' && !e.shiftKey) {
+                            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                               e.preventDefault();
                               handleAddOption(idx);
                             }
@@ -885,7 +892,7 @@ export function ObjectiveProblemWorkbench({
                                     }))
                                   }
                                   onKeyDown={(e) => {
-                                    if (e.key === 'Enter') {
+                                    if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                                       e.preventDefault();
                                       handleAddAcceptedAnswer(blank.blank_id);
                                     }
@@ -999,104 +1006,7 @@ export function ObjectiveProblemWorkbench({
               )}
             </div>
 
-            {/* Secondary Metadata & Read-Only Debug JSON Drawer */}
-            <div style={{ borderTop: '1px solid var(--border)', paddingTop: '12px' }}>
-              <button
-                type="button"
-                className="btn btn-xs"
-                data-testid="objective-advanced-drawer-toggle"
-                onClick={() => setAdvancedOpen((v) => !v)}
-              >
-                {advancedOpen ? '−' : '+'} {t('authoring.objective.advancedDrawerTitle')}
-              </button>
 
-              {advancedOpen && (
-                <div
-                  data-testid="objective-advanced-drawer"
-                  style={{
-                    marginTop: '10px',
-                    padding: '12px 14px',
-                    borderRadius: 'var(--radius-sm)',
-                    border: '1px solid var(--border)',
-                    background: 'var(--surface-subtle)',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '12px',
-                  }}
-                >
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '10px' }}>
-                    <label>
-                      <div style={{ fontSize: '12px', fontWeight: 600, marginBottom: '4px' }}>
-                        {t('authoring.fieldSlug')}
-                      </div>
-                      <input
-                        className="input mono"
-                        aria-label={t('authoring.fieldSlug')}
-                        placeholder={t('authoring.fieldSlugPlaceholder')}
-                        value={slug}
-                        onChange={(e) => onSlugChange(e.target.value)}
-                      />
-                    </label>
-                    <label>
-                      <div style={{ fontSize: '12px', fontWeight: 600, marginBottom: '4px' }}>
-                        {t('authoring.fieldVisibility')}
-                      </div>
-                      <select
-                        className="input"
-                        value={visibility}
-                        onChange={(e) => onVisibilityChange(e.target.value as 'public' | 'private')}
-                      >
-                        <option value="private">{t('problems.visibilityPrivate')}</option>
-                        <option value="public">{t('problems.visibilityPublic')}</option>
-                      </select>
-                    </label>
-                  </div>
-
-                  <div>
-                    <div style={{ fontSize: '12px', fontWeight: 600, marginBottom: '4px' }}>
-                      {t('authoring.objective.debugConfigJson')}
-                    </div>
-                    <pre
-                      data-testid="objective-debug-json"
-                      className="mono"
-                      style={{
-                        margin: 0,
-                        padding: '10px',
-                        borderRadius: 'var(--radius-sm)',
-                        background: 'var(--surface)',
-                        border: '1px solid var(--border)',
-                        fontSize: '12px',
-                        maxHeight: '200px',
-                        overflow: 'auto',
-                      }}
-                    >
-                      {configJsonText}
-                    </pre>
-                  </div>
-
-                  <div>
-                    <div style={{ fontSize: '12px', fontWeight: 600, marginBottom: '4px' }}>
-                      {t('authoring.objective.debugStudentVisibleJson')}
-                    </div>
-                    <pre
-                      className="mono"
-                      style={{
-                        margin: 0,
-                        padding: '10px',
-                        borderRadius: 'var(--radius-sm)',
-                        background: 'var(--surface)',
-                        border: '1px solid var(--border)',
-                        fontSize: '12px',
-                        maxHeight: '160px',
-                        overflow: 'auto',
-                      }}
-                    >
-                      {JSON.stringify(studentPreview.projected, null, 2)}
-                    </pre>
-                  </div>
-                </div>
-              )}
-            </div>
           </div>
         </section>
 

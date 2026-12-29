@@ -501,6 +501,7 @@ test('Full group preview grades unsaved edits through shuffle and returns withou
   await expect(controls(sheet).france).toHaveValue('Paris');
   await expect(controls(sheet).mars).toBeChecked();
   await page.getByTestId('group-try-clear').click();
+  await page.getByRole('alertdialog').getByRole('button', { name: /重置整组试做与评分|Reset all answers and scores/ }).click();
   await expect(sheet.getByTestId('group-answer-sheet-progress')).toHaveText('0 / 5');
   await expect(controls(sheet).france).toHaveValue('');
   await page.getByTestId('group-try-close').click();

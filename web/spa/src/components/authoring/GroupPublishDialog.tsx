@@ -1,4 +1,5 @@
 import { useLocale } from '../../contexts/LocaleContext';
+import { Dialog } from '../ui/Dialog';
 import type { AttachmentLimits } from '../../utils/answerFiles';
 import type { SubjectiveIssue } from '../../utils/subjectivePublish';
 import { isSubjectivePlugin } from '../../utils/pluginPresentation';
@@ -24,10 +25,8 @@ export function GroupPublishDialog({ members, visibility, preview, issues, platf
   // The trial may be shuffled. Publication always follows the author's order.
   const questions = new Map(preview.questions.map(question => [question.member_id, question]));
   return (
-    <div className="group-dialog" onKeyDown={event => { if (!busy && event.key === 'Escape') onCancel(); }}>
-      <section className="card card-pad" role="dialog" aria-modal="true" aria-label={t('authoring.publishConfirmTitle')}>
-        <strong>{t('authoring.publishConfirmTitle')}</strong>
-        <div>{t('authoring.publishConfirmMessage')}</div>
+    <Dialog open busy={busy} onClose={onCancel} title={t('authoring.publishConfirmTitle')}
+      description={t('authoring.publishConfirmMessage')}>
         <div>{t('problemGroup.publishRules')}</div>
         {members.map((member, index) => {
           const question = questions.get(member.localKey)!;
@@ -62,7 +61,6 @@ export function GroupPublishDialog({ members, visibility, preview, issues, platf
             {t(busy ? 'authoring.publishing' : 'authoring.publishConfirmBtn')}
           </button>
         </div>
-      </section>
-    </div>
+    </Dialog>
   );
 }

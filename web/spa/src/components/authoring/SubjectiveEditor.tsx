@@ -97,10 +97,7 @@ export function SubjectiveEditor({
           if (config.auto_title) onTitleChange(firstMarkdownTitle(value));
         }} />
         {hint('stem')}
-        {properties && <details>
-          <summary>{t('authoring.subjective.properties')}</summary>
-          {properties}
-        </details>}
+        {properties}
       </div>
       <div role="tabpanel" className="subjective-scroll" hidden={tab !== 'answer'}>
         <details>
