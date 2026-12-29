@@ -16,12 +16,14 @@ import (
 	"simulsys/internal/panel/store"
 	"simulsys/internal/shared/gradereport"
 	"simulsys/internal/shared/uuidv7"
+	"simulsys/manualgrading"
 )
 
 type ReviewInput struct {
 	MemberID          string             `json:"member_id,omitempty"`
 	ExpectedReviewSeq *int               `json:"expected_review_seq,omitempty"`
 	Kind              string             `json:"kind"`
+	Score             *float64           `json:"score"`
 	NormalizedScore   *float64           `json:"normalized_score"`
 	ScoreItemScores   []ReviewScoreInput `json:"score_item_scores"`
 	Comment           string             `json:"comment"`
@@ -156,28 +158,17 @@ func (s *SubmissionService) CreateReview(ctx context.Context, actor *auth.Princi
 		default:
 			return fmt.Errorf("%w: unknown Review Record kind", ErrInvalidInput)
 		}
-		if input.NormalizedScore == nil || !scoreWithin(*input.NormalizedScore, 1) {
-			return fmt.Errorf("%w: normalized_score must be in [0, 1]", ErrInvalidInput)
+		rev, err := s.problems.GetRevisionTx(ctx, tx, reviewRevisionID(sub, ev))
+		if err != nil {
+			return err
 		}
-		score := *input.NormalizedScore
-		var detail []store.ReviewScoreItem
-		if input.ScoreItemScores != nil {
-			revID := sub.ProblemRevisionID
-			if ev.ProblemRevisionID != nil {
-				revID = *ev.ProblemRevisionID
-			}
-			rev, err := s.problems.GetRevisionTx(ctx, tx, revID)
-			if err != nil {
-				return err
-			}
-			rubric, err := frozenRubric(rev.ProblemConfigJSON)
-			if err != nil {
-				return err
-			}
-			detail, err = validateReviewRubric(rubric, input.ScoreItemScores, score)
-			if err != nil {
-				return err
-			}
+		rules, err := frozenGrading(rev.ProblemConfigJSON)
+		if err != nil {
+			return err
+		}
+		score, detail, err := reviewScore(rules, input)
+		if err != nil {
+			return err
 		}
 		now := s.clk.Now().UTC()
 		rec = store.ReviewRecord{
@@ -270,35 +261,45 @@ func (s *SubmissionService) ListReviews(ctx context.Context, actor *auth.Princip
 	return s.evaluations.ListReviews(ctx, evaluationID)
 }
 
-type rubricItem struct {
-	ID        string  `json:"id"`
-	Label     string  `json:"label"`
-	MaxPoints float64 `json:"max_points"`
+func reviewRevisionID(sub store.Submission, ev store.Evaluation) uuid.UUID {
+	if ev.ProblemRevisionID != nil {
+		return *ev.ProblemRevisionID
+	}
+	return sub.ProblemRevisionID
 }
 
-func frozenRubric(config []byte) ([]rubricItem, error) {
+func frozenGrading(config []byte) (manualgrading.Rules, error) {
 	var envelope struct {
-		Rubric json.RawMessage `json:"rubric"`
+		Grading manualgrading.Rules `json:"manual_grading"`
 	}
-	// Plugin configurations can be non-objects; those have no Rubric to validate.
-	if len(config) == 0 || config[0] != '{' {
-		return nil, nil
-	}
-	if err := json.Unmarshal(config, &envelope); err != nil {
-		return nil, err
-	}
-	var rubric []rubricItem
-	if len(envelope.Rubric) != 0 {
-		if err := json.Unmarshal(envelope.Rubric, &rubric); err != nil {
-			return nil, fmt.Errorf("%w: frozen Problem Revision does not define a Rubric", ErrInvalidInput)
+	if len(config) > 0 && config[0] == '{' {
+		if err := json.Unmarshal(config, &envelope); err != nil {
+			return manualgrading.Rules{}, err
 		}
 	}
-	return rubric, nil
+	return envelope.Grading.Active(), nil
+}
+
+func reviewScore(rules manualgrading.Rules, input ReviewInput) (float64, []store.ReviewScoreItem, error) {
+	if rules.Mode == manualgrading.Holistic {
+		if input.Score == nil || input.NormalizedScore != nil || input.ScoreItemScores != nil || rules.MaxPoints <= 0 || !manualgrading.ValidPoints(*input.Score) || *input.Score > rules.MaxPoints {
+			return 0, nil, fmt.Errorf("%w: enter a score between 0 and the frozen maximum with up to two decimal places", ErrInvalidInput)
+		}
+		return *input.Score / rules.MaxPoints, nil, nil
+	}
+	if input.Score != nil || input.NormalizedScore == nil || !scoreWithin(*input.NormalizedScore, 1) {
+		return 0, nil, fmt.Errorf("%w: normalized_score must be in [0, 1]", ErrInvalidInput)
+	}
+	if input.ScoreItemScores == nil {
+		return *input.NormalizedScore, nil, nil
+	}
+	detail, err := validateReviewRubric(rules.Rubric, input.ScoreItemScores, *input.NormalizedScore)
+	return *input.NormalizedScore, detail, err
 }
 
 func scoreWithin(score, max float64) bool { return score >= 0 && score <= max }
 
-func validateReviewRubric(rubric []rubricItem, given []ReviewScoreInput, normalized float64) ([]store.ReviewScoreItem, error) {
+func validateReviewRubric(rubric []manualgrading.Item, given []ReviewScoreInput, normalized float64) ([]store.ReviewScoreItem, error) {
 	if len(rubric) == 0 || len(given) != len(rubric) {
 		return nil, fmt.Errorf("%w: score_item_scores must cover the frozen Rubric exactly", ErrInvalidInput)
 	}
@@ -333,9 +334,25 @@ func (s *SubmissionService) applyReviewReport(ctx context.Context, ev store.Eval
 	if ev.LatestReviewID == nil {
 		return nil
 	}
-	detail, override, err := s.evaluations.ReviewReportDetail(ctx, ev.ID, *ev.LatestReviewID)
+	rev, err := s.problems.GetRevision(ctx, reviewRevisionID(sub, ev))
 	if err != nil {
 		return err
+	}
+	rules, err := frozenGrading(rev.ProblemConfigJSON)
+	if err != nil {
+		return err
+	}
+	detail, override, comment, err := s.evaluations.ReviewReportDetail(ctx, ev.ID, *ev.LatestReviewID)
+	if err != nil {
+		return err
+	}
+	report.ReviewComment = comment
+	if sub.AssessmentID != nil {
+		report.ReferenceAnswerMD = rules.ReferenceAnswerMD
+	}
+	if rules.Mode == manualgrading.Holistic && ev.EffectiveNormalizedScore != nil {
+		points := math.Round(*ev.EffectiveNormalizedScore*rules.MaxPoints*100) / 100
+		report.RawScore, report.RawMaxScore = &points, &rules.MaxPoints
 	}
 	if override {
 		id := ev.LatestReviewID.String()
@@ -356,20 +373,8 @@ func (s *SubmissionService) applyReviewReport(ctx context.Context, ev store.Eval
 		if !exists {
 			// A failed automatic preflight may have no Rubric draft. Use the frozen labels.
 			if labels == nil {
-				revID := sub.ProblemRevisionID
-				if ev.ProblemRevisionID != nil {
-					revID = *ev.ProblemRevisionID
-				}
-				rev, err := s.problems.GetRevision(ctx, revID)
-				if err != nil {
-					return err
-				}
-				rubric, err := frozenRubric(rev.ProblemConfigJSON)
-				if err != nil {
-					return err
-				}
-				labels = make(map[string]string, len(rubric))
-				for _, frozen := range rubric {
+				labels = make(map[string]string, len(rules.Rubric))
+				for _, frozen := range rules.Rubric {
 					labels[frozen.ID] = frozen.Label
 				}
 			}
@@ -379,6 +384,7 @@ func (s *SubmissionService) applyReviewReport(ctx context.Context, ev store.Eval
 		score := item.Score
 		line := &report.ScoreItems[i]
 		line.Score, line.MaxScore, line.Comment, line.Verdict = &score, item.MaxScore, item.Comment, &graded
+		line.Visibility = gradereport.VisibilityPublic
 	}
 	return nil
 }

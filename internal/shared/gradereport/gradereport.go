@@ -63,6 +63,8 @@ type GradeReport struct {
 	Artifacts             []ArtifactRefReport `json:"artifacts,omitempty"`
 	InternalFullReportRef *ArtifactRefReport  `json:"internal_full_report_ref,omitempty"`
 	ScoreOverriddenBy     *string             `json:"score_overridden_by,omitempty"`
+	ReviewComment         string              `json:"review_comment,omitempty"`
+	ReferenceAnswerMD     string              `json:"reference_answer_md,omitempty"`
 }
 
 // StageReport represents a logical Stage inside a Grade Report.

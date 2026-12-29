@@ -759,7 +759,10 @@ export function AssessmentDetailPage() {
                                         {sub.effective_verdict ?? '-'}
                                       </span>
                                     </td>
-                                    <td className="mono">{formatNormalizedScore(sub.effective_normalized_score)}</td>
+                                    <td className="mono">
+                                      {formatNormalizedScore(sub.effective_normalized_score)}
+                                      {sub.effective_points != null && ` (${sub.effective_points} / ${selected?.max_points})`}
+                                    </td>
                                     <td className="mono">{formatDateTime(sub.created_at, locale)}</td>
                                     <td>
                                       {sub.active_evaluation_id && (

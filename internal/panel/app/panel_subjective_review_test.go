@@ -19,7 +19,7 @@ import (
 	"simulsys/internal/testkit"
 )
 
-const subjectiveConfig = `{"min_words":2,"max_words":3,"allow_attachments":true,"max_attachments":1,"rubric":[{"id":"a","label":"Accuracy","max_points":4},{"id":"b","label":"Reasoning","max_points":6}],"reference_solution":"staff answer","grading_notes":"staff guidance"}`
+const subjectiveConfig = `{"answer_mode":"mixed","min_words":2,"max_words":3,"max_attachments":1,"manual_grading":{"mode":"analytic","rubric":[{"id":"a","label":"Accuracy","max_points":4},{"id":"b","label":"Reasoning","max_points":6}],"reference_answer_md":"staff answer","grading_notes_md":"staff guidance"}}`
 
 func registerSubjective(t *testing.T, e *assessEnv) {
 	t.Helper()
@@ -44,7 +44,7 @@ func createSubjectiveProblem(t *testing.T, e *assessEnv, config string) string {
 		} `json:"problem"`
 	}
 	responseJSON(t, e.inst2.DoJSON(t, http.MethodPost, "/api/v1/problems", map[string]any{
-		"title": "Explain your reasoning", "visibility": "public", "plugin_id": "builtin.subjective", "plugin_version": "1.0.0", "draft_config": json.RawMessage(config),
+		"title": "Explain your reasoning", "statement_md": "Why?", "visibility": "public", "plugin_id": "builtin.subjective", "plugin_version": "1.0.0", "draft_config": json.RawMessage(config),
 	}), http.StatusCreated, &out)
 	return out.Problem.ID
 }
@@ -95,6 +95,82 @@ func uploadSubjectiveAttachment(t *testing.T, e *assessEnv, user *testkit.Cookie
 	return map[string]any{"name": "notes.txt", "sha256": result.SHA, "size_bytes": result.Size, "kind": "blob"}
 }
 
+func TestSubjectiveReview_HolisticFrozenScaleAndFeedback(t *testing.T) {
+	e := newAssessEnv(t, false)
+	registerSubjective(t, e)
+	e.h.StartJudgeNode(t, func(cfg *nodeconfig.NodeConfig) { cfg.EnabledPlugins = []string{"builtin.subjective"} })
+	const config = `{"answer_mode":"online","max_attachments":-1,"manual_grading":{"mode":"holistic","max_points":5,"reference_answer_md":"frozen example","grading_notes_md":"staff guidance","rubric":[{"id":"inactive","max_points":-1}]}}`
+	for _, bad := range []string{"0", "-1", "1.001"} {
+		id := createSubjectiveProblem(t, e, strings.Replace(config, `"max_points":5`, `"max_points":`+bad, 1))
+		responseJSON(t, e.inst2.DoJSON(t, http.MethodPost, "/api/v1/problems/"+id+"/publish", nil), http.StatusBadRequest, nil)
+	}
+	p := createSubjectiveProblem(t, e, config)
+	e.publish(t, e.inst2, p)
+	aid := e.createAssessment(t, e.inst1, map[string]any{"during_assessment": "full_feedback"})
+	path := "/api/v1/assessments/" + aid
+	item := path + "/items/" + e.mountItem(t, e.inst1, aid, p, 25, nil)
+	limited := path + "/items/" + e.mountItem(t, e.inst1, aid, p, 25, map[string]any{"policy_overrides": map[string]any{"during_assessment": "score_and_verdict_only"}})
+	startAssessment(t, e.stuA, path)
+	read := func(user *testkit.CookieClient, url string) string {
+		t.Helper()
+		var raw json.RawMessage
+		responseJSON(t, user.DoJSON(t, http.MethodGet, url, nil), http.StatusOK, &raw)
+		return string(raw)
+	}
+	noFeedback := func(data string) {
+		t.Helper()
+		for _, secret := range []string{"max_attachments", "inactive", "manual_grading", "reference_answer_md", "frozen example", "staff guidance", "thoughtful", "internal memo"} {
+			if strings.Contains(data, secret) {
+				t.Fatalf("unexpected feedback %q: %s", secret, data)
+			}
+		}
+	}
+	noFeedback(read(e.stuA, item+"/revision"))
+	noFeedback(read(e.stuA, "/api/v1/problems/"+p+"?view=solve"))
+	noFeedback(read(e.inst1, item+"/revision?view=solve"))
+	first := submitSubjective(t, e.stuA, item, "The first proof")
+	second := submitSubjective(t, e.stuA, limited, "Another proof")
+	waitForEvaluationStatus(t, e.inst1, first, "AwaitingReview")
+	waitForEvaluationStatus(t, e.inst1, second, "AwaitingReview")
+	url := "/api/v1/evaluations/" + first.Evaluation.ID.String()
+	noFeedback(read(e.stuA, url))
+	if sub := getAssessmentSubmission(t, e.stuA, first.Submission.ID.String()); sub.EffectivePoints != nil || sub.EffectiveNormalizedScore != nil {
+		t.Fatalf("pending is not a zero: %+v", sub)
+	}
+	responseJSON(t, e.inst2.DoJSON(t, http.MethodPatch, "/api/v1/problems/"+p, map[string]any{"draft_config": json.RawMessage(`{"answer_mode":"online","manual_grading":{"mode":"holistic","max_points":10}}`)}), http.StatusOK, nil)
+	e.publish(t, e.inst2, p)
+	staff := read(e.inst1, item+"/revision")
+	if !strings.Contains(staff, "frozen example") || !strings.Contains(staff, "staff guidance") {
+		t.Fatalf("missing frozen guidance: %s", staff)
+	}
+	for _, body := range []string{`{}`, `{"score":-1}`, `{"score":5.01}`, `{"score":2.001}`, `{"normalized_score":0.5}`, `{"score":4,"normalized_score":1}`} {
+		var input map[string]any
+		if err := json.Unmarshal([]byte(body), &input); err != nil {
+			t.Fatal(err)
+		}
+		input["kind"] = "initial_review"
+		responseJSON(t, e.inst1.DoJSON(t, http.MethodPost, url+"/reviews", input), http.StatusBadRequest, nil)
+	}
+	review := map[string]any{"kind": "initial_review", "score": 4, "comment": "thoughtful", "internal_note": "internal memo"}
+	responseJSON(t, e.inst2.DoJSON(t, http.MethodPost, url+"/reviews", review), http.StatusForbidden, nil)
+	responseJSON(t, e.inst1.DoJSON(t, http.MethodPost, url+"/reviews", review), http.StatusCreated, nil)
+	if sub := getAssessmentSubmission(t, e.stuA, first.Submission.ID.String()); sub.EffectivePoints == nil || *sub.EffectivePoints != 20 {
+		t.Fatalf("4/5 of 25: %+v", sub)
+	}
+	data := read(e.stuA, url)
+	if !strings.Contains(data, "frozen example") || !strings.Contains(data, "thoughtful") || strings.Contains(data, "staff guidance") || strings.Contains(data, "internal memo") {
+		t.Fatalf("incorrect feedback: %s", data)
+	}
+	noFeedback(read(e.stuA, item+"/revision"))
+	limitedURL := "/api/v1/evaluations/" + second.Evaluation.ID.String()
+	review["score"] = 0
+	responseJSON(t, e.inst1.DoJSON(t, http.MethodPost, limitedURL+"/reviews", review), http.StatusCreated, nil)
+	noFeedback(read(e.stuA, limitedURL))
+	if sub := getAssessmentSubmission(t, e.stuA, second.Submission.ID.String()); sub.EffectivePoints == nil || *sub.EffectivePoints != 0 {
+		t.Fatalf("explicit zero missing: %+v", sub)
+	}
+}
+
 func TestSubjectiveReview_RealNodePreflightAndInitialReview(t *testing.T) {
 	e := newAssessEnv(t, false)
 	registerSubjective(t, e)
@@ -129,7 +205,7 @@ func TestSubjectiveReview_RealNodePreflightAndInitialReview(t *testing.T) {
 		var revision json.RawMessage
 		responseJSON(t, view.client.DoJSON(t, http.MethodGet, item+"/revision", nil), http.StatusOK, &revision)
 		data := string(revision)
-		if strings.Contains(data, "reference_solution") != view.staff || strings.Contains(data, "grading_notes") != view.staff || !strings.Contains(data, "Accuracy") {
+		if strings.Contains(data, "reference_answer_md") != view.staff || strings.Contains(data, "grading_notes_md") != view.staff || strings.Contains(data, "Accuracy") != view.staff {
 			t.Fatalf("student/staff config projection (staff=%t): %s", view.staff, data)
 		}
 	}

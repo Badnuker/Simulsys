@@ -113,9 +113,9 @@ export const assessmentsApi = {
       body,
     ),
 
-  getItemRevision: (assessmentId: string, itemId: string, signal?: AbortSignal) =>
+  getItemRevision: (assessmentId: string, itemId: string, view: 'solve' | 'review', signal?: AbortSignal) =>
     apiClient.get<AssessmentItemRevisionResponse>(
-      `/api/v1/assessments/${encodeURIComponent(assessmentId)}/items/${encodeURIComponent(itemId)}/revision`,
+      `/api/v1/assessments/${encodeURIComponent(assessmentId)}/items/${encodeURIComponent(itemId)}/revision${view === 'solve' ? '?view=solve' : ''}`,
       { signal },
     ),
 

@@ -18,7 +18,7 @@ func AvailableForAuthoring(pluginID string) bool {
 // RequiresStatement describes a host field outside problem_config_schema. This applies
 // to already installed manifests too, regardless of their optional UI metadata.
 func RequiresStatement(pluginID string) bool {
-	return pluginID == objectiveID
+	return pluginID == objectiveID || pluginID == SubjectiveID
 }
 
 // ObjectiveJSON returns the canonical immutable Plugin Manifest JSON for builtin.objective@1.0.0.
@@ -202,25 +202,34 @@ const subjectiveManifestJSON = `{
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "type": "object",
     "additionalProperties": false,
+    "required":["answer_mode","manual_grading"],
     "properties": {
+      "auto_title": {"type":"boolean"},
+      "answer_mode": {"enum":["online","mixed"], "x-student-visible":true},
       "min_words": {"type":"integer", "minimum":0, "x-student-visible":true},
       "max_words": {"type":"integer", "minimum":1, "x-student-visible":true},
-      "allow_attachments": {"type":"boolean", "x-student-visible":true},
-      "max_attachments": {"type":"integer", "minimum":0, "x-student-visible":true},
-      "rubric": {
-        "type":"array", "x-student-visible":true,
-        "items": {
-          "type":"object", "additionalProperties":false,
-          "required":["id","label","max_points"],
-          "properties": {
-            "id": {"type":"string", "minLength":1, "x-student-visible":true},
-            "label": {"type":"string", "x-student-visible":true},
-            "max_points": {"type":"number", "exclusiveMinimum":0, "x-student-visible":true}
+      "max_attachments": {"type":"integer", "x-student-visible":true, "x-student-visible-when":{"answer_mode":"mixed"}},
+      "manual_grading": {
+        "type":"object", "additionalProperties":false,
+        "required":["mode"],
+        "properties": {
+          "mode": {"enum":["holistic","analytic"]},
+          "max_points": {"type":["number","null"]},
+          "reference_answer_md": {"type":"string"},
+          "grading_notes_md": {"type":"string"},
+          "rubric": {
+            "type":"array",
+            "items": {
+              "type":"object", "additionalProperties":false,
+              "properties": {
+                "id": {"type":"string"},
+                "label": {"type":"string"},
+                "max_points": {"type":["number","null"]}
+              }
+            }
           }
         }
-      },
-      "reference_solution": {"type":"string"},
-      "grading_notes": {"type":"string"}
+      }
     }
   },
   "answer_payload_schema": {
@@ -242,12 +251,8 @@ const subjectiveManifestJSON = `{
     }
   },
   "default_template": {
-    "rubric": [
-      {
-        "id": "1",
-        "label": "",
-        "max_points": 10
-      }
-    ]
+    "answer_mode":"online",
+    "auto_title":true,
+    "manual_grading":{"mode":"holistic","max_points":10}
   }
 }`

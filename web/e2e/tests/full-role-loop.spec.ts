@@ -54,10 +54,9 @@ async function createProblemViaAuthoringUI(
     (r) => r.url().endsWith('/api/v1/problems') && r.request().method() === 'POST',
   );
 
-  if (opts.pluginKey.startsWith('plugin.oi_coding')) {
+  const coding = opts.pluginKey.startsWith('plugin.oi_coding@');
+  if (coding) {
     await page.getByRole('button', { name: /^(OI \/ 交互编程题|OI \/ Interactive Coding)/ }).click();
-  } else if (opts.pluginKey.startsWith('builtin.objective@')) {
-    await page.getByRole('button', { name: /^(客观题|Objective Questions)/ }).click();
   } else {
     await expect(page.getByRole('button', { name: /^(主观简答题|Short Answer)/ })).toHaveCount(0);
     await page.getByRole('button', { name: /^(主观题|Subjective Problems)/ }).click();
@@ -68,36 +67,45 @@ async function createProblemViaAuthoringUI(
   const body = (await createResp.json()) as { problem: { id: string; plugin_id: string; plugin_version: string } };
   expect(`${body.problem.plugin_id}@${body.problem.plugin_version}`).toBe(opts.pluginKey);
 
-  const workbench = page.getByTestId(
-    opts.pluginKey.startsWith('plugin.oi_coding@')
-      ? 'coding-authoring-workbench'
-      : 'authoring-workbench-3col',
-  );
+  const workbench = coding ? page.getByTestId('coding-authoring-workbench') : page.getByRole('tabpanel');
   const titleInput = workbench.getByRole('textbox', { name: /^(题目标题|Title)$/ });
   await titleInput.fill(opts.title);
 
   // Update visibility to public
+  if (!coding) await workbench.getByText(/题目属性|Problem properties/).click();
   const visSelect = workbench.getByRole('combobox', { name: /^(可见性|Visibility)$/ });
   await visSelect.selectOption('public');
 
-  if (opts.pluginKey.startsWith('plugin.oi_coding@')) {
+  if (coding) {
     await workbench.getByRole('button', { name: /^(源码编辑|Markdown Source)$/ }).click();
-  }
-  await workbench.getByRole('textbox', { name: /^(题目正文|Problem Statement)$/ }).fill(opts.statement);
-
-  if (opts.pluginKey.startsWith('plugin.oi_coding@')) {
+    await workbench.getByRole('textbox', { name: /^(题目正文|Problem Statement)$/ }).fill(opts.statement);
     await workbench.getByTestId('coding-tab-visibility').click();
+    await workbench.getByTestId('problem-config-json-editor').fill(JSON.stringify(opts.config, null, 2));
   } else {
-    await workbench.getByRole('button', { name: /^(源码编辑|JSON Source)$/ }).click();
+    await workbench.getByRole('textbox', { name: /^(题干|Question stem)$/ }).fill(opts.statement);
   }
-  await workbench.getByTestId('problem-config-json-editor').fill(JSON.stringify(opts.config, null, 2));
 
   const saveResponse = page.waitForResponse(
     (r) => r.url().includes(`/api/v1/problems/${body.problem.id}`) && r.request().method() === 'PATCH',
   );
   await page.getByRole('button', { name: /^(保存草稿|Save Draft)$/ }).click();
-  expect((await saveResponse).status()).toBe(200);
-
+  const saved = await saveResponse;
+  expect(saved.status()).toBe(200);
+  if (!coding) {
+    // Supply the mixed-answer and analytic rules through the public authoring API,
+    // then publish through the same native editor as a newly authored problem.
+    const { problem } = await saved.json();
+    const csrf = (await page.context().cookies(stack.baseUrl)).find(cookie => cookie.name === 'simulsys_csrf');
+    if (!csrf) throw new Error('Missing CSRF cookie');
+    const configured = await page.request.patch(`${stack.baseUrl}/api/v1/problems/${problem.id}`, {
+      headers: { 'X-CSRF-Token': csrf.value },
+      data: { draft_config: opts.config, expected_draft_version: problem.draft_version },
+    });
+    expect(configured.status()).toBe(200);
+    await page.reload();
+    await page.getByRole('tab', { name: /答案与评分|Answers and grading/ }).click();
+    await expect(workbench).toContainText('Correctness');
+  }
   return body.problem.id;
 }
 
@@ -394,13 +402,17 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
       config: {
         min_words: 3,
         max_words: 500,
-        allow_attachments: true,
+        answer_mode: 'mixed',
         max_attachments: 2,
-        reference_solution: 'Opaque origin equals null so cookies and parent DOM are inaccessible.',
-        rubric: [
-          { id: 'correctness', label: 'Correctness', max_points: 60 },
-          { id: 'clarity', label: 'Clarity', max_points: 40 },
-        ],
+        auto_title: false,
+        manual_grading: {
+          mode: 'analytic',
+          reference_answer_md: 'Opaque origin equals null so cookies and parent DOM are inaccessible.',
+          rubric: [
+            { id: 'correctness', label: 'Correctness', max_points: 60 },
+            { id: 'clarity', label: 'Clarity', max_points: 40 },
+          ],
+        },
       },
     });
     const pubSubjectivePromise = page.waitForResponse(

@@ -20,6 +20,7 @@ import { PluginSlotFrame } from '../plugin/PluginSlotFrame';
 import { DiffLogViewerWidget } from './DiffLogViewerWidget';
 import { extractObjectiveReportMeta, ObjectiveGradeCard } from './ObjectiveGradeCard';
 import { ProblemGroupGradeReport } from './ProblemGroupGradeReport';
+import { ReviewFeedback } from './ReviewFeedback';
 
 export interface GradeReportWidgetProps {
   evaluation: EvaluationView | null;
@@ -239,6 +240,7 @@ export function GradeReportWidget({
             </div>
           )}
 
+          {report && <ReviewFeedback report={report} />}
           {(report?.summary || evaluation.summary) && (
             <div
               style={{

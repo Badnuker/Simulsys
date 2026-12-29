@@ -58,6 +58,35 @@ const markdown = new Marked({
   ],
 });
 
+// Read the same tokens that render in the preview. Math, images and link
+// destinations are never title text, even when they fill an entire paragraph.
+export function firstMarkdownTitle(source: string): string {
+  function text(tokens: Token[]): string {
+    return tokens.map((token): string => {
+      switch (token.type) {
+        case 'image': case 'math': case 'displayMath': return '';
+        case 'link':
+          return token.href === token.text || token.href === `mailto:${token.text}` ? '' : text(token.tokens ?? []);
+        case 'list': return text(token.items);
+        case 'br': return ' ';
+        case 'text': case 'escape': case 'codespan':
+          if ('tokens' in token && token.tokens) return text(token.tokens);
+          return token.text;
+        default: return 'tokens' in token && token.tokens ? text(token.tokens) : '';
+      }
+    }).join('');
+  }
+  for (const block of markdown.lexer(source)) {
+    const title = text([block])
+      .replace(/(?:https?:\/\/|www\.)\S+|(?:^|\s)(?:\.{0,2}\/|data:|blob:)\S+/gi, ' ')
+      .replace(/\s+/g, ' ').trim();
+    if (!/[\p{L}\p{N}]/u.test(title)) continue;
+    const chars = Array.from(title);
+    return chars.length <= 36 ? title : `${chars.slice(0, 36).join('').trimEnd()}…`;
+  }
+  return '';
+}
+
 export function markdownBlankIds(source: string): ReadonlySet<string> {
   const ids = new Set<string>();
   if (source.includes('{{')) {

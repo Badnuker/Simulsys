@@ -4,6 +4,7 @@ import {
   buildTarArchive,
   expect,
   loginViaUI,
+  reviewQueueEntry,
   test,
   type StackInfo,
 } from '../support/stack';
@@ -575,6 +576,131 @@ test.describe('Assessment entry type matrix', () => {
   }
 });
 
+test('subjective authoring: stem only, automatic titles and responsive preview', async ({ page, stack }) => {
+  await loginViaUI(page, stack.baseUrl, stack.adminUser, stack.adminPass);
+  await page.goto(`${stack.baseUrl}/authoring/problems`);
+  await page.getByTestId('authoring-new-problem-btn').click();
+  await page.getByTestId('quick-create-card-builtin.subjective').click();
+  const stem = page.getByRole('textbox', { name: /^(题干|Question stem)$/ });
+  const title = page.getByRole('textbox', { name: /^(题目标题|Title)$/ });
+  const publish = page.getByTestId('publish-revision-btn');
+  await expect(stem).toBeVisible({ timeout: 5000 });
+  await expect(page.getByTestId('problem-config-json-editor')).toHaveCount(0);
+  async function publishDraft() {
+    const published = page.waitForResponse(r => r.url().endsWith('/publish') && r.request().method() === 'POST');
+    await publish.click();
+    await page.getByRole('button', { name: /保存并发布|Save & Publish/ }).click();
+    expect((await published).status()).toBe(201);
+    await expect(publish).toBeEnabled();
+  }
+  await stem.fill('Explain osmosis.');
+  await publishDraft();
+  await expect(title).toHaveValue('Explain osmosis.');
+  await stem.fill('  ');
+  await expect(publish).toBeDisabled();
+  await stem.fill('$$a^2 + b^2 = c^2$$');
+  await expect(title).toHaveValue('');
+  await expect(publish).toBeDisabled();
+  await title.fill('Pythagoras');
+  await publishDraft();
+  await page.reload();
+  await expect(title).toHaveValue('Pythagoras');
+  await stem.fill('![Diagram](/images/a.png)\n\n**Describe** the [diagram](https://example.org).\n\nSecond paragraph');
+  await expect(title).toHaveValue('Pythagoras');
+  await page.getByRole('button', { name: /恢复自动标题|Restore automatic title/ }).click();
+  await expect(title).toHaveValue('Describe the diagram.');
+  await stem.fill('Explain **photosynthesis**.');
+  await expect(title).toHaveValue('Explain photosynthesis.');
+  await page.getByRole('button', { name: /工作台全屏|Full screen workspace/ }).click();
+  await page.getByRole('button', { name: /退出工作台全屏|Exit full screen workspace/ }).click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('button', { name: /考生预览|Student preview/ }).click();
+  await expect(page.getByText('photosynthesis', { exact: true })).toBeVisible();
+  await expect(stem).not.toBeVisible();
+  await page.getByRole('button', { name: /编辑题目|Edit problem/ }).click();
+  await expect(stem).toHaveValue('Explain **photosynthesis**.');
+  await publishDraft();
+  await page.getByRole('tab', { name: /答案与评分|Answers and grading/ }).click();
+  await expect(page.getByRole('spinbutton', { name: /整体满分|Holistic maximum/ })).toHaveValue('10');
+});
+
+test('subjective authoring: holistic marks scale from five to twenty-five without disclosing grading notes', async ({ browser, stack }) => {
+  const teacher = unique('mx_teacher');
+  const student = unique('mx_student');
+  const admin = await apiLogin(browser, stack, stack.adminUser, stack.adminPass);
+  const contexts = [admin.context];
+  try {
+    await importUsers(admin, stack, [{ username: teacher, global_role: 'instructor' }, { username: student, global_role: 'student' }]);
+    const author = await uiLogin(browser, stack, teacher, PASSWORD);
+    contexts.push(author.context);
+    const page = author.page;
+    await page.goto('/authoring/problems');
+    await page.getByTestId('authoring-new-problem-btn').click();
+    const created = page.waitForResponse(r => r.url().endsWith('/api/v1/problems') && r.request().method() === 'POST');
+    await page.getByTestId('quick-create-card-builtin.subjective').click();
+    const { problem } = await (await created).json();
+    await page.getByRole('textbox', { name: /^(题干|Question stem)$/ }).fill('Why do leaves look green?');
+    await page.getByRole('tab', { name: /答案与评分|Answers and grading/ }).click();
+    const maximum = page.getByRole('spinbutton', { name: /整体满分|Holistic maximum/ });
+    for (const bad of ['0', '-1', '3.141']) {
+      await maximum.fill(bad);
+      await expect(page.getByTestId('publish-revision-btn')).toBeDisabled();
+    }
+    await maximum.fill('5');
+    await page.getByRole('textbox', { name: /参考答案|Reference answer/ }).fill('Chlorophyll reflects **green** light.');
+    await page.getByRole('textbox', { name: /整体给分说明|Overall grading notes/ }).fill('Private criterion: discuss absorption.');
+    const preview = page.getByRole('region', { name: /考生预览|Student preview/ });
+    await expect(preview).toContainText('Why do leaves look green?');
+    await expect(preview).not.toContainText(/Chlorophyll|Private criterion/);
+    await page.getByTestId('publish-revision-btn').click();
+    const published = page.waitForResponse(r => r.url().endsWith('/publish') && r.request().method() === 'POST');
+    await page.getByRole('button', { name: /保存并发布|Save & Publish/ }).click();
+    expect((await published).status()).toBe(201);
+    const instructor = await apiLogin(browser, stack, teacher, PASSWORD);
+    contexts.push(instructor.context);
+    const assessmentId = await createAssessment(instructor, unique('Biology'));
+    await addAssessmentItem(instructor, assessmentId, problem.id, 25);
+    const learner = await uiLogin(browser, stack, student, PASSWORD);
+    contexts.push(learner.context);
+    const exam = learner.page;
+    await exam.goto(`/assessments/${assessmentId}`);
+    await exam.getByTestId('start-attempt-btn').click();
+    await exam.getByTestId('markdown-editor-textarea').fill('Green light is reflected.');
+    await expect(exam.getByTestId('attachment-file-input')).toHaveCount(0);
+    await expect(exam.locator('body')).not.toContainText(/Chlorophyll|Private criterion/);
+    const submitted = exam.waitForResponse(r => r.url().endsWith('/submissions') && r.request().method() === 'POST');
+    await exam.getByTestId('assessment-submit-btn').click();
+    const { submission } = await (await submitted).json();
+    await expect(exam.getByTestId('report-status-value')).toContainText(/AwaitingReview|待人工评阅|待评阅/);
+    await expect(exam.getByTestId('report-score-value')).not.toContainText('0%');
+    await page.goto(`/review?assessmentId=${assessmentId}`);
+    await reviewQueueEntry(page, submission.id).click();
+    await expect(page.getByText('Private criterion: discuss absorption.')).toBeVisible({ timeout: 5000 });
+    await expect(page.getByText(/Chlorophyll reflects/)).toBeVisible();
+    const score = page.getByRole('spinbutton', { name: /整体得分|Holistic score/ });
+    await expect(score).toHaveValue('');
+    const save = page.getByTestId('submit-review-btn');
+    await expect(save).toBeDisabled();
+    await score.fill('5.01');
+    await expect(save).toBeDisabled();
+    await score.fill('4');
+    await page.getByTestId('review-workbench-3col').locator('textarea').first().fill('Good explanation.');
+    const reviewed = page.waitForResponse(r => r.url().endsWith('/reviews') && r.request().method() === 'POST');
+    await save.click();
+    expect((await reviewed).status()).toBe(201);
+    await exam.reload();
+    await exam.getByTestId('subtab-submissions').click();
+    await expect(exam.getByTestId('subpage-submissions')).toContainText('20 / 25');
+    await exam.getByRole('button', { name: /查看报告|View Report/ }).click();
+    await expect(exam.getByTestId('report-score-value')).toContainText('80%');
+    await expect(exam.getByTestId('subpage-report')).toContainText('Good explanation.');
+    await expect(exam.getByTestId('subpage-report')).toContainText('Chlorophyll reflects green light.');
+    await expect(exam.locator('body')).not.toContainText('Private criterion');
+  } finally {
+    for (const context of contexts) await context.close();
+  }
+});
+
 test.describe('Network condition matrix', () => {
   test('late history arrival preserves an in-flight edit and explicit clears survive reload', async ({ browser, stack }) => {
     const suffix = randomUUID().slice(0, 8);
@@ -590,7 +716,7 @@ test.describe('Network condition matrix', () => {
         visibility: 'public',
         plugin_id: 'builtin.subjective',
         plugin_version: '1.0.0',
-        draft_config: { min_words: 1, max_words: 500, allow_attachments: false },
+        draft_config: { answer_mode: 'online', min_words: 1, max_words: 500, manual_grading: { mode: 'holistic', max_points: 10 } },
       });
       const revisionId = await publishProblem(admin, problemId);
       const headers = await csrfHeadersFromPage(student.page, stack.baseUrl);

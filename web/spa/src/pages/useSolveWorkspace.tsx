@@ -45,7 +45,7 @@ export interface RecentPractice {
 
 async function fetchSnapshot({ problemId, assessment }: SolveTarget, signal: AbortSignal) {
   if (assessment) {
-    const { revision } = await assessmentsApi.getItemRevision(assessment.assessmentId, assessment.itemId, signal);
+    const { revision } = await assessmentsApi.getItemRevision(assessment.assessmentId, assessment.itemId, 'solve', signal);
     if (revision?.problem_id !== problemId || revision.id !== assessment.revisionId) return null;
     return { problem: null, revision, controls: null };
   }

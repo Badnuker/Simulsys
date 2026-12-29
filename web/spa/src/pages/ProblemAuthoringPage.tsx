@@ -9,6 +9,7 @@ import {
 } from '../components/authoring/CodingProblemWorkbench';
 import { ProblemGroupWorkbench } from '../components/authoring/ProblemGroupWorkbench';
 import { ObjectiveProblemWorkbench } from '../components/authoring/ObjectiveProblemWorkbench';
+import { SubjectiveWorkbench } from '../components/authoring/SubjectiveWorkbench';
 import { QuickAddDatasetFileForm } from '../components/authoring/QuickAddDatasetFileForm';
 import { StudentVisibilityPanel } from '../components/authoring/StudentVisibilityPanel';
 import { PluginSlotFrame } from '../components/plugin/PluginSlotFrame';
@@ -49,7 +50,9 @@ import {
   type SchemaValidationError,
 } from '../utils/jsonSchemaValidator';
 import { projectStudentVisible } from '../utils/studentVisibility';
-import { isObjectivePlugin } from '../utils/pluginPresentation';
+import { isObjectivePlugin, isSubjectivePlugin } from '../utils/pluginPresentation';
+import { subjectiveIssue } from '../utils/subjectiveAuthoring';
+import { firstMarkdownTitle } from '../utils/safeMarkdown';
 
 function extractDiagnostics(err: unknown): ValidationDiagnostic[] {
   if (!(err instanceof ApiError)) return [];
@@ -231,7 +234,8 @@ export function ProblemAuthoringPage() {
         setRevisions(revRes.revisions ?? []);
         setMaintainers(maintRes.maintainers ?? []);
 
-        setTitle(recovered?.title ?? p.title ?? '');
+        setTitle(recovered?.title ?? (isSubjectivePlugin(p.plugin_id) && p.draft_config?.auto_title
+          ? firstMarkdownTitle(p.statement_md ?? '') : p.title ?? ''));
         setSlug(recovered?.slug ?? p.slug ?? '');
         setVisibility(recovered?.visibility ?? p.visibility ?? 'private');
         setPluginKey(`${p.plugin_id}@${p.plugin_version}`);
@@ -282,6 +286,8 @@ export function ProblemAuthoringPage() {
   const isCodingWorkbench = isCodingPlugin(pluginKey.split('@')[0]);
   const isObjectiveWorkbench = isObjectivePlugin(pluginKey.split('@')[0]);
   const missingObjectiveStem = isObjectiveWorkbench && !statementMd.trim();
+  const isSubjectiveWorkbench = isSubjectivePlugin(pluginKey.split('@')[0]);
+  const issue = isSubjectiveWorkbench ? subjectiveIssue(configObj, title, statementMd) : null;
 
   const problemConfigSchema = activePlugin?.manifest?.problem_config_schema;
   const problemEditorSlotSpec = activePlugin?.manifest?.ui_slots?.problem_editor;
@@ -456,7 +462,7 @@ export function ProblemAuthoringPage() {
     const files = Array.from(directCaseFiles(referenced, directData, directBaseline.current));
     const [pid, ver] = pluginKey.split('@');
     const res = await authoringApi.updateDraft(detail.id, {
-      title: title.trim(),
+      title: isSubjectiveWorkbench && !title.trim() ? undefined : title.trim(),
       slug: slug.trim() || undefined,
       visibility,
       plugin_id: pid || detail.plugin_id,
@@ -556,7 +562,7 @@ export function ProblemAuthoringPage() {
   }, [detail?.problem_kind]);
 
   async function handlePublish() {
-    if (!detail || missingObjectiveStem || publishing || uploadingDataset || jsonError || isCodingWorkbench && !dataset) return;
+    if (!detail || issue || missingObjectiveStem || publishing || uploadingDataset || jsonError || isCodingWorkbench && !dataset) return;
     if (clientSchemaErrors.length > 0) {
       setError(t('authoring.schemaErrorsTitle'));
       return;
@@ -567,7 +573,7 @@ export function ProblemAuthoringPage() {
   }
 
   async function handleConfirmPublish() {
-    if (!detail || missingObjectiveStem || publishing || saving || uploadingDataset || jsonError || isCodingWorkbench && !dataset) return;
+    if (!detail || issue || missingObjectiveStem || publishing || saving || uploadingDataset || jsonError || isCodingWorkbench && !dataset) return;
     // Don't close dialog yet - keep it open during operation
 
     // Step 1: Save the draft first
@@ -805,7 +811,7 @@ export function ProblemAuthoringPage() {
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+    <div className={isSubjectiveWorkbench ? 'subjective-page' : undefined} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
       {attachToGroupId && detail && (
         <div
           className="alert alert-ok"
@@ -833,7 +839,7 @@ export function ProblemAuthoringPage() {
 
       {/* Top Workbench Controls */}
       <div
-        className="card card-pad"
+        className="card card-pad subjective-actions"
         style={{
           display: 'flex',
           alignItems: 'center',
@@ -852,7 +858,7 @@ export function ProblemAuthoringPage() {
             &larr; {t('authoring.backToList')}
           </Link>
           <h1 style={{ margin: 0, fontSize: '18px', fontWeight: 700 }}>
-            {detail?.slug ? `${detail.slug} - ` : ''}{detail?.title || t('authoring.title')}
+            {detail?.slug ? `${detail.slug} - ` : ''}{(isSubjectiveWorkbench ? title : detail?.title) || t('authoring.title')}
           </h1>
         </div>
 
@@ -893,7 +899,7 @@ export function ProblemAuthoringPage() {
                 className="btn btn-sm btn-primary"
                 data-testid="publish-revision-btn"
                 onClick={() => void handlePublish()}
-                disabled={missingObjectiveStem || saving || publishing || uploadingDataset || Boolean(jsonError) || isCodingWorkbench && !dataset}
+                disabled={!!issue || missingObjectiveStem || saving || publishing || uploadingDataset || Boolean(jsonError) || isCodingWorkbench && !dataset}
               >
                 {publishing ? t('authoring.publishing') : t('authoring.publish')}
               </button>
@@ -902,6 +908,7 @@ export function ProblemAuthoringPage() {
         </div>
       </div>
 
+      {detail && issue && <div className="alert alert-warn" role="status">{t(issue)}</div>}
       {detail && missingObjectiveStem && (
         <div className="alert alert-warn" role="status" data-testid="objective-stem-required">
           {t('solvePage.objectiveStemRequired')}
@@ -1256,7 +1263,24 @@ export function ProblemAuthoringPage() {
         />
       )}
 
-      {!loading && detail && !isCodingWorkbench && !isObjectiveWorkbench && (
+      {!loading && detail && isSubjectiveWorkbench && (
+        <SubjectiveWorkbench key={detail.id} title={title} statementMd={statementMd} config={configObj}
+          visible={studentPreview.projected} onTitleChange={setTitle} onStatementChange={setStatementMd}
+          onConfigChange={handleFormConfigChange} properties={
+            <div className="subjective-row">
+              <label>{t('authoring.fieldSlug')}
+                <input className="input mono" value={slug} onChange={event => setSlug(event.target.value)} />
+              </label>
+              <label>{t('authoring.fieldVisibility')}
+                <select className="input" value={visibility} onChange={event => setVisibility(event.target.value as 'public' | 'private')}>
+                  <option value="private">{t('problems.visibilityPrivate')}</option>
+                  <option value="public">{t('problems.visibilityPublic')}</option>
+                </select>
+              </label>
+            </div>
+          } />
+      )}
+      {!loading && detail && !isCodingWorkbench && !isObjectiveWorkbench && !isSubjectiveWorkbench && (
         <div className="va-grid-3" data-testid="authoring-workbench-3col">
           {/* Column 1: Read-Only Dataset Manifest Summary */}
           <section className="card va-pane-locked">

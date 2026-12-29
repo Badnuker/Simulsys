@@ -17,6 +17,7 @@ import (
 	"simulsys/internal/shared/gradereport"
 	"simulsys/internal/shared/stageddag"
 	"simulsys/internal/shared/uuidv7"
+	"simulsys/manualgrading"
 )
 
 // MemberEvaluationView exposes a single frozen Problem Group Member's child Evaluation
@@ -39,6 +40,7 @@ type MemberEvaluationView struct {
 	EarnedPoints             *float64                        `json:"earned_points,omitempty"`
 	LatestReviewID           *uuid.UUID                      `json:"latest_review_id,omitempty"`
 	NextReviewSeq            int                             `json:"next_review_seq"`
+	ManualGrading            *manualgrading.Rules            `json:"manual_grading,omitempty"`
 	Summary                  string                          `json:"summary,omitempty"`
 	Report                   *gradereport.GradeReport        `json:"report,omitempty"`
 	LiveProgress             *stageddag.LiveProgressSnapshot `json:"live_progress,omitempty"`
@@ -463,6 +465,16 @@ func (s *SubmissionService) loadGroupMemberEvaluations(
 			liveProg = visibility.RedactLiveProgress(role, s.execution.canceler.LiveProgress(child.ID))
 		}
 
+		var grading *manualgrading.Rules
+		if role.IsStaffViewer() {
+			rules, err := frozenGrading(childRev.ProblemConfigJSON)
+			if err != nil {
+				return nil, err
+			}
+			if rules.Mode != "" {
+				grading = &rules
+			}
+		}
 		out = append(out, MemberEvaluationView{
 			MemberID:                 m.MemberID,
 			Ordinal:                  m.Ordinal,
@@ -481,6 +493,7 @@ func (s *SubmissionService) loadGroupMemberEvaluations(
 			EarnedPoints:             earned,
 			LatestReviewID:           child.LatestReviewID,
 			NextReviewSeq:            child.NextReviewSeq,
+			ManualGrading:            grading,
 			Summary:                  redacted.Summary,
 			Report:                   childReport,
 			LiveProgress:             liveProg,

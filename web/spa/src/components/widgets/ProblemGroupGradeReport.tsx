@@ -13,6 +13,8 @@ import {
   verdictBadgeClass,
 } from '../../utils/format';
 import { descriptorKey } from '../../utils/groupSolving';
+import { validPoints } from '../../utils/subjectiveAuthoring';
+import { ReviewFeedback } from './ReviewFeedback';
 import { PluginSlotFrame } from '../plugin/PluginSlotFrame';
 import { extractObjectiveReportMeta, ObjectiveGradeCard } from './ObjectiveGradeCard';
 
@@ -68,6 +70,9 @@ export function ProblemGroupGradeReport({
   const [reviewingMember, setReviewingMember] = useState<MemberEvaluationView | null>(null);
   const [reviewKind, setReviewKind] = useState<ReviewKind>('score_override');
   const [reviewScoreText, setReviewScoreText] = useState('1');
+  const grading = reviewingMember?.manual_grading;
+  const holistic = grading?.mode === 'holistic';
+  const maximum = holistic ? grading.max_points : 1;
   const [reviewComment, setReviewComment] = useState('');
   const [reviewInternalNote, setReviewInternalNote] = useState('');
   const [reviewSubmitting, setReviewSubmitting] = useState(false);
@@ -100,11 +105,11 @@ export function ProblemGroupGradeReport({
     }
     setReviewingMember(member);
     setReviewKind(member.status === 'AwaitingReview' ? 'initial_review' : 'score_override');
-    setReviewScoreText(
-      member.effective_normalized_score != null
-        ? member.effective_normalized_score.toFixed(4).replace(/\.?0+$/, '')
-        : '1',
-    );
+    const rules = member.manual_grading;
+    const earned = member.effective_normalized_score;
+    setReviewScoreText(rules?.mode === 'holistic'
+      ? earned != null && rules.max_points ? String(Math.round(earned * rules.max_points * 100) / 100) : ''
+      : earned != null ? String(earned) : '1');
     setReviewComment('');
     setReviewInternalNote('');
   }
@@ -112,8 +117,8 @@ export function ProblemGroupGradeReport({
   async function handleSubmitMemberReview() {
     if (!reviewingMember || reviewSubmitting) return;
     const score = Number(reviewScoreText);
-    if (Number.isNaN(score) || score < 0 || score > 1) {
-      setActionError(t('review.rubricItemOutOfRange'));
+    if (!reviewScoreText || !Number.isFinite(score) || maximum == null || score < 0 || score > maximum || holistic && !validPoints(score)) {
+      setActionError(t(holistic ? 'authoring.subjective.invalidScore' : 'review.rubricItemOutOfRange'));
       return;
     }
     setReviewSubmitting(true);
@@ -124,7 +129,7 @@ export function ProblemGroupGradeReport({
         member_id: reviewingMember.member_id,
         expected_review_seq: reviewingMember.next_review_seq ?? 0,
         kind: reviewKind,
-        normalized_score: score,
+        ...(holistic ? { score } : { normalized_score: score }),
         comment: reviewComment,
         internal_note: reviewInternalNote,
         waive_late_penalty: false,
@@ -364,6 +369,7 @@ export function ProblemGroupGradeReport({
                       {m.report?.summary || m.summary}
                     </div>
                   )}
+                  {m.report && <ReviewFeedback report={m.report} />}
                   {m.report?.score_items && m.report.score_items.length > 0 && (
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
                       {m.report.score_items.map((si) => (
@@ -423,13 +429,13 @@ export function ProblemGroupGradeReport({
             </label>
             <label>
               <div style={{ fontSize: '12.5px', fontWeight: 600, marginBottom: '4px' }}>
-                {t('review.normalizedScoreLabel')} (0.0 – 1.0)
+                {holistic ? t('authoring.subjective.score') : t('review.normalizedScoreLabel')} (0 – {maximum})
               </div>
               <input
                 type="number"
                 step="0.01"
                 min="0"
-                max="1"
+                max={maximum ?? undefined}
                 data-testid="member-review-score-input"
                 className="input mono"
                 value={reviewScoreText}

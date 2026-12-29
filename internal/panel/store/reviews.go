@@ -88,16 +88,17 @@ func (s *EvaluationStore) ListReviewsByParent(ctx context.Context, parentEvaluat
 
 // ReviewReportDetail reads only report-safe data. Bound the lookup by the exact review observed
 // in the Evaluation snapshot, so a concurrent newer review cannot mix two different scores.
-func (s *EvaluationStore) ReviewReportDetail(ctx context.Context, evaluationID, latestID uuid.UUID) ([]ReviewScoreItem, bool, error) {
+func (s *EvaluationStore) ReviewReportDetail(ctx context.Context, evaluationID, latestID uuid.UUID) ([]ReviewScoreItem, bool, string, error) {
+	var comment string
 	var items []ReviewScoreItem
 	var scalarOverride bool
 	err := s.pool.QueryRow(ctx, `SELECT
 		COALESCE(latest.score_item_scores, (SELECT prev.score_item_scores FROM review_records prev
 			WHERE prev.evaluation_id=$1 AND prev.review_seq < latest.review_seq AND prev.score_item_scores IS NOT NULL
 			ORDER BY prev.review_seq DESC LIMIT 1)),
-		latest.kind='score_override' AND latest.score_item_scores IS NULL
-		FROM review_records latest WHERE latest.evaluation_id=$1 AND latest.id=$2`, evaluationID, latestID).Scan(&items, &scalarOverride)
-	return items, scalarOverride, err
+		latest.kind='score_override' AND latest.score_item_scores IS NULL, latest.comment
+		FROM review_records latest WHERE latest.evaluation_id=$1 AND latest.id=$2`, evaluationID, latestID).Scan(&items, &scalarOverride, &comment)
+	return items, scalarOverride, comment, err
 }
 
 // ProjectReviewTx keeps has_review_record true for any Evaluation on the locked Submission.

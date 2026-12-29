@@ -29,8 +29,12 @@ function resolveRef(
   return { ...resolved, ...schema, $ref: undefined };
 }
 
-function hasStudentVisibleTrue(schema: Record<string, unknown> | undefined): boolean {
-  return Boolean(schema && schema['x-student-visible'] === true);
+function visibleProperty(schema: Record<string, unknown>, data: Record<string, unknown>): boolean {
+  if (schema['x-student-visible'] !== true) return false;
+  if (!('x-student-visible-when' in schema)) return true;
+  const conditions = schema['x-student-visible-when'];
+  return isPlainObject(conditions) && Object.keys(conditions).length > 0 &&
+    Object.entries(conditions).every(([key, mode]) => typeof mode === 'string' && data[key] === mode);
 }
 
 function collectProperties(
@@ -118,7 +122,7 @@ function projectObject(
     if (!rawPropSchema) {
       if (isPlainObject(schema.additionalProperties)) {
         const addResolved = resolveRef(root, schema.additionalProperties, depth + 1);
-        if (hasStudentVisibleTrue(addResolved)) {
+        if (visibleProperty(addResolved, data)) {
           const res = projectValue(root, addResolved, val, fieldPath, stripped, depth + 1);
           if (res.keep) out[key] = res.value;
           continue;
@@ -129,7 +133,7 @@ function projectObject(
     }
 
     const resolvedProp = resolveRef(root, rawPropSchema, depth + 1);
-    if (!hasStudentVisibleTrue(resolvedProp)) {
+    if (!visibleProperty(resolvedProp, data)) {
       stripped.add(fieldPath);
       continue;
     }

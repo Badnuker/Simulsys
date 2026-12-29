@@ -1685,7 +1685,7 @@ func (s *ProblemService) validateProblemOnNode(
 ) (controlplane.ValidateProblemResult, error) {
 	// Only new atomic revisions pass through here, including inline publishes and promotions.
 	if builtinmanifests.RequiresStatement(snapshot.PluginID) && strings.TrimSpace(snapshot.StatementMD) == "" {
-		const message = "statement_md must contain a question stem before publishing an objective question"
+		const message = "statement_md must contain a question stem before publishing"
 		return controlplane.ValidateProblemResult{}, &ProblemConfigInvalidError{
 			Message: message,
 			Diagnostics: []ValidationDiagnosticView{{

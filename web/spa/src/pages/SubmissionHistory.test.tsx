@@ -29,7 +29,7 @@ const evaluation: EvaluationView = {
 const latest = {
   id: 'second', problem_id: 'quiz', title: 'New publication', revision_no: 2,
   plugin_id: 'builtin.subjective', plugin_version: '2.0.0', statement_md: 'Explain why.',
-  public_problem_config: { min_words: 1 }, created_at: date,
+  public_problem_config: { answer_mode: 'online', min_words: 1 }, created_at: date,
 };
 const currentProblem = {
   id: 'quiz', latest_revision_id: latest.id, latest_revision: latest, ui_descriptors: [],
@@ -139,7 +139,7 @@ describe('Historical submission reports', () => {
     const member = {
       member_id: 'essay', ordinal: 1, points: 10, child_problem_id: 'child', child_problem_revision_id: 'c1',
       title: 'Original essay', plugin_id: 'builtin.subjective', plugin_version: '1.0.0',
-      statement_md: 'Explain.', public_problem_config: { min_words: 1 },
+      statement_md: 'Explain.', public_problem_config: { answer_mode: 'online', min_words: 1 },
     };
     const group = { ...latest, problem_kind: 'group', plugin_id: '', plugin_version: '' };
     let refreshed = false;
@@ -187,7 +187,7 @@ describe('Historical submission reports', () => {
   it('does not grant assessment review or practice resubmission from a problem maintainer role', async () => {
     const member = {
       member_id: 'private', ordinal: 1, points: 5, title: 'Essay', child_problem_revision_id: 'c1',
-      plugin_id: 'builtin.subjective', plugin_version: '1.0.0', public_problem_config: { min_words: 1 },
+      plugin_id: 'builtin.subjective', plugin_version: '1.0.0', public_problem_config: { answer_mode: 'online', min_words: 1 },
     };
     const exam = { ...submission, assessment_id: 'exam', assessment_item_id: 'item', problem_revision_id: latest.id,
       effective_verdict: null, effective_normalized_score: null };

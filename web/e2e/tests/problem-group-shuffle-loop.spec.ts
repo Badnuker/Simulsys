@@ -747,18 +747,9 @@ test.describe('Problem Group, 4-Kind Objective, Assessment Shuffling & Security 
     await reviewQueueEntry(page, groupSubId).click();
     await expect(page.getByTestId('review-group-member-tabs')).toBeVisible();
     await page.getByTestId(`review-member-tab-${inlineSaMemberId}`).click();
-    const rubricInputs = page.locator('input[aria-label^="rubric-score-"]');
-    const rubricCount = await rubricInputs.count();
-    if (rubricCount > 0) {
-      for (let i = 0; i < rubricCount; i++) {
-        const maxAttr = await rubricInputs.nth(i).getAttribute('max');
-        const maxVal = maxAttr ? Number(maxAttr) : 10;
-        await rubricInputs.nth(i).fill(String(Math.round(maxVal * 0.9)));
-      }
-      await page.getByRole('button', { name: /同步归一化总分|Sync Normalized Score/ }).click();
-    } else {
-      await page.getByTestId('review-normalized-score-input').fill('0.9');
-    }
+    const mark = page.getByRole('spinbutton', { name: /整体得分|Holistic score/ });
+    await expect(mark).toHaveValue('');
+    await mark.fill('9');
     const reviewTextareas = page.getByTestId('review-workbench-3col').locator('textarea');
     await reviewTextareas.nth(0).fill('Accurate explanation of deterministic seeding.');
     await reviewTextareas.nth(1).fill('INTERNAL_GROUP_NOTE_NEVER_LEAK');

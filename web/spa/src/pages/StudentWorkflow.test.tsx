@@ -40,7 +40,7 @@ function essayDetail(revisionId: string) {
       ...plugin, id: 'essay', title, latest_revision_id: revisionId, visibility: 'public',
       latest_revision: {
         ...plugin, id: revisionId, problem_id: 'essay', title, statement_md: 'Explain the result.',
-        public_problem_config: { allow_attachments: true, max_attachments: 2 }
+        public_problem_config: { answer_mode: 'mixed', max_attachments: 2 }
       },
       ui_descriptors: [{
         ...plugin, requested_version: '1.0.0', resolved_version: '1.0.0',
@@ -250,7 +250,7 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
                 {
                   member_id: 'text', child_problem_revision_id: 'short-r1', title: 'Explanation', ordinal: 1, points: 5,
                   statement_md: 'Explain the reasoning.', plugin_id: 'builtin.subjective', plugin_version: '1.0.0',
-                  public_problem_config: { allow_attachments: true, max_attachments: 2 }
+                  public_problem_config: { answer_mode: 'mixed', max_attachments: 2 }
                 },
                 {
                   member_id: 'pick', child_problem_revision_id: phase === 'changed' ? 'choice-r2' : 'choice-r1',
@@ -601,7 +601,7 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
         public_problem_config: {
           min_words: 10,
           max_words: 500,
-          allow_attachments: true,
+          answer_mode: 'mixed',
           max_attachments: 3,
         },
         created_at: '2026-01-01T00:00:00Z',

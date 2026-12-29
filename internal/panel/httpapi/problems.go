@@ -105,17 +105,23 @@ func (h *ProblemHandler) handleCreateProblem(w http.ResponseWriter, r *http.Requ
 	WriteJSON(w, http.StatusCreated, map[string]any{"problem": view})
 }
 
-func parseSolveView(w http.ResponseWriter, r *http.Request) (solve, ok bool) {
+func solveView(r *http.Request) (bool, error) {
 	if err := r.ParseForm(); err != nil {
-		WriteError(w, r, http.StatusBadRequest, CodeBadRequest, "invalid query parameters", nil)
-		return false, false
+		return false, service.ErrInvalidInput
 	}
 	views, solve := r.Form["view"]
 	if solve && (len(views) != 1 || views[0] != "solve") {
-		WriteError(w, r, http.StatusBadRequest, CodeBadRequest, "view must be 'solve' or omitted", nil)
-		return false, false
+		return false, service.ErrInvalidInput
 	}
-	return solve, true
+	return solve, nil
+}
+
+func parseSolveView(w http.ResponseWriter, r *http.Request) (solve, ok bool) {
+	solve, err := solveView(r)
+	if err != nil {
+		WriteError(w, r, http.StatusBadRequest, CodeBadRequest, "view must be 'solve' or omitted", nil)
+	}
+	return solve, err == nil
 }
 
 func (h *ProblemHandler) handleListProblems(w http.ResponseWriter, r *http.Request) {

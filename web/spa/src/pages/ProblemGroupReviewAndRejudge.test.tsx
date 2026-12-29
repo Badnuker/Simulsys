@@ -258,11 +258,14 @@ describe('Problem Group Review Workbench & Per-Member Report Actions', () => {
             plugin_id: 'builtin.subjective',
             plugin_version: '1.0.0',
             problem_config: {
-              reference_solution: 'Key derivation steps',
-              rubric: [
-                { id: 'a', label: 'Clarity', max_points: 4 },
-                { id: 'b', label: 'Correctness', max_points: 6 },
-              ],
+              answer_mode: 'online',
+              manual_grading: {
+                mode: 'analytic', reference_answer_md: 'Key derivation steps',
+                rubric: [
+                  { id: 'a', label: 'Clarity', max_points: 4 },
+                  { id: 'b', label: 'Correctness', max_points: 6 },
+                ],
+              },
             },
           },
         ],

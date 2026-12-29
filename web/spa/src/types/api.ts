@@ -366,6 +366,8 @@ export interface GradeReport {
   metrics?: Record<string, unknown>;
   artifacts?: ArtifactRefReport[];
   score_overridden_by?: string | null;
+  reference_answer_md?: string;
+  review_comment?: string;
 }
 
 export interface SubmissionView {
@@ -391,6 +393,7 @@ export interface SubmissionView {
 }
 
 export interface MemberEvaluationView {
+  manual_grading?: ManualGrading;
   member_id: string;
   ordinal: number;
   points: number;
@@ -521,9 +524,16 @@ export interface SubjectiveRubricItem {
 export interface SubjectivePublicConfig {
   min_words?: number;
   max_words?: number;
-  allow_attachments?: boolean;
+  answer_mode: 'online' | 'mixed';
   max_attachments?: number;
+}
+
+export interface ManualGrading {
+  mode?: 'holistic' | 'analytic';
+  max_points?: number | null;
   rubric?: SubjectiveRubricItem[];
+  reference_answer_md?: string;
+  grading_notes_md?: string;
 }
 
 export interface OICodingPublicConfig {
@@ -874,7 +884,8 @@ export interface CreateReviewRequest {
   member_id?: string;
   expected_review_seq?: number;
   kind: ReviewKind;
-  normalized_score: number;
+  normalized_score?: number;
+  score?: number;
   score_item_scores?: ReviewScoreItem[];
   comment: string;
   internal_note: string;

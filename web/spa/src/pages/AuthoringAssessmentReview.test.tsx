@@ -66,7 +66,7 @@ describe('Authoring validation and projection', () => {
     const schema = {
       type: 'object',
       properties: {
-        reference_solution: { type: 'string' },
+        reference_answer_md: { type: 'string' },
         rubric: {
           type: 'array',
           'x-student-visible': true,
@@ -82,12 +82,12 @@ describe('Authoring validation and projection', () => {
       },
     };
     const data = {
-      reference_solution: 'Secret answer',
+      reference_answer_md: 'Secret answer',
       rubric: [{ id: 'r1', max_points: 10, secret_note: 'hidden' }],
     };
     const res = projectStudentVisible(schema, data);
     expect(res.projected).toEqual({ rubric: [{ id: 'r1', max_points: 10 }] });
-    expect(res.strippedPaths).toEqual(['reference_solution', 'rubric[].secret_note']);
+    expect(res.strippedPaths).toEqual(['reference_answer_md', 'rubric[].secret_note']);
   });
 });
 
@@ -221,11 +221,14 @@ describe('ReviewWorkbenchPage (Rubric sum, waive_late_penalty visibility, self-r
             plugin_id: 'builtin.subjective',
             plugin_version: '1.0.0',
             problem_config: {
-              reference_solution: 'Reference answer text',
-              rubric: [
-                { id: 'r1', label: 'Clarity', max_points: 10 },
-                { id: 'r2', label: 'Accuracy', max_points: 10 },
-              ],
+              answer_mode: 'online',
+              manual_grading: {
+                mode: 'analytic', reference_answer_md: 'Reference answer text',
+                rubric: [
+                  { id: 'r1', label: 'Clarity', max_points: 10 },
+                  { id: 'r2', label: 'Accuracy', max_points: 10 },
+                ],
+              },
             },
             created_at: '2026-05-01T00:00:00Z',
           },
@@ -375,7 +378,7 @@ describe('AssessmentDetailPage countdown expiry auto-switches to readonly', () =
           },
         });
       }
-      if (url === '/api/v1/assessments/a-1/items/item-1/revision') {
+      if (url === '/api/v1/assessments/a-1/items/item-1/revision?view=solve') {
         return jsonResp({
           revision: {
             id: 'rev-1',
@@ -385,7 +388,7 @@ describe('AssessmentDetailPage countdown expiry auto-switches to readonly', () =
             statement_md: 'Write an answer.',
             plugin_id: 'builtin.subjective',
             plugin_version: '1.0.0',
-            public_problem_config: { allow_attachments: false },
+            public_problem_config: { answer_mode: 'online' },
             created_at: '2026-06-01T08:00:00Z',
           },
         });
@@ -480,10 +483,10 @@ describe('AssessmentDetailPage countdown expiry auto-switches to readonly', () =
         my_roles: ['participant'],
         my_attempt: { id: attemptId, user_id: 'u-stu', assessment_id: 'exam', effective_deadline: '2099-01-01T00:00:00Z' },
       });
-      if (url === '/api/v1/assessments/exam/items/one/revision') {
+      if (url === '/api/v1/assessments/exam/items/one/revision?view=solve') {
         return holdRetry ? delayed.response : jsonResp({ revision: firstRevision });
       }
-      if (url === '/api/v1/assessments/exam/items/two/revision') return jsonResp({ revision: groupRevision });
+      if (url === '/api/v1/assessments/exam/items/two/revision?view=solve') return jsonResp({ revision: groupRevision });
       if (url.startsWith('/api/v1/plugins/builtin.objective/')) return jsonResp({
         plugin_id: 'builtin.objective', requested_version: '1.0.0', resolved_version: '1.0.0',
         answer_payload_schema: { type: 'object', properties: { boolean_answer: { type: 'boolean' } } },
@@ -566,7 +569,7 @@ describe('AssessmentDetailPage countdown expiry auto-switches to readonly', () =
         started = true;
         return jsonResp({ attempt }, 201);
       }
-      const match = url.match(/\/items\/i(\d)\/revision$/);
+      const match = url.match(/\/items\/i(\d)\/revision\?view=solve$/);
       if (match) return jsonResp({ revision: revisions[Number(match[1])] });
       if (url.startsWith('/api/v1/plugins/builtin.objective/')) return jsonResp({
         plugin_id: 'builtin.objective', requested_version: '1.0.0', resolved_version: '1.0.0',
@@ -663,7 +666,7 @@ describe('AssessmentDetailPage countdown expiry auto-switches to readonly', () =
           },
         });
       }
-      if (url === '/api/v1/assessments/a-obj/items/item-obj/revision') {
+      if (url === '/api/v1/assessments/a-obj/items/item-obj/revision?view=solve') {
         return jsonResp({
           revision: {
             id: 'rev-obj',

@@ -30,11 +30,13 @@ func TestPanel_ProblemSolveView_FrozenProjectionAndAccess(t *testing.T) {
 
 	const problems = "/api/v1/problems/"
 	choiceID, choiceRev, _ := createAndPublishAtomicProblem(t, author, "Choice", "private", "builtin.objective", sampleValidObjectiveSingleConfig())
-	// A non-objective member may still publish without a statement.
+	// Subjective problems require a stem, including when published for group use.
 	created := scheduleJSON(t, author.DoJSON(t, http.MethodPost, "/api/v1/problems", map[string]any{
 		"title": "Essay", "plugin_id": "builtin.subjective", "plugin_version": "1.0.0", "draft_config": sampleValidSubjectiveConfig(),
 	}), http.StatusCreated)
 	essayID := created["problem"].(map[string]any)["id"].(string)
+	responseJSON(t, author.DoJSON(t, http.MethodPost, problems+essayID+"/publish", nil), http.StatusBadRequest, nil)
+	responseJSON(t, author.DoJSON(t, http.MethodPatch, problems+essayID, map[string]any{"statement_md": "Explain."}), http.StatusOK, nil)
 	published := scheduleJSON(t, author.DoJSON(t, http.MethodPost, problems+essayID+"/publish", nil), http.StatusCreated)
 	essayRev := published["revision"].(map[string]any)["id"].(string)
 	groupID, groupRev := createAndPublishProblemGroup(t, author, "Published group", "Shared passage", "public", []map[string]any{
@@ -110,7 +112,7 @@ func TestPanel_ProblemSolveView_FrozenProjectionAndAccess(t *testing.T) {
 			}
 			first, second := members[0].(map[string]any), members[1].(map[string]any)
 			if first["member_id"] != "z" || first["ordinal"] != float64(1) || first["child_problem_revision_id"] != choiceRev || first["statement_md"] != "Stem for Choice" || first["public_problem_config"].(map[string]any)["kind"] != "single_choice" ||
-				second["member_id"] != "a" || second["ordinal"] != float64(2) || second["child_problem_revision_id"] != essayRev || second["statement_md"] != "" || second["public_problem_config"].(map[string]any)["max_words"] != float64(500) {
+				second["member_id"] != "a" || second["ordinal"] != float64(2) || second["child_problem_revision_id"] != essayRev || second["statement_md"] != "Explain." || second["public_problem_config"].(map[string]any)["max_words"] != float64(500) {
 				t.Fatalf("missing or reordered frozen member data: %v", members)
 			}
 			raw, err := json.Marshal(p)
@@ -118,7 +120,7 @@ func TestPanel_ProblemSolveView_FrozenProjectionAndAccess(t *testing.T) {
 				t.Fatal(err)
 			}
 			text := string(raw)
-			for _, forbidden := range []string{"Unpublished", "draft_config", "draft_version", `"problem_config"`, "answer_key", "explanation_md", "reference_solution", "dataset_digest"} {
+			for _, forbidden := range []string{"Unpublished", "draft_config", "draft_version", `"problem_config"`, "answer_key", "explanation_md", "manual_grading", "reference_answer_md", "dataset_digest"} {
 				if strings.Contains(text, forbidden) {
 					t.Fatalf("solve view exposed %s: %s", forbidden, text)
 				}

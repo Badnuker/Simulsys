@@ -176,6 +176,8 @@ func (v VisibilityPolicy) RedactGradeReport(role SubmissionRole, report *gradere
 
 	if casesOnly {
 		report.Artifacts = nil
+		report.ReviewComment = ""
+		report.ReferenceAnswerMD = ""
 		report.RawMaxScore = nil
 		report.RawScore = nil
 		report.Metrics = nil

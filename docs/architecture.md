@@ -103,6 +103,7 @@ stateDiagram-v2
 ├── proto/simulsys/v1/             # 冻结的 v1 Protobuf 契约（NodeControl / ProblemPlugin / HostService）
 ├── gen/                           # 由 buf generate 生成的 Go Protobuf/gRPC 桩代码
 ├── oicases/                       # 面板与编程题插件共享的测试数据格式
+├── manualgrading/                 # 面板与题型插件共享的人工评阅规则
 ├── sdk/
 │   ├── go/pluginsdk/              # 官方 Go 插件 SDK（服务端、HostClient、Checker/Batch/Interactive 助手与 FakeHostService）
 │   └── python/                    # 官方 Python 插件 SDK（simulsys_sdk + 生成桩代码 + pytest 一致性测试）

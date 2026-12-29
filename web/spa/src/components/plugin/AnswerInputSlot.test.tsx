@@ -161,6 +161,7 @@ describe('AnswerInputSlot', () => {
           plugin_id: 'builtin.subjective',
           ui_schema: { answer_input: { widget: 'markdown_editor', attachments_widget: 'attachment_uploader' } },
         }}
+        publicProblemConfig={{ answer_mode: 'mixed' }}
         statementMd="Explain your reasoning."
         preview={preview}
         onAttachmentsChange={preview ? onAttachmentsChange : undefined}

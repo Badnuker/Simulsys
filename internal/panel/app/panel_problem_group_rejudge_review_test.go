@@ -165,10 +165,13 @@ func TestPanel_ProblemGroup_MemberReview_Gradebook_Concurrency_AndProtection(t *
 	rSA := e.publish(t, e.inst2, pSA)
 	// Make pSA public so inst1 can reference it in a group.
 	pSA2, rSA2, _ := createAndPublishAtomicProblem(t, e.inst1, "PG Rev SA", "private", "builtin.subjective", map[string]any{
-		"reference_solution": "Expected proof outline",
-		"rubric": []map[string]any{
-			{"id": "a", "label": "Clarity", "max_points": 4},
-			{"id": "b", "label": "Correctness", "max_points": 6},
+		"answer_mode": "online",
+		"manual_grading": map[string]any{
+			"mode": "analytic", "reference_answer_md": "Expected proof outline",
+			"rubric": []map[string]any{
+				{"id": "a", "label": "Clarity", "max_points": 4},
+				{"id": "b", "label": "Correctness", "max_points": 6},
+			},
 		},
 	})
 	_ = pSA
@@ -216,9 +219,9 @@ func TestPanel_ProblemGroup_MemberReview_Gradebook_Concurrency_AndProtection(t *
 		} `json:"revision"`
 	}
 	responseJSON(t, e.stuTA.DoJSON(t, http.MethodGet, itemPath+"/revision", nil), http.StatusOK, &staffItemRev)
-	if staffItemRev.Revision.GroupMembers[1].ProblemConfig == nil ||
-		staffItemRev.Revision.GroupMembers[1].ProblemConfig["reference_solution"] != "Expected proof outline" {
-		t.Fatalf("grader did not receive member problem_config/reference_solution: %+v", staffItemRev.Revision.GroupMembers)
+	grading, _ := staffItemRev.Revision.GroupMembers[1].ProblemConfig["manual_grading"].(map[string]any)
+	if grading["reference_answer_md"] != "Expected proof outline" {
+		t.Fatalf("grader did not receive member reference answer: %+v", staffItemRev.Revision.GroupMembers)
 	}
 
 	// Student A submits group: m_obj correct (1.0 * 40 = 40), m_sa subjective response (AwaitingReview).

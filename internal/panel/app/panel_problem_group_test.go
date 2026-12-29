@@ -38,10 +38,10 @@ func sampleValidObjectiveSingleConfig() map[string]any {
 
 func sampleValidSubjectiveConfig() map[string]any {
 	return map[string]any{
-		"min_words":          1,
-		"max_words":          500,
-		"allow_attachments":  false,
-		"reference_solution": "Secret rubric answer",
+		"min_words":      1,
+		"max_words":      500,
+		"answer_mode":    "online",
+		"manual_grading": map[string]any{"mode": "holistic", "max_points": 10, "reference_answer_md": "Secret rubric answer"},
 	}
 }
 

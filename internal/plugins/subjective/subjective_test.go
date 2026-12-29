@@ -11,7 +11,7 @@ import (
 	"simulsys/internal/shared/gradereport"
 )
 
-const frozenConfig = `{"min_words":2,"max_words":3,"allow_attachments":true,"max_attachments":1,"rubric":[{"id":"a","label":"Accuracy","max_points":4},{"id":"b","label":"Reasoning","max_points":6}]}`
+const frozenConfig = `{"answer_mode":"mixed","min_words":2,"max_words":3,"max_attachments":1,"manual_grading":{"mode":"analytic","rubric":[{"id":"a","label":"Accuracy","max_points":4},{"id":"b","label":"Reasoning","max_points":6}]}}`
 
 func TestSubjectiveValidateProblem(t *testing.T) {
 	p := subjective.New()
@@ -20,16 +20,16 @@ func TestSubjectiveValidateProblem(t *testing.T) {
 		valid        bool
 	}{
 		{"valid", frozenConfig, true},
-		{"equal bounds", `{"min_words":1,"max_words":1}`, true},
-		{"reversed bounds", `{"min_words":2,"max_words":1}`, false},
-		{"zero max words", `{"max_words":0}`, false},
-		{"negative minimum", `{"min_words":-1}`, false},
-		{"negative attachment cap", `{"max_attachments":-1}`, false},
-		{"duplicate ID", `{"rubric":[{"id":"a","label":"A","max_points":1},{"id":"a","label":"B","max_points":2}]}`, false},
-		{"empty ID", `{"rubric":[{"id":" ","label":"A","max_points":1}]}`, false},
-		{"zero points", `{"rubric":[{"id":"a","label":"A","max_points":0}]}`, false},
-		{"negative points", `{"rubric":[{"id":"a","label":"A","max_points":-1}]}`, false},
-		{"overflow total", `{"rubric":[{"id":"a","label":"A","max_points":1e308},{"id":"b","label":"B","max_points":1e308}]}`, false},
+		{"equal bounds", strings.Replace(frozenConfig, `"max_words":3`, `"max_words":2`, 1), true},
+		{"reversed bounds", strings.Replace(frozenConfig, `"max_words":3`, `"max_words":1`, 1), false},
+		{"zero max words", strings.Replace(frozenConfig, `"max_words":3`, `"max_words":0`, 1), false},
+		{"negative minimum", strings.Replace(frozenConfig, `"min_words":2`, `"min_words":-1`, 1), false},
+		{"negative attachment cap", strings.Replace(frozenConfig, `"max_attachments":1`, `"max_attachments":-1`, 1), false},
+		{"duplicate ID", strings.Replace(frozenConfig, `"id":"b"`, `"id":"a"`, 1), false},
+		{"empty ID", strings.Replace(frozenConfig, `"id":"b"`, `"id":" "`, 1), false},
+		{"zero points", strings.Replace(frozenConfig, `"max_points":4`, `"max_points":0`, 1), false},
+		{"negative points", strings.Replace(frozenConfig, `"max_points":4`, `"max_points":-1`, 1), false},
+		{"overflow total", `{"answer_mode":"online","manual_grading":{"mode":"analytic","rubric":[{"id":"a","label":"A","max_points":1e308},{"id":"b","label":"B","max_points":1e308}]}}`, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := p.ValidateProblem(context.Background(), &v1.ValidateProblemRequest{ProblemConfigJson: []byte(tt.config)})
@@ -57,7 +57,7 @@ func TestSubjectiveEvaluateSingleShot(t *testing.T) {
 		{"wrong text shape", frozenConfig, `{"text":5}`, `[]`, "format"},
 		{"missing text", frozenConfig, `{}`, `[]`, "format"},
 		{"invalid text character", frozenConfig, `{"text":"one two\u0000"}`, `[]`, "format"},
-		{"attachments forbidden", strings.Replace(frozenConfig, `"allow_attachments":true`, `"allow_attachments":false`, 1), `{"text":"one two"}`, `[` + ref + `]`, "attachments"},
+		{"attachments forbidden", strings.Replace(frozenConfig, `"answer_mode":"mixed"`, `"answer_mode":"online"`, 1), `{"text":"one two"}`, `[` + ref + `]`, "attachments"},
 		{"zero attachment cap", strings.Replace(frozenConfig, `"max_attachments":1`, `"max_attachments":0`, 1), `{"text":"one two"}`, `[` + ref + `]`, "attachments"},
 		{"too many attachments", frozenConfig, `{"text":"one two"}`, `[` + ref + `,` + ref + `]`, "attachments"},
 		{"invalid digest", frozenConfig, `{"text":"one two"}`, `[{"name":"diagram.pdf","sha256":"../outside","size_bytes":9}]`, "attachments"},
@@ -101,7 +101,7 @@ func TestSubjectiveEvaluateSingleShot(t *testing.T) {
 		})
 	}
 	t.Run("configuration failure is not a wrong answer", func(t *testing.T) {
-		got, err := p.EvaluateSingleShot(context.Background(), &v1.EvaluateSingleShotRequest{ProblemConfigJson: json.RawMessage(`{"min_words":2,"max_words":1}`)})
+		got, err := p.EvaluateSingleShot(context.Background(), &v1.EvaluateSingleShotRequest{ProblemConfigJson: json.RawMessage(strings.Replace(frozenConfig, `"max_words":3`, `"max_words":1`, 1))})
 		if err != nil || got.GetError().GetCode() != v1.PluginErrorCode_PLUGIN_ERROR_CODE_PROBLEM_CONFIG_INVALID || len(got.GetGradeReportJson()) != 0 {
 			t.Fatalf("invalid config: %v, %v", got, err)
 		}

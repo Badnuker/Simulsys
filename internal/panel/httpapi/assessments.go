@@ -127,7 +127,11 @@ func (h *AssessmentHandler) RegisterRoutes(mux *http.ServeMux) {
 		return map[string]any{"item": item}, err
 	})
 	register("GET /api/v1/assessments/{assessment_id}/items/{item_id}/revision", http.StatusOK, true, func(_ http.ResponseWriter, r *http.Request, p *auth.Principal, id, item uuid.UUID) (any, error) {
-		rev, err := h.assessments.ItemRevision(r.Context(), p, id, item)
+		solve, err := solveView(r)
+		if err != nil {
+			return nil, err
+		}
+		rev, err := h.assessments.ItemRevision(r.Context(), p, id, item, solve)
 		return map[string]any{"revision": rev}, err
 	})
 	register("POST /api/v1/assessments/{assessment_id}/join", http.StatusOK, false, func(w http.ResponseWriter, r *http.Request, p *auth.Principal, id, _ uuid.UUID) (any, error) {

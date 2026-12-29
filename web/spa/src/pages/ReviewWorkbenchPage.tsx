@@ -17,11 +17,12 @@ import type {
   ReviewKind,
   ReviewRecord,
   ReviewScoreItem,
-  SubjectiveRubricItem,
+  ManualGrading,
   SubmissionView,
 } from '../types/api';
 import { formatBytes, formatDateTime, formatNormalizedScore, shortId, verdictBadgeClass } from '../utils/format';
 import { canWaiveLatePenalty, validateRubricConsistency } from '../utils/reviewValidation';
+import { validPoints, type SubjectiveDraft } from '../utils/subjectiveAuthoring';
 
 export function ReviewWorkbenchPage() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -44,8 +45,11 @@ export function ReviewWorkbenchPage() {
   const [itemGroupMembers, setItemGroupMembers] = useState<GroupRevisionMemberPublicView[]>([]);
   const [selectedMemberId, setSelectedMemberId] = useState<string>('');
   const [reviewHistory, setReviewHistory] = useState<ReviewRecord[]>([]);
-  const [referenceSolution, setReferenceSolution] = useState<string | null>(null);
-  const [rubric, setRubric] = useState<SubjectiveRubricItem[]>([]);
+  const [grading, setGrading] = useState<ManualGrading>();
+  const referenceAnswer = grading?.reference_answer_md;
+  const rubric = useMemo(() => grading?.mode === 'analytic' ? grading.rubric ?? [] : [], [grading]);
+  const holistic = grading?.mode === 'holistic';
+  const [scoreText, setScoreText] = useState('');
 
   // Host-owned Review Record form state
   const [kind, setKind] = useState<ReviewKind>('initial_review');
@@ -123,7 +127,19 @@ export function ReviewWorkbenchPage() {
     void loadQueue();
   }, [loadQueue]);
 
-  // Load selected submission, active evaluation, review history, and reference_solution / rubric.
+  function selectGrading(config: SubjectiveDraft | undefined, score?: number | null) {
+    const rules = config?.manual_grading;
+    setGrading(rules);
+    setScoreText(rules?.mode === 'holistic' && rules.max_points && score != null
+      ? String(Math.round(score * rules.max_points * 100) / 100) : '');
+    const entries: Record<string, { score: string; comment: string }> = {};
+    if (rules?.mode === 'analytic') {
+      for (const item of rules.rubric ?? []) entries[item.id] = { score: String(item.max_points), comment: '' };
+    }
+    setRubricScores(entries);
+  }
+
+  // The Assessment Item supplies the frozen revision, including private grading rules.
   useEffect(() => {
     if (!selectedSubId || !selectedAssessmentId) {
       setSelectedSub(null);
@@ -132,12 +148,13 @@ export function ReviewWorkbenchPage() {
       setItemGroupMembers([]);
       setSelectedMemberId('');
       setReviewHistory([]);
-      setReferenceSolution(null);
-      setRubric([]);
+      setGrading(undefined);
       return;
     }
     let active = true;
     async function loadSubmissionDetail() {
+      setSelectedEval(null);
+      setGrading(undefined);
       setError(null);
       setNotice(null);
       try {
@@ -151,9 +168,7 @@ export function ReviewWorkbenchPage() {
           evalId ? submissionsApi.getEvaluation(evalId) : Promise.resolve(null),
           evalId ? assessmentsApi.listReviews(evalId).catch(() => ({ reviews: [] })) : Promise.resolve({ reviews: [] }),
           sub.assessment_item_id
-            ? assessmentsApi
-              .getItemRevision(selectedAssessmentId, sub.assessment_item_id)
-              .catch(() => null)
+            ? assessmentsApi.getItemRevision(selectedAssessmentId, sub.assessment_item_id, 'review')
             : Promise.resolve(null),
         ]);
         if (!active) return;
@@ -183,23 +198,7 @@ export function ReviewWorkbenchPage() {
             memberEvals.find((m) => m.status === 'AwaitingReview') ?? memberEvals[0];
           setSelectedMemberId(awaitingMember.member_id);
           const memberDef = groupMeta.find((gm) => gm.member_id === awaitingMember.member_id);
-          const memberCfg = (memberDef?.problem_config ??
-            memberDef?.public_problem_config ??
-          {}) as Record<string, unknown>;
-          setReferenceSolution(
-            typeof memberCfg.reference_solution === 'string'
-              ? memberCfg.reference_solution
-              : null,
-          );
-          const parsedRubric = Array.isArray(memberCfg.rubric)
-            ? (memberCfg.rubric as SubjectiveRubricItem[])
-            : [];
-          setRubric(parsedRubric);
-          const initScores: Record<string, { score: string; comment: string }> = {};
-          for (const r of parsedRubric) {
-            initScores[r.id] = { score: String(r.max_points), comment: '' };
-          }
-          setRubricScores(initScores);
+          selectGrading(memberDef?.problem_config, awaitingMember.effective_normalized_score);
           setKind(
             awaitingMember.status === 'AwaitingReview' ? 'initial_review' : 'score_override',
           );
@@ -212,22 +211,7 @@ export function ReviewWorkbenchPage() {
           setSelectedMemberId('');
           setKind(ev?.status === 'AwaitingReview' ? 'initial_review' : 'score_override');
 
-          const cfg = (itemRevRes?.revision?.problem_config ??
-            itemRevRes?.revision?.public_problem_config ??
-          {}) as Record<string, unknown>;
-          setReferenceSolution(
-            typeof cfg.reference_solution === 'string' ? cfg.reference_solution : null,
-          );
-          const parsedRubric = Array.isArray(cfg.rubric)
-            ? (cfg.rubric as SubjectiveRubricItem[])
-            : [];
-          setRubric(parsedRubric);
-
-          const initScores: Record<string, { score: string; comment: string }> = {};
-          for (const r of parsedRubric) {
-            initScores[r.id] = { score: String(r.max_points), comment: '' };
-          }
-          setRubricScores(initScores);
+          selectGrading(itemRev?.problem_config, ev?.effective_normalized_score);
           setNormalizedScoreText(
             ev?.effective_normalized_score != null
               ? ev.effective_normalized_score.toFixed(4).replace(/\.?0+$/, '')
@@ -274,21 +258,7 @@ export function ReviewWorkbenchPage() {
     setError(null);
     setNotice(null);
     const memberDef = itemGroupMembers.find((gm) => gm.member_id === member.member_id);
-    const memberCfg = (memberDef?.problem_config ??
-      memberDef?.public_problem_config ??
-    {}) as Record<string, unknown>;
-    setReferenceSolution(
-      typeof memberCfg.reference_solution === 'string' ? memberCfg.reference_solution : null,
-    );
-    const parsedRubric = Array.isArray(memberCfg.rubric)
-      ? (memberCfg.rubric as SubjectiveRubricItem[])
-      : [];
-    setRubric(parsedRubric);
-    const initScores: Record<string, { score: string; comment: string }> = {};
-    for (const r of parsedRubric) {
-      initScores[r.id] = { score: String(r.max_points), comment: '' };
-    }
-    setRubricScores(initScores);
+    selectGrading(memberDef?.problem_config, member.effective_normalized_score);
     setKind(member.status === 'AwaitingReview' ? 'initial_review' : 'score_override');
     setNormalizedScoreText(
       member.effective_normalized_score != null
@@ -316,6 +286,11 @@ export function ReviewWorkbenchPage() {
     [rubric, builtScoreItems, parsedNormalizedScore],
   );
 
+  const score = Number(scoreText);
+  const scoreValid = holistic
+    ? scoreText !== '' && validPoints(score) && grading.max_points != null && score <= grading.max_points
+    : rubricValidation.valid;
+
   function handleSyncNormalizedFromRubric() {
     if (rubricValidation.expectedNormalized !== null) {
       setNormalizedScoreText(
@@ -325,7 +300,7 @@ export function ReviewWorkbenchPage() {
   }
 
   async function handleSubmitReview() {
-    if (!selectedEval || isSelfSubmission || !rubricValidation.valid || submitting) return;
+    if (!selectedEval || isSelfSubmission || !scoreValid || submitting) return;
     setSubmitting(true);
     setError(null);
     setNotice(null);
@@ -337,8 +312,10 @@ export function ReviewWorkbenchPage() {
             ? (selectedMemberEval.next_review_seq ?? 0)
             : undefined,
         kind,
-        normalized_score: parsedNormalizedScore,
-        score_item_scores: rubric.length > 0 ? builtScoreItems : undefined,
+        ...(holistic ? { score } : {
+          normalized_score: parsedNormalizedScore,
+          score_item_scores: rubric.length > 0 ? builtScoreItems : undefined,
+        }),
         comment,
         internal_note: internalNote,
         waive_late_penalty: allowWaiveLate ? waiveLatePenalty : false,
@@ -598,7 +575,7 @@ export function ReviewWorkbenchPage() {
                   <div style={{ fontWeight: 700, fontSize: '13.5px', marginBottom: '6px' }}>
                     {t('review.referenceSolutionTitle')}
                   </div>
-                  {referenceSolution ? (
+                  {referenceAnswer ? (
                     <div
                       style={{
                         border: '1px solid var(--border)',
@@ -607,7 +584,7 @@ export function ReviewWorkbenchPage() {
                         background: 'var(--surface-subtle)',
                       }}
                     >
-                      <SafeMarkdown content={referenceSolution} />
+                      <SafeMarkdown content={referenceAnswer} />
                     </div>
                   ) : (
                     <div style={{ fontSize: '13px', color: 'var(--text-soft)' }}>
@@ -615,6 +592,11 @@ export function ReviewWorkbenchPage() {
                     </div>
                   )}
                 </div>
+
+                {grading?.grading_notes_md && <section>
+                  <strong>{t('authoring.subjective.gradingNotes')}</strong>
+                  <SafeMarkdown content={grading.grading_notes_md} />
+                </section>}
 
                 {isGroupSubmission && selectedMemberEval && (
                   <div
@@ -833,7 +815,12 @@ export function ReviewWorkbenchPage() {
                   </div>
                 )}
 
-                <label>
+                {holistic ? <label>
+                  {t('authoring.subjective.score')} / {grading.max_points}
+                  <input className="input mono" type="number" min="0" max={grading.max_points ?? undefined} step="0.01"
+                    disabled={isSelfSubmission} value={scoreText} onChange={event => setScoreText(event.target.value)} />
+                  {!!scoreText && !scoreValid && <span role="alert">{t('authoring.subjective.invalidScore')}</span>}
+                </label> : <label>
                   <div style={{ fontSize: '12.5px', fontWeight: 600, marginBottom: '4px' }}>
                     {t('review.normalizedScoreLabel')} (0.0 – 1.0)
                   </div>
@@ -848,7 +835,7 @@ export function ReviewWorkbenchPage() {
                     value={normalizedScoreText}
                     onChange={(e) => setNormalizedScoreText(e.target.value)}
                   />
-                </label>
+                </label>}
 
                 <label>
                   <div style={{ fontSize: '12.5px', fontWeight: 600, marginBottom: '4px' }}>
@@ -967,7 +954,7 @@ export function ReviewWorkbenchPage() {
                 !selectedSub ||
                 !selectedEval ||
                 isSelfSubmission ||
-                !rubricValidation.valid ||
+                !scoreValid ||
                 submitting
               }
               onClick={() => void handleSubmitReview()}

@@ -51,7 +51,7 @@ Simulsys 将题目拆分为**可编辑草稿（`Problem`）**与**不可变版�
    - **导出编程题草稿数据包**：调用 `GET /api/v1/problems/{problem_id}/dataset?package_version=…&format=zip`，把已保存的 `draft_version` 作为 `package_version` 参数传入，格式可选 `tar` 或 `zip`。服务端从同一草稿版本导出数据文件和生成的 `dataset.json`；版本已变更时返回 `409 Conflict`。
 3. **发布校验与固化版本**：调用 `POST /api/v1/problems/{problem_id}/publish` 时，面板会把当前草稿快照发往在线测评节点执行语义校验（`ValidateProblem`，例如检查单选题的 `answer_key` 是否落在 `options` 内）。校验通过后，系统生成版本号递增的不可变 `Problem Revision`。
 4. **已使用的版本只能归档**：已经有提交或被测评活动引用的题目版本不能删除。归档后，从「我的提交」仍可查看有权访问的历史评测报告。报告对应提交时的版本，不会换成新版题目。
-5. **答案防泄露**：普通参与者（无对应题目维护或活动评阅角色时）拉取题目信息时，服务端仅下发插件 Schema 中显式标记了 `x-student-visible: true` 的公开字段，客观题标准答案（`answer_key`）与主观题参考答案（`reference_solution`）不会下发；具备对应资源协作角色的账号（如该活动的 `Assessment Grader` 或该题的 `Problem Maintainer`，即便其全局角色是 `student`）可在对应上下文读取所需配置。
+5. **答案防泄露**：题库和测评题项的作答视图（`?view=solve`）只提供明确公开的配置，不包含标准答案、参考答案或教师给分说明。题目维护者可在编排时读取原题配置，但这不授予他人测评活动中的评阅权。
 
 ---
 
@@ -76,20 +76,17 @@ Simulsys 将题目拆分为**可编辑草稿（`Problem`）**与**不可变版�
 
 ### 3.2 主观题（`builtin.subjective`）
 
-在题库新建题目时选择「主观题」，创建后不能更换题型。每道主观题收取一份作答，可按多个评分项分别给分；需要分别收取多份作答时，请在题组中添加多个成员。
+在题库新建「主观题」，填写题干，点击「发布」并确认即可。默认在线作答、整体评分，满分 10 分。每道主观题只收取一份作答；需要分开收答时，在题组中添加多个成员。
 
-采用**自动预检 + 人工评阅**两步闭环，等待人工打分期间不占用测评节点计算资源：
-
-- **可配置项**：
-  - `min_words` / `max_words`：最小/最大字数限制（中文按汉字计数，英文按单词计数）；
-  - `allow_attachments` / `max_attachments`：是否允许学生上传附件及数量上限（附件先经 `/data/v1/uploads/attachments` 或活动专属上传接口上传，再在作答中引用）；
-  - `rubric`：评分细则列表（每项含 `id`、`label`、`max_points`）；
-  - `reference_solution` 与 `grading_notes`：参考答案与给分说明（不会下发给普通参与者，活动评阅时对 `Admin`、`Assessment Manager` 与 `Assessment Grader` 可见）。
+- **题目内容**：标题取题干首段有效文字。手动修改后，继续编辑题干不会改写标题；点击「恢复自动标题」重新生成。纯公式或图片题干需手动命名。展开「题目属性」可调整可见性与短标识。
+- **作答设置**：考生可在线使用 Markdown 编写答案。题干、参考答案和给分说明支持公式、表格、代码、预览与全屏编辑。右侧「考生预览」只展示考生可见内容，拖动中线或用左右方向键调整宽度；窄屏可在编辑和预览之间切换。
+- **答案与评分**：整体满分必须为正数，最多两位小数。参考答案和整体给分说明都可留空。评阅人按活动固定的题目版本查看两者；只有开放完整反馈的测评报告才向考生展示参考答案和公开评语。给分说明只供教师使用。
+- **换算示例**：按 5 分制给 4 分，若测评题项实际满分为 25 分，考生得 20 分（不计迟交扣分）。评阅时直接填写 4，无需输入得分率。尚未评分与明确给 0 分不同。
 - **恢复作答**：同一浏览器中，未提交的文字和已上传附件的引用会随草稿恢复。移除附件不会删除文字；独立主观题点「清空作答」会同时清除文字和附件引用。两种操作在刷新后仍然生效，不影响历史提交。
 - **提交校验与自动预检行为**：
   - 提交前，面板会先校验作答 Schema 与附件归属/合法性，不符合时直接拒绝请求（不创建提交）；
   - 提交入库后由测评节点执行字数、文本格式与附件规则预检：若预检未通过，评测**直接结束**（状态为 `Completed`，判定为 `WrongAnswer`、0 分），尽早提醒学生修正；
-  - 若预检全部通过，评测状态进入 **`AwaitingReview`（待人工评阅）**，并按 `rubric` 生成待打分明细草案，等待教师或助教评阅。
+  - 预检通过后，评测进入 **`AwaitingReview`（待人工评阅）**，等待教师或助教评阅，不占用测评节点计算资源。
 
 ### 3.3 编程题与交互题（`plugin.oi_coding`，外置插件）
 
@@ -178,11 +175,11 @@ Simulsys 不区分“作业系统”和“考试系统”，而是用统一的 *
 
 ## 5. 人工评阅与事后改分（`Review Record`）
 
-无论主观题首次批改还是客观题事后调分，均通过 `POST /api/v1/evaluations/{evaluation_id}/reviews` 追加不可变的 **`Review Record`** 实现（须显式提供 `normalized_score`；仅对当前生效的 `Evaluation` 评阅才会同步刷新成绩册）：
+无论主观题首次批改还是客观题事后调分，均通过 `POST /api/v1/evaluations/{evaluation_id}/reviews` 追加不可变的 **`Review Record`**。仅对当前生效的 `Evaluation` 评阅才会同步刷新成绩册。
 
-- **首次人工评阅（`kind: "initial_review"`）**：适用于处于 `AwaitingReview` 状态的主观题。提交后评测自动变为 `Completed`（判定结论为 `Graded`），同步更新学生得分与活动成绩册。若提交 `score_item_scores`，条目集合与各单项满分须与题目冻结的 `rubric` 完全匹配，系统会自动校验 `Σscore / Σmax_score` 与 `normalized_score` 一致。
+- **首次人工评阅（`kind: "initial_review"`）**：适用于处于 `AwaitingReview` 状态的主观题。提交后评测变为 `Completed`（判定结论为 `Graded`）。整体评分使用 `score`，范围为 0 到冻结版本中的 `manual_grading.max_points`，最多两位小数。其他评分方式使用 `normalized_score`；提交 `score_item_scores` 时，条目及满分须符合 `manual_grading.rubric`，系统校验分项合计与得分率一致。
 - **事后人工改分（`kind: "score_override"`）**：适用于任意已 `Completed` 的题型。原始自动评测报告不会被原地篡改，读取端会自动叠加最新评阅记录生成生效视图，并保留完整历史。
-- **评语与内部备注**：`score_item_scores` 中各评分项的 `comment` 会在通过可见性过滤后随报告展示给学生；顶层 `comment` 与 `internal_note` 不会直接进入学生报告视图，其中 `internal_note` 仅供评阅人员内部留档，永不下发给学生。
+- **评语与内部备注**：整体评语和分项评语随完整反馈展示。仅开放总分时，报告不包含评语、参考答案或分项明细。`internal_note` 仅供评阅人员内部留档，永不下发给考生。
 - **迟交扣分豁免**：`Assessment Manager` 或 `Admin` 可在评阅记录中传入 `waive_late_penalty: true` 豁免该次提交的迟交扣分（`Assessment Grader` 无此权限）。
 
 ---
@@ -221,7 +218,8 @@ Simulsys 不区分“作业系统”和“考试系统”，而是用统一的 *
     - 移除测试点或子任务后，文件列表立即以新路径预览保留的文件。点击「撤销结构调整」可恢复原顺序和被移除的测试点，不影响其他题目设置；点击「保存草稿」才会提交重排。文件内容统一在「评测配置与子任务」中编辑。
   - **客观单题原生工作台（`builtin.objective`）**：隐藏无关的 `Dataset Workspace`，采用左编右览双屏（窄屏自动切 Tab），支持 4 种题型胶囊无损切换、题干缺省标题自动推导、点击勾选标答、拖拽排序与回车增项、多空填空标签芯片录入、三档多选部分分、折叠解析区以及「作答态 / 批改态」实时学生预览；提交后以可视化逐题批改卡片呈现作答、得分、按策略高亮的标准答案与渲染后的 Markdown/LaTeX 解析。
   - **题组工作台**：在主区编辑公共材料、调整顺序和分值，在右侧查看大纲、分值分布和快速预览。完整流程见[试做和发布题组](#试做和发布题组)。
-  - **其余 `Problem Plugin` 等高三栏出题工作台**：面向 `builtin.subjective` 及提供自定义 `problem_editor` `Plugin UI Slot` 的第三方 `Problem Plugin`，保留等高三栏布局，并行展示只读 `Dataset Manifest` 摘要（不触发原始数据包下载审计）、`problem_editor` 槽位/`ui_schema` 表单/JSON 源码切换与 `ValidateProblem` 发布诊断，以及剥离敏感字段后的实时 `x-student-visible` 考生预览；
+  - **主观题双栏工作台**：切换「题目内容」「作答设置」「答案与评分」编辑题目，在旁边查看考生预览；
+  - **第三方题型等高三栏工作台**：并行展示只读数据包清单摘要、题目编辑界面与发布诊断，以及剥离敏感字段后的实时考生预览；
   - **人工评阅工作台**：按活动筛选 `AwaitingReview` 与全部提交（支持跨题型 `Problem Group` 按成员标签页逐项评阅），由宿主 SPA 原生独占掌控 `Review Record` Rubric 表单（实时校验分项之和与归一化总分一致、禁止自评、仅 `Assessment Manager`/`Admin` 可见迟交豁免、`internal_note` 永不下发考生）。
 - **Plugin Package 上传与沙箱 `Plugin UI Slot`**：管理员可在插件管理页上传 `.tar.gz`/`.zip` `Plugin Package`（含 `manifest.json` 与 `web/` 静态资产，忽略 `runtime.json`），宿主通过 `/plugin-assets/{plugin_id}/{version}/...`（`connect-src 'none'` CSP + `Access-Control-Allow-Origin: *`）在禁用 `allow-same-origin` 的 `sandbox="allow-scripts"` `iframe` 中安全挂载自定义槽位（如 `plugin.oi_coding` 交互对局回放器），遇 `5s` 超时或异常自动确定性降级为宿主基础视图。
 - **内置运维台与 `SystemError` 排障**：管理员运维页每 5 秒自动轮询 `/api/v1/admin/ops/status` 与 `/api/v1/admin/nodes`，醒目展示全部 5 类高危红灯、三类 `Execution Class` 队列深度/等待时长及节点 Credit 与熔断状态，并提供节点注册令牌/排空/吊销、用户批量导入、不可变审计日志导出，以及按 `Work Unit` 尝试时间线与 14 天 TTL 溢出诊断附件排查 `SystemError` 的在线排障工作台。

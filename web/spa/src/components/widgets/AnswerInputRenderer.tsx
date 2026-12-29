@@ -109,7 +109,7 @@ export function AnswerInputRenderer({
   const subjectiveConfig = publicProblemConfig as SubjectivePublicConfig | undefined;
   const showAttachments =
     inputSpec?.attachments_widget === 'attachment_uploader' &&
-    subjectiveConfig?.allow_attachments !== false;
+    subjectiveConfig?.answer_mode !== 'online';
 
   const inline = showStatement && widget === 'form' &&
     (inputSpec?.layout === 'objective_item' || inputSpec?.layout === 'item_cards') &&

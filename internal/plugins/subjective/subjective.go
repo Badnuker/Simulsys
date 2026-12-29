@@ -14,6 +14,7 @@ import (
 	"simulsys/internal/node/pluginhost"
 	"simulsys/internal/shared/builtinmanifests"
 	"simulsys/internal/shared/gradereport"
+	"simulsys/manualgrading"
 )
 
 // Plugin implements Tier 0 subjective problem preflight using the ProblemPluginService contract.
@@ -35,15 +36,11 @@ func (*Plugin) GetManifest(context.Context, *v1.GetManifestRequest) (*v1.GetMani
 }
 
 type problemConfig struct {
-	MinWords         int  `json:"min_words"`
-	MaxWords         *int `json:"max_words"`
-	AllowAttachments bool `json:"allow_attachments"`
-	MaxAttachments   *int `json:"max_attachments"`
-	Rubric           []struct {
-		ID        string  `json:"id"`
-		Label     string  `json:"label"`
-		MaxPoints float64 `json:"max_points"`
-	} `json:"rubric"`
+	MinWords       int                 `json:"min_words"`
+	MaxWords       *int                `json:"max_words"`
+	AnswerMode     string              `json:"answer_mode"`
+	MaxAttachments *int                `json:"max_attachments"`
+	Grading        manualgrading.Rules `json:"manual_grading"`
 }
 
 func validateConfig(raw []byte) (*problemConfig, *v1.ValidationDiagnostic) {
@@ -54,26 +51,42 @@ func validateConfig(raw []byte) (*problemConfig, *v1.ValidationDiagnostic) {
 	if err := json.Unmarshal(raw, &cfg); err != nil || cfg == nil {
 		return diagnostic("", "Subjective problem configuration must be a valid object.")
 	}
+	if cfg.AnswerMode != "online" && cfg.AnswerMode != "mixed" {
+		return diagnostic("/answer_mode", "Select a supported answer mode.")
+	}
 	if cfg.MinWords < 0 {
 		return diagnostic("/min_words", "min_words must be non-negative.")
 	}
 	if cfg.MaxWords != nil && (*cfg.MaxWords < 1 || *cfg.MaxWords < cfg.MinWords) {
 		return diagnostic("/max_words", "max_words must be positive and at least min_words.")
 	}
-	if cfg.MaxAttachments != nil && *cfg.MaxAttachments < 0 {
+	if cfg.AnswerMode == "mixed" && cfg.MaxAttachments != nil && *cfg.MaxAttachments < 0 {
 		return diagnostic("/max_attachments", "max_attachments must be non-negative.")
 	}
+	cfg.Grading = cfg.Grading.Active()
+	switch cfg.Grading.Mode {
+	case manualgrading.Holistic:
+		if cfg.Grading.MaxPoints <= 0 || !manualgrading.ValidPoints(cfg.Grading.MaxPoints) {
+			return diagnostic("/manual_grading/max_points", "Enter a positive maximum with up to two decimal places.")
+		}
+	case manualgrading.Analytic:
+		if len(cfg.Grading.Rubric) == 0 {
+			return diagnostic("/manual_grading/rubric", "Enter at least one score item.")
+		}
+	default:
+		return diagnostic("/manual_grading/mode", "Select a supported scoring mode.")
+	}
 	var total float64
-	seen := make(map[string]struct{}, len(cfg.Rubric))
-	for i, item := range cfg.Rubric {
+	seen := make(map[string]struct{}, len(cfg.Grading.Rubric))
+	for i, item := range cfg.Grading.Rubric {
 		id := strings.TrimSpace(item.ID)
 		if _, dup := seen[id]; id == "" || dup {
-			return diagnostic(fmt.Sprintf("/rubric/%d/id", i), "Rubric IDs must be non-empty and unique.")
+			return diagnostic(fmt.Sprintf("/manual_grading/rubric/%d/id", i), "Rubric IDs must be non-empty and unique.")
 		}
 		seen[id] = struct{}{}
 		total += item.MaxPoints
-		if item.MaxPoints <= 0 || math.IsInf(total, 0) {
-			return diagnostic(fmt.Sprintf("/rubric/%d/max_points", i), "Rubric points must be positive and their sum finite.")
+		if item.MaxPoints <= 0 || !manualgrading.ValidPoints(item.MaxPoints) || math.IsInf(total, 0) {
+			return diagnostic(fmt.Sprintf("/manual_grading/rubric/%d/max_points", i), "Rubric points must be positive with up to two decimal places and their sum finite.")
 		}
 	}
 	return cfg, nil
@@ -151,10 +164,12 @@ func (*Plugin) EvaluateSingleShot(ctx context.Context, req *v1.EvaluateSingleSho
 		report.Summary = "Subjective problem preflight failed."
 	} else {
 		report.Summary = "Subjective problem preflight passed."
-		if len(cfg.Rubric) > 0 {
-			report.ScoreItems = make([]gradereport.ScoreItemReport, len(cfg.Rubric))
-			for i, item := range cfg.Rubric {
-				report.ScoreItems[i] = gradereport.ScoreItemReport{ID: item.ID, Label: item.Label, MaxScore: item.MaxPoints, Visibility: gradereport.VisibilityPublic}
+		if cfg.Grading.Mode == manualgrading.Holistic {
+			report.RawMaxScore = &cfg.Grading.MaxPoints
+		} else {
+			report.ScoreItems = make([]gradereport.ScoreItemReport, len(cfg.Grading.Rubric))
+			for i, item := range cfg.Grading.Rubric {
+				report.ScoreItems[i] = gradereport.ScoreItemReport{ID: item.ID, Label: item.Label, MaxScore: item.MaxPoints, Visibility: gradereport.VisibilityHidden}
 			}
 		}
 	}
@@ -201,7 +216,7 @@ func checkAttachments(cfg *problemConfig, raw json.RawMessage) string {
 	if len(refs) == 0 {
 		return ""
 	}
-	if !cfg.AllowAttachments {
+	if cfg.AnswerMode != "mixed" {
 		return "Attachments are not allowed for this answer."
 	}
 	if cfg.MaxAttachments != nil && len(refs) > *cfg.MaxAttachments {

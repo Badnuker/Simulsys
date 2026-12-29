@@ -527,7 +527,7 @@ func (s *AssessmentService) ResolveItemPolicy(ctx context.Context, assessmentID,
 	return itemPolicy(a, item.PolicyOverrides)
 }
 
-func (s *AssessmentService) ItemRevision(ctx context.Context, actor *auth.Principal, id, itemID uuid.UUID) (any, error) {
+func (s *AssessmentService) ItemRevision(ctx context.Context, actor *auth.Principal, id, itemID uuid.UUID, solve bool) (any, error) {
 	a, role, err := s.viewAccess(ctx, actor, id)
 	if err != nil {
 		return nil, err
@@ -558,6 +558,9 @@ func (s *AssessmentService) ItemRevision(ctx context.Context, actor *auth.Princi
 			}
 			applyAssessmentShuffleToRevision(&public, attempt.ID, rev.ID, policy.ShuffleItems, policy.ShuffleOptions)
 		}
+		return public, nil
+	}
+	if solve {
 		return public, nil
 	}
 	if rev.ProblemKind == store.ProblemKindGroup && len(public.GroupMembers) > 0 {

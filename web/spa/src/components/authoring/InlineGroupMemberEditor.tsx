@@ -2,6 +2,7 @@ import { useRef } from 'react';
 import { useLocale } from '../../contexts/LocaleContext';
 import type { GroupDraftMemberView, ObjectiveKind } from '../../types/api';
 import { getQuestionTypeFromPluginId } from '../../utils/codingAuthoring';
+import type { SubjectiveDraft } from '../../utils/subjectiveAuthoring';
 import {
   buildDefaultChoiceOptions,
   extractBlankIdsFromMarkdown,
@@ -55,6 +56,7 @@ export function InlineGroupMemberEditor({
   const stemRef = useRef<HTMLTextAreaElement>(null);
   const objCfg = qType === 'objective' ? readObjectiveConfig(draftConfig) : null;
   const objKind = objCfg?.kind;
+  const grading = (draftConfig as SubjectiveDraft).manual_grading;
 
   const referenced = new Set(objKind === 'fill_blank' ? extractBlankIdsFromMarkdown(statementMd) : []);
 
@@ -311,9 +313,9 @@ export function InlineGroupMemberEditor({
             className="input"
             rows={2}
             placeholder={t('problemGroup.inlineReferenceSolutionPlaceholder')}
-            value={typeof draftConfig.reference_solution === 'string' ? draftConfig.reference_solution : ''}
+            value={grading?.reference_answer_md ?? ''}
             onChange={(e) =>
-              onChange({ ...current, config: { ...draftConfig, reference_solution: e.target.value } })
+              onChange({ ...current, config: { ...draftConfig, manual_grading: { ...grading, reference_answer_md: e.target.value } } })
             }
             data-testid={`inline-editor-ref-${member.member_id}`}
           />

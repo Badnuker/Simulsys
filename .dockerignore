@@ -9,6 +9,7 @@
 !gen/
 !internal/
 !oicases/
+!manualgrading/
 !plugins/
 !sdk/go/
 !web/spa/

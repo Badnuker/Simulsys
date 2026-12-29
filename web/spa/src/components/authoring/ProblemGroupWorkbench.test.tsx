@@ -366,7 +366,7 @@ describe('ProblemGroupWorkbench & Library Integration', () => {
         problem_config_schema: {
           properties: {
             min_words: { 'x-student-visible': true }, max_words: { 'x-student-visible': true },
-            allow_attachments: { 'x-student-visible': true },
+            answer_mode: { 'x-student-visible': true },
           }
         }
       },
@@ -391,7 +391,7 @@ describe('ProblemGroupWorkbench & Library Integration', () => {
           { blank_id: 'right', accepted_answers: ['secret answer'] },
         ],
       }, { source_statement_md: 'Two blanks: {{left}} and {{right}}.' }),
-      inline('essay', { min_words: 5, max_words: 25, allow_attachments: true, reference_solution: 'Private notes' }, {
+      inline('essay', { min_words: 5, max_words: 25, answer_mode: 'mixed', manual_grading: { mode: 'holistic', max_points: 10, reference_answer_md: 'Private notes' } }, {
         source_plugin_id: 'builtin.subjective', points: 20,
       }),
       inline('locked', { ...publicConfig, answer_key: false, explanation_md: 'Unrelated draft' }, {

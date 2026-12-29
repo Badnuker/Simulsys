@@ -200,6 +200,29 @@ func (p *projector) projectRoot(schema map[string]any, data any) any {
 	return map[string]any{}
 }
 
+// A field may additionally require a sibling mode. This can only narrow
+// visibility; malformed conditions or missing modes never reveal a value.
+func visibleProperty(schema, data map[string]any) bool {
+	if !hasStudentVisibleTrue(schema) {
+		return false
+	}
+	raw, conditional := schema["x-student-visible-when"]
+	if !conditional {
+		return true
+	}
+	conditions, ok := raw.(map[string]any)
+	if !ok || len(conditions) == 0 {
+		return false
+	}
+	for key, val := range conditions {
+		mode, ok := val.(string)
+		if !ok || data[key] != mode {
+			return false
+		}
+	}
+	return true
+}
+
 // projectObjectChildren keeps ONLY keys whose schema explicitly sets `"x-student-visible": true`.
 func (p *projector) projectObjectChildren(schema map[string]any, data map[string]any, depth int) map[string]any {
 	out := make(map[string]any)
@@ -214,7 +237,7 @@ func (p *projector) projectObjectChildren(schema map[string]any, data map[string
 			// Check additionalProperties ONLY if it is a schema explicitly annotated x-student-visible: true.
 			if addSchema, ok := schema["additionalProperties"].(map[string]any); ok {
 				addResolved := p.resolve(addSchema, depth+1)
-				if addResolved != nil && hasStudentVisibleTrue(addResolved) {
+				if addResolved != nil && visibleProperty(addResolved, data) {
 					if projectedVal, keep := p.projectValue(addResolved, val, depth+1); keep {
 						out[key] = projectedVal
 					}
@@ -224,7 +247,7 @@ func (p *projector) projectObjectChildren(schema map[string]any, data map[string
 		}
 
 		resolvedProp := p.resolve(propSchema, depth+1)
-		if resolvedProp == nil || !hasStudentVisibleTrue(resolvedProp) {
+		if resolvedProp == nil || !visibleProperty(resolvedProp, data) {
 			continue
 		}
 		if projectedVal, keep := p.projectValue(resolvedProp, val, depth+1); keep {

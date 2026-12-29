@@ -719,7 +719,7 @@ function InlineSheetSolveView({ workspace, latestSubmission, liveEvaluation, onS
 function PublicConstraintsPanel({ publicConfig }: { publicConfig: Record<string, unknown> }) {
   const { t } = useLocale();
   const oi = publicConfig as OICodingPublicConfig;
-  const subjective = publicConfig as SubjectivePublicConfig;
+  const subjective: Partial<SubjectivePublicConfig> = publicConfig;
 
   const chips: Array<{ label: string; value: string }> = [];
   if (oi.judge_mode) chips.push({ label: t('problems.judgeMode'), value: oi.judge_mode });
@@ -742,10 +742,10 @@ function PublicConstraintsPanel({ publicConfig }: { publicConfig: Record<string,
       value: `${subjective.min_words ?? 0} – ${subjective.max_words ?? '∞'}`,
     });
   }
-  if (typeof subjective.allow_attachments === 'boolean') {
+  if (subjective.answer_mode) {
     chips.push({
       label: t('problems.attachmentsAllowed'),
-      value: subjective.allow_attachments
+      value: subjective.answer_mode === 'mixed'
         ? subjective.max_attachments
           ? `${t('common.active')} (<= ${subjective.max_attachments})`
           : t('common.active')
@@ -754,9 +754,7 @@ function PublicConstraintsPanel({ publicConfig }: { publicConfig: Record<string,
   }
 
   const hasSubtasks = Array.isArray(oi.subtasks) && oi.subtasks.length > 0;
-  const hasRubric = Array.isArray(subjective.rubric) && subjective.rubric.length > 0;
-
-  if (chips.length === 0 && !hasSubtasks && !hasRubric) {
+  if (chips.length === 0 && !hasSubtasks) {
     return null;
   }
 
@@ -801,30 +799,6 @@ function PublicConstraintsPanel({ publicConfig }: { publicConfig: Record<string,
         </div>
       )}
 
-      {hasRubric && subjective.rubric && (
-        <div>
-          <div style={{ fontSize: '12.5px', fontWeight: 600, color: 'var(--text-muted)', marginBottom: '4px' }}>
-            {t('problems.rubricTitle')}
-          </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-            {subjective.rubric.map((r) => (
-              <div
-                key={r.id}
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  fontSize: '13px',
-                }}
-              >
-                <span>{r.label}</span>
-                <span className="mono">
-                  {r.max_points} {t('problems.pointsUnit')}
-                </span>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
     </div>
   );
 }
