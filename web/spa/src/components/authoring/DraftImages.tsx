@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { apiClient } from '../../api/client';
+import { ConfirmDialog } from '../ui/Dialog';
 import { useLocale } from '../../contexts/LocaleContext';
 import { imageURL, ProblemImageSource, problemImageSource } from '../../contexts/ProblemImages';
 import { problemPictures } from '../../utils/safeMarkdown';
@@ -65,6 +66,7 @@ export function useDraftImages(input: RefObject<HTMLTextAreaElement | null>, val
   const file = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState(false);
+  const [pending, setPending] = useState<string>();
   const [error, setError] = useState(false);
   const active = useRef<AbortController | null>(null);
   const latestChange = useRef(onChange);
@@ -74,6 +76,7 @@ export function useDraftImages(input: RefObject<HTMLTextAreaElement | null>, val
   // or a cleared field with a completion captured before that edit.
   useEffect(() => {
     setBusy(false);
+    setPending(undefined);
     return () => active.current?.abort();
   }, [source, value]);
 
@@ -81,7 +84,8 @@ export function useDraftImages(input: RefObject<HTMLTextAreaElement | null>, val
     if (!restricted && privateHistory.size && next.includes('problem-image:')) {
       for (const digest of problemPictures(next).keys()) {
         if (!privateHistory.has(digest) || library.get(digest)?.private === false) continue;
-        if (!window.confirm(t('authoring.images.disclose'))) return;
+        setPending(next);
+        return;
       }
     }
     latestChange.current(next);
@@ -121,6 +125,12 @@ export function useDraftImages(input: RefObject<HTMLTextAreaElement | null>, val
 
   return {
     change, upload,
+    disclosure: pending !== undefined && <ConfirmDialog open title={t('authoring.images.share')}
+      description={t('authoring.images.disclose')} confirmLabel={t('authoring.images.share')}
+      returnFocus={input} onClose={() => setPending(undefined)} onConfirm={() => {
+        setPending(undefined);
+        latestChange.current(pending);
+      }} />,
     tools: source && <>
       <input type="file" ref={file} hidden multiple accept="image/png,image/jpeg,image/gif" onChange={event => {
         if (event.target.files) void upload(event.target.files);

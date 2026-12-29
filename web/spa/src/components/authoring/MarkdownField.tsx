@@ -77,6 +77,7 @@ export function MarkdownField({ label, value, onChange, compact, field, invalid,
           </button>
         ))}
       </div>}
+      {images.disclosure}
       {images.error}
       <textarea className="input mono" id={id} ref={input} value={value} hidden={preview}
         data-subjective-field={field} aria-invalid={invalid} aria-describedby={describedBy}

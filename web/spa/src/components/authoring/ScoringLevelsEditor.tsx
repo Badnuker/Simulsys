@@ -1,4 +1,5 @@
 import { useId, useState } from 'react';
+import { RubricAction } from './RubricAction';
 import { useLocale } from '../../contexts/LocaleContext';
 import type { ScoringLevel, SubjectiveRubricItem } from '../../types/api';
 import { descendingScore, newLevel, orderedLevels } from '../../utils/rubric';
@@ -27,11 +28,13 @@ export function ScoringLevelsEditor({ item, index, issues, onChange }: Props) {
       return;
     }
     const max = item.max_points;
-    onChange({ levels_enabled: true, levels: [
-      newLevel(t('authoring.subjective.fullLevel'), max),
-      newLevel(t('authoring.subjective.partialLevel'), max == null ? null : Math.round(max * 50) / 100),
-      newLevel(t('authoring.subjective.zeroLevel'), 0),
-    ] });
+    onChange({
+      levels_enabled: true, levels: [
+        newLevel(t('authoring.subjective.fullLevel'), max),
+        newLevel(t('authoring.subjective.partialLevel'), max == null ? null : Math.round(max * 50) / 100),
+        newLevel(t('authoring.subjective.zeroLevel'), 0),
+      ]
+    });
   }
   function edit(row: number, change: Partial<ScoringLevel>) {
     const next = levels.slice();
@@ -92,11 +95,11 @@ export function ScoringLevelsEditor({ item, index, issues, onChange }: Props) {
           onChange({ levels: next.sort(descendingScore) });
           setDeleted(undefined);
         }}>{t('authoring.subjective.undoDelete')} {deleted.level.label}</button>}
-        {levels.length > 0 && <button type="button" className="btn btn-xs" onClick={() => {
-          if (!window.confirm(t('authoring.subjective.confirmClearLevels'))) return;
-          setDeleted(undefined);
-          onChange({ levels: [] });
-        }}>{t('authoring.subjective.clearLevels')}</button>}
+        {levels.length > 0 && <RubricAction compact label={t('authoring.subjective.clearLevels')}
+          warning={t('authoring.subjective.confirmClearLevels')} onApply={() => {
+            setDeleted(undefined);
+            onChange({ levels: [] });
+          }} />}
       </div>
     </>}
   </>;

@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { RubricAction } from './RubricAction';
 import { useLocale } from '../../contexts/LocaleContext';
 import type { SubjectiveRubricItem } from '../../types/api';
 import { newScoreItem } from '../../utils/rubric';
@@ -19,7 +20,6 @@ export function PasteScoreItems({ onApply }: Props) {
   const { rows, sum } = readRubricTable(source);
   const blocked = !rows.length || rows.some(row => row.error);
   function apply(replace: boolean) {
-    if (replace && !window.confirm(t('authoring.subjective.confirmReplace'))) return;
     onApply(rows.map(row => ({ ...newScoreItem(row.points), label: row.label, grading_notes_md: row.notes })), replace);
     setSource(undefined);
   }
@@ -56,7 +56,8 @@ export function PasteScoreItems({ onApply }: Props) {
     </>}
     <div className="subjective-row">
       <button type="button" className="btn btn-sm" disabled={blocked} onClick={() => apply(false)}>{t('authoring.subjective.appendItems')}</button>
-      <button type="button" className="btn btn-sm" disabled={blocked} onClick={() => apply(true)}>{t('authoring.subjective.replaceItems')}</button>
+      <RubricAction disabled={blocked} label={t('authoring.subjective.replaceItems')}
+        warning={t('authoring.subjective.confirmReplace')} onApply={() => apply(true)} />
       <button type="button" className="btn btn-sm" onClick={() => setSource(undefined)}>{t('common.cancel')}</button>
     </div>
   </section>;

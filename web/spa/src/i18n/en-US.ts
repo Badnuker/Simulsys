@@ -542,7 +542,8 @@ export const enUS: TranslationDictionary = {
     typeSubjectiveDesc: 'Start with a stem, online answers and a 10-point holistic scale',
     images: {
       insert: 'Insert image', reuse: 'Reuse image', private: '(teacher area)',
-      disclose: 'This image is from a reference answer or grading notes. Students will see it while answering. Share this image?',
+      share: 'Share images',
+      disclose: 'Students will see images from the reference answer or grading notes while answering.',
       failed: 'Image upload failed. Check the connection and file size. Use a PNG, JPEG or GIF up to 40 megapixels.',
     },
     subjective: {

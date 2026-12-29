@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { RubricAction } from './RubricAction';
 import { useLocale } from '../../contexts/LocaleContext';
 import type { SubjectiveRubricItem } from '../../types/api';
 import { copyLevel, orderedLevels, scaleLevelScore } from '../../utils/rubric';
@@ -29,7 +30,6 @@ export function CopyScoringLevels({ source, items, invalid, onApply }: Props) {
     }
   }
   function apply() {
-    if (targets.some(item => item.levels?.length) && !window.confirm(t('authoring.subjective.overwriteLevels'))) return;
     onApply(items.map(item => {
       const scores = scaled.get(item.id);
       if (!scores) return item;
@@ -54,7 +54,8 @@ export function CopyScoringLevels({ source, items, invalid, onApply }: Props) {
         {scaled.get(item.id)?.map((score, i) => <div key={levels[i].id}>{levels[i].label}: {levels[i].score} → {score}</div>)}
       </div>)}
       {blocked && <small className="subjective-error">{t('authoring.subjective.fixLevels')}</small>}
-      <button type="button" className="btn btn-sm" disabled={!scaled.size} onClick={apply}>{t('authoring.subjective.applyLevels')}</button>
+      <RubricAction disabled={!scaled.size} label={t('authoring.subjective.applyLevels')} onApply={apply}
+        warning={targets.some(item => item.levels?.length) ? t('authoring.subjective.overwriteLevels') : undefined} />
     </section>
   </>;
 }

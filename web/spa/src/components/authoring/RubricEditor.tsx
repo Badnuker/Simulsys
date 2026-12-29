@@ -8,6 +8,7 @@ import { ScoringLevelsEditor } from './ScoringLevelsEditor';
 import { CopyScoringLevels } from './CopyScoringLevels';
 import { PasteScoreItems } from './PasteScoreItems';
 import { AdjustRubric } from './AdjustRubric';
+import { RubricAction } from './RubricAction';
 
 interface Props {
   issues: SubjectiveIssue[];
@@ -176,12 +177,12 @@ export function RubricEditor({ grading, issues, onChange }: Props) {
           insert(deleted.index, deleted.item);
           setDeleted(undefined);
         }}>{t('authoring.subjective.undoDelete')} {deleted.item.label}</button>}
-        {items.length > 0 && <button type="button" className="btn btn-sm" onClick={() => {
-          if (!window.confirm(t('authoring.subjective.confirmClear'))) return;
-          setDeleted(undefined);
-          setOpen(new Set());
-          onChange({ rubric: [] });
-        }}>{t('authoring.subjective.clearItems')}</button>}
+        {items.length > 0 && <RubricAction label={t('authoring.subjective.clearItems')}
+          warning={t('authoring.subjective.confirmClear')} onApply={() => {
+            setDeleted(undefined);
+            setOpen(new Set());
+            onChange({ rubric: [] });
+          }} />}
       </div>
     </>}
   </div>;

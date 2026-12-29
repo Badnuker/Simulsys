@@ -56,22 +56,23 @@ test('subjective images: a teacher controls disclosure and students retain the a
   await page.getByRole('tab', { name: /题目内容|Problem content/ }).click();
   const stem = page.getByRole('textbox', { name: /^(题干|Question stem)$/ });
   const publish = page.getByTestId('publish-revision-btn');
-  const canceled = page.waitForEvent('dialog');
-  page.once('dialog', dialog => dialog.dismiss());
   await stem.press('ControlOrMeta+v');
-  expect((await canceled).message()).toMatch(/考生|students/i);
+  await expect(page.getByRole('alertdialog')).toContainText(/考生|students/i);
+  await page.getByRole('alertdialog').getByRole('button', { name: /取消|Cancel/i }).click({ timeout: 3000 });
   await expect(stem).toHaveValue('');
   await page.getByRole('button', { name: /复用图片|Reuse image/ }).click();
-  page.once('dialog', dialog => dialog.accept());
   await page.getByRole('button', { name: /figure.png/ }).click();
+  await expect(page.getByRole('alertdialog')).toContainText(/考生|students/i);
+  await page.getByRole('alertdialog').getByRole('button', { name: /公开图片|Share image/i }).click({ timeout: 3000 });
   await expect(stem).toHaveValue(/problem-image:/);
   const preview = page.getByRole('region', { name: /考生预览|Student preview/ });
   await expect(preview.getByRole('img')).toHaveJSProperty('naturalWidth', 1);
   await stem.press('ControlOrMeta+a');
   await stem.press('Backspace');
   await expect(preview.getByRole('img')).toHaveCount(0);
-  page.once('dialog', dialog => dialog.accept());
   await stem.press('ControlOrMeta+z');
+  await expect(page.getByRole('alertdialog')).toContainText(/考生|students/i);
+  await page.getByRole('alertdialog').getByRole('button', { name: /公开图片|Share image/i }).click({ timeout: 3000 });
   await expect(preview.getByRole('img')).toHaveJSProperty('naturalWidth', 1);
   await expect(publish).toBeDisabled();
   await page.getByRole('textbox', { name: /^(题目标题|Title)$/ }).fill('Diagram only');
@@ -137,10 +138,9 @@ test('subjective images: replacing text cancels a late upload and cutting a priv
   await reference.press('ControlOrMeta+x');
   await expect(reference).toHaveValue('');
   await page.getByRole('tab', { name: /题目内容|Problem content/ }).click();
-  const warning = page.waitForEvent('dialog', { timeout: 4000 });
-  page.once('dialog', dialog => dialog.dismiss());
   await stem.press('ControlOrMeta+v');
-  expect((await warning).message()).toMatch(/考生|students/i);
+  await expect(page.getByRole('alertdialog')).toContainText(/考生|students/i);
+  await page.getByRole('alertdialog').getByRole('button', { name: /取消|Cancel/i }).click({ timeout: 3000 });
   await expect(stem).toHaveValue('Replaced');
 
   await page.getByRole('tab', { name: /答案与评分|Answers and grading/ }).click();
@@ -154,13 +154,13 @@ test('subjective images: replacing text cancels a late upload and cutting a priv
   const instructions = page.getByRole('textbox', { name: /作答要求|Answer instructions/ });
   const template = page.getByRole('textbox', { name: /作答模板|Answer template/ });
   for (const field of [instructions, template]) {
-    const disclosure = page.waitForEvent('dialog', { timeout: 4000 });
-    page.once('dialog', dialog => dialog.dismiss());
     await field.press('ControlOrMeta+v');
-    expect((await disclosure).message()).toMatch(/考生|students/i);
+    await expect(page.getByRole('alertdialog')).toContainText(/考生|students/i);
+    await page.getByRole('alertdialog').getByRole('button', { name: /取消|Cancel/i }).click({ timeout: 3000 });
     await expect(field).toHaveValue('');
   }
-  page.once('dialog', dialog => dialog.accept());
   await instructions.press('ControlOrMeta+v');
+  await expect(page.getByRole('alertdialog')).toContainText(/考生|students/i);
+  await page.getByRole('alertdialog').getByRole('button', { name: /公开图片|Share image/i }).click({ timeout: 3000 });
   await expect(page.getByRole('region', { name: /考生预览|Student preview/ }).getByRole('img')).toHaveJSProperty('naturalWidth', 1);
 });

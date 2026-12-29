@@ -536,7 +536,8 @@ export const zhCN = {
     typeSubjectiveDesc: '只需填写题干，默认在线作答、10 分整体评分',
     images: {
       insert: '插入图片', reuse: '复用图片', private: '（教师区）',
-      disclose: '这张图片来自参考答案或给分说明。插入此处后，考生作答时就能查看。确定公开这张图片吗？',
+      share: '公开图片',
+      disclose: '插入后，考生可看到来自参考答案或给分说明的图片。',
       failed: '图片上传失败。请检查网络和文件大小，使用不超过 4000 万像素的 PNG、JPEG 或 GIF。',
     },
     subjective: {

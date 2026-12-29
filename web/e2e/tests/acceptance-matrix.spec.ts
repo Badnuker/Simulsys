@@ -828,8 +828,8 @@ test('lab report: author, rehearse, grade and revisit the same mixed group in pr
     await teacher.getByRole('combobox', { name: '评分方式' }).selectOption('analytic');
     await teacher.getByRole('button', { name: /粘贴评分项/ }).click();
     await teacher.getByRole('textbox', { name: /表格内容/ }).fill('误差识别\t4\n改进建议\t1');
-    teacher.once('dialog', dialog => dialog.accept());
     await teacher.getByRole('button', { name: /替换评分项/ }).click();
+    await teacher.getByRole('alertdialog').getByRole('button', { name: '替换评分项' }).click();
     await expect(maximum.last()).toHaveValue('1');
     await save.click();
     await expect(save).toBeHidden();
