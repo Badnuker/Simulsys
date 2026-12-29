@@ -27,7 +27,7 @@ test.describe('Problem Group, 4-Kind Objective, Assessment Shuffling & Security 
   test('Teacher authors 4-kind objectives + heterogeneous Problem Group (library + inline + promote + batch import + OI + reference_slots + sync + G1000+) -> Shuffled Assessment -> Multi-student solving & isolation -> Grader member review -> Post-close full feedback report', async ({
     page,
     stack,
-  }) => {
+  }, testInfo) => {
     test.setTimeout(180_000);
 
     // -------------------------------------------------------------------------
@@ -157,7 +157,7 @@ test.describe('Problem Group, 4-Kind Objective, Assessment Shuffling & Security 
 
     const fillProbId = await createAndPublish({
       title: 'Fill Blank Capital',
-      statement_md: 'The primary systems language of Simulsys Panel is [[b1]].',
+      statement_md: 'The primary systems language of Simulsys Panel is {{b1}}.',
       visibility: 'public',
       plugin_id: 'builtin.objective',
       plugin_version: '1.0.0',
@@ -576,9 +576,25 @@ test.describe('Problem Group, 4-Kind Objective, Assessment Shuffling & Security 
     expect(observedMemberOrders.size).toBeGreaterThan(1);
     expect(observedOptionOrders.size).toBeGreaterThan(1);
 
-    // Reload page -> Student 1 MUST see the exact same member order and option order!
+    // A descriptor outage on reload must block submission, not expose schema fields or
+    // prevent working on other members. Retry must preserve both answers and shuffle order.
+    const objectiveUI = (url: URL) => url.pathname === '/api/v1/plugins/builtin.objective/ui-descriptor';
+    await page.route(objectiveUI, (route) => route.abort());
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await expect(page.getByTestId('group-solver-heterogeneous')).toBeVisible();
+    const mixed = page.getByTestId('group-solver-heterogeneous');
+    const retry = mixed.getByTestId(`retry-member-${singleChoiceMemberId}`);
+    await expect(retry).toBeVisible();
+    await expect(mixed.getByTestId('group-submit-btn')).toBeDisabled();
+    await expect(mixed).not.toContainText(/selected_option_ids?|boolean_answer|blank_answers/);
+    const essay = mixed.getByTestId(`group-member-section-${inlineSaMemberId}`)
+      .getByTestId('markdown-editor-textarea');
+    const explanation = 'Deterministic shuffling uses the attempt ID as a seed so reloads stay stable.';
+    await essay.fill(explanation);
+    await page.unroute(objectiveUI);
+    await retry.click();
+    await expect(mixed.getByTestId('group-submit-btn')).toBeEnabled();
+    await expect(essay).toHaveValue(explanation);
+    await expect(mixed).toContainText('One byte contains eight bits.');
     await expect.poll(readRenderedMemberOrder).toEqual(stu1MemberOrder);
     await expect.poll(() => readSingleChoiceOptionOrder(singleChoiceMemberId)).toEqual(stu1OptOrder);
 
@@ -614,7 +630,7 @@ test.describe('Problem Group, 4-Kind Objective, Assessment Shuffling & Security 
       .locator('[data-testid^="group-member-section-"]')
       .filter({ hasText: 'Simulsys Panel' })
       .first();
-    await fillSection.getByTestId('objective-blank-b1').locator('input').fill('Go');
+    await fillSection.getByTestId('fill-blank-inline-stem').getByRole('textbox').fill('Go');
 
     // Answer the OI Coding member (lazy-expanded heavy workspace)
     const oiSection = page
@@ -648,14 +664,14 @@ test.describe('Problem Group, 4-Kind Objective, Assessment Shuffling & Security 
     await expect(refFrame.getByTestId('ref-answer-textarea')).toBeVisible();
     await refFrame.getByTestId('ref-answer-textarea').fill('Solved inside Problem Group!');
 
-    // Answer the inline group_private Short Answer member
-    const saSection = page.getByTestId(`group-member-section-${inlineSaMemberId}`);
-    await saSection
-      .getByTestId('markdown-editor-textarea')
-      .fill('Deterministic shuffling uses the attempt ID as a seed so reloads stay stable.');
-
-    // Verify answer sheet progress shows at least 7/9 answered
     await expect(page.getByTestId('group-answer-sheet-progress')).toContainText(/7\s*\/\s*9/);
+    await page.locator('body').press('Control+Home');
+    const navButton = page.getByTestId(`member-nav-btn-${inlineSaMemberId}`);
+    expect(await navButton.evaluate((button) => button.scrollHeight <= button.clientHeight)).toBe(true);
+    await testInfo.attach('mixed-group-solving', {
+      body: await page.screenshot({ fullPage: true, animations: 'disabled' }),
+      contentType: 'image/png',
+    });
 
     // Submit the heterogeneous Problem Group (confirm unanswered modal for the 2 remaining batch/promoted items)
     const grpSubPromise = page.waitForResponse(
