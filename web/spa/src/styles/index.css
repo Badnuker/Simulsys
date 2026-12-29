@@ -67,6 +67,13 @@ pre,
 }
 
 /* Shared Surface Primitives */
+.resource-row { cursor: pointer; }
+.resource-row:is(:hover, :focus-within) { background: var(--surface-hover); }
+.resource-row:is(:hover, :focus-within) a[data-row-link] {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.resource-row :is(input, textarea) { cursor: text; }
 .card {
   background: var(--surface);
   border: 1px solid var(--border);

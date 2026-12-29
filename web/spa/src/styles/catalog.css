@@ -75,7 +75,6 @@
 .practice-browser footer { justify-content: flex-end; color: var(--text-muted); font-size: 13px; }
 .practice-table-wrap { overflow-x: auto; }
 .practice-title a { color: var(--text); font-weight: 600; text-decoration: none; overflow-wrap: anywhere; }
-.practice-title a:is(:hover, :focus-visible) { text-decoration: underline; text-underline-offset: 3px; }
 .practice-title .mono { min-width: 5ch; }
 .practice-type { color: var(--text-muted); font-size: 13px; overflow-wrap: anywhere; }
 .practice-members, .catalog-table .badge + .catalog-meta { margin-top: 5px; }

@@ -237,6 +237,23 @@ test('A creator opens two identically titled single choices with no shared passa
   await testInfo.attach('practice-catalog-1440', {
     body: await page.screenshot({ fullPage: true, animations: 'disabled' }), contentType: 'image/png',
   });
+  const scoreCell = row.getByRole('cell').last();
+  await scoreCell.selectText();
+  await scoreCell.dispatchEvent('click');
+  await expect(catalog).toBeVisible();
+  await catalog.getByRole('columnheader', { name: 'Best score' }).click();
+  const newTab = page.context().waitForEvent('page');
+  await scoreCell.click({ modifiers: ['Control'] });
+  const popup = await newTab;
+  await expect(popup.getByTestId('group-solver-pure-objective')).toBeVisible();
+  await popup.close();
+  await scoreCell.click();
+  await expect(paper).toBeVisible({ timeout: 3000 });
+  await page.goBack();
+  const titleLink = row.getByRole('link', { name: title, exact: true });
+  await titleLink.focus();
+  await page.keyboard.press('Enter');
+  await expect(paper).toBeVisible();
 });
 
 test('Creator practices from the library; other roles get the same frozen questions and no shared answers', async ({

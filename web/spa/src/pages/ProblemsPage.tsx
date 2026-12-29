@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useOutlet } from 'react-router-dom';
 import { problemsApi, type PracticePage, type PracticeProblem, type PracticeStatus } from '../api/problems';
 import { PluginTypeIcon } from '../components/common/PluginTypeBadge';
+import { ResourceRow } from '../components/common/ResourceRow';
 import { SearchIcon } from '../components/icons/Icons';
 import { useOptionalAuth } from '../contexts/AuthContext';
 import { useLocale, type LocaleContextValue } from '../contexts/LocaleContext';
@@ -41,11 +42,11 @@ function PracticeRow({ problem: p, types }: { problem: PracticeProblem; types: P
   const type = problemType(p.problem_kind === 'group' ? 'group' : p.plugin_id, types[p.plugin_id], t);
   const summary = p.group_summary;
   return (
-    <tr>
+    <ResourceRow>
       <td>
         <div className="practice-title">
           <span className="mono catalog-meta">{p.slug}</span>
-          <Link to={`/problems/${p.id}`}>{p.title}</Link>
+          <Link data-row-link to={`/problems/${p.id}`}>{p.title}</Link>
         </div>
         {summary && (
           <div className="catalog-meta practice-members">
@@ -72,7 +73,7 @@ function PracticeRow({ problem: p, types }: { problem: PracticeProblem; types: P
         )}
       </td>
       <td className="practice-score">{score(p.best, p.best_maximum)}</td>
-    </tr>
+    </ResourceRow>
   );
 }
 
