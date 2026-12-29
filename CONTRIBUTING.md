@@ -42,6 +42,8 @@ pnpm --filter @simulsys/e2e test:e2e
 - **插件产物**：修改槽位或桥接 SDK 后，运行 `pnpm -r build`，将生成的插件资源随源码一起提交。提交后运行 `pnpm run check:slots`，它按 `HEAD` 核对两个插件包的生成文件，包含暂存和未跟踪的差异。`pnpm run test:slots` 检查漂移检测和重复构建的一致性。
 - **共享作答行为**：在[浏览器测试](web/e2e/tests/)中按入口选择验收场景。`acceptance-matrix.spec.ts` 覆盖自由练习与测评中的代表性角色和题型组合；试做见 `problem-group-practice.spec.ts`，归档见 `archived-report.spec.ts`。模拟延迟、乱序、失败与取消时，在 Playwright 用 `web/e2e/support/network-gate.ts`，在 Vitest 用 `web/spa/src/test/deferred-response.ts`，按请求到达和完成事件推进。
 
+- **主观题跨角色验收**：构建前端并启动测试数据库后，执行 `pnpm --filter @simulsys/e2e exec playwright test acceptance-matrix.spec.ts -g "lab report:"`。该场景使用独立教师、考生和测评评阅人账号，覆盖[实验报告示例](docs/user-guide.md#示例同一份实验报告用于练习和测评)中的试做、测评、自由练习及归档回看。只检查页面可见内容不足以验证权限；用 `go test -v -count=1 ./internal/panel/app -run '^(TestProblemImages|TestSelfCheck_|TestSubjectiveRubric_|TestSubjectiveReview_)'` 核对公开接口的响应、图片权限和评分记录，确认数据库用例实际运行。专项检查不替代完整交付门禁。
+
 在支持 cgroup v2 的 Linux 环境中，用 `bash scripts/compose-smoke.sh` 验证 Compose 部署与真实沙箱评测。脚本需要 Docker Compose v2、curl 和 jq。完整环境见 [CI 配置](.github/workflows/ci.yml)。
 
 ### PowerShell

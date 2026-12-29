@@ -625,6 +625,306 @@ test('subjective authoring: stem only, automatic titles and responsive preview',
   await expect(page.getByRole('spinbutton', { name: /整体满分|Holistic maximum/ })).toHaveValue('10');
 });
 
+test('lab report: author, rehearse, grade and revisit the same mixed group in practice and assessment', async ({ browser, stack }) => {
+  const admin = await apiLogin(browser, stack, stack.adminUser, stack.adminPass);
+  const contexts = [admin.context];
+  const instructor = unique('lab_teacher');
+  const student = unique('lab_student');
+  const grader = unique('lab_grader');
+  async function signIn(username: string) {
+    const actor = await uiLogin(browser, stack, username, PASSWORD);
+    contexts.push(actor.context);
+    return actor.page;
+  }
+  try {
+    const ids = await importUsers(admin, stack, [
+      { username: instructor, global_role: 'instructor' },
+      { username: student, global_role: 'student' },
+      { username: grader, global_role: 'student' },
+    ]);
+    const teacher = await signIn(instructor);
+    const library = '/authoring/problems';
+    const experiment = unique('Resistor');
+    const attachment = { name: 'readings.png', mimeType: 'image/png', buffer: Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64') };
+    async function publish(button: string) {
+      await teacher.getByTestId(button).click();
+      const sent = teacher.waitForResponse(r => r.url().endsWith('/publish') && r.request().method() === 'POST');
+      await teacher.getByRole('button', { name: '保存并发布' }).click();
+      const result = await sent;
+      expect(result.status(), await result.text()).toBe(201);
+      return (await result.json()).revision;
+    }
+    // Distinct image content for student instructions, feedback and grader-only notes.
+    async function illustrate(field: Locator, name: string, color: number) {
+      const image = Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64');
+      image[16] = color;
+      const transfer = await teacher.evaluateHandle(({ bytes, name }) => {
+        const data = new DataTransfer();
+        data.items.add(new File([new Uint8Array(bytes)], name, { type: 'image/gif' }));
+        return data;
+      }, { bytes: [...image], name });
+      await field.dispatchEvent('drop', { dataTransfer: transfer });
+      await transfer.dispose();
+      await expect(field).toHaveValue(/problem-image:/);
+    }
+    const stem = teacher.getByRole('textbox', { name: '题干', exact: true });
+    const settings = teacher.getByRole('tab', { name: /作答设置/ });
+    const grading = teacher.getByRole('tab', { name: /答案与评分/ });
+    const maximum = teacher.getByRole('spinbutton', { name: /评分项满分/ });
+    await teacher.goto(library);
+    await teacher.getByTestId('authoring-new-problem-btn').click();
+    await teacher.getByRole('button', { name: /实验报告题/ }).click();
+    await stem.fill(experiment);
+    await settings.click();
+    await teacher.locator('summary').filter({ hasText: '作答要求' }).click();
+    const instructions = teacher.getByRole('textbox', { name: /作答要求/ });
+    await instructions.fill('记录电流。\n');
+    await illustrate(instructions, 'circuit.gif', 32);
+    const template = teacher.getByRole('textbox', { name: /作答模板/ });
+    await expect(template).toHaveValue(/## 实验方法\s+## 实验结果\s+## 分析与结论/);
+    await template.fill('## 接线方法\n\n## 实验结果\n\n## 分析与结论\n');
+    await illustrate(template, 'table.gif', 64);
+    await teacher.getByRole('radio', { name: '在线作答与附件' }).check();
+    await teacher.getByRole('combobox', { name: /必填规则/ }).selectOption('both');
+    await grading.click();
+    for (const [i, value] of ['3', '4', '3'].entries()) await expect(maximum.nth(i)).toHaveValue(value);
+    await teacher.getByRole('combobox', { name: /作答时公开/ }).selectOption('names');
+    const reference = teacher.getByRole('textbox', { name: /参考答案/ });
+    await reference.fill('恒压下电阻加倍，电流减半。\n');
+    await illustrate(reference, 'solution.gif', 96);
+    await teacher.getByRole('checkbox', { name: /自由练习提交后公开参考答案/ }).check();
+    await teacher.getByRole('button', { name: /展开说明/ }).first().click();
+    const notes = teacher.getByRole('textbox', { name: /分项给分说明/ });
+    await notes.fill('教师专用接线图\n');
+    await illustrate(notes, 'private.gif', 128);
+    await teacher.getByRole('checkbox', { name: /启用评分档位/ }).first().check();
+    await teacher.getByRole('textbox', { name: /判定标准/ }).first().fill('教师专用判定标准');
+    await teacher.getByRole('button', { name: /复制档位/ }).click();
+    for (const name of [/实验结果/, /分析与结论/]) await teacher.getByRole('checkbox', { name }).check();
+    await expect(teacher.getByRole('region', { name: /换算预览/ })).toContainText('1.5 → 2');
+    await teacher.getByRole('button', { name: /应用档位/ }).click();
+    const source = await publish('publish-revision-btn');
+
+    await teacher.goto(library);
+    await teacher.getByTestId('authoring-new-problem-btn').click();
+    await teacher.getByTestId('quick-create-problem-group').click();
+    await teacher.getByTestId('group-title-input').fill('电学实验');
+    await teacher.getByTestId('group-visibility-select').selectOption('public');
+    await teacher.getByTestId('open-library-picker-btn').click();
+    await teacher.getByTestId('picker-item-' + source.problem_id).click();
+    await teacher.getByTestId('picker-confirm-btn').click();
+    await teacher.getByTestId('member-points-input-0').fill('25');
+    const save = teacher.getByRole('button', { name: '保存行内子题' });
+    await teacher.getByTestId('create-inline-btn-builtin.objective').click();
+    await teacher.getByPlaceholder(/在此输入题干/).fill('电流单位是安培。');
+    await teacher.getByRole('button', { name: /判断题/ }).click();
+    await teacher.getByRole('button', { name: '正确', exact: true }).click();
+    await save.click();
+    await expect(save).toBeHidden();
+    await teacher.getByTestId('create-inline-btn-builtin.subjective').click();
+    await stem.fill('说明误差来源。');
+    await settings.click();
+    await teacher.getByRole('spinbutton', { name: /最少字数/ }).fill('4');
+    await grading.click();
+    await reference.fill('仪表内阻带来误差。\n');
+    await illustrate(reference, 'meter.gif', 160);
+    await teacher.getByRole('combobox', { name: '评分方式' }).selectOption('analytic');
+    await teacher.getByRole('button', { name: /粘贴评分项/ }).click();
+    await teacher.getByRole('textbox', { name: /表格内容/ }).fill('误差识别\t4\n改进建议\t1');
+    teacher.once('dialog', dialog => dialog.accept());
+    await teacher.getByRole('button', { name: /替换评分项/ }).click();
+    await expect(maximum.last()).toHaveValue('1');
+    await save.click();
+    await expect(save).toBeHidden();
+    await teacher.getByTestId('member-points-input-1').fill('10');
+    await teacher.getByTestId('member-points-input-2').fill('5');
+    await teacher.getByTestId('group-try-open').click();
+    const trial = teacher.getByTestId('group-try-view');
+    const report = trial.getByTestId(/^group-member-section-/).filter({ hasText: experiment });
+    await expect(report.getByRole('img', { name: 'circuit.gif' })).toHaveJSProperty('naturalWidth', 1);
+    await expect(report.getByTestId('markdown-editor-textarea')).toHaveValue(/接线方法/);
+    await report.getByTestId('markdown-editor-textarea').fill('本地试答');
+    await report.getByTestId('attachment-file-input').setInputFiles(attachment);
+    await trial.getByTestId('objective-tf-true').getByRole('radio').check();
+    await trial.getByTestId('markdown-editor-textarea').last().fill('仪表内阻');
+    await expect(trial).not.toContainText(/教师专用|电流减半|误差识别/);
+    await trial.getByTestId('group-try-grade').click();
+    await expect(report).toContainText(attachment.name);
+    await expect(report.getByRole('img', { name: 'private.gif' })).toHaveJSProperty('naturalWidth', 1);
+    await report.getByRole('button', { name: /^满分 ·/ }).first().click();
+    await report.getByRole('button', { name: /部分得分/ }).nth(1).click();
+    await report.getByRole('button', { name: /^满分 ·/ }).last().click();
+    await expect(trial.getByTestId('group-try-score')).toContainText('30 / 35');
+    await trial.getByRole('button', { name: '下一道待评主观题' }).click();
+    await trial.getByRole('spinbutton', { name: /误差识别/ }).fill('4');
+    await trial.getByRole('spinbutton', { name: /改进建议/ }).fill('0');
+    await expect(trial.getByTestId('group-try-score')).toContainText('34 / 40');
+    await teacher.getByTestId('group-try-close').click();
+    const group = await publish('group-publish-btn');
+    const [lab, , reflection] = group.group_members;
+    expect(lab.child_problem_revision_id).toBe(source.id);
+    const groupURL = `/problems/${group.problem_id}`;
+    await teacher.getByTestId('locale-toggle').click();
+    await teacher.goto('/authoring/assessments');
+    const create = teacher.getByRole('button', { name: 'New Assessment' });
+    await create.click();
+    await teacher.getByLabel('Title', { exact: true }).fill(experiment);
+    await teacher.getByLabel('Personal Duration (seconds)').fill('3600');
+    await teacher.getByLabel('During-Assessment Visibility').selectOption('full_feedback');
+    const created = teacher.waitForResponse(r => r.url().endsWith('/assessments') && r.request().method() === 'POST');
+    await create.last().click();
+    const { assessment } = await (await created).json();
+    const assessmentURL = `/assessments/${assessment.id}`;
+    await teacher.goto('/authoring' + assessmentURL);
+    await teacher.getByRole('button', { name: 'Items & Policy' }).click();
+    await teacher.getByRole('combobox', { name: 'Problem', exact: true }).selectOption(group.problem_id);
+    await teacher.getByLabel('Max Points').fill('40');
+    await teacher.getByRole('button', { name: 'Add Item' }).click();
+    await expect(teacher.getByText(/Subjective problems: 2 \(30 points\)/)).toBeVisible();
+    await teacher.getByRole('button', { name: 'Members & Roles' }).click();
+    await teacher.getByPlaceholder('User ID').fill(ids[grader]);
+    await teacher.getByRole('combobox').selectOption('grader');
+    await teacher.getByRole('button', { name: 'Grant Role' }).click();
+    await expect(teacher.getByRole('row').filter({ hasText: ids[grader] })).toContainText('grader');
+
+    const learner = await signIn(student);
+    const banner = learner.getByTestId('group-member-status-pills');
+    const feedback = learner.getByTestId('group-member-report-' + lab.member_id);
+    const reflectionFeedback = learner.getByTestId('group-member-report-' + reflection.member_id);
+    const privateContent = /教师专用|private\.gif|内部评分备注|本地试答/;
+    async function submit(formal: boolean) {
+      await learner.goto(formal ? assessmentURL : groupURL);
+      if (formal) await learner.getByTestId('start-attempt-btn').click();
+      const member = learner.getByTestId('group-member-section-' + lab.member_id);
+      await expect(member.getByRole('listitem').filter({ hasText: '实验结果' })).toHaveText('实验结果');
+      await expect(member.getByRole('img', { name: 'circuit.gif' })).toHaveJSProperty('naturalWidth', 1);
+      await expect(learner.locator('body')).not.toContainText(/电流减半|误差识别|教师专用|本地试答/);
+      const text = member.getByTestId('markdown-editor-textarea');
+      await expect(text).toHaveValue(/接线方法/);
+      await text.press('ControlOrMeta+End');
+      await text.pressSequentially(formal ? ' Current fell from 2 A to 1 A.' : ' Practice measurements.');
+      await member.getByTestId('attachment-file-input').setInputFiles(attachment);
+      await expect(member.getByTestId('widget-attachment-uploader')).toContainText(attachment.name);
+      await learner.getByTestId('objective-tf-true').getByRole('radio').check();
+      await learner.getByTestId('group-member-section-' + reflection.member_id).getByTestId('markdown-editor-textarea')
+        .fill(formal ? '内阻' : '测量存在读数误差');
+      const sent = learner.waitForResponse(r => r.url().endsWith('/submissions') && r.request().method() === 'POST');
+      await learner.getByTestId('group-submit-btn').click();
+      if (formal) {
+        await expect(learner.getByRole('dialog')).toContainText('未达到最少字数');
+        await learner.getByRole('button', { name: '确认提交整组' }).click();
+      }
+      const result = await sent;
+      expect(result.status(), await result.text()).toBe(201);
+      const { submission, evaluation } = await result.json();
+      return { id: submission.id as string, evaluation: evaluation.id as string };
+    }
+    async function readReport(evaluation: string) {
+      const response = await learner.request.get(`/api/v1/evaluations/${evaluation}`);
+      expect(response.status()).toBe(200);
+      const text = await response.text();
+      expect(text).not.toMatch(privateContent);
+      expect(text).not.toMatch(/grading_notes_md|internal_note|levels_enabled/);
+      return text;
+    }
+    const practice = await submit(false);
+    await expect(banner).toContainText('10 / 10');
+    await expect(banner).toContainText(/自主对照范围.*30 分/);
+    await expect(feedback).toContainText('Practice measurements.');
+    await expect(feedback.getByRole('img', { name: 'solution.gif' })).toHaveJSProperty('naturalWidth', 1);
+    await expect(reflectionFeedback).toContainText('参考答案暂未开放');
+    await expect(reflectionFeedback).not.toContainText(/误差识别|仪表内阻带来误差/);
+    await expect(reflectionFeedback.getByRole('img', { name: 'meter.gif' })).toHaveCount(0);
+    await feedback.getByText('查看原题').click();
+    await expect(feedback.getByRole('listitem').filter({ hasText: '实验结果' })).toHaveText('实验结果');
+    await expect(feedback).not.toContainText(privateContent);
+    await expect(feedback.getByRole('img', { name: 'private.gif' })).toHaveCount(0);
+    const comparison = await readReport(practice.evaluation);
+    expect(comparison).toContain('电流减半');
+    expect(comparison).not.toMatch(/误差识别|仪表内阻带来误差|meter\.gif/);
+    const submission = await submit(true);
+    await expect(banner).toContainText('10 / 10');
+    await expect(banner).toContainText('30 分');
+    await expect(learner.getByTestId('report-score-value')).not.toContainText(/\d/);
+    const reviewer = await signIn(grader);
+    await reviewer.goto('/review?assessmentId=' + assessment.id);
+    await reviewQueueEntry(reviewer, submission.id).click();
+    await expect(reviewQueueEntry(reviewer, practice.id)).toHaveCount(0);
+    await reviewer.getByTestId('review-member-tab-' + lab.member_id).click();
+    await expect(reviewer.getByRole('img', { name: 'private.gif' })).toHaveJSProperty('naturalWidth', 1);
+    const privatePicture = await reviewer.getByRole('img', { name: 'private.gif' }).getAttribute('src');
+    expect((await learner.request.get(privatePicture!)).status()).toBe(403);
+    await expect(reviewer.getByRole('img', { name: 'table.gif' })).toHaveJSProperty('naturalWidth', 1);
+    await expect(reviewer.getByRole('link', { name: attachment.name })).toBeVisible();
+    const comment = reviewer.getByRole('textbox', { name: /公开评语/ });
+    await reviewer.getByRole('button', { name: '全部满分' }).click();
+    await reviewer.getByRole('button', { name: /部分得分/ }).nth(1).click();
+    await reviewer.getByRole('textbox', { name: /实验结果/ }).fill('补充误差范围。');
+    await comment.fill('接线清楚。');
+    await reviewer.getByRole('textbox', { name: /内部备注/ }).fill('内部评分备注');
+    await reviewer.getByRole('button', { name: '工作台全屏' }).click();
+    await reviewer.reload();
+    await expect(reviewer.getByText('已恢复本地评分草稿')).toBeVisible();
+    await expect(comment).toHaveValue('接线清楚。');
+    await expect(reviewer.getByRole('spinbutton', { name: /实验结果/ })).toHaveValue('2');
+    await expect(reviewer.getByText(/20 \/ 25/)).toBeVisible();
+    await reviewer.getByRole('button', { name: '提交并继续' }).click();
+    await expect(reviewer.getByText(/未达到最少字数/)).toBeVisible();
+    await expect(reviewer.getByRole('link', { name: attachment.name })).toHaveCount(0);
+    async function reopenReport() {
+      await learner.goto(assessmentURL);
+      await learner.getByTestId('subtab-submissions').click();
+      await learner.getByRole('button', { name: '查看报告' }).click();
+    }
+    await reopenReport();
+    await expect(banner).toContainText('30 / 35');
+    await expect(learner.getByTestId('report-score-value')).not.toContainText(/\d/);
+    await reviewer.getByRole('spinbutton', { name: /误差识别/ }).fill('4');
+    await reviewer.getByRole('spinbutton', { name: /改进建议/ }).fill('0');
+    const reviewed = reviewer.waitForResponse(r => r.url().endsWith('/reviews') && r.request().method() === 'POST');
+    await reviewer.getByTestId('submit-review-btn').click();
+    expect((await reviewed).ok()).toBe(true);
+    await reopenReport();
+    await expect(banner).toContainText('34 / 40');
+    await expect(learner.getByTestId('report-score-value')).toContainText('85%');
+    await expect(feedback).toContainText('补充误差范围。');
+    await expect(feedback).toContainText('接线清楚。');
+    await expect(feedback).not.toContainText(privateContent);
+    await expect(reflectionFeedback).toContainText('仪表内阻带来误差。');
+    await expect(reflectionFeedback.getByRole('img', { name: 'meter.gif' })).toHaveJSProperty('naturalWidth', 1);
+    await expect(feedback.getByRole('img', { name: 'solution.gif' })).toHaveJSProperty('naturalWidth', 1);
+    const results = await readReport(submission.evaluation);
+    expect(results).toContain('补充误差范围。');
+    expect(results).toContain('仪表内阻带来误差。');
+    await teacher.getByRole('button', { name: 'Gradebook & Rejudge' }).click();
+    const record = teacher.getByRole('row').filter({ hasText: ids[student] }).filter({ hasText: '34.00' });
+    await expect(record.getByRole('cell').last()).toHaveText('1');
+    await teacher.goto('/authoring' + groupURL);
+    const draftTitle = teacher.getByTestId('group-title-input');
+    await draftTitle.fill('下学期电学实验');
+    await teacher.getByRole('button', { name: /Revisions/ }).click();
+    await teacher.getByRole('button', { name: 'Archive', exact: true }).click();
+    await expect(teacher.getByText('Archived', { exact: true })).toBeVisible();
+    await expect(teacher.getByTestId('group-publish-status')).toHaveText('Archived v1');
+    await expect(draftTitle).toHaveValue('下学期电学实验');
+    await learner.setViewportSize({ width: 390, height: 844 });
+    await learner.goto('/submissions');
+    const row = learner.getByTestId('submissions-table').getByRole('row').filter({ has: learner.getByTitle(practice.id, { exact: true }) });
+    await row.getByRole('link', { name: '查看报告' }).click();
+    await expect(learner.getByTestId('subtab-solve')).toBeDisabled();
+    await expect(feedback).toContainText('Practice measurements.');
+    await expect(feedback.getByRole('link', { name: attachment.name })).toBeVisible();
+    for (const name of ['solution.gif', 'table.gif']) await expect(feedback.getByRole('img', { name })).toHaveJSProperty('naturalWidth', 1);
+    await expect(reflectionFeedback).toContainText('参考答案暂未开放');
+    await expect(reflectionFeedback.getByRole('img', { name: 'meter.gif' })).toHaveCount(0);
+    await expect(feedback).not.toContainText(privateContent);
+    await expect(banner).toContainText('10 / 10');
+  } finally {
+    await Promise.all(contexts.map(context => context.close()));
+  }
+});
+
 test('continuous review: recover a partial rubric, continue after success and stop on a competing review', async ({ browser, stack }) => {
   const admin = await apiLogin(browser, stack, stack.adminUser, stack.adminPass);
   const contexts = [admin.context];

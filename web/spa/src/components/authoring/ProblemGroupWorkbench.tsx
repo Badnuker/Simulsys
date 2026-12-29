@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { authoringApi } from '../../api/authoring';
 import { ApiError } from '../../api/client';
@@ -30,6 +30,7 @@ export interface ProblemGroupWorkbenchProps {
   detail: ProblemAuthoringDetail;
   plugins: PluginListItem[];
   onReload: () => Promise<void>;
+  history?: { button: ReactNode; drawer: ReactNode; revisionNo?: number; archived: boolean };
 }
 
 interface InlineEdits {
@@ -63,6 +64,7 @@ function GroupEditor({
   detail,
   plugins,
   onReload,
+  history,
 }: ProblemGroupWorkbenchProps) {
   const { t } = useLocale();
   const navigate = useNavigate();
@@ -143,7 +145,7 @@ function GroupEditor({
       })),
     );
     setDirty(false);
-  }, [detail]);
+  }, [detail.id, detail.draft_version, detail.title, detail.visibility, detail.statement_md, detail.group_members]);
 
   useEffect(() => {
     if (!quickCreatePluginKey && plugins.length > 0) {
@@ -687,7 +689,7 @@ function GroupEditor({
     );
   }
 
-  const revNo = detail.latest_revision?.revision_no;
+  const revNo = history?.revisionNo ?? detail.latest_revision?.revision_no;
 
   return (
     <div data-testid="problem-group-workbench">
@@ -712,8 +714,8 @@ function GroupEditor({
             <span className="badge badge-accent">{t('problemGroup.typeBadge')}</span>
             {detail.slug && <span className="badge mono">{detail.slug}</span>}
             {revNo ? (
-              <span className="badge badge-ok" data-testid="group-publish-status">
-                {t('authoring.statusPublished', { rev: String(revNo) })}
+              <span className={`badge ${history?.archived ? 'badge-warn' : 'badge-ok'}`} data-testid="group-publish-status">
+                {t(history?.archived ? 'authoring.statusArchived' : 'authoring.statusPublished', { rev: String(revNo) })}
               </span>
             ) : (
               <span className="badge badge-warn" data-testid="group-publish-status">
@@ -734,6 +736,7 @@ function GroupEditor({
           </div>
 
           <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            {history?.button}
             <button
               type="button"
               className="btn btn-sm"
@@ -772,6 +775,7 @@ function GroupEditor({
             </button>
           </div>
         </div>
+        {history?.drawer}
 
         <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', alignItems: 'center' }}>
           <input

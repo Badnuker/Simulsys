@@ -789,9 +789,15 @@ function AuthoringSession() {
     if (!detail) return;
     setError(null);
     try {
+      const request = detailRequest.current;
       await authoringApi.deleteRevision(detail.id, revId);
       const res = await authoringApi.listRevisions(detail.id);
+      if (request !== detailRequest.current) return;
+      const latest = res.revisions?.[0];
       setRevisions(res.revisions ?? []);
+      setDetail(current => current?.latest_revision_id === revId
+        ? { ...current, latest_revision_id: latest?.id ?? null, latest_revision: null }
+        : current);
     } catch (err) {
       setError(err instanceof Error ? err.message : t('common.unknownError'));
     }
@@ -870,12 +876,66 @@ function AuthoringSession() {
     }
   }
 
+  const revisionsButton = (
+    <button type="button" className="btn btn-sm" aria-expanded={activeDrawer === 'revisions'}
+      onClick={() => setActiveDrawer(activeDrawer === 'revisions' ? 'none' : 'revisions')}>
+      {t('authoring.revisionsBtn')} ({revisions.length})
+    </button>
+  );
+  const revisionsDrawer = activeDrawer === 'revisions' && detail && (
+    <section className="card card-pad" aria-label={t('authoring.revisionsTitle')} style={{ overflowX: 'auto' }}>
+      <strong>{t('authoring.revisionsTitle')}</strong>
+      <table className="tbl">
+        <thead>
+          <tr>
+            <th>{t('authoring.revisionNo')}</th>
+            <th>{t('authoring.revisionStatus')}</th>
+            <th>{t('authoring.revisionPublishedAt')}</th>
+            <th />
+          </tr>
+        </thead>
+        <tbody>
+          {revisions.map((r) => (
+            <tr key={r.id}>
+              <td className="mono" title={r.id}>
+                v{r.revision_no} ({shortId(r.id)})
+              </td>
+              <td>
+                <span className={`badge ${r.archived_at ? 'badge-warn' : 'badge-ok'}`}>
+                  {r.archived_at ? t('authoring.revisionArchived') : t('authoring.revisionActive')}
+                </span>
+              </td>
+              <td>{formatDateTime(r.created_at, locale)}</td>
+              <td style={{ display: 'flex', gap: '6px' }}>
+                {!r.archived_at && (
+                  <button type="button" className="btn btn-sm" onClick={() => void handleArchiveRevision(r.id)}>
+                    {t('authoring.archiveRevision')}
+                  </button>
+                )}
+                <button type="button" className="btn btn-sm" onClick={() => void handleDeleteRevision(r.id)}>
+                  {t('authoring.deleteRevision')}
+                </button>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>
+  );
+
   if (detail?.problem_kind === 'group') {
+    const latest = revisions.find(r => r.id === detail.latest_revision_id);
     return (
       <ProblemGroupWorkbench
         detail={detail}
         plugins={plugins}
         onReload={() => loadProblemDetail(detail.id, false)}
+        history={{
+          button: revisionsButton,
+          drawer: <>{error && <div className="alert alert-err" role="alert">{error}</div>}{revisionsDrawer}</>,
+          revisionNo: latest?.revision_no,
+          archived: Boolean(latest?.archived_at),
+        }}
       />
     );
   }
@@ -945,15 +1005,7 @@ function AuthoringSession() {
               >
                 {t('authoring.maintainersBtn')} ({maintainers.length})
               </button>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() =>
-                  setActiveDrawer(activeDrawer === 'revisions' ? 'none' : 'revisions')
-                }
-              >
-                {t('authoring.revisionsBtn')} ({revisions.length})
-              </button>
+              {revisionsButton}
               <button type="button" className="btn btn-sm" disabled={saving || publishing || uploadingDataset} onClick={() => void handleDiscardDraft()}>
                 {t(detail.latest_revision_id ? 'authoring.revertDraft' : 'authoring.deleteDraft')}
               </button>
@@ -1227,56 +1279,7 @@ function AuthoringSession() {
         </div>
       )}
 
-      {/* Revisions Drawer */}
-      {activeDrawer === 'revisions' && detail && (
-        <div className="card card-pad" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-          <div style={{ fontWeight: 700 }}>{t('authoring.revisionsTitle')}</div>
-          <table className="tbl">
-            <thead>
-              <tr>
-                <th>{t('authoring.revisionNo')}</th>
-                <th>{t('authoring.revisionStatus')}</th>
-                <th>created_at</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {revisions.map((r) => (
-                <tr key={r.id}>
-                  <td className="mono" title={r.id}>
-                    v{r.revision_no} ({shortId(r.id)})
-                  </td>
-                  <td>
-                    <span className={`badge ${r.archived_at ? 'badge-warn' : 'badge-ok'}`}>
-                      {r.archived_at ? t('authoring.revisionArchived') : t('authoring.revisionActive')}
-                    </span>
-                  </td>
-                  <td>{formatDateTime(r.created_at, locale)}</td>
-                  <td style={{ display: 'flex', gap: '6px' }}>
-                    {!r.archived_at && (
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() => void handleArchiveRevision(r.id)}
-                      >
-                        {t('authoring.archiveRevision')}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => void handleDeleteRevision(r.id)}
-                    >
-                      {t('authoring.deleteRevision')}
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-
+      {revisionsDrawer}
       {loading && <div className="card card-pad">{t('common.loading')}</div>}
 
       {/* Authoring Workbench: LibreOJ Multi-Tab Workbench for plugin.oi_coding, 3-Column Workbench for other plugins */}

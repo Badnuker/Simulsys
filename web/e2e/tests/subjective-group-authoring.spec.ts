@@ -98,6 +98,21 @@ test('a group author can repair an incomplete private essay, check disclosure an
   } });
   expect(members[1].child_problem_revision_id).not.toBe(second.group_members[0].child_problem_revision_id);
   expect(JSON.stringify(members)).not.toMatch(/Private example|max_points/);
+
+  const status = page.getByTestId('group-publish-status');
+  await expect(status).toContainText('v2');
+  const draftTitle = page.getByTestId('group-title-input');
+  await draftTitle.fill('Unsaved title');
+  await page.getByRole('button', { name: /版本历史|Revisions/ }).click();
+  const remove = (version: number) => page.getByRole('row').filter({ hasText: `v${version} (` })
+    .getByRole('button', { name: /删除未引用版本|Delete Unreferenced/ }).click();
+  await remove(2);
+  await expect(status).toContainText('v1', { timeout: 3000 });
+  await expect(draftTitle).toHaveValue('Unsaved title');
+  await remove(1);
+  await expect(status).toHaveText(/未发布草稿|Unpublished Draft/);
+  await expect(page.getByRole('button', { name: /删除草稿|Delete Draft/ })).toBeVisible();
+  await expect(draftTitle).toHaveValue('Unsaved title');
 });
 
 test('review uses the pinned library version and rejects a concurrent edit of the private member', async ({ page, stack }) => {
