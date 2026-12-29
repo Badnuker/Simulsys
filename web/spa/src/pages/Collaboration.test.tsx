@@ -174,12 +174,31 @@ it.each(['guest', 'expired'])('restores the exact assessment link for a %s sessi
         mode = 'restored';
         return response({ error: { code: 'UNAUTHORIZED' } }, 401);
       }
-      return response({ assessment, items: [], my_roles: ['participant'] });
+      return response({ assessment, my_roles: ['participant'], items: [
+        { id: 'first', assessment_id: 'alpha', ordinal: 1, max_points: 10, problem_id: 'p', problem_revision_id: 'r1' },
+        { id: 'A+B', assessment_id: 'alpha', ordinal: 2, max_points: 20, problem_id: 'p', problem_revision_id: 'r2' },
+      ] });
     }
+    if (url.pathname === '/api/v1/assessments/alpha/items/A%2BB/revision') return response({ revision: {
+      id: 'r2', problem_id: 'p', title: 'Second paper', statement_md: 'Second question', plugin_id: '', plugin_version: '',
+    } });
+    if (url.pathname === '/api/v1/submissions') return response({ submissions: [] });
   });
   await signIn();
   await screen.findByRole('heading', { name: 'Lab seminar' });
   expect(screen.getByLabelText('Address')).toHaveTextContent(path);
+  expect(await screen.findByRole('heading', { name: 'Second paper' })).toBeVisible();
+  expect(screen.getByRole('button', { name: /^#2 / })).toHaveAttribute('aria-current', 'step');
+});
+
+it('does not substitute the first assessment item for an unavailable deep link', async () => {
+  openApp(['/assessments/alpha?itemId=absent'], url => {
+    if (url.pathname === '/api/v1/assessments/alpha') return response({ assessment, items: [
+      { id: 'first', assessment_id: 'alpha', ordinal: 1, max_points: 10, problem_id: 'p', problem_revision_id: 'r1' },
+    ] });
+  });
+  expect(await screen.findByRole('heading', { name: '页面不可用' })).toBeVisible();
+  expect(screen.queryByRole('button', { name: /^#1 / })).not.toBeInTheDocument();
 });
 it.each([
   'https://elsewhere.invalid', '//elsewhere.invalid', '/\\elsewhere.invalid', '/%2felsewhere.invalid',

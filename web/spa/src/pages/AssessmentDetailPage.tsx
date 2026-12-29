@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { assessmentsApi } from '../api/assessments';
 import { ApiError } from '../api/client';
 import { UnavailablePage } from '../components/layout/UnavailablePage';
@@ -74,7 +74,18 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
   const [tab, setTab] = useState<DetailTab>(managementMode ? 'manage' : 'solve');
 
   // Solve state
-  const [selectedItemId, setSelectedItemId] = useState<string>('');
+  const [params, setParams] = useSearchParams();
+  const [pickedItemId, setPickedItemId] = useState('');
+  const linkedItem = params.get('itemId');
+  const selectedItemId = linkedItem ?? pickedItemId;
+  function selectItem(id: string) {
+    setPickedItemId(id);
+    if (linkedItem !== null) {
+      const next = new URLSearchParams(params);
+      next.set('itemId', id);
+      setParams(next, { replace: true });
+    }
+  }
   const [solveSubPage, setSolveSubPage] = useState<SolveSubPage>('solve');
   const solving = tab === 'solve' && solveSubPage === 'solve';
   const focus = useSolveFocus(solving);
@@ -108,7 +119,7 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
       setWorkload(res.review_workload);
       setMyRoles(res.my_roles ?? []);
       setMyAttempt(managementMode ? null : res.my_attempt ?? null);
-      setSelectedItemId((id) => res.items?.some((item) => item.id === id) ? id : res.items?.[0]?.id ?? '');
+      setPickedItemId((id) => res.items?.some((item) => item.id === id) ? id : res.items?.[0]?.id ?? '');
     } catch (err) {
       if (request !== assessmentRequest.current) return;
       setAssessment(null);
@@ -228,7 +239,7 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
     return <div className="card card-pad">{t('common.loading')}</div>;
   }
 
-  if (!assessment) {
+  if (!assessment || (linkedItem !== null && !selected)) {
     return <UnavailablePage retry={error ? loadAssessment : undefined} />;
   }
 
@@ -350,7 +361,7 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
                     className={`btn btn-sm${selectedItemId === item.id ? ' btn-primary' : ''}`}
                     onClick={() => {
                       if (item.id === selectedItemId) return;
-                      setSelectedItemId(item.id);
+                      selectItem(item.id);
                       setSolveSubPage('solve');
                       setActiveSubId(null);
                       setActiveEvalId(null);
@@ -617,7 +628,7 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
           setActiveSubId(sub.id);
           setActiveEvalId(sub.active_evaluation_id ?? null);
           setInitialEval(null);
-          if (sub.assessment_item_id) setSelectedItemId(sub.assessment_item_id);
+          if (sub.assessment_item_id) selectItem(sub.assessment_item_id);
           setTab('solve');
           setSolveSubPage('report');
         }} />}
