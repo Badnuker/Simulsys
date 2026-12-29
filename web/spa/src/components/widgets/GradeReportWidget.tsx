@@ -6,6 +6,7 @@ import type { TranslationKey } from '../../i18n';
 import type {
   CaseRunReport,
   EvaluationView,
+  GroupRevisionMemberPublicView,
   MemberEvaluationView,
   PluginUIDescriptor,
   SubmissionView,
@@ -27,6 +28,7 @@ export interface GradeReportWidgetProps {
   evaluation: EvaluationView | null;
   submissionId?: string | null;
   submission?: SubmissionView;
+  groupMembers?: GroupRevisionMemberPublicView[];
   connectionMode?: LiveConnectionMode;
   onRefresh?: () => void;
   /** Optional resolved Plugin UI Descriptor for mounting sandboxed `report_viewer` slot. */
@@ -66,6 +68,7 @@ export function GradeReportWidget({
   evaluation,
   submissionId,
   submission,
+  groupMembers,
   connectionMode = 'idle',
   onRefresh,
   descriptor,
@@ -406,6 +409,7 @@ export function GradeReportWidget({
               submissionId={effectiveSubmissionId}
               memberEvaluations={evaluation.member_evaluations}
               submission={submission}
+              groupMembers={groupMembers}
               memberDescriptors={memberDescriptors}
               slotMode={slotMode}
               canRejudgeMembers={canRejudgeMembers}

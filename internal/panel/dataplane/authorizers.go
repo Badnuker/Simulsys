@@ -17,6 +17,6 @@ type DatasetAccessAuthorizer interface {
 // (1) submission access check + (2) role and two-phase visibility intersection.
 // The data plane independently blocks internal report overflow references.
 type SubmissionArtifactAuthorizer interface {
-	CanDownloadSubmissionArtifact(ctx context.Context, principal *auth.Principal, submissionID, sha256 string) (bool, error)
-	DownloadableAttachments(ctx context.Context, principal *auth.Principal, submissionID string, refs []string) ([]service.AnswerAttachment, error)
+	CanDownloadSubmissionArtifact(ctx context.Context, principal *auth.Principal, submissionID, sha256, memberID string) (bool, error)
+	DownloadableAttachments(ctx context.Context, principal *auth.Principal, submissionID, memberID string, refs []string) ([]service.AnswerAttachment, error)
 }

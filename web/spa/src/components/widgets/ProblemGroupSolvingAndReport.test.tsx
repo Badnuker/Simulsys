@@ -107,7 +107,7 @@ describe('ProblemGroupSolver', () => {
           m1: { selected_option_id: 'opt_a' },
           m2: {},
         }}
-        attachments={[]}
+        files={{}}
         flaggedMembers={['m2']}
         onMemberAnswerChange={onMemberChange}
         onAttachmentsChange={() => undefined}
@@ -171,7 +171,7 @@ describe('ProblemGroupSolver', () => {
           [descriptorKey('thirdparty.sim_slots', '1.0.0')]: customSlotDescriptor,
         }}
         answersByMember={{ m1: { selected_option_id: 'opt_a' }, m_slot: {} }}
-        attachments={[]}
+        files={{}}
         flaggedMembers={[]}
         onMemberAnswerChange={() => undefined}
         onAttachmentsChange={() => undefined}
@@ -222,7 +222,7 @@ describe('ProblemGroupSolver', () => {
 
     renderWithLocale(
       <ProblemGroupSolver title="Quiz" statementMd="" members={members} descriptors={descriptors}
-        answersByMember={restored.answers} flaggedMembers={restored.flagged} attachments={[]}
+        answersByMember={restored.answers} flaggedMembers={restored.flagged} files={{}}
         onMemberAnswerChange={vi.fn()} onToggleFlag={vi.fn()} onAttachmentsChange={vi.fn()}
         submitting={false} onSubmitGroup={vi.fn()} />,
     );
@@ -247,7 +247,7 @@ describe('ProblemGroupSolver', () => {
         { ...pureObjectiveMembers[0], public_problem_config: undefined },
         { ...pureObjectiveMembers[1], statement_md: '' },
       ]} descriptors={{ [descriptorKey('builtin.objective', '1.0.0')]: desc }}
-        answersByMember={{ m2: { boolean_answer: false } }} flaggedMembers={[]} attachments={[]}
+        answersByMember={{ m2: { boolean_answer: false } }} flaggedMembers={[]} files={{}}
         onMemberAnswerChange={vi.fn()} onToggleFlag={vi.fn()} onAttachmentsChange={vi.fn()}
         submitting={false} onSubmitGroup={vi.fn()} onRetryMember={retry} />,
     );

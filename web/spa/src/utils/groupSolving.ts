@@ -1,5 +1,6 @@
 import { extractAllowedLanguages } from '../components/widgets/AnswerInputRenderer';
 import type {
+  AnswerAttachment,
   GroupRevisionMemberPublicView,
   PluginUIDescriptor,
 } from '../types/api';
@@ -10,6 +11,7 @@ import { checkSubjectiveAnswer, type AnswerCheck } from './subjectiveAnswer';
 export interface GroupDraftState {
   answers: Record<string, Record<string, unknown>>;
   flagged: string[];
+  files?: Record<string, AnswerAttachment[]>;
 }
 
 export function descriptorKey(pluginId: string, pluginVersion: string): string {
@@ -62,9 +64,10 @@ export function memberAnswerProgress(
   member: GroupRevisionMemberPublicView,
   answer: Record<string, unknown> | undefined,
   descriptor: PluginUIDescriptor | null | undefined,
+  hasFiles = false,
 ): { answered: number; total: number; text?: AnswerCheck } {
   if (isSubjectivePlugin(member.plugin_id)) {
-    const text = checkSubjectiveAnswer(member.public_problem_config, answer?.text);
+    const text = checkSubjectiveAnswer(member.public_problem_config, answer?.text, hasFiles, answer?.inline_images);
     return { answered: text.state === 'pending' ? 0 : 1, total: 1, text };
   }
   if (isObjectivePlugin(member.plugin_id)) {
@@ -87,17 +90,30 @@ export function buildGroupSubmissionContent(
   members: GroupRevisionMemberPublicView[],
   answersByMember: Record<string, Record<string, unknown>>,
   descriptors: Record<string, PluginUIDescriptor | null>,
+  files?: GroupDraftState['files'],
 ): Record<string, Record<string, unknown>> {
   const out: Record<string, Record<string, unknown>> = {};
   for (const m of members) {
     const desc = descriptors[descriptorKey(m.plugin_id, m.plugin_version)];
     const ans = answersByMember[m.member_id];
     // A partially filled member is still gradable. Omit only genuinely empty answers.
-    if (ans && memberAnswerProgress(m, ans, desc).answered > 0) {
-      out[m.member_id] = ans;
+    if (files?.[m.member_id]?.length || (ans && memberAnswerProgress(m, ans, desc).answered > 0)) {
+      out[m.member_id] = m.public_problem_config?.answer_mode === 'file' ? {} : ans;
     }
   }
   return out;
+}
+
+export function restoredFiles(previous?: AnswerAttachment[]) {
+  const files: Record<string, AnswerAttachment[]> = Object.create(null);
+  for (const file of previous ?? []) {
+    if (file.member_id) (files[file.member_id] ??= []).push(file);
+  }
+  return files;
+}
+
+export function groupAttachments(members: GroupRevisionMemberPublicView[], files: NonNullable<GroupDraftState['files']>) {
+  return members.flatMap(({ member_id }) => files[member_id]?.map(file => ({ ...file, member_id })) ?? []);
 }
 
 export function mergePreservedGroupAnswers(

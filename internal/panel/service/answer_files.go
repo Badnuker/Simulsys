@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/yuin/goldmark/ast"
@@ -79,15 +80,20 @@ func (s *SubmissionService) practiceRevision(ctx context.Context, actor *auth.Pr
 
 // A user can submit the same upload again on this paper, but not move a CAS
 // reference between practice, assessment items, or attempts.
-func uploadScope(sub store.Submission) string {
+func uploadScope(sub store.Submission, memberID string) string {
 	scope := sub.ProblemRevisionID.String()
 	if sub.AssessmentID != nil {
 		scope += "/" + sub.AssessmentID.String() + "/" + sub.AssessmentItemID.String() + "/" + sub.AssessmentAttemptID.String()
+	}
+	if memberID != "" {
+		scope += "/member/" + url.PathEscape(memberID) + "/answer"
 	}
 	return scope
 }
 
 type UploadTarget struct {
+	Other                 []string
+	MemberID              string
 	AssessmentID, ItemID  uuid.UUID
 	ProblemID, RevisionID uuid.UUID
 	Name                  string
@@ -135,11 +141,28 @@ func (s *SubmissionService) AuthorizeAttachment(ctx context.Context, actor *auth
 			}
 		}
 		limit.MaxBytes = s.blobs.Quotas().MaxSubmissionAttachment
+		sub.ProblemRevisionID = rev.ID
 		if rev.ProblemKind == store.ProblemKindGroup {
-			if target.InlineImage {
-				return ErrForbidden
+			members, err := s.problems.ListGroupRevisionMembersTx(ctx, tx, rev.ID)
+			if err != nil {
+				return err
 			}
-			return nil
+			var pin uuid.UUID
+			for _, member := range members {
+				if member.MemberID == target.MemberID {
+					pin = member.ChildProblemRevisionID
+					break
+				}
+			}
+			if pin == uuid.Nil {
+				return fmt.Errorf("%w: unknown group member", ErrInvalidInput)
+			}
+			rev, err = s.problems.GetRevisionTx(ctx, tx, pin)
+			if err != nil {
+				return err
+			}
+		} else if target.MemberID != "" {
+			return fmt.Errorf("%w: unexpected group member", ErrInvalidInput)
 		}
 		plugin, manifest, err := decodeStoredPlugin(s.pluginSvc.plugins.GetForSubmissionTx(ctx, tx, rev.PluginID, rev.PluginVersion))
 		if err != nil {
@@ -148,39 +171,53 @@ func (s *SubmissionService) AuthorizeAttachment(ctx context.Context, actor *auth
 		if !plugin.Enabled {
 			return ErrForbidden
 		}
-		if !manifest.AnswerFilePolicy {
+		if !manifest.AnswerFilePolicy && target.MemberID == "" {
 			if target.InlineImage {
 				return ErrForbidden
 			}
 			return nil
 		}
-		sub.ProblemRevisionID = rev.ID
-		limit.Scope = uploadScope(sub)
+		scope := uploadScope(sub, target.MemberID)
+		limit.Scope = scope
 		var rules answerfiles.Rules
-		if err := json.Unmarshal(rev.ProblemConfigJSON, &rules); err != nil {
+		if err := decodeFilePolicy(rev.ProblemConfigJSON, manifest, &rules); err != nil {
 			return err
 		}
 		platform := AnswerFileLimits(s.blobs.Quotas())
 		limits := rules.Effective(platform)
 		if target.InlineImage {
 			var online answertext.Rules
-			if !supportsAnswerText(manifest) || rules.AnswerMode == "file" || json.Unmarshal(rev.ProblemConfigJSON, &online) != nil || !online.ImagesAllowed() {
+			if !manifest.AnswerFilePolicy || !supportsAnswerText(manifest) || rules.AnswerMode == "file" || json.Unmarshal(rev.ProblemConfigJSON, &online) != nil || !online.ImagesAllowed() {
 				return fmt.Errorf("%w: inline images are disabled", ErrInvalidInput)
 			}
-			limit.Scope = imageScope(sub)
+			limit.Scope = scope + "/inline"
 		} else if !rules.Allows(target.Name) {
 			return fmt.Errorf("%w: attachment name or type not allowed", ErrInvalidInput)
 		}
 		if len(target.Attached) > limits.Count || !target.InlineImage && len(target.Attached) == limits.Count {
 			return fmt.Errorf("%w: too many attachments", ErrInvalidInput)
 		}
-		used, err := checkUploads(ctx, tx, sub, rules, limits, target.Attached, nil)
+		used, err := checkUploads(ctx, tx, sub, scope, rules, limits, target.Attached, nil)
 		if err != nil {
 			return err
 		}
 		remaining := platform.TotalBytes - used
+		if len(target.Other) > 0 {
+			ids, err := uploadIDs(target.Other)
+			if err != nil {
+				return err
+			}
+			count, size, err := store.SiblingUploadUsage(ctx, tx, sub.UserID, uploadScope(sub, "")+"/member/", scope, ids, sub.CreatedAt)
+			if err != nil {
+				return err
+			}
+			if !target.InlineImage && count+len(target.Attached) >= platform.Count {
+				return blobstore.ErrQuotaExceeded
+			}
+			remaining -= size
+		}
 		if len(target.Images) != 0 {
-			images, err := scopedUploads(ctx, tx, sub, imageScope(sub), target.Images)
+			images, err := scopedUploads(ctx, tx, sub, scope+"/inline", target.Images)
 			if err != nil {
 				return err
 			}
@@ -200,9 +237,16 @@ func (s *SubmissionService) AuthorizeAttachment(ctx context.Context, actor *auth
 	return limit, assessmentError(err)
 }
 
-func (s *SubmissionService) checkAnswerFiles(ctx context.Context, tx pgx.Tx, sub store.Submission, rev store.ProblemRevision, payload AnswerPayload) error {
+func decodeFilePolicy(raw []byte, manifest PluginManifest, rules *answerfiles.Rules) error {
+	if !manifest.AnswerFilePolicy {
+		return nil
+	}
+	return json.Unmarshal(raw, rules)
+}
+
+func (s *SubmissionService) checkAnswerFiles(ctx context.Context, tx pgx.Tx, sub store.Submission, rev store.ProblemRevision, manifest PluginManifest, scope string, payload AnswerPayload) error {
 	var rules answerfiles.Rules
-	if err := json.Unmarshal(rev.ProblemConfigJSON, &rules); err != nil {
+	if err := decodeFilePolicy(rev.ProblemConfigJSON, manifest, &rules); err != nil {
 		return err
 	}
 	limits := rules.Effective(AnswerFileLimits(s.blobs.Quotas()))
@@ -213,15 +257,15 @@ func (s *SubmissionService) checkAnswerFiles(ctx context.Context, tx pgx.Tx, sub
 	for i, a := range payload.Attachments {
 		ids[i] = a.ReferenceID
 	}
-	_, err := checkUploads(ctx, tx, sub, rules, limits, ids, payload.Attachments)
+	_, err := checkUploads(ctx, tx, sub, scope, rules, limits, ids, payload.Attachments)
 	return err
 }
 
-func checkUploads(ctx context.Context, tx pgx.Tx, sub store.Submission, rules answerfiles.Rules, limits answerfiles.Limits, refs []string, claims []AnswerAttachment) (int64, error) {
+func checkUploads(ctx context.Context, tx pgx.Tx, sub store.Submission, scope string, rules answerfiles.Rules, limits answerfiles.Limits, refs []string, claims []AnswerAttachment) (int64, error) {
 	if len(refs) == 0 {
 		return 0, nil
 	}
-	uploads, err := scopedUploads(ctx, tx, sub, uploadScope(sub), refs)
+	uploads, err := scopedUploads(ctx, tx, sub, scope, refs)
 	if err != nil {
 		return 0, err
 	}
@@ -249,13 +293,9 @@ func checkUploads(ctx context.Context, tx pgx.Tx, sub store.Submission, rules an
 }
 
 func scopedUploads(ctx context.Context, tx pgx.Tx, sub store.Submission, scope string, refs []string) ([]store.AnswerUpload, error) {
-	ids := make([]uuid.UUID, len(refs))
-	for i, ref := range refs {
-		id, err := uuid.Parse(ref)
-		if err != nil || id.String() != ref {
-			return nil, fmt.Errorf("%w: invalid upload reference", ErrInvalidInput)
-		}
-		ids[i] = id
+	ids, err := uploadIDs(refs)
+	if err != nil {
+		return nil, err
 	}
 	uploads, err := store.AnswerUploads(ctx, tx, sub.UserID, scope, ids, sub.CreatedAt)
 	if err != nil {
@@ -267,9 +307,19 @@ func scopedUploads(ctx context.Context, tx pgx.Tx, sub store.Submission, scope s
 	return uploads, nil
 }
 
-func imageScope(sub store.Submission) string { return uploadScope(sub) + "/inline" }
+func uploadIDs(refs []string) ([]uuid.UUID, error) {
+	ids := make([]uuid.UUID, len(refs))
+	for i, ref := range refs {
+		id, err := uuid.Parse(ref)
+		if err != nil || id.String() != ref {
+			return nil, fmt.Errorf("%w: invalid upload reference", ErrInvalidInput)
+		}
+		ids[i] = id
+	}
+	return ids, nil
+}
 
-func checkInlineImages(ctx context.Context, tx pgx.Tx, sub store.Submission, content answertext.Content) ([]blobstore.SubmissionAttachmentClaim, error) {
+func checkInlineImages(ctx context.Context, tx pgx.Tx, sub store.Submission, scope string, content answertext.Content) ([]blobstore.SubmissionAttachmentClaim, error) {
 	// A reference in a code block, a link, or an unused upload is not an answer.
 	refs := make([]string, 0, len(content.InlineImages))
 	seen := make(map[string]bool, len(content.InlineImages))
@@ -287,7 +337,7 @@ func checkInlineImages(ctx context.Context, tx pgx.Tx, sub store.Submission, con
 	if len(refs) != len(content.InlineImages) {
 		return nil, fmt.Errorf("%w: unused inline image", ErrInvalidInput)
 	}
-	scope := imageScope(sub)
+	scope += "/inline"
 	uploads, err := scopedUploads(ctx, tx, sub, scope, refs)
 	if err != nil {
 		return nil, err

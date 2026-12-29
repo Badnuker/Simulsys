@@ -46,7 +46,7 @@ export function useInlineImageUpload({ editor, text, context, trial, attachments
   useLayoutEffect(() => {
     setError(undefined);
     return () => pending.current?.();
-  }, [attachments, context?.assessmentId, context?.itemId, context?.problemId, context?.revisionId,
+  }, [attachments, context?.assessmentId, context?.itemId, context?.memberId, context?.problemId, context?.revisionId,
     trial?.edited, trial?.files, trial?.images, trial?.platform]);
 
   async function insert(files: FileList) {
@@ -112,7 +112,7 @@ export function useInlineImageUpload({ editor, text, context, trial, attachments
       // A slow upload must not overwrite edits made after pasting.
       latest.current.onChange(insertMarkup(markup), { ...latest.current.images, ...receipts });
     } catch (err) {
-      if (pending.current === finish) setError(t(err instanceof ApiError && err.status === 413 ? 'answerControl.imageLimit'
+      if (pending.current === finish) setError(t(err instanceof ApiError && err.status === 413 ? (context?.memberId ? 'groupSolving.quota' : 'answerControl.imageLimit')
         : err instanceof ApiError && (err.status === 403 || err.status === 409) ? 'answerFiles.denied' : 'answerControl.imageFailed'));
     } finally { finish(); }
   }

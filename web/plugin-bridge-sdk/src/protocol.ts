@@ -18,6 +18,7 @@ export interface ClientValidationError {
 }
 
 export interface AttachmentRef {
+  reference_id?: string;
   name: string;
   sha256: string;
   size_bytes: number;

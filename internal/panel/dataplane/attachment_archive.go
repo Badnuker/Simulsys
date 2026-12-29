@@ -23,7 +23,7 @@ func (h *Handler) handleAttachmentArchive(w http.ResponseWriter, r *http.Request
 		httpapi.WriteError(w, r, http.StatusForbidden, httpapi.CodeForbidden, "attachment download not authorized", nil)
 		return
 	}
-	files, err := h.submissionAuthz.DownloadableAttachments(r.Context(), principal, r.PathValue("submission_id"), r.URL.Query()["ref"])
+	files, err := h.submissionAuthz.DownloadableAttachments(r.Context(), principal, r.PathValue("submission_id"), r.URL.Query().Get("member_id"), r.URL.Query()["ref"])
 	if err != nil {
 		httpapi.WriteError(w, r, http.StatusInternalServerError, httpapi.CodeInternalError, "attachment authorization failed", nil)
 		return

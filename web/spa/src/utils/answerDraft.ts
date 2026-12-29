@@ -28,21 +28,23 @@ function readDraft(key: string, group: boolean, legacy: boolean): AnswerDraft | 
   const draft = legacy ? (group ? { group: data } : { content: data }) : data;
   validateDraft ??= createAjv().compile<AnswerDraft>({
     type: 'object',
+    definitions: { files: {
+      type: 'array', items: {
+        type: 'object', required: ['name', 'sha256', 'size_bytes'],
+        properties: { name: { type: 'string' }, sha256: { type: 'string' }, size_bytes: { type: 'integer', minimum: 0 } },
+      },
+    } },
     properties: {
       content: { type: 'object' },
       group: {
         type: 'object', required: ['answers', 'flagged'],
         properties: {
+          files: { type: 'object', additionalProperties: { $ref: '#/definitions/files' } },
           answers: { type: 'object', additionalProperties: { type: 'object' } },
           flagged: { type: 'array', items: { type: 'string' } },
         },
       },
-      attachments: {
-        type: 'array', items: {
-          type: 'object', required: ['name', 'sha256', 'size_bytes'],
-          properties: { name: { type: 'string' }, sha256: { type: 'string' }, size_bytes: { type: 'integer', minimum: 0 } },
-        },
-      },
+      attachments: { $ref: '#/definitions/files' },
     },
   });
   return validateDraft(draft) ? draft : null;
@@ -55,7 +57,7 @@ function draftAddress({ userId, assessment, problemId }: DraftScope, revisionId:
 
 // Navigation flags by themselves are not a draft to hand in.
 export function hasAnswerEdits(edits: AnswerDraft) {
-  return !!(edits.content || edits.attachments || (edits.group && Object.keys(edits.group.answers).length));
+  return !!(edits.content || edits.attachments || edits.group?.files || (edits.group && Object.keys(edits.group.answers).length));
 }
 
 export function savedAssessmentDraft(item: AssessmentItem, attempt: AssessmentAttempt) {

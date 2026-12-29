@@ -3,6 +3,8 @@ import { memberImageSource, ProblemImageSource } from '../../contexts/ProblemIma
 import type { AttachmentUploadContext } from '../../api/submissions';
 import { useLocale } from '../../contexts/LocaleContext';
 import type { AnswerAttachment, GroupRevisionMemberPublicView, PluginUIDescriptor } from '../../types/api';
+import { useFileLimits } from '../../utils/answerFiles';
+import { formatBytes } from '../../utils/format';
 import { isAnswerReady } from '../../utils/answerReadiness';
 import {
   buildInitialMemberAnswer,
@@ -31,8 +33,8 @@ export interface ProblemGroupSolverProps {
   onToggleFlag: (memberId: string) => void;
   onRetryMember?: (memberId: string) => void;
   canRetryMember?: (memberId: string) => boolean;
-  attachments?: AnswerAttachment[];
-  onAttachmentsChange?: (next: AnswerAttachment[]) => void;
+  files?: Record<string, AnswerAttachment[]>;
+  onAttachmentsChange?: (id: string, next: AnswerAttachment[]) => void;
   onSubmitGroup?: () => void;
   submitting?: boolean;
   readOnly?: boolean;
@@ -48,6 +50,8 @@ export interface ProblemGroupSolverProps {
   renderMemberFeedback?: (memberId: string) => ReactNode;
 }
 
+const noFiles: AnswerAttachment[] = [];
+
 const kindLabels = {
   single_choice: 'authoring.objective.kindSingleChoice',
   multi_choice: 'authoring.objective.kindMultiChoice',
@@ -57,7 +61,7 @@ const kindLabels = {
 
 export function ProblemGroupSolver({
   title, statementMd, members, descriptors, answersByMember, flaggedMembers,
-  onMemberAnswerChange, onToggleFlag, onRetryMember, canRetryMember, attachments = [], onAttachmentsChange,
+  onMemberAnswerChange, onToggleFlag, onRetryMember, canRetryMember, files, onAttachmentsChange,
   onSubmitGroup, submitting = false, readOnly = false, draftSavedLocally, submitError,
   practice = false, invalidAnswer,
   uploadContext, footerMeta, preview = false, resetKey = 0, previewIssues, renderMemberFeedback,
@@ -67,6 +71,7 @@ export function ProblemGroupSolver({
   const groupImages = useContext(ProblemImageSource);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [clears, setClears] = useState<Record<string, number>>({});
+  const [uploading, setUploading] = useState<Record<string, boolean>>({});
   const [confirmOpen, setConfirmOpen] = useState(false);
   const pure = isPureObjectiveGroup(members);
   const locked = readOnly || submitting;
@@ -87,12 +92,13 @@ export function ProblemGroupSolver({
     };
   }), [members, descriptors, previewIssues, t]);
 
+  const limits = useFileLimits(!preview && !!uploadContext && questions.some(q => q.descriptor?.ui_schema?.answer_input?.attachments_widget === 'attachment_uploader'));
   const flagged = useMemo(() => new Set(flaggedMembers), [flaggedMembers]);
   const rows = questions.map((q) => {
-    const progress = q.issue ? null : memberAnswerProgress(q.member, answersByMember[q.id], q.descriptor);
+    const progress = q.issue ? null : memberAnswerProgress(q.member, answersByMember[q.id], q.descriptor, !!files?.[q.id]?.length);
     const state = progress?.text?.state ?? (!progress ? 'failed' : !progress.answered ? 'pending'
       : progress.answered < progress.total ? 'partial' : 'completed');
-    const status = progress?.text?.issue ? `${t(`groupSolving.${state}`)} · ${t(progress.text.issue)}`
+    const status = progress?.text?.issue ? [t(`groupSolving.${state}`), t(progress.text.issue), progress.text.fileIssue && t(progress.text.fileIssue)].filter(Boolean).join(' · ')
       : progress && state === 'partial' ? `${t('groupSolving.partial')} ${progress.answered} / ${progress.total}`
         : t(`groupSolving.${state}`);
     return { ...q, state, status, text: progress?.text, flagged: flagged.has(q.id) };
@@ -149,12 +155,11 @@ export function ProblemGroupSolver({
                   <span className="group-weight">{member.points} {t('problems.pointsUnit')}</span>
                   {state === 'partial' && <span className="badge badge-warn" data-testid={`group-member-progress-${id}`}>{status}</span>}
                   <div className="group-actions">
-                    {!issue && feedback == null && !readOnly && state !== 'pending' && (
+                    {!issue && feedback == null && !readOnly && (state !== 'pending' || uploading[id]) && (
                       <button type="button" className="btn btn-xs" data-testid={`clear-member-${id}`} disabled={locked}
                         onClick={() => {
-                          if (descriptor?.ui_slots?.answer_input) {
-                            setClears((prev) => ({ ...prev, [id]: (prev[id] ?? 0) + 1 }));
-                          }
+                          setClears((prev) => ({ ...prev, [id]: (prev[id] ?? 0) + 1 }));
+                          onAttachmentsChange?.(id, []);
                           onMemberAnswerChange(id, descriptor?.ui_schema?.answer_input?.widget === 'markdown_editor'
                             ? { text: '' } : buildInitialMemberAnswer(member, descriptor));
                         }}>
@@ -198,12 +203,23 @@ export function ProblemGroupSolver({
                       {feedback}
                     </>
                   ) : (
-                    <AnswerInputSlot descriptor={descriptor} publicProblemConfig={config} statementMd={member.statement_md}
+                    <AnswerInputSlot key={clears[id] ?? 0} descriptor={descriptor} publicProblemConfig={config} statementMd={member.statement_md}
                       resetKey={resetKey + (clears[id] ?? 0)}
                       showStatement embedded preview={preview} value={answersByMember[id] ?? {}}
-                      errors={invalidAnswer?.path === `/${id}/text` ? [invalidAnswer] : undefined}
-                      attachments={attachments} onChange={(answer) => onMemberAnswerChange(id, answer)}
-                      onAttachmentsChange={onAttachmentsChange} readOnly={locked} uploadContext={uploadContext} />
+                      errors={invalidAnswer && invalidAnswer.path === `/${id}/${invalidAnswer.field}` ? [invalidAnswer] : undefined}
+                      attachments={files?.[id] ?? noFiles} onChange={(answer) => onMemberAnswerChange(id, answer)}
+                      onAttachmentsChange={onAttachmentsChange && (next => onAttachmentsChange(id, next))} readOnly={locked}
+                      uploadContext={uploadContext && {
+                        ...uploadContext, memberId: id,
+                        onUploading: busy => {
+                          setUploading(active => ({ ...active, [id]: busy }));
+                          uploadContext.onUploading?.(busy);
+                        },
+                        otherUploads: () => members.flatMap(({ member_id }) => member_id === id ? [] : [
+                          ...(files?.[member_id] ?? []).map(file => file.reference_id),
+                          ...Object.keys(answersByMember[member_id]?.inline_images ?? {}),
+                        ]),
+                      }} />
                   )}
                 </div>
                 </ProblemImageSource.Provider>
@@ -241,6 +257,7 @@ export function ProblemGroupSolver({
             {rows.some((row) => row.issue) && <span data-state="failed">{t('groupSolving.failed')}</span>}
             {flagged.size > 0 && <span data-flagged="true" data-testid="group-flagged-count">{t('groupSolving.flaggedCount', { count: flagged.size })}</span>}
           </div>
+          {limits && <p className="group-muted">{t('groupSolving.fileLimits', { count: limits.count, total: formatBytes(limits.total_bytes) })}</p>}
           {footerMeta && <p className="group-muted">{footerMeta}</p>}
           {submitError && <div className="alert alert-err" role="alert">{submitError}</div>}
           {!preview && (

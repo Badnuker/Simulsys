@@ -574,7 +574,6 @@ func (s *Scheduler) tryDispatchWorkUnit(ctx context.Context, wu *queuedWork, rou
 		effectiveAnswerPayload = lockedEval.MemberAnswerPayloadJSON
 	}
 	allowedSHAs := mergeCapabilities(
-		extractAnswerAttachmentSHA256s(sub.AnswerPayloadJSON),
 		extractAnswerAttachmentSHA256s(effectiveAnswerPayload),
 		inputAllowedSHAs,
 	)

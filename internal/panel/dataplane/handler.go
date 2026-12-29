@@ -151,7 +151,7 @@ func (h *Handler) handleUploadAttachment(w http.ResponseWriter, r *http.Request)
 
 	limit := service.UploadAllowance{MaxBytes: h.blobSvc.Quotas().MaxSubmissionAttachment}
 	if r.PathValue("problem_id") != "" || r.PathValue("assessment_id") != "" {
-		target := service.UploadTarget{Name: name, Attached: query["attached"], InlineImage: inline, Images: query["image"]}
+		target := service.UploadTarget{MemberID: query.Get("member_id"), Other: query["other"], Name: name, Attached: query["attached"], InlineImage: inline, Images: query["image"]}
 		for key, dst := range map[string]*uuid.UUID{"assessment_id": &target.AssessmentID, "item_id": &target.ItemID, "problem_id": &target.ProblemID, "revision_id": &target.RevisionID} {
 			if raw := r.PathValue(key); raw != "" {
 				id, err := uuid.Parse(raw)
@@ -284,7 +284,7 @@ func (h *Handler) handleDownloadSubmissionArtifact(w http.ResponseWriter, r *htt
 		return
 	}
 
-	allowed, err := h.submissionAuthz.CanDownloadSubmissionArtifact(r.Context(), principal, submissionID, digest)
+	allowed, err := h.submissionAuthz.CanDownloadSubmissionArtifact(r.Context(), principal, submissionID, digest, r.URL.Query().Get("member_id"))
 	if err != nil {
 		httpapi.WriteError(w, r, http.StatusInternalServerError, httpapi.CodeInternalError, "artifact authorization failed", nil)
 		return

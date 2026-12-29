@@ -167,7 +167,7 @@ export function AnswerInputRenderer({
         config={subjectiveConfig}
         attachments={attachments}
         images={inlineImages}
-        uploadContext={!embedded && !preview && uploading !== 'attachment' ? upload('inline') : undefined}
+        uploadContext={!preview && uploading !== 'attachment' ? upload('inline') : undefined}
         errors={errors}
         readOnly={readOnly}
         onChange={(text, receipts = inlineImages) => {
@@ -205,6 +205,7 @@ export function AnswerInputRenderer({
       {showAttachments && (
         <AttachmentUploaderWidget
           attachments={attachments}
+          validationError={errors?.find(error => error.field === 'attachments')}
           onChange={onAttachmentsChange}
           uploadContext={upload('attachment')}
           rules={subjectiveConfig?.answer_mode ? subjectiveConfig : undefined}

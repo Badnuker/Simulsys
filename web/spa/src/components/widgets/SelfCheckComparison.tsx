@@ -32,10 +32,10 @@ export function SelfCheckComparison({ submission, report, evaluationId, memberId
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 340px), 1fr))', gap: '16px', overflowWrap: 'anywhere' }}>
         <section aria-label={ownLabel} className="card card-pad">
           <strong>{ownLabel}</strong>
-          {typeof online?.text === 'string' ? <AnswerMarkdown text={online.text} images={online.inline_images}
+          {typeof online?.text === 'string' ? <AnswerMarkdown text={online.text} images={submission.file_download_restricted ? undefined : online.inline_images} memberId={memberId}
             config={paper.public_problem_config} submissionId={submission.id} problemImages={images} />
-            : memberId && <p>{t('groupReport.memberUnanswered')}</p>}
-          {!memberId && <AnswerAttachments submission={submission} />}
+            : memberId && !answer?.attachments?.some(file => file.member_id === memberId) && <p>{t('groupReport.memberUnanswered')}</p>}
+          <AnswerAttachments submission={submission} memberId={memberId} />
         </section>
         <section aria-label={referenceLabel} className="card card-pad">
           <strong>{referenceLabel}</strong>

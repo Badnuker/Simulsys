@@ -20,6 +20,7 @@ import (
 
 // SubmissionAttachmentClaim describes a single user-uploaded attachment referenced by an Answer Payload.
 type SubmissionAttachmentClaim struct {
+	MemberID    string
 	InlineImage bool
 	Scope       string
 	SHA256      string
@@ -49,6 +50,8 @@ func (s *Service) BindSubmissionAttachmentsTx(
 	remaining := s.quotas.MaxSubmissionTotal
 	digests := make(map[string]SubmissionAttachmentClaim, len(attachments))
 	keys := make([]string, 0, len(attachments))
+	// Lock bytes once, but retain a separate authorization for every member.
+	members := make(map[string]map[string]struct{})
 	for _, att := range attachments {
 		if !att.InlineImage {
 			files++
@@ -65,6 +68,10 @@ func (s *Service) BindSubmissionAttachmentsTx(
 		if err != nil {
 			return fmt.Errorf("%w: invalid attachment digest", ErrInvalidSubmissionAttachment)
 		}
+		if members[norm] == nil {
+			members[norm] = make(map[string]struct{})
+		}
+		members[norm][att.MemberID] = struct{}{}
 		if claim, exists := digests[norm]; exists {
 			// Different references may point to identical bytes. Check each
 			// additional scope, but take only one CAS lock per digest.
@@ -109,15 +116,18 @@ func (s *Service) BindSubmissionAttachmentsTx(
 		if !owned || obj.SizeBytes != claim.SizeBytes {
 			return fmt.Errorf("%w: attachment is not a live upload of the declared size by this user", ErrInvalidSubmissionAttachment)
 		}
-		if err := s.dbStore.InsertReferenceTx(ctx, tx, store.BlobReference{
-			ID:         uuidv7.NewAt(now),
-			BlobSHA256: digest,
-			OwnerType:  store.BlobOwnerSubmissionAttachment,
-			OwnerID:    subOwner,
-			Visibility: store.BlobVisibilityPublic,
-			CreatedAt:  now,
-		}); err != nil {
-			return err
+		for member := range members[digest] {
+			if err := s.dbStore.InsertReferenceTx(ctx, tx, store.BlobReference{
+				UploadScope: member,
+				ID:          uuidv7.NewAt(now),
+				BlobSHA256:  digest,
+				OwnerType:   store.BlobOwnerSubmissionAttachment,
+				OwnerID:     subOwner,
+				Visibility:  store.BlobVisibilityPublic,
+				CreatedAt:   now,
+			}); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

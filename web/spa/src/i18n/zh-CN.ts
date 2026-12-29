@@ -1409,6 +1409,8 @@ export const zhCN = {
     previewTrueFalseFixed: '判断题固定顺序：正确 / 错误',
   },
   groupSolving: {
+    fileLimits: '每题分别上传。整组最多 {count} 个附件，合计不超过 {total}（含正文图片大小）。',
+    quota: '超出整组文件配额，请先移除部分附件或正文图片。',
     sharedMaterialTitle: '公共材料',
     memberNavTitle: '题目导航',
     flagUncertain: '标记不确定',

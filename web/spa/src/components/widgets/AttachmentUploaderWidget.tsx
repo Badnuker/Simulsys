@@ -15,6 +15,7 @@ export interface AttachmentUploaderWidgetProps {
     limits?: AttachmentLimits | null;
     change: (files: File[]) => void;
   };
+  validationError?: { message: string };
   onChange?: (next: AnswerAttachment[]) => void;
   preview?: boolean;
   uploadContext?: AttachmentUploadContext;
@@ -73,6 +74,7 @@ const empty: AnswerAttachment[] = [];
 export function AttachmentUploaderWidget({
   attachments = empty,
   trial,
+  validationError,
   onChange,
   uploadContext,
   rules,
@@ -84,6 +86,7 @@ export function AttachmentUploaderWidget({
 }: AttachmentUploaderWidgetProps) {
   const { t } = useLocale();
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const choose = useRef<HTMLButtonElement>(null);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -96,6 +99,9 @@ export function AttachmentUploaderWidget({
   const disabledReason = preview && !trial ? t('answerControl.previewUploadsDisabled')
     : !onChange && !trial ? t('answerControl.uploadsDisabled')
     : rules && !limits ? t(limits === null ? 'answerFiles.unavailable' : 'common.loading') : undefined;
+  useEffect(() => {
+    if (validationError && !disabledReason) choose.current?.focus();
+  }, [validationError, disabledReason]);
   const pending = useRef<(() => void) | null>(null);
   useEffect(() => {
     setError(null);
@@ -149,7 +155,8 @@ export function AttachmentUploaderWidget({
       onChange(next);
     } catch (err) {
       if (pending.current !== finish) return;
-      setError(t(err instanceof ApiError && (err.status === 403 || err.status === 409) ? 'answerFiles.denied'
+      setError(t(uploadContext?.memberId && err instanceof ApiError && err.status === 413 ? 'groupSolving.quota'
+        : err instanceof ApiError && (err.status === 403 || err.status === 409) ? 'answerFiles.denied'
         : err instanceof ApiError && (err.status === 413 || err.status === 400) ? 'answerFiles.changed'
         : 'widgets.attachmentUploadFailed'));
     } finally {
@@ -217,6 +224,7 @@ export function AttachmentUploaderWidget({
               type="button"
               className="btn btn-sm"
               disabled={Boolean(disabledReason) || uploading || (maxAttachments > 0 && listed.length >= maxAttachments)}
+              ref={choose}
               onClick={() => inputRef.current?.click()}
             >
               {trial ? t('answerFiles.choose') : uploading ? t('widgets.uploading') : t('widgets.uploadButton')}
@@ -225,9 +233,9 @@ export function AttachmentUploaderWidget({
         )}
       </div>
 
-      {error && (
+      {(error || validationError) && (
         <div role="alert" className="alert alert-err" data-testid="attachment-error">
-          {error}
+          {error ?? validationError?.message}
         </div>
       )}
 

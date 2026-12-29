@@ -127,6 +127,7 @@ export function createUploadProxy(options: UploadProxyOptions): UploadProxy {
     const uploaded = await submissionsApi.uploadAttachment(file, options.getUploadContext());
     return {
       name: file.name,
+      reference_id: uploaded.reference_id,
       sha256: uploaded.sha256,
       size_bytes: uploaded.size_bytes,
       kind: 'blob',

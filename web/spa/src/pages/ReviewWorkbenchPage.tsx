@@ -269,7 +269,7 @@ function ReviewAnswer({ paper, member, config }: { paper: Paper; member?: Member
   const content = member ? payload?.content[member.member_id] : payload?.content;
   const text = content && typeof content === 'object' && 'text' in content && typeof content.text === 'string' ? content.text : '';
   const images = content && typeof content === 'object' && 'inline_images' in content ? content.inline_images : undefined;
-  const check = config?.answer_mode && checkSubjectiveAnswer(config, text, !!payload?.attachments?.length, images);
+  const check = config?.answer_mode && checkSubjectiveAnswer(config, text, !!payload?.attachments?.some(file => file.member_id === member?.member_id), images);
   const limits = useFileLimits(!!config && allowsFiles(config));
   return <div className="subjective-scroll">
     <strong>{revision.title}</strong>
@@ -289,9 +289,9 @@ function ReviewAnswer({ paper, member, config }: { paper: Paper; member?: Member
       {check.fileIssue && <strong> · {t(check.fileIssue)}</strong>}
     </div>}
     {check || text ? text && <AnswerMarkdown text={text} images={submission.file_download_restricted ? undefined : images}
-      config={config} submissionId={submission.id} problemImages={source(member?.member_id)} /> : !content ? t('groupReport.memberUnanswered')
+      config={config} memberId={member?.member_id} submissionId={submission.id} problemImages={source(member?.member_id)} /> : !content ? t('groupReport.memberUnanswered')
       : <pre className="diff-log-box">{JSON.stringify(content, null, 2)}</pre>}
-    <AnswerAttachments submission={submission} />
+    <AnswerAttachments submission={submission} memberId={member?.member_id} />
     {member && <section data-testid="review-member-auto-reference">
       <strong>{t('groupReport.memberAutoResultTitle')}: {formatNormalizedScore(member.effective_normalized_score)}</strong>
       <p>{member.report?.summary || member.summary}</p>

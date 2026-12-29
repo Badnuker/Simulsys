@@ -196,22 +196,35 @@ func AnswerUploads(ctx context.Context, tx pgx.Tx, user uuid.UUID, scope string,
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[AnswerUpload])
 }
 
+// SiblingUploadUsage counts other members' currently selected uploads. Only
+// live references on this paper contribute; binding rechecks the whole payload.
+func SiblingUploadUsage(ctx context.Context, tx pgx.Tx, user uuid.UUID, prefix, scope string, ids []uuid.UUID, now time.Time) (int, int64, error) {
+	var count int
+	var size int64
+	err := tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE right(r.upload_scope,7)<>'/inline'), coalesce(sum(b.size_bytes),0)
+        FROM blob_references r JOIN blob_objects b ON b.sha256=r.blob_sha256
+        WHERE r.owner_type='submission_attachment' AND r.owner_id=$1 AND starts_with(r.upload_scope,$2)
+          AND r.upload_scope NOT IN ($3, $3 || '/inline') AND r.id=ANY($4)
+          AND r.pruned_at IS NULL AND (r.expires_at IS NULL OR r.expires_at>$5) AND b.status='active'`, user.String(), prefix, scope, ids, now).Scan(&count, &size)
+	return count, size, err
+}
+
 // HasVisibleSubmissionArtifact restricts a digest lookup to this submission and its evaluations.
 // When allowDiagnostic is true (Admin only), live diagnostic_overflow artifacts belonging to
 // this submission's evaluation work units are also permitted.
-func (s *BlobStore) HasVisibleSubmissionArtifact(ctx context.Context, sub uuid.UUID, digest string, now time.Time, privileged, afterClose, allowDiagnostic bool) (bool, error) {
+func (s *BlobStore) HasVisibleSubmissionArtifact(ctx context.Context, sub uuid.UUID, digest, memberID string, now time.Time, privileged, afterClose, allowDiagnostic bool) (bool, error) {
 	var allowed bool
 	err := s.pool.QueryRow(ctx, `
 		SELECT EXISTS (SELECT 1 FROM blob_references r WHERE r.blob_sha256=$2 AND r.pruned_at IS NULL
 			AND (r.expires_at IS NULL OR r.expires_at>$3)
 			AND ($4 OR r.visibility='public' OR ($5 AND r.visibility='after_close'))
-			AND ((r.owner_type='submission_attachment' AND r.owner_id=$1::uuid::text)
-				OR (r.owner_type='report_attachment' AND EXISTS (
+			AND ((r.owner_type='submission_attachment' AND r.owner_id=$1::uuid::text AND r.upload_scope=$7)
+				OR ($7='' AND r.owner_type='report_attachment' AND EXISTS (
 					SELECT 1 FROM evaluations e WHERE e.submission_id=$1 AND e.id::text=r.owner_id))
-				OR ($6 AND r.owner_type='diagnostic_overflow' AND EXISTS (
+				OR ($7='' AND $6 AND r.owner_type='diagnostic_overflow' AND EXISTS (
 					SELECT 1 FROM work_units w JOIN evaluations e ON e.id=w.evaluation_id
 					WHERE e.submission_id=$1 AND w.id::text=r.owner_id))))`,
-		sub, digest, now, privileged, afterClose, allowDiagnostic).Scan(&allowed)
+		sub, digest, now, privileged, afterClose, allowDiagnostic, memberID).Scan(&allowed)
 	return allowed, err
 }
 

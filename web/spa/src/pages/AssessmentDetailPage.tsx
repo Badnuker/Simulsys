@@ -754,6 +754,8 @@ export function AssessmentDetailPage() {
                             <GradeReportWidget
                               evaluation={liveEval}
                               submissionId={activeSubId}
+                              submission={reportSubmission}
+                              groupMembers={itemRevision.group_members}
                               descriptor={descriptor}
                               memberDescriptors={memberDescriptors}
                               slotMode={isGrader ? 'review' : 'readonly'}

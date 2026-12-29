@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"simulsys/internal/panel/blobstore"
 	"simulsys/internal/panel/evaluation"
 	"simulsys/internal/panel/rbac"
 	"simulsys/internal/panel/store"
@@ -187,6 +188,16 @@ func (s *SubmissionService) createGroupChildEvaluationTx(
 	return childEval, &workID, nil
 }
 
+func groupFiles(files []AnswerAttachment) map[string][]AnswerAttachment {
+	byMember := make(map[string][]AnswerAttachment)
+	for _, file := range files {
+		id := file.MemberID
+		file.MemberID = ""
+		byMember[id] = append(byMember[id], file)
+	}
+	return byMember
+}
+
 // createGroupSubmissionTx validates a unified Problem Group Submission (content indexed by member_id),
 // creates the top-level Submission and parent Evaluation, and fans out 100% plugin-agnostic child
 // Evaluations + initial Work Units for each frozen Problem Group Member.
@@ -237,6 +248,13 @@ func (s *SubmissionService) createGroupSubmissionTx(
 		return result, nil, err
 	}
 
+	files := groupFiles(canonicalAttachments)
+	for id := range files {
+		if _, ok := validMemberIDs[id]; !ok {
+			return result, nil, fmt.Errorf("%w: unknown attachment member", ErrInvalidInput)
+		}
+	}
+	var claims []blobstore.SubmissionAttachmentClaim
 	prepared := make([]preparedGroupMember, 0, len(members))
 	canonicalContentMap := make(map[string]json.RawMessage, len(members))
 	for _, m := range members {
@@ -260,23 +278,37 @@ func (s *SubmissionService) createGroupSubmissionTx(
 
 		rawAns, exists := rawMemberMap[m.MemberID]
 		trimmedAns := bytes.TrimSpace(rawAns)
-		if _, err := checkTextAnswer(ctx, tx, sub, manifest, childRev, trimmedAns, len(canonicalAttachments) > 0); err != nil {
+		memberFiles := files[m.MemberID]
+		scope := uploadScope(sub, m.MemberID)
+		images, err := checkTextAnswer(ctx, tx, sub, scope, manifest, childRev, trimmedAns, len(memberFiles) > 0)
+		if err != nil {
 			return result, nil, fmt.Errorf("member %s: %w", m.MemberID, err)
 		}
+		for i := range images {
+			images[i].MemberID = m.MemberID
+		}
+		claims = append(claims, images...)
+		if len(memberFiles) > 0 {
+			if err := s.checkAnswerFiles(ctx, tx, sub, childRev, manifest, scope, AnswerPayload{Attachments: memberFiles}); err != nil {
+				return result, nil, fmt.Errorf("member %s: %w", m.MemberID, err)
+			}
+			for _, file := range memberFiles {
+				claims = append(claims, blobstore.SubmissionAttachmentClaim{MemberID: m.MemberID, Scope: scope, SHA256: file.SHA256, SizeBytes: file.SizeBytes})
+			}
+			if !exists || bytes.Equal(trimmedAns, []byte("null")) {
+				trimmedAns = []byte("{}")
+				exists = true
+			}
+		}
 		if !exists || len(trimmedAns) == 0 || bytes.Equal(trimmedAns, []byte("null")) {
-			prepared = append(prepared, preparedGroupMember{
-				member:        m,
-				childRev:      childRev,
-				executionMode: pluginRec.ExecutionMode,
-				answered:      false,
-			})
+			prepared = append(prepared, preparedGroupMember{member: m, childRev: childRev, executionMode: pluginRec.ExecutionMode})
 			continue
 		}
 
 		memberCanonical, _, err := ValidateAndCanonicalizeAnswerPayload(manifest, AnswerPayload{
 			SchemaVersion: sv,
 			Content:       trimmedAns,
-			Attachments:   canonicalAttachments,
+			Attachments:   memberFiles,
 		})
 		if err != nil {
 			return result, nil, fmt.Errorf("%w: member %s: %v", ErrInvalidInput, m.MemberID, err)
@@ -331,7 +363,7 @@ func (s *SubmissionService) createGroupSubmissionTx(
 	if err := s.submissions.SetActiveEvaluationTx(ctx, tx, sub.ID, parentEval.ID); err != nil {
 		return result, nil, err
 	}
-	if err := s.referenceAttachmentsTx(ctx, tx, sub, canonicalAttachments, "", nil); err != nil {
+	if err := s.referenceAttachmentsTx(ctx, tx, sub, nil, "", claims); err != nil {
 		return result, nil, err
 	}
 	sub.ActiveEvaluationID = &parentEval.ID
@@ -662,6 +694,7 @@ func (s *SubmissionService) rejudgeGroupFullTx(
 		}
 	}
 
+	files := groupFiles(envelope.Attachments)
 	prepared := make([]preparedGroupMember, 0, len(members))
 	for _, m := range members {
 		childRev, err := s.problems.GetRevisionTx(ctx, tx, m.ChildProblemRevisionID)
@@ -692,7 +725,7 @@ func (s *SubmissionService) rejudgeGroupFullTx(
 		memberPayloadRaw, err := json.Marshal(AnswerPayload{
 			SchemaVersion: envelope.SchemaVersion,
 			Content:       trimmedAns,
-			Attachments:   envelope.Attachments,
+			Attachments:   files[m.MemberID],
 		})
 		if err != nil {
 			return store.Evaluation{}, nil, err

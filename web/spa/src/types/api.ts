@@ -271,6 +271,7 @@ export interface PluginUIDescriptor {
 }
 
 export interface AnswerAttachment {
+  member_id?: string;
   reference_id?: string;
   artifact_id?: string;
   name: string;

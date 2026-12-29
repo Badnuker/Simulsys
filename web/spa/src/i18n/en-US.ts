@@ -1419,6 +1419,8 @@ export const enUS: TranslationDictionary = {
     previewTrueFalseFixed: 'True / False fixed order: True / False',
   },
   groupSolving: {
+    fileLimits: 'Each question has its own files. Group limit: {count} attachments and {total} in total, including inline images in the size limit.',
+    quota: 'Group file limit exceeded. Remove attachments or inline images before uploading more.',
     sharedMaterialTitle: 'Shared Material',
     memberNavTitle: 'Members',
     flagUncertain: 'Flag Uncertain',

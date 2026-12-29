@@ -5,6 +5,7 @@ import { useLocale } from '../../contexts/LocaleContext';
 import type { TranslationKey } from '../../i18n';
 import type {
   EvaluationView,
+  GroupRevisionMemberPublicView,
   MemberEvaluationView,
   PluginUIDescriptor,
   ReviewKind,
@@ -17,6 +18,8 @@ import { descriptorKey } from '../../utils/groupSolving';
 import { reviewScore, startReviewScore } from '../../utils/reviewValidation';
 import { ReviewScoreFields } from './ReviewScoreFields';
 import { SafeMarkdown } from './SafeMarkdown';
+import { AnswerAttachments } from './AnswerAttachments';
+import { SubmittedAnswer } from './AnswerMarkdown';
 import { SelfCheckComparison } from './SelfCheckComparison';
 import { ReviewFeedback } from './ReviewFeedback';
 import { PluginSlotFrame } from '../plugin/PluginSlotFrame';
@@ -26,6 +29,7 @@ export interface ProblemGroupGradeReportProps {
   evaluation: EvaluationView;
   submissionId: string;
   submission?: SubmissionView;
+  groupMembers?: GroupRevisionMemberPublicView[];
   memberEvaluations: MemberEvaluationView[];
   memberDescriptors?: Record<string, PluginUIDescriptor | null>;
   slotMode?: 'readonly' | 'review';
@@ -57,6 +61,7 @@ export function ProblemGroupGradeReport({
   evaluation,
   submissionId,
   submission,
+  groupMembers,
   memberEvaluations,
   memberDescriptors = {},
   slotMode = 'readonly',
@@ -78,6 +83,7 @@ export function ProblemGroupGradeReport({
   const [scoreDraft, setScoreDraft] = useState(() => startReviewScore());
   const grading = reviewingMember?.manual_grading;
   const groupImages = useContext(ProblemImageSource);
+  const configs = useMemo(() => new Map(groupMembers?.map(member => [member.member_id, member.public_problem_config])), [groupMembers]);
   const result = useMemo(() => reviewScore(grading, reviewKind, scoreDraft), [grading, reviewKind, scoreDraft]);
   const [reviewComment, setReviewComment] = useState('');
   const [reviewInternalNote, setReviewInternalNote] = useState('');
@@ -298,6 +304,11 @@ export function ProblemGroupGradeReport({
             </div>
 
             <div className="card-pad" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              {submission && !m.report?.self_check && <>
+                <SubmittedAnswer submission={submission} memberId={m.member_id} config={configs.get(m.member_id)}
+                  problemImages={`/data/v1/evaluations/${m.evaluation_id}/problem-images`} />
+                <AnswerAttachments submission={submission} memberId={m.member_id} />
+              </>}
               {isRedacted ? (
                 <div className="alert" data-testid={`group-member-redacted-${m.member_id}`}>
                   {t('report.hiddenFeedbackNotice')}

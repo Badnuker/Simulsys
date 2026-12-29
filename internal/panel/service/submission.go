@@ -48,6 +48,7 @@ type SubmissionConfig struct {
 
 // AnswerAttachment is a single attachment entry inside Answer Payload.
 type AnswerAttachment struct {
+	MemberID    string `json:"member_id,omitempty"`
 	ReferenceID string `json:"reference_id,omitempty"`
 	ArtifactID  string `json:"artifact_id,omitempty"`
 	Name        string `json:"name"`
@@ -233,16 +234,22 @@ func (s *SubmissionService) createSubmissionTx(ctx context.Context, tx pgx.Tx, s
 	if err := requireActivatedExecutionMode(pluginRec.ExecutionMode); err != nil {
 		return result, nil, err
 	}
+	for _, file := range payload.Attachments {
+		if file.MemberID != "" {
+			return result, nil, fmt.Errorf("%w: unexpected group member", ErrInvalidInput)
+		}
+	}
 	canonical, attachments, err := ValidateAndCanonicalizeAnswerPayload(manifest, payload)
 	if err != nil {
 		return result, nil, err
 	}
-	images, err := checkTextAnswer(ctx, tx, sub, manifest, rev, payload.Content, len(attachments) > 0)
+	scope := uploadScope(sub, "")
+	images, err := checkTextAnswer(ctx, tx, sub, scope, manifest, rev, payload.Content, len(attachments) > 0)
 	if err != nil {
 		return result, nil, err
 	}
 	if manifest.AnswerFilePolicy {
-		if err := s.checkAnswerFiles(ctx, tx, sub, rev, payload); err != nil {
+		if err := s.checkAnswerFiles(ctx, tx, sub, rev, manifest, scope, payload); err != nil {
 			return result, nil, err
 		}
 	}
@@ -262,9 +269,8 @@ func (s *SubmissionService) createSubmissionTx(ctx context.Context, tx pgx.Tx, s
 	if err := s.submissions.SetActiveEvaluationTx(ctx, tx, sub.ID, ev.ID); err != nil {
 		return result, nil, err
 	}
-	var scope string
-	if manifest.AnswerFilePolicy {
-		scope = uploadScope(sub)
+	if !manifest.AnswerFilePolicy {
+		scope = ""
 	}
 	if err := s.referenceAttachmentsTx(ctx, tx, sub, attachments, scope, images); err != nil {
 		return result, nil, err
@@ -283,7 +289,7 @@ func supportsAnswerText(manifest PluginManifest) bool {
 
 // Assessment submissions keep soft failures for review. Image ownership,
 // unlike a word minimum, is a hard check in every submission context.
-func checkTextAnswer(ctx context.Context, tx pgx.Tx, sub store.Submission, manifest PluginManifest, rev store.ProblemRevision, content []byte, hasAttachments bool) ([]blobstore.SubmissionAttachmentClaim, error) {
+func checkTextAnswer(ctx context.Context, tx pgx.Tx, sub store.Submission, scope string, manifest PluginManifest, rev store.ProblemRevision, content []byte, hasAttachments bool) ([]blobstore.SubmissionAttachmentClaim, error) {
 	if !supportsAnswerText(manifest) {
 		return nil, nil
 	}
@@ -312,7 +318,7 @@ func checkTextAnswer(ctx context.Context, tx pgx.Tx, sub store.Submission, manif
 			return nil, fmt.Errorf("%w: inline images are disabled", ErrInvalidInput)
 		}
 		var err error
-		images, err = checkInlineImages(ctx, tx, sub, answer)
+		images, err = checkInlineImages(ctx, tx, sub, scope, answer)
 		if err != nil {
 			return nil, err
 		}
@@ -1021,21 +1027,21 @@ func (s *SubmissionService) authorizeDownload(ctx context.Context, principal *au
 	return &submissionDownload{sub, role, visibility.AfterClose}, nil
 }
 
-func (s *SubmissionService) visibleArtifact(ctx context.Context, d *submissionDownload, sha256 string) (bool, error) {
-	return s.blobs.HasVisibleSubmissionArtifact(ctx, d.sub.ID, sha256, s.clk.Now(), d.role.IsStaffViewer(), d.afterClose, d.role == rbac.SubmissionRoleAdmin)
+func (s *SubmissionService) visibleArtifact(ctx context.Context, d *submissionDownload, sha256, memberID string) (bool, error) {
+	return s.blobs.HasVisibleSubmissionArtifact(ctx, d.sub.ID, sha256, memberID, s.clk.Now(), d.role.IsStaffViewer(), d.afterClose, d.role == rbac.SubmissionRoleAdmin)
 }
 
 // CanDownloadSubmissionArtifact verifies submission access and the same visibility policy as report reads.
-func (s *SubmissionService) CanDownloadSubmissionArtifact(ctx context.Context, principal *auth.Principal, submissionID, sha256 string) (bool, error) {
+func (s *SubmissionService) CanDownloadSubmissionArtifact(ctx context.Context, principal *auth.Principal, submissionID, sha256, memberID string) (bool, error) {
 	d, err := s.authorizeDownload(ctx, principal, submissionID)
 	if err != nil || d == nil {
 		return false, err
 	}
-	return s.visibleArtifact(ctx, d, sha256)
+	return s.visibleArtifact(ctx, d, sha256, memberID)
 }
 
 // DownloadableAttachments resolves the whole selection against the frozen answer before any bytes are sent.
-func (s *SubmissionService) DownloadableAttachments(ctx context.Context, principal *auth.Principal, submissionID string, refs []string) ([]AnswerAttachment, error) {
+func (s *SubmissionService) DownloadableAttachments(ctx context.Context, principal *auth.Principal, submissionID, memberID string, refs []string) ([]AnswerAttachment, error) {
 	d, err := s.authorizeDownload(ctx, principal, submissionID)
 	if err != nil || d == nil {
 		return nil, err
@@ -1058,7 +1064,7 @@ func (s *SubmissionService) DownloadableAttachments(ctx context.Context, princip
 	}
 	files := answer.Attachments[:0]
 	for _, file := range answer.Attachments {
-		if selected[file.ReferenceID] {
+		if file.MemberID == memberID && selected[file.ReferenceID] {
 			delete(selected, file.ReferenceID)
 			files = append(files, file)
 		}
@@ -1067,7 +1073,7 @@ func (s *SubmissionService) DownloadableAttachments(ctx context.Context, princip
 		return nil, nil
 	}
 	for _, file := range files {
-		if allowed, err := s.visibleArtifact(ctx, d, file.SHA256); err != nil || !allowed {
+		if allowed, err := s.visibleArtifact(ctx, d, file.SHA256, memberID); err != nil || !allowed {
 			return nil, err
 		}
 	}

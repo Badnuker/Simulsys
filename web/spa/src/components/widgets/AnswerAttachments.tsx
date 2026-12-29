@@ -10,10 +10,10 @@ function previewKind(file: Pick<AnswerAttachment, 'name'>) {
   if (/\.pdf$/i.test(file.name)) return 'pdf';
 }
 
-export function AnswerAttachments({ submission }: { submission?: SubmissionView }) {
-  const files = submission?.answer_payload?.attachments;
+export function AnswerAttachments({ submission, memberId }: { submission?: SubmissionView; memberId?: string }) {
+  const files = submission?.answer_payload?.attachments?.filter(file => file.member_id === memberId);
   if (!submission || !files?.length) return null;
-  return <Gallery key={submission.id} files={files} submissionId={submission.id} restricted={submission.file_download_restricted} />;
+  return <Gallery key={`${submission.id}:${memberId}`} files={files} submissionId={submission.id} restricted={submission.file_download_restricted} />;
 }
 
 function Gallery({ files, submissionId, restricted }: { files: AnswerAttachment[]; submissionId: string; restricted?: boolean }) {
@@ -30,7 +30,7 @@ function Gallery({ files, submissionId, restricted }: { files: AnswerAttachment[
     {restricted && <p>{t('attachmentViewer.restricted')}</p>}
     <ul>
       {files.map(file => {
-        const url = submissionsApi.getArtifactDownloadUrl(submissionId, file.sha256);
+        const url = submissionsApi.getArtifactDownloadUrl(submissionId, file.sha256, file.member_id);
         const kind = previewKind(file);
         return <li key={file.reference_id}>
           {!restricted && kind && <button type="button" className="attachment-thumbnail"
@@ -45,7 +45,7 @@ function Gallery({ files, submissionId, restricted }: { files: AnswerAttachment[
       })}
     </ul>
     {!restricted && previews && index >= 0 && <FileViewer file={previews[index]} index={index} count={previews.length}
-      url={submissionsApi.getArtifactDownloadUrl(submissionId, previews[index].sha256)}
+      url={submissionsApi.getArtifactDownloadUrl(submissionId, previews[index].sha256, previews[index].member_id)}
       onSelect={i => setSelected(previews[i])} onClose={() => setSelected(undefined)} />}
   </section>;
 }

@@ -264,7 +264,7 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
       }
       if (url.startsWith('/api/v1/submissions?')) return jsonResp({ submissions: [] });
       if (url === '/data/v1/uploads/attachment-limits') return jsonResp({ count: 5, file_bytes: 1024, total_bytes: 1024 });
-      if (url === '/data/v1/uploads/attachments') return jsonResp({ sha256: 'abc', size_bytes: 5 });
+      if (url === '/data/v1/problems/set/revisions/set-r1/uploads/attachments?member_id=text') return jsonResp({ reference_id: 'receipt', sha256: 'abc', size_bytes: 5 });
       if (url === '/api/v1/problems/set/submissions' && init?.method === 'POST') {
         submitted(JSON.parse(String(init.body)));
         return jsonResp({ error: { code: 'CONFLICT', message: 'Submission rejected' } }, 409);
@@ -300,7 +300,7 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
       problem_revision_id: 'set-r1',
       answer_payload: {
         schema_version: '1', content: { text: { text: 'My reasoning' }, pick: { selected_option_id: 'a' } },
-        attachments: [expect.objectContaining({ name: 'notes.txt' })],
+        attachments: [expect.objectContaining({ name: 'notes.txt', member_id: 'text', reference_id: 'receipt' })],
       },
     });
     expect(await screen.findByText('Submission rejected')).toBeInTheDocument();

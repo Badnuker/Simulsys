@@ -3,7 +3,7 @@ import { assessmentsApi } from '../api/assessments';
 import { submissionsApi } from '../api/submissions';
 import type { AssessmentAttempt, AssessmentItem } from '../types/api';
 import { openAnswerDraft, savedAssessmentDraft } from '../utils/answerDraft';
-import { buildGroupSubmissionContent, mergePreservedGroupAnswers } from '../utils/groupSolving';
+import { buildGroupSubmissionContent, groupAttachments, mergePreservedGroupAnswers, restoredFiles } from '../utils/groupSolving';
 import { isSubjectivePlugin } from '../utils/pluginPresentation';
 import { fetchDescriptors, submitAssessmentAnswer, type PendingAnswer } from './useSolveWorkspace';
 
@@ -31,14 +31,15 @@ async function restore(item: AssessmentItem, attempt: AssessmentAttempt, signal:
   ]);
   const previous = history.submissions?.find(s => s.assessment_item_id === item.id &&
     s.assessment_attempt_id === attempt.id && s.user_id === attempt.user_id && s.problem_revision_id === revision.id)?.answer_payload;
+  const files = { ...restoredFiles(previous?.attachments), ...edits.group?.files };
   return {
     key, edits, saved: true,
     payload: () => ({
       schema_version: '1',
       content: members.length ? buildGroupSubmissionContent(members,
-        mergePreservedGroupAnswers(members, edits.group ?? null, previous?.content, memberDescriptors).answers, memberDescriptors)
+        mergePreservedGroupAnswers(members, edits.group ?? null, previous?.content, memberDescriptors).answers, memberDescriptors, files)
         : revision.public_problem_config?.answer_mode === 'file' ? {} : edits.content ?? previous?.content ?? { text: '' },
-      attachments: edits.attachments ?? previous?.attachments ?? [],
+      attachments: members.length ? groupAttachments(members, files) : edits.attachments ?? previous?.attachments ?? [],
     }),
   };
 }

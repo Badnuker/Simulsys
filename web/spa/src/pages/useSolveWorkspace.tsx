@@ -18,7 +18,7 @@ import type {
 } from '../types/api';
 import { clearAnswerDraft, hasAnswerEdits, openAnswerDraft, saveAnswerDraft, type AnswerDraft, type DraftScope } from '../utils/answerDraft';
 import { isAnswerReady } from '../utils/answerReadiness';
-import { buildGroupSubmissionContent, buildInitialMemberAnswer, descriptorKey, mergePreservedGroupAnswers } from '../utils/groupSolving';
+import { buildGroupSubmissionContent, buildInitialMemberAnswer, descriptorKey, groupAttachments, mergePreservedGroupAnswers, restoredFiles } from '../utils/groupSolving';
 import { validateAgainstJsonSchema, type SchemaValidationError } from '../utils/jsonSchemaValidator';
 import { notePaperSource } from '../utils/latencyDiagnostics';
 import { isSubjectivePlugin } from '../utils/pluginPresentation';
@@ -165,12 +165,12 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
   const [validationErrors, setValidationErrors] = useState<SchemaValidationError[]>([]);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [uploading, setUploading] = useState(false);
+  const [uploading, setUploading] = useState(0);
 
   useEffect(() => {
     if (!target) return;
     const current = target;
-    setUploading(false);
+    setUploading(0);
     const controller = new AbortController();
     const signal = controller.signal;
     setFailure(null);
@@ -263,6 +263,8 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
     ? mergePreservedGroupAnswers(inputs.revision.group_members ?? [], draft.group ?? null,
       inputs.previous?.answer_payload?.content, inputs.memberDescriptors)
     : null, [inputs, draft.group]);
+  const inheritedFiles = useMemo(() => restoredFiles(inputs?.previous?.answer_payload?.attachments), [inputs?.previous]);
+  const files = useMemo(() => ({ ...inheritedFiles, ...draft.group?.files }), [inheritedFiles, draft.group?.files]);
   const history = { submissions, setSubmissions, nextCursor, setNextCursor };
   const reload = () => setReloadCount((n) => n + 1);
   if (!target || !inputs || inputs.target !== target) {
@@ -284,7 +286,9 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
   const content = draft.content ?? previous?.answer_payload?.content ?? initial;
   const attachments = draft.attachments ?? previous?.answer_payload?.attachments ?? noAttachments;
   const locked = readOnly || submitting;
-  const canSubmit = ready && !locked && !uploading && inputs.historyStatus !== 'pending';
+  // Pre-start edits are local only. The server binds uploads and submissions to an existing attempt.
+  const canSend = !assessment || !!assessment.attemptId;
+  const canSubmit = canSend && ready && !locked && !uploading && inputs.historyStatus !== 'pending';
   const { signal } = inputs;
   function currentPaper() {
     return !signal.aborted && active.current?.revisionId === revision.id ? active.current : null;
@@ -352,9 +356,9 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
     key: active.current?.key ?? null, edits: draft, saved: draftSaved,
     payload: () => ({
       schema_version: '1',
-      content: group ? buildGroupSubmissionContent(members, group.answers, memberDescriptors)
+      content: group ? buildGroupSubmissionContent(members, group.answers, memberDescriptors, files)
         : revision.public_problem_config?.answer_mode === 'file' ? {} : content,
-      attachments,
+      attachments: group ? groupAttachments(members, files) : attachments,
     }),
   };
 
@@ -364,9 +368,11 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
     if (!assessment && group) {
       for (const member of members) {
         if (!isSubjectivePlugin(member.plugin_id)) continue;
-        const { issue } = checkSubjectiveAnswer(member.public_problem_config, group.answers[member.member_id]?.text);
+        const answer = group.answers[member.member_id];
+        const { issue } = checkSubjectiveAnswer(member.public_problem_config, answer?.text, !!files[member.member_id]?.length, answer?.inline_images);
         if (issue) {
-          setValidationErrors([{ field: 'text', path: `/${member.member_id}/text`, message: t(issue), keyword: 'completeness' }]);
+          const field = issue === 'answerFiles.missing' ? 'attachments' : 'text';
+          setValidationErrors([{ field, path: `/${member.member_id}/${field}`, message: t(issue), keyword: 'completeness' }]);
           onInvalid?.();
           return;
         }
@@ -408,14 +414,14 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
 
   const shared = {
     attachments,
-    onAttachmentsChange: (next: typeof attachments) => {
+    onAttachmentsChange: !canSend ? undefined : (next: typeof attachments) => {
       // Ignore uploads that began before a clear or a subsequent attachment edit.
       if (currentPaper()?.edits.attachments === draft.attachments) edit({ attachments: next });
     },
-    uploadContext: {
+    uploadContext: !canSend ? undefined : {
       ...(assessment ? { assessmentId: assessment.assessmentId, itemId: assessment.itemId }
-        : isGroup ? {} : { problemId, revisionId: revision.id }),
-      onUploading: (busy: boolean) => { if (!signal.aborted) setUploading(busy); },
+        : { problemId, revisionId: revision.id }),
+      onUploading: (busy: boolean) => { if (!signal.aborted) setUploading(n => n + (busy ? 1 : -1)); },
     },
     readOnly: locked,
   };
@@ -438,7 +444,14 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
       errors: validationErrors,
     },
     groupProps: {
-      ...shared,
+      readOnly: locked,
+      uploadContext: shared.uploadContext,
+      files,
+      onAttachmentsChange: !canSend ? undefined : (id, next) => {
+        const edits = currentPaper()?.edits.group;
+        if (edits?.files?.[id] !== draft.group?.files?.[id]) return;
+        edit({ group: { answers: {}, flagged: [], ...edits, files: { ...edits?.files, [id]: next } } });
+      },
       title: revision.title,
       statementMd: revision.statement_md,
       members,
@@ -449,13 +462,14 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
       invalidAnswer: validationErrors[0],
       onMemberAnswerChange: (id, next) => {
         const edits = currentPaper()?.edits.group;
-        edit({ group: { answers: { ...edits?.answers, [id]: next }, flagged: edits?.flagged ?? [] } });
+        edit({ group: { ...edits, answers: { ...edits?.answers, [id]: next }, flagged: edits?.flagged ?? [] } });
       },
       onToggleFlag: (id) => {
         const edits = currentPaper()?.edits.group;
         const flags = edits?.flagged ?? [];
         edit({
           group: {
+            ...edits,
             answers: edits?.answers ?? {},
             flagged: flags.includes(id) ? flags.filter((x) => x !== id) : [...flags, id],
           }

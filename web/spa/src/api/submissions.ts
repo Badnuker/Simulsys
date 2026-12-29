@@ -20,6 +20,8 @@ export interface ListSubmissionsParams {
 }
 
 export interface AttachmentUploadContext {
+  memberId?: string;
+  otherUploads?: () => (string | undefined)[];
   problemId?: string;
   revisionId?: string;
   onUploading?: (busy: boolean) => void;
@@ -85,6 +87,8 @@ export const submissionsApi = {
           ? `/data/v1/problems/${encodeURIComponent(ctx.problemId)}/revisions/${encodeURIComponent(ctx.revisionId)}/uploads/attachments`
           : '/data/v1/uploads/attachments';
     const query = new URLSearchParams();
+    if (ctx?.memberId) query.set('member_id', ctx.memberId);
+    for (const id of ctx?.otherUploads?.() ?? []) if (id) query.append('other', id);
     if (inlineImage) query.set('inline_image', '1');
     if (ctx?.inlineImages) {
       for (const id of Object.keys(ctx.inlineImages)) query.append('image', id);
@@ -95,11 +99,12 @@ export const submissionsApi = {
     return apiClient.post<UploadAttachmentResponse>(query.size ? path + '?' + query : path, form);
   },
 
-  getArtifactDownloadUrl: (submissionId: string, sha256: string) =>
-    `/data/v1/submissions/${encodeURIComponent(submissionId)}/artifacts/${encodeURIComponent(sha256)}`,
+  getArtifactDownloadUrl: (submissionId: string, sha256: string, memberId?: string) =>
+    `/data/v1/submissions/${encodeURIComponent(submissionId)}/artifacts/${encodeURIComponent(sha256)}${memberId ? `?member_id=${encodeURIComponent(memberId)}` : ''}`,
 
   getAttachmentArchiveUrl: (submissionId: string, files: AnswerAttachment[]) => {
     const query = new URLSearchParams();
+    if (files[0]?.member_id) query.set('member_id', files[0].member_id);
     for (const file of files) query.append('ref', file.reference_id ?? '');
     return `/data/v1/submissions/${encodeURIComponent(submissionId)}/attachments.zip?${query}`;
   },
