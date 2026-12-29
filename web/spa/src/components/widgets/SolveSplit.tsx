@@ -8,7 +8,7 @@ interface Props {
   statement: ReactNode;
   actions: ReactNode;
   children: ReactNode;
-  footer: ReactNode;
+  footer?: ReactNode;
 }
 
 const defaultWidth = 46;
@@ -50,7 +50,7 @@ export function SolveSplit({ heading, statement, actions, children, footer }: Pr
           {actions}
         </div>
         <div className="va-pane-body">{children}</div>
-        <div className="va-pane-foot">{footer}</div>
+        {footer && <div className="va-pane-foot">{footer}</div>}
       </section>
     </div>
   );

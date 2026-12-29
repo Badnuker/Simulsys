@@ -10,6 +10,7 @@ import {
 } from '../support/stack';
 import type { Page } from '@playwright/test';
 import { createNetworkGate } from '../support/network-gate';
+import { clearAnswer } from '../support/solve';
 import { gzipSync } from 'node:zlib';
 import { readFile } from 'node:fs/promises';
 
@@ -650,7 +651,7 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
     await expect(attached).toContainText('draft.txt');
     await page.reload({ waitUntil: 'domcontentloaded' });
     await expect(attached).toContainText('draft.txt');
-    await page.getByTestId('clear-answer').click();
+    await clearAnswer(page);
     await page.reload({ waitUntil: 'domcontentloaded' });
     await expect(page.getByTestId('submit-answer-button')).toBeEnabled();
     await expect(attached).toHaveCount(0);

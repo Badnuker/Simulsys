@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { clearAnswer } from '../support/solve';
 import type { Locator, Page } from '@playwright/test';
 import { createNetworkGate } from '../support/network-gate';
 import { expect, loginViaUI, logoutViaUI, test, type StackInfo } from '../support/stack';
@@ -401,8 +402,8 @@ test('Creator practices from the library; other roles get the same frozen questi
   // Explicit clears must win over the latest submission, without erasing untouched answers.
   await page.getByTestId('subtab-solve').click();
   await expect(fields.atlantic).toBeChecked();
-  await sheet.getByTestId('clear-member-ocean').click();
-  await sheet.getByTestId('clear-member-capitals').click();
+  await clearAnswer(page, 'ocean');
+  await clearAnswer(page, 'capitals');
   await page.reload({ waitUntil: 'domcontentloaded' });
   await expect(progress).toHaveText('3 / 5');
   await expect(fields.atlantic).not.toBeChecked();

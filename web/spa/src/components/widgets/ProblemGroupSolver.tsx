@@ -22,6 +22,10 @@ import { PluginTypeIcon } from '../common/PluginTypeBadge';
 import { AnswerInputSlot } from '../plugin/AnswerInputSlot';
 import { FillBlankStaticStem } from './FillBlankInlineStem';
 import { SafeMarkdown } from './SafeMarkdown';
+import { SolveMenu } from './SolveMenu';
+import { Dialog, DialogClose } from '../ui/Dialog';
+import { SolveConstraints } from './SolveConstraints';
+import { solveStatement } from '../../utils/solveStatement';
 
 export interface ProblemGroupSolverProps {
   title: string;
@@ -152,18 +156,25 @@ export function ProblemGroupSolver({
 
   return (
     <div className="group-paper" data-testid={pure ? 'group-solver-pure-objective' : 'group-solver-heterogeneous'}>
-      {statementMd.trim() && (
-        <section className="card card-pad group-material" data-testid="group-shared-material">
-          <h2>{t('groupSolving.sharedMaterialTitle')}</h2>
-          <SafeMarkdown content={statementMd} />
-        </section>
-      )}
       <div className={`group-layout${pure ? '' : ' mixed'}`}>
-        <div className="card group-questions" aria-label={title}>
+        <div className="group-body">
+          {statementMd.trim() && (
+            <section className="card card-pad group-material" data-testid="group-shared-material">
+              <h2>{t('groupSolving.sharedMaterialTitle')}</h2>
+              <SafeMarkdown content={statementMd} />
+            </section>
+          )}
+          <div className="card group-questions" aria-label={title}>
           {rows.map(({ member, id, descriptor, label, issue, number, heavy, showTitle, state, status, flagged, trial }) => {
             const open = !heavy || !!expanded[id];
             const feedback = !issue && open ? renderMemberFeedback?.(id) : null;
             const config = member.public_problem_config;
+            function clear() {
+              setClears(prev => ({ ...prev, [id]: (prev[id] ?? 0) + 1 }));
+              onAttachmentsChange?.(id, []);
+              onMemberAnswerChange(id, descriptor?.ui_schema?.answer_input?.widget === 'markdown_editor'
+                ? { text: '' } : buildInitialMemberAnswer(member, descriptor));
+            }
             return (
               <section className="group-question" key={id} id={`${instance}-${id}`}
                 tabIndex={preview ? -1 : undefined}
@@ -180,17 +191,13 @@ export function ProblemGroupSolver({
                         onResetMember(id);
                       }}>{t('groupTry.resetMember')}</button>
                     )}
-                    {!issue && !trial && feedback == null && !readOnly && (state !== 'pending' || uploading[id]) && (
-                      <button type="button" className="btn btn-xs" data-testid={`clear-member-${id}`} disabled={locked}
-                        onClick={() => {
-                          setClears((prev) => ({ ...prev, [id]: (prev[id] ?? 0) + 1 }));
-                          onAttachmentsChange?.(id, []);
-                          onMemberAnswerChange(id, descriptor?.ui_schema?.answer_input?.widget === 'markdown_editor'
-                            ? { text: '' } : buildInitialMemberAnswer(member, descriptor));
-                        }}>
+                    {!issue && !trial && feedback == null && !locked && (!preview ? (
+                      <SolveMenu onClear={clear} member={{ id, number }} />
+                    ) : (state !== 'pending' || uploading[id]) && (
+                      <button type="button" className="btn btn-xs" data-testid={`clear-member-${id}`} onClick={clear}>
                         {t('groupSolving.clear')}
                       </button>
-                    )}
+                    ))}
                     <button type="button" className="btn btn-xs group-flag" data-testid={`flag-member-${id}`}
                       aria-pressed={flagged} disabled={locked} onClick={() => onToggleFlag(id)}>
                       <svg width="14" height="14" viewBox="0 0 16 16" fill={flagged ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
@@ -209,6 +216,7 @@ export function ProblemGroupSolver({
                 <ProblemImageSource.Provider value={memberImageSource(member, groupImages)}>
                   <div className="group-question-body">
                     {showTitle && <h3>{member.title}</h3>}
+                    {!preview && open && !issue && <SolveConstraints config={config} />}
                     {issue ? (
                       <div className="alert alert-err group-load-error" role="alert">
                         {issue}
@@ -226,7 +234,8 @@ export function ProblemGroupSolver({
                         {feedback}
                       </>
                     ) : (
-                      <AnswerInputSlot key={clears[id] ?? 0} descriptor={descriptor} publicProblemConfig={config} statementMd={member.statement_md}
+                      <AnswerInputSlot key={clears[id] ?? 0} descriptor={descriptor} publicProblemConfig={config}
+                        statementMd={showTitle && !preview ? solveStatement(member.title, member.statement_md) : member.statement_md}
                         resetKey={resetKey + (clears[id] ?? 0)}
                         showStatement embedded preview={preview} value={answersByMember[id] ?? {}}
                         errors={invalidAnswer && invalidAnswer.path === `/${id}/${invalidAnswer.field}` ? [invalidAnswer] : undefined}
@@ -249,6 +258,7 @@ export function ProblemGroupSolver({
               </section>
             );
           })}
+          </div>
         </div>
         <aside className="card group-sheet" data-testid={pure ? 'group-answer-sheet' : 'group-member-nav'}>
           <div className="group-sheet-heading">
@@ -293,26 +303,24 @@ export function ProblemGroupSolver({
         </aside>
       </div>
       {confirmOpen && !blocked && (
-        <div className="group-dialog" data-testid="group-unanswered-confirm-modal" role="dialog" aria-modal="true"
-          aria-labelledby={`${instance}-confirm`} onKeyDown={(event) => { if (event.key === 'Escape') setConfirmOpen(false); }}>
-          <div className="card card-pad">
-            <h2 id={`${instance}-confirm`}>{t('groupSolving.unansweredTitle')}</h2>
+        <Dialog open onClose={() => setConfirmOpen(false)} title={t('groupSolving.unansweredTitle')}>
+          <div data-testid="group-unanswered-confirm-modal">
             <p>{t('groupSolving.unansweredDescription', { count: unfinished.length })}</p>
             <ul>
               {unfinished.map(({ member, id, number, status }) => (
                 <li key={id}>{number}. {member.title} — {status} ({member.points} {t('problems.pointsUnit')})</li>
               ))}
             </ul>
-            <div className="group-actions">
-              <button type="button" autoFocus className="btn btn-sm" data-testid="group-cancel-submit-btn" onClick={() => setConfirmOpen(false)}>
+            <div className="ui-actions">
+              <DialogClose type="button" className="btn btn-sm" data-testid="group-cancel-submit-btn">
                 {t('groupSolving.continueEditing')}
-              </button>
+              </DialogClose>
               <button type="button" className="btn btn-sm btn-primary" data-testid="group-confirm-submit-btn" onClick={() => submit(true)}>
                 {t('groupSolving.confirmSubmitAnyway')}
               </button>
             </div>
           </div>
-        </div>
+        </Dialog>
       )}
     </div>
   );

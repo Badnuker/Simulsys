@@ -1,4 +1,5 @@
 import { expect, loginViaUI, test, type StackInfo } from '../support/stack';
+import { clearAnswer } from '../support/solve';
 import type { Page } from '@playwright/test';
 
 async function getCsrfToken(page: Page, baseUrl: string): Promise<string> {
@@ -57,9 +58,11 @@ test.describe('Real Chromium Sandbox Isolation, Opaque Origin, MessageChannel & 
     const answer = page.frameLocator('[data-testid="plugin-slot-iframe-answer_input"]').getByTestId('ref-answer-textarea');
     const basic = page.getByTestId('widget-form-schema').getByRole('textbox');
     await expect(answer).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'E2E Clear Pending Custom Answer' })).toHaveCount(1);
+    await expect(page.getByTestId('problem-detail-page')).not.toContainText('plugin.reference_slots');
     await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
     await answer.fill('Discard this text');
-    await page.getByTestId('clear-answer').click();
+    await clearAnswer(page);
     await expect(answer).toHaveValue('');
     await page.clock.runFor(250);
 

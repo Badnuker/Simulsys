@@ -1,4 +1,5 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { LocaleProvider } from '../../contexts/LocaleContext';
 import { ThemeProvider } from '../../contexts/ThemeContext';
@@ -90,7 +91,8 @@ const pureObjectiveMembers: GroupRevisionMemberPublicView[] = [
 ];
 
 describe('ProblemGroupSolver', () => {
-  it('renders pure-objective stream with sticky Answer Sheet, accurate count, flag uncertain, and unanswered confirmation', () => {
+  it('renders pure-objective stream with sticky Answer Sheet, accurate count, flag uncertain, and unanswered confirmation', async () => {
+    const user = userEvent.setup();
     const onSubmit = vi.fn();
     const onFlag = vi.fn();
     const onMemberChange = vi.fn();
@@ -121,7 +123,10 @@ describe('ProblemGroupSolver', () => {
     expect(screen.getByTestId('group-solver-pure-objective')).toBeInTheDocument();
     expect(screen.getByText('Pick Alpha.')).toBeVisible();
     expect(screen.getByRole('radio', { name: /Alpha/ })).toBeChecked();
-    fireEvent.click(screen.getByTestId('clear-member-m1'));
+    await user.click(screen.getByTestId('more-member-m1'));
+    await user.click(screen.getByRole('menuitem', { name: 'Clear answer' }));
+    expect(onMemberChange).not.toHaveBeenCalled();
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Clear answer' }));
     expect(onMemberChange).toHaveBeenCalledWith('m1', {});
     expect(screen.getByTestId('group-answer-sheet')).toBeInTheDocument();
     expect(screen.getByTestId('group-answer-sheet-progress')).toHaveTextContent('1 / 2');

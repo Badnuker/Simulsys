@@ -1,3 +1,4 @@
+import { clearAnswer } from '../support/solve';
 import { randomUUID } from 'node:crypto';
 import type { Page } from '@playwright/test';
 import { expect, loginViaUI, reviewQueueEntry, startTimedAttempt, test } from '../support/stack';
@@ -68,7 +69,7 @@ test('group files stay with each member across clears, switching, review and sel
     await expect(member('photos')).not.toContainText(file.name);
     await member('photos').getByTestId('attachment-file-input').setInputFiles(pictures);
     await expect(progress).toHaveText('3 / 3');
-    await exam.getByTestId('clear-member-pdf').click();
+    await clearAnswer(exam, 'pdf');
     await expect(progress).toHaveText('2 / 3');
     await exam.reload();
     if (assessmentItem) await exam.getByRole('button', { name: /^#2 / }).click();
@@ -280,7 +281,7 @@ test('image-only practice restores the draft, clears, self-checks and never fetc
   try {
     await dropImage(page);
     await gate.waitForRequest();
-    await page.getByTestId('clear-answer').click();
+    await clearAnswer(page);
     const arrived = page.waitForResponse(r => r.url().includes('/uploads/attachments'));
     await gate.release();
     expect((await arrived).ok()).toBeTruthy();

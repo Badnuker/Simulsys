@@ -1,3 +1,40 @@
+.va-shell:has(.solve-page[data-solve-focus]) {
+  grid-template-columns: minmax(0, 1fr);
+  --gutter: 20px;
+}
+.va-shell:has(.solve-page[data-solve-focus]) :is(.va-sidebar, .va-topbar) { display: none; }
+.va-content:has(.solve-page[data-solve-focus]) { padding-block: 14px; }
+.solve-page, .solve-flow { display: flex; flex-direction: column; gap: 12px; }
+.solve-heading, .solve-limits { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.solve-heading h1 { font-size: 20px; font-weight: 650; flex: 1; overflow-wrap: anywhere; }
+.solve-heading {
+  position: sticky;
+  top: 60px;
+  z-index: 9;
+  padding-block: 6px;
+  background: var(--bg);
+}
+[data-solve-focus] .solve-heading { top: 0; }
+.solve-heading > div:empty { display: none; }
+.solve-items { display: flex; gap: 6px; overflow-x: auto; }
+.solve-items button { flex: none; }
+.solve-page { --solve-sticky-offset: 122px; }
+.solve-page[data-solve-focus] { --solve-sticky-offset: 62px; }
+.solve-page .group-question { scroll-margin-top: var(--solve-sticky-offset); }
+.group-body { min-width: 0; }
+@container (min-width: 741px) {
+  .solve-page .group-sheet {
+    top: var(--solve-sticky-offset);
+    max-height: calc(100dvh - var(--solve-sticky-offset) - 16px);
+  }
+}
+.solve-item-title { font-size: 17px; align-self: center; font-weight: 650; margin-right: 10px; overflow-wrap: anywhere; }
+.solve-page .va-subtabs { margin-bottom: 0; }
+.solve-heading > .ui-error { flex-basis: 100%; order: 1; }
+.solve-code, .solve-limits { color: var(--text-muted); font-size: 13px; }
+.va-shell:has(.va-crumbs [data-problem-code]):not(:has([data-solve-focus])) .solve-code { display: none; }
+.solve-limits { gap: 6px 16px; margin-bottom: 16px; font-variant-numeric: tabular-nums; }
+
 /* Let headers, banners and assessment navigation take their actual height. */
 .va-main:has(.solve-split, .va-grid-sheet),
 .va-content:has(.solve-split, .va-grid-sheet) {
@@ -34,7 +71,6 @@
 }
 .solve-split > [role='separator']:is(:hover, :focus-visible, :active)::before { background: var(--accent); }
 .solve-page .va-pane-foot { padding: 10px 14px; }
-.solve-page .va-pane-foot .btn-primary { margin-inline-start: auto; }
 .solve-answer > .va-pane-body {
   display: flex;
   flex-direction: column;

@@ -134,7 +134,9 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
     expect(within(beta).getByRole('radio')).toBeChecked();
     expect(screen.queryByText(/Draft title|Draft stem|Private explanation/)).not.toBeInTheDocument();
     expect(screen.queryByTestId('local-draft-saved-badge')).not.toBeInTheDocument();
-    await user.click(screen.getByTestId('clear-answer'));
+    await user.click(screen.getByTestId('more-answer'));
+    await user.click(screen.getByRole('menuitem', { name: '清空作答' }));
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '清空作答' }));
     expect(screen.getByTestId('answer-sheet-progress')).toHaveTextContent('0 / 1');
     first.unmount();
     renderProblemDetail('/problems/quiz');
@@ -214,14 +216,19 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
       return jsonResp({}, 404);
     });
     const first = renderProblemDetail('/problems/set');
-    await screen.findByRole('alert');
+    const failure = await screen.findByRole('alert');
     await user.click(screen.getByTestId('flag-member-a'));
-    first.unmount();
     offline = false;
+    await user.click(within(failure).getByRole('button', { name: '重试' }));
+    await waitFor(() => expect(screen.getByTestId('group-answer-sheet-progress')).toHaveTextContent('2 / 2'));
+    expect(screen.getByTestId('flag-member-a')).toHaveAttribute('aria-pressed', 'true');
+    first.unmount();
     const restored = renderProblemDetail('/problems/set');
     expect(await screen.findByTestId('group-answer-sheet-progress')).toHaveTextContent('2 / 2');
     expect(screen.getByTestId('flag-member-a')).toHaveAttribute('aria-pressed', 'true');
-    await user.click(screen.getByTestId('clear-member-a'));
+    await user.click(screen.getByTestId('more-member-a'));
+    await user.click(screen.getByRole('menuitem', { name: '清空作答' }));
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '清空作答' }));
     restored.unmount();
     renderProblemDetail('/problems/set');
     expect(await screen.findByTestId('group-answer-sheet-progress')).toHaveTextContent('1 / 2');
@@ -503,7 +510,7 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
         problem_id: 'prob-oi',
         revision_no: 2,
         title: 'A + B Problem',
-        statement_md: 'Compute $a + b$.',
+        statement_md: '# A + B Problem\n\nCompute $a + b$.',
         plugin_id: 'plugin.oi_coding',
         plugin_version: '1.0.0',
         public_problem_config: {
@@ -560,6 +567,47 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
     return postSpy;
   }
 
+  it('keeps a single coding title, limits and the live editor in focus mode; editor Escape stays local', async () => {
+    const user = userEvent.setup();
+    serveCodingProblem();
+    renderProblemDetail('/problems/prob-oi');
+    const source = await screen.findByRole('textbox');
+    await user.selectOptions(screen.getByRole('combobox', { name: '编程语言' }), 'python3');
+    await user.click(screen.getByRole('button', { name: '专注模式' }));
+    expect(screen.getByText('A + B Problem')).toBeVisible();
+    expect(screen.getByText(/256 MB/)).toBeVisible();
+    expect(screen.queryByText(/plugin\.oi_coding|staged_dag|rev-2/)).toBeNull();
+    expect(screen.getByRole('textbox')).toBe(source);
+    expect(screen.getByRole('combobox', { name: '编程语言' })).toHaveValue('python3');
+    source.focus();
+    await user.keyboard('{Escape}');
+    screen.getByRole('button', { name: '退出专注' }).focus();
+    await user.keyboard('{Escape}');
+    expect(screen.getByRole('button', { name: '专注模式' })).toBeVisible();
+    expect(screen.getByTestId('submit-answer-button')).toBeEnabled();
+  });
+
+  it('retries a failed local coding draft save without discarding the answer or implying it was submitted', async () => {
+    const user = userEvent.setup();
+    const submit = serveCodingProblem();
+    const session = renderProblemDetail('/problems/prob-oi');
+    const language = await screen.findByRole('combobox', { name: '编程语言' });
+    const storage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('Quota exceeded'); });
+    await user.selectOptions(language, 'python3');
+    expect(screen.queryByTestId('local-draft-saved-badge')).toBeNull();
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent('本地草稿保存失败');
+    await user.click(screen.getByRole('button', { name: '专注模式' }));
+    expect(language).toHaveValue('python3');
+    storage.mockRestore();
+    await user.click(within(alert).getByRole('button', { name: '重试' }));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByTestId('local-draft-saved-badge')).toBeVisible();
+    session.unmount();
+    renderProblemDetail('/problems/prob-oi');
+    expect(await screen.findByRole('combobox', { name: '编程语言' })).toHaveValue('python3');
+    expect(submit).not.toHaveBeenCalled();
+  });
   it('lets a student resize and reset the statement without losing their coding answer', async () => {
     const user = userEvent.setup();
     serveCodingProblem();
@@ -624,7 +672,19 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
     expect(Array.from(langSelect.options).map((o) => o.value)).toEqual(['cpp', 'python3']);
 
     await user.selectOptions(langSelect, 'python3');
-    await user.click(screen.getByTestId('clear-answer'));
+    await user.click(screen.getByRole('button', { name: '专注模式' }));
+    const more = screen.getByRole('button', { name: '更多操作' });
+    await user.click(more);
+    await user.click(screen.getByRole('menuitem', { name: '清空作答' }));
+    expect(screen.getByRole('alertdialog')).toBeVisible();
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(more).toHaveFocus());
+    expect(screen.getByRole('button', { name: '退出专注' })).toBeVisible();
+    expect(langSelect).toHaveValue('python3');
+    expect(screen.getByTestId('codemirror-container')).toHaveTextContent('int main() {}');
+    await user.click(more);
+    await user.click(screen.getByRole('menuitem', { name: '清空作答' }));
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '清空作答' }));
     expect(langSelect).toHaveValue('cpp');
     expect(screen.getByTestId('codemirror-container')).not.toHaveTextContent('int main() {}');
     editor.unmount();
@@ -764,7 +824,9 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
     second.unmount();
     const third = renderProblemDetail('/problems/essay');
     expect(await screen.findByTestId('uploaded-attachment-0')).toHaveTextContent('new.txt');
-    await user.click(screen.getByTestId('clear-answer'));
+    await user.click(screen.getByTestId('more-answer'));
+    await user.click(screen.getByRole('menuitem', { name: '清空作答' }));
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '清空作答' }));
     expect(screen.queryByTestId('uploaded-attachment-0')).toBeNull();
     third.unmount();
     renderProblemDetail('/problems/essay');

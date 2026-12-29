@@ -73,23 +73,4 @@ export function computeObjectiveAnswerProgress(
   };
 }
 
-export function hasNonEmptyAnswerContent(content: Record<string, unknown> | undefined | null): boolean {
-  if (!content || typeof content !== 'object') return false;
-  if (typeof content.selected_option_id === 'string' && content.selected_option_id.trim().length > 0) {
-    return true;
-  }
-  if (Array.isArray(content.selected_option_ids) && content.selected_option_ids.length > 0) {
-    return true;
-  }
-  if (typeof content.boolean_answer === 'boolean') {
-    return true;
-  }
-  if (content.blank_answers && typeof content.blank_answers === 'object') {
-    const vals = Object.values(content.blank_answers as Record<string, unknown>);
-    if (vals.some((v) => typeof v === 'string' && v.trim().length > 0)) {
-      return true;
-    }
-  }
-  return false;
-}
 

@@ -8,6 +8,11 @@ import { SubmissionResultCells, updateSubmissionResult } from '../components/wid
 import { ProblemGroupSolver } from '../components/widgets/ProblemGroupSolver';
 import { SafeMarkdown } from '../components/widgets/SafeMarkdown';
 import { SolveSplit } from '../components/widgets/SolveSplit';
+import { SolveFocus, useSolveFocus } from '../components/widgets/SolveFocus';
+import { SolveConstraints } from '../components/widgets/SolveConstraints';
+import { SolveActions } from './SolveActions';
+import { PersistentError } from '../components/ui/Feedback';
+import { solveStatement } from '../utils/solveStatement';
 import { SelfCheckComparison } from '../components/widgets/SelfCheckComparison';
 import { AnswerAttachments } from '../components/widgets/AnswerAttachments';
 import { SubmittedAnswer } from '../components/widgets/AnswerMarkdown';
@@ -18,9 +23,9 @@ import { useEvaluationLiveStream } from '../hooks/useEvaluationLiveStream';
 import type { TranslationKey } from '../i18n';
 import type {
   EvaluationView,
-  OICodingPublicConfig,
+
   ObjectivePublicConfig,
-  SubjectivePublicConfig,
+
   SubmissionView,
   User,
 } from '../types/api';
@@ -32,7 +37,7 @@ import {
   verdictBadgeClass,
 } from '../utils/format';
 import type { SchemaValidationError } from '../utils/jsonSchemaValidator';
-import { computeObjectiveAnswerProgress, hasNonEmptyAnswerContent } from '../utils/objectiveProgress';
+import { computeObjectiveAnswerProgress } from '../utils/objectiveProgress';
 import { markNavigationFailed, markNavigationInteractive } from '../utils/latencyDiagnostics';
 import { SolveUnavailable, useSolveWorkspace, type RecentPractice, type SolveWorkspace } from './useSolveWorkspace';
 import { useSubmissionReport } from './useSubmissionReport';
@@ -56,6 +61,7 @@ function ProblemDetail({ problemId, user }: { problemId: string; user: User | nu
   const [searchParams, setSearchParams] = useSearchParams();
   const { locale, t } = useLocale();
   const subPage = parseSubPage(searchParams.get('tab'));
+  const focus = useSolveFocus(subPage === 'solve');
   const recent = useOutletContext<RefObject<RecentPractice | null> | null>();
   const target = useMemo(() => ({ problemId, userId: user?.id, recent }), [problemId, user?.id, recent]);
   const { workspace, loadError, reload, submissions, setSubmissions, nextCursor, setNextCursor } = useSolveWorkspace(target);
@@ -184,31 +190,15 @@ function ProblemDetail({ problemId, user }: { problemId: string; user: User | nu
   }
 
   return (
-    <div className="solve-page" data-testid="problem-detail-page" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-      {/* Problem Header Bar */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: '12px',
-          flexWrap: 'wrap',
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-          <Link to="/problems" className="btn btn-xs">
-            {t('problems.backToList')}
-          </Link>
-          <h1 style={{ margin: 0, fontSize: '19px', fontWeight: 700 }}>
-            {revision?.title ?? t(subPage === 'report' ? 'problems.subReport' : 'problems.subSubmissions')}
-          </h1>
-          {paper === workspace && problem?.slug && (
-            <span className="mono" style={{ fontSize: '12.5px', color: 'var(--text-soft)' }}>
-              {problem.slug}
-            </span>
-          )}
-        </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+    <div className="solve-page" data-testid="problem-detail-page" data-solve-focus={focus.focused || undefined}>
+      <div className="solve-heading">
+        <Link to="/problems" className="btn btn-xs">{t('problems.backToList')}</Link>
+        {paper === workspace && problem?.slug && <span className="mono solve-code">{problem.slug}</span>}
+        <h1>{revision?.title ?? t(subPage === 'report' ? 'problems.subReport' : 'problems.subSubmissions')}</h1>
+        {subPage === 'solve' ? <>
+          <SolveFocus {...focus} />
+          {workspace && <SolveActions workspace={workspace} onSubmit={handleSubmit} />}
+        </> : <>
           {revision?.plugin_id && (
             <span className="badge badge-accent mono">
               {revision.plugin_id}@{paper?.descriptor?.resolved_version ?? revision.plugin_version}
@@ -218,10 +208,8 @@ function ProblemDetail({ problemId, user }: { problemId: string; user: User | nu
           {report && <span className="badge mono" title={report.submission.id}>
             {t('submissions.colSubId')}: {shortId(report.submission.id)}
           </span>}
-        </div>
+        </>}
       </div>
-
-      {/* Unified Three-Subpage Navigation Bar */}
       <div className="va-subtabs">
         <div className="va-subtab-list" role="tablist">
           <button
@@ -271,7 +259,9 @@ function ProblemDetail({ problemId, user }: { problemId: string; user: User | nu
         )}
       </div>
 
-      {subPage === 'solve' && historyStatus === 'failed' && <div className="alert alert-warn" role="alert">{t('solvePage.historyFailed')}</div>}
+      {subPage === 'solve' && historyStatus === 'failed' && (
+        <PersistentError message={t('solvePage.historyFailed')} onRetry={workspace?.retryHistory} />
+      )}
       {subPage === 'solve' && workspace && revision && (
         <ProblemImageSource.Provider value={problemImageSource(revision.problem_id, revision.id)}>
           {revision.problem_kind === 'group' ? (
@@ -284,7 +274,6 @@ function ProblemDetail({ problemId, user }: { problemId: string; user: User | nu
               workspace={workspace}
               latestSubmission={latestSubmission}
               liveEvaluation={liveEvaluation}
-              onSubmit={handleSubmit}
               onOpenReport={() => syncSubPage('report', latestSubmission)}
             />
           )}
@@ -306,7 +295,7 @@ function ProblemDetail({ problemId, user }: { problemId: string; user: User | nu
             {workspace && selfCheck && report?.submission.user_id === user?.id && (
               <button type="button" className="btn btn-sm btn-primary" disabled={!workspace.canSubmit}
                 onClick={() => {
-                  if (workspace.draftSaved && !window.confirm(t('selfCheck.replaceDraft'))) return;
+                  if (workspace.saveState !== 'none' && !window.confirm(t('selfCheck.replaceDraft'))) return;
                   workspace.startAgain();
                   syncSubPage('solve', null);
                 }}>{t('selfCheck.again')}</button>
@@ -370,8 +359,10 @@ function ProblemDetail({ problemId, user }: { problemId: string; user: User | nu
           {historyStatus === 'failed' || pageFailed ? (
             <div role="alert" className="alert alert-err">
               {t('common.unknownError')}
-              {!workspace && !pageFailed && (
-                <button type="button" className="btn btn-sm" onClick={() => setArchiveStatus('pending')}>{t('common.retry')}</button>
+              {!pageFailed && (
+                <button type="button" className="btn btn-sm" onClick={workspace?.retryHistory ?? (() => setArchiveStatus('pending'))}>
+                  {t('common.retry')}
+                </button>
               )}
             </div>
           ) : null}
@@ -451,7 +442,6 @@ interface SolveViewProps {
   workspace: SolveWorkspace;
   latestSubmission: SubmissionView | null;
   liveEvaluation: EvaluationView | null;
-  onSubmit: () => Promise<void>;
   onOpenReport: () => void;
 }
 
@@ -474,9 +464,9 @@ function ValidationErrorBanner({ errors }: { errors: SchemaValidationError[] }) 
   );
 }
 
-function SplitSolveView({ workspace, latestSubmission, liveEvaluation, onSubmit, onOpenReport }: SolveViewProps) {
+function SplitSolveView({ workspace, latestSubmission, liveEvaluation, onOpenReport }: SolveViewProps) {
   const { t } = useLocale();
-  const { revision, descriptor, answerProps, validationErrors, submitError, submitting, canSubmit } = workspace;
+  const { revision, answerProps, validationErrors, submitError } = workspace;
   const latestVerdict = liveEvaluation?.verdict ?? latestSubmission?.effective_verdict;
   const latestStatus = liveEvaluation?.status ?? latestSubmission?.effective_status;
   const latestScore =
@@ -484,27 +474,17 @@ function SplitSolveView({ workspace, latestSubmission, liveEvaluation, onSubmit,
 
   return (
     <SolveSplit
-      heading={
-        <div>
-          <strong>{revision.title}</strong>
-          {descriptor?.execution_mode && (
-            <div className="mono" style={{ fontSize: '12px', color: 'var(--text-soft)' }}>
-              {descriptor.execution_mode}
-            </div>
-          )}
-        </div>
-      }
+      heading={<strong>{t('solveFocus.statement')}</strong>}
       statement={<>
-        <SafeMarkdown content={revision.statement_md} />
-        <PublicConstraintsPanel publicConfig={revision.public_problem_config ?? {}} />
+        <SolveConstraints config={revision.public_problem_config} />
+        <SafeMarkdown content={solveStatement(revision.title, revision.statement_md)} />
       </>}
-      actions={
+      actions={latestSubmission && (
         <button type="button" className="btn btn-xs" onClick={onOpenReport}>
           {t('problems.viewLatestReport')}
         </button>
-      }
+      )}
       footer={
-        <>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
             <span style={{ fontSize: '13px', color: 'var(--text-muted)' }}>
               {t('problems.latestResult')}:
@@ -524,33 +504,22 @@ function SplitSolveView({ workspace, latestSubmission, liveEvaluation, onSubmit,
               </span>
             )}
           </div>
-          <button
-            type="button"
-            className="btn btn-primary"
-            data-testid="submit-answer-button"
-            disabled={!canSubmit}
-            onClick={() => void onSubmit()}
-          >
-            {submitting ? t('problems.submitting') : t('problems.submitAnswer')}
-          </button>
-        </>
       }
     >
       <ValidationErrorBanner errors={validationErrors} />
-      {submitError && <div className="alert alert-err">{submitError}</div>}
+      {submitError && <div className="alert alert-err" role="alert">{submitError}</div>}
       <AnswerInputSlot {...answerProps} />
     </SolveSplit>
   );
 }
 
-function InlineSheetSolveView({ workspace, latestSubmission, liveEvaluation, onSubmit, onOpenReport }: SolveViewProps) {
+function InlineSheetSolveView({ workspace, latestSubmission, liveEvaluation, onOpenReport }: SolveViewProps) {
   const { t } = useLocale();
   const pane = useRef<HTMLDivElement>(null);
-  const { revision, answerProps, validationErrors, submitError, submitting, canSubmit } = workspace;
+  const { revision, answerProps, validationErrors, submitError } = workspace;
   const objectiveCfg = (revision.public_problem_config ?? {}) as ObjectivePublicConfig;
   const totalPoints = typeof objectiveCfg.points === 'number' ? objectiveCfg.points : 1;
   const progress = computeObjectiveAnswerProgress(revision.public_problem_config, answerProps.value);
-  const draftSaved = workspace.draftSaved && hasNonEmptyAnswerContent(answerProps.value);
 
   const latestVerdict = liveEvaluation?.verdict ?? latestSubmission?.effective_verdict;
   const latestStatus = liveEvaluation?.status ?? latestSubmission?.effective_status;
@@ -563,23 +532,15 @@ function InlineSheetSolveView({ workspace, latestSubmission, liveEvaluation, onS
       <div className="card va-pane-locked">
         <div className="card-head">
           <div>
-            <strong>{revision.title}</strong>
             <div style={{ fontSize: '12.5px', color: 'var(--text-soft)' }}>
               {totalPoints} {t('problems.pointsUnit')}
             </div>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-            {draftSaved && (
-              <span className="badge" data-testid="local-draft-saved-badge">
-                {t('problems.draftSavedLocally')}
-              </span>
-            )}
           </div>
         </div>
         <div className="va-pane-body" ref={pane}>
           <ValidationErrorBanner errors={validationErrors} />
           {submitError && (
-            <div className="alert alert-err" style={{ marginBottom: '12px' }}>
+            <div className="alert alert-err" role="alert" style={{ marginBottom: '12px' }}>
               {submitError}
             </div>
           )}
@@ -680,105 +641,9 @@ function InlineSheetSolveView({ workspace, latestSubmission, liveEvaluation, onS
             )}
           </div>
         </div>
-        <div className="va-pane-foot">
-          <button
-            type="button"
-            className="btn btn-primary"
-            data-testid="submit-answer-button"
-            disabled={!canSubmit}
-            onClick={() => void onSubmit()}
-          >
-            {submitting ? t('problems.submitting') : t('problems.submitAnswer')}
-          </button>
-        </div>
       </div>
     </div>
   );
 }
 
-function PublicConstraintsPanel({ publicConfig }: { publicConfig: Record<string, unknown> }) {
-  const { t } = useLocale();
-  const oi = publicConfig as OICodingPublicConfig;
-  const subjective: Partial<SubjectivePublicConfig> = publicConfig;
 
-  const chips: Array<{ label: string; value: string }> = [];
-  if (oi.judge_mode) chips.push({ label: t('problems.judgeMode'), value: oi.judge_mode });
-  if (typeof oi.time_limit_ms === 'number')
-    chips.push({ label: t('problems.timeLimit'), value: `${oi.time_limit_ms} ms` });
-  if (typeof oi.memory_limit_mb === 'number')
-    chips.push({ label: t('problems.memoryLimit'), value: `${oi.memory_limit_mb} MB` });
-  if (typeof oi.output_limit_kb === 'number')
-    chips.push({ label: t('problems.outputLimit'), value: `${oi.output_limit_kb} KB` });
-  if (oi.io_mode) {
-    const ioDetail =
-      oi.io_mode === 'file' && oi.input_filename && oi.output_filename
-        ? `${oi.io_mode} (${oi.input_filename} / ${oi.output_filename})`
-        : oi.io_mode;
-    chips.push({ label: t('problems.ioMode'), value: ioDetail });
-  }
-  if (typeof subjective.min_words === 'number' || typeof subjective.max_words === 'number') {
-    chips.push({
-      label: t('problems.wordLimit'),
-      value: `${subjective.min_words ?? 0} – ${subjective.max_words ?? '∞'}`,
-    });
-  }
-  if (subjective.answer_mode) {
-    chips.push({
-      label: t('problems.attachmentsAllowed'),
-      value: subjective.answer_mode !== 'online'
-        ? subjective.max_attachments
-          ? `${t('common.active')} (<= ${subjective.max_attachments})`
-          : t('common.active')
-        : t('common.none'),
-    });
-  }
-
-  const hasSubtasks = Array.isArray(oi.subtasks) && oi.subtasks.length > 0;
-  if (chips.length === 0 && !hasSubtasks) {
-    return null;
-  }
-
-  return (
-    <div
-      data-testid="public-constraints-panel"
-      style={{
-        marginTop: '16px',
-        padding: '12px 14px',
-        borderRadius: 'var(--radius-sm)',
-        border: '1px solid var(--border)',
-        background: 'var(--surface-subtle)',
-        display: 'flex',
-        flexDirection: 'column',
-        gap: '10px',
-      }}
-    >
-      <strong style={{ fontSize: '13.5px' }}>{t('problems.publicConstraintsTitle')}</strong>
-
-      {chips.length > 0 && (
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
-          {chips.map((c) => (
-            <span key={c.label} className="badge mono">
-              {c.label}: {c.value}
-            </span>
-          ))}
-        </div>
-      )}
-
-      {hasSubtasks && oi.subtasks && (
-        <div>
-          <div style={{ fontSize: '12.5px', fontWeight: 600, color: 'var(--text-muted)', marginBottom: '4px' }}>
-            {t('problems.subtasksTitle')}
-          </div>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
-            {oi.subtasks.map((st) => (
-              <span key={st.id} className="badge mono">
-                {st.label || st.id}: {st.points} {t('problems.pointsUnit')}
-              </span>
-            ))}
-          </div>
-        </div>
-      )}
-
-    </div>
-  );
-}

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { clearAnswer } from '../support/solve';
 import type { APIRequestContext, Browser, BrowserContext, Locator, Page } from '@playwright/test';
 import {
   buildTarArchive,
@@ -467,7 +468,7 @@ test.describe('Objective practice matrix', () => {
         await expect(student.page.getByTestId('widget-objective-item')).toBeVisible();
         await expectObjectiveAnswered(student.page, testCase.kind);
 
-        await student.page.getByTestId('clear-answer').click();
+        await clearAnswer(student.page);
         await expectObjectiveCleared(student.page, testCase.kind);
         await student.page.reload({ waitUntil: 'domcontentloaded' });
         await expect(student.page.getByTestId('widget-objective-item')).toBeVisible();
@@ -507,6 +508,17 @@ async function adjustCodingWorkspace(page: Page, problemId: string) {
   await expect(input).toBeFocused();
   const saved = (await separator.getAttribute('aria-valuenow'))!;
   await test.info().attach('coding-practice', { body: await page.screenshot(), contentType: 'image/png' });
+  await page.getByRole('button', { name: '专注模式' }).click();
+  await expect(page.getByTestId('account-menu')).toBeHidden();
+  await expect(page.getByTestId('theme-toggle')).toBeHidden();
+  expect(await page.evaluate(() => document.fullscreenElement === null)).toBe(true);
+  await expect(input).toContainText('return 42;');
+  await expect(separator).toHaveAttribute('aria-valuenow', saved);
+  await expect(page.getByTestId('submit-answer-button')).toBeInViewport({ ratio: 1 });
+  await input.press('Escape');
+  const exit = page.getByRole('button', { name: '退出专注' });
+  await expect(exit).toBeVisible();
+  await exit.press('Escape');
 
   await page.getByRole('button', { name: '展开侧边栏' }).click();
   await input.focus();
@@ -586,6 +598,7 @@ test.describe('Assessment entry type matrix', () => {
         await addAssessmentItem(admin, assessmentId, problemId);
         const savedWidth = kind === 'code' ? await adjustCodingWorkspace(student.page, problemId) : null;
 
+
         await student.page.goto(`${stack.baseUrl}/assessments/${assessmentId}`, {
           waitUntil: 'domcontentloaded',
         });
@@ -622,9 +635,22 @@ test.describe('Assessment entry type matrix', () => {
         }
 
         await expect(student.page.getByTestId('topbar-countdown-slot')).toBeVisible();
+        await student.page.getByRole('button', { name: /专注模式|Focus mode/ }).click();
+        await expect(student.page.getByRole('timer')).toBeInViewport();
+        await expect(student.page.getByRole('heading', { name: `Assessment ${kind} ${suffix}`, exact: true })).toHaveCount(1);
+        await expect(student.page.getByTestId('account-menu')).toBeHidden();
+        if (kind === 'code') {
+          await expect(student.page.getByTestId('public-constraints-panel')).toContainText('256 MB');
+          await expect(student.page.getByTestId('codemirror-container')).toContainText('return 0;');
+          await test.info().attach('focus-exam', { body: await student.page.screenshot(), contentType: 'image/png' });
+        } else {
+          const frame = student.page.frameLocator('[data-testid="plugin-slot-iframe-answer_input"]');
+          await expect(frame.getByTestId('ref-answer-textarea')).toHaveValue('Answered inside the assessment.');
+        }
         await expect(student.page.getByTestId('assessment-submit-btn')).toBeEnabled();
         await student.page.getByTestId('assessment-submit-btn').click();
         await expect(student.page.getByTestId('subpage-report')).toBeVisible();
+        await expect(student.page.getByTestId('account-menu')).toBeVisible();
         await expect(student.page.getByTestId('report-status-value')).toContainText(/Completed|已完成/, {
           timeout: 30_000,
         });
@@ -1370,7 +1396,7 @@ test.describe('Network condition matrix', () => {
         await expect(editor).toHaveValue('Edited while history is pending');
         await expect(student.page.getByTestId('submit-answer-button')).toBeEnabled();
 
-        await student.page.getByTestId('clear-answer').click();
+        await clearAnswer(student.page);
         await student.page.reload({ waitUntil: 'domcontentloaded' });
         await expect(student.page.getByTestId('markdown-editor-textarea')).toHaveValue('');
         await expect(student.page.getByTestId('submit-answer-button')).toBeEnabled();

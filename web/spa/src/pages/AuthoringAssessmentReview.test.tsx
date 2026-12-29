@@ -485,7 +485,9 @@ describe('AssessmentDetailPage countdown expiry auto-switches to readonly', () =
     await user.click(screen.getByRole('button', { name: /#2/ }));
     expect(within(await screen.findByTestId('objective-tf-false')).getByRole('radio')).toBeChecked();
     await user.click(screen.getByTestId('flag-member-tf'));
-    await user.click(screen.getByTestId('clear-member-tf'));
+    await user.click(screen.getByTestId('more-member-tf'));
+    await user.click(screen.getByRole('menuitem', { name: '清空作答' }));
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '清空作答' }));
     await act(async () => {
       delayed.resolve(jsonResp({ revision: { ...firstRevision, public_problem_config: { kind: 'true_false', points: 5 } } }));
     });
@@ -558,8 +560,15 @@ describe('AssessmentDetailPage countdown expiry auto-switches to readonly', () =
     await waitFor(() => expect(screen.queryByTestId('start-attempt-btn')).toBeNull());
     expect(within(await screen.findByTestId('objective-tf-false')).getByRole('radio')).toBeChecked();
     expect(screen.getByTestId('flag-member-m')).toHaveAttribute('aria-pressed', 'true');
+    await user.click(screen.getByRole('button', { name: '专注模式' }));
+    expect(screen.getByRole('timer')).toHaveTextContent(/[0-9]+:[0-9]+:[0-9]+/);
+    expect(screen.getByText('Two')).toBeVisible();
+    expect(screen.getByTestId('group-submit-btn')).toBeEnabled();
     await user.click(screen.getByRole('button', { name: /#1/ }));
     expect(within(await screen.findByTestId('objective-tf-true')).getByRole('radio')).toBeChecked();
+    expect(screen.getByRole('timer')).toBeVisible();
+    expect(screen.getByTestId('assessment-submit-btn')).toBeEnabled();
+    expect(screen.getByRole('button', { name: '退出专注' })).toBeVisible();
     first.unmount();
     const restored = mountExam();
     expect(within(await screen.findByTestId('objective-tf-true')).getByRole('radio')).toBeChecked();
@@ -636,7 +645,7 @@ describe('AssessmentDetailPage countdown expiry auto-switches to readonly', () =
             id: 'rev-obj',
             problem_id: 'p-obj',
             revision_no: 1,
-            title: 'Single Choice Q1',
+            title: 'Objective Exam',
             statement_md: 'What is 2 + 2?',
             plugin_id: 'builtin.objective',
             plugin_version: '1.0.0',
@@ -750,11 +759,14 @@ describe('AssessmentDetailPage countdown expiry auto-switches to readonly', () =
       expect(screen.getByTestId('assessment-answer-sheet-progress')).toBeInTheDocument();
     });
     expect(screen.getByTestId('assessment-answer-sheet-progress')).toHaveTextContent('0 / 1');
+    expect(screen.getByRole('heading', { name: 'Objective Exam' })).toBeVisible();
 
     await user.click(screen.getByTestId('objective-option-opt_4'));
     expect(screen.getByTestId('assessment-answer-sheet-progress')).toHaveTextContent('1 / 1');
     expect(screen.getByTestId('local-draft-saved-badge')).toBeVisible();
-    await user.click(screen.getByTestId('clear-answer'));
+    await user.click(screen.getByTestId('more-answer'));
+    await user.click(screen.getByRole('menuitem', { name: '清空作答' }));
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '清空作答' }));
     expect(screen.getByTestId('assessment-answer-sheet-progress')).toHaveTextContent('0 / 1');
     expect(within(screen.getByTestId('objective-option-opt_4')).getByRole('radio')).not.toBeChecked();
     await user.click(screen.getByTestId('objective-option-opt_4'));

@@ -317,9 +317,7 @@ export function PluginSlotFrame({
           <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
               <strong>{slotTitle}</strong>
-              <span className="badge mono">
-                {pluginId}@{resolvedVersion}
-              </span>
+              {slot !== 'answer_input' && <span className="badge mono">{pluginId}@{resolvedVersion}</span>}
               <span className={statusBadge.cls}>{statusBadge.text}</span>
             </div>
             <span style={{ fontSize: '13px' }}>
@@ -362,9 +360,7 @@ export function PluginSlotFrame({
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
           <strong style={{ fontSize: '13.5px' }}>{slotTitle}</strong>
-          <span className="badge mono">
-            {pluginId}@{resolvedVersion}
-          </span>
+          {slot !== 'answer_input' && <span className="badge mono">{pluginId}@{resolvedVersion}</span>}
           <span className={statusBadge.cls} data-testid={`plugin-slot-status-${slot}`}>
             {statusBadge.text}
           </span>
@@ -388,7 +384,7 @@ export function PluginSlotFrame({
       <iframe
         key={iframeKey}
         ref={iframeRef}
-        title={`${slotTitle} (${pluginId}@${resolvedVersion})`}
+        title={slot === 'answer_input' ? slotTitle : `${slotTitle} (${pluginId}@${resolvedVersion})`}
         src={entryUrl}
         sandbox="allow-scripts"
         referrerPolicy="no-referrer"

@@ -13,6 +13,12 @@ import { SubmittedAnswer } from '../components/widgets/AnswerMarkdown';
 import { ProblemGroupSolver } from '../components/widgets/ProblemGroupSolver';
 import { SafeMarkdown } from '../components/widgets/SafeMarkdown';
 import { SolveSplit } from '../components/widgets/SolveSplit';
+import { SolveActions } from './SolveActions';
+import { PersistentError } from '../components/ui/Feedback';
+import { solveStatement } from '../utils/solveStatement';
+import { SolveFocus, useSolveFocus } from '../components/widgets/SolveFocus';
+import { SolveConstraints } from '../components/widgets/SolveConstraints';
+import { Dialog, DialogClose } from '../components/ui/Dialog';
 import { assessmentImageSource, ProblemImageSource } from '../contexts/ProblemImages';
 import { useAuth } from '../contexts/AuthContext';
 import { useCountdown } from '../contexts/CountdownContext';
@@ -37,7 +43,7 @@ import {
   shortId,
   verdictBadgeClass,
 } from '../utils/format';
-import { computeObjectiveAnswerProgress, hasNonEmptyAnswerContent } from '../utils/objectiveProgress';
+import { computeObjectiveAnswerProgress } from '../utils/objectiveProgress';
 import { SolveUnavailable, useSolveWorkspace } from './useSolveWorkspace';
 import { checkSubjectiveAnswer, type AnswerCheck } from '../utils/subjectiveAnswer';
 import { isSubjectivePlugin } from '../utils/pluginPresentation';
@@ -57,6 +63,7 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
   const { locale, t } = useLocale();
   const {
     expired: countdownExpired,
+    formatted: countdown,
     setActiveCountdown,
     clearCountdown,
   } = useCountdown();
@@ -74,6 +81,8 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
   // Solve state
   const [selectedItemId, setSelectedItemId] = useState<string>('');
   const [solveSubPage, setSolveSubPage] = useState<SolveSubPage>('solve');
+  const solving = tab === 'solve' && solveSubPage === 'solve';
+  const focus = useSolveFocus(solving);
   const [activeSubId, setActiveSubId] = useState<string | null>(null);
   const [activeEvalId, setActiveEvalId] = useState<string | null>(null);
   const [initialEval, setInitialEval] = useState<EvaluationView | null>(null);
@@ -229,9 +238,6 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
     try {
       const res = await assessmentsApi.startAttempt(assessmentId);
       setMyAttempt(res.attempt);
-      setNotice(
-        `${t('assessments.attemptStarted')}: ${formatDateTime(res.attempt.effective_deadline, locale)}`,
-      );
     } catch (err) {
       setError(err instanceof Error ? err.message : t('common.unknownError'));
     }
@@ -427,25 +433,21 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
   }
 
   return (
-    <div className="solve-page" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-      {/* Header & Tabs */}
-      <div
-        className="card card-pad"
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: '12px',
-          flexWrap: 'wrap',
-        }}
-      >
-        <div>
-          <h1 style={{ margin: 0, fontSize: '20px', fontWeight: 700 }}>{assessment.title}</h1>
-          <div style={{ fontSize: '13px', color: 'var(--text-soft)', marginTop: '4px' }}>
-            {formatDateTime(assessment.starts_at, locale)} — {formatDateTime(assessment.ends_at, locale)}
-          </div>
-        </div>
-
+    <div className="solve-page" data-solve-focus={focus.focused || undefined}>
+      <div className="solve-heading">
+        <h1>{assessment.title}</h1>
+        <span className="catalog-meta">
+          {myAttempt ? t('assessments.attemptStarted') + ': ' + formatDateTime(myAttempt.effective_deadline, locale)
+            : formatDateTime(assessment.starts_at, locale) + ' – ' + formatDateTime(assessment.ends_at, locale)}
+        </span>
+        {focus.focused && myAttempt && (
+          <span role="timer" aria-label={t('topbar.countdownTitle')}
+            className={countdownExpired ? 'badge mono countdown-expired' : 'badge mono countdown-active'}>
+            {countdownExpired ? t('assessments.countdownExpiredShort') : countdown}
+          </span>
+        )}
+        {solving && <SolveFocus {...focus} />}
+        {solving && workspace && <SolveActions workspace={workspace} assessment onSubmit={() => handleSubmit()} />}
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
           {user?.global_role === 'student' && !myAttempt && !isClosed && (
             <button
@@ -475,18 +477,14 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
       </div>
 
       {warning?.item === selectedItemId && workspace?.canSubmit && (
-        <div className="group-dialog" role="dialog" aria-modal="true" aria-labelledby="confirm-hand-in"
-          onKeyDown={event => { if (event.key === 'Escape') setWarning(undefined); }}>
-          <div className="card card-pad">
-            <h2 id="confirm-hand-in">{t('groupSolving.unansweredTitle')}</h2>
-            <p>{workspace.revision.title} — {t(warning.issue)}{warning.fileIssue && ` · ${t(warning.fileIssue)}`}</p>
-            <p>{t('answerControl.handInConsequence')}</p>
-            <div className="group-actions">
-              <button type="button" autoFocus className="btn btn-sm" onClick={() => setWarning(undefined)}>{t('groupSolving.continueEditing')}</button>
-              <button type="button" className="btn btn-sm btn-primary" onClick={() => handleSubmit(true)}>{t('answerControl.submitAnyway')}</button>
-            </div>
+        <Dialog open onClose={() => setWarning(undefined)} title={t('groupSolving.unansweredTitle')}>
+          <p>{[t(warning.issue), warning.fileIssue && t(warning.fileIssue)].filter(Boolean).join(' · ')}</p>
+          <p>{t('answerControl.handInConsequence')}</p>
+          <div className="ui-actions">
+            <DialogClose type="button" className="btn btn-sm">{t('groupSolving.continueEditing')}</DialogClose>
+            <button type="button" className="btn btn-sm btn-primary" onClick={() => handleSubmit(true)}>{t('answerControl.submitAnyway')}</button>
           </div>
-        </div>
+        </Dialog>
       )}
       {!!handIn.result?.submitted.length && <div className="alert alert-ok" role="status">{t('assessments.autoSubmitted', { count: handIn.result.submitted.length })}</div>}
       {!!handIn.result?.failures.length && <div className="alert alert-err" role="alert">{t('assessments.autoFailed', { items: handIn.result.failures.join(', ') })}</div>}
@@ -510,7 +508,7 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
       {notice && <div className="alert alert-ok">{notice}</div>}
 
       {/* Role Tabs */}
-      <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+      {isManager && <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
         <button
           type="button"
           className={`btn btn-sm${tab === 'solve' ? ' btn-primary' : ''}`}
@@ -543,22 +541,26 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
             </button>
           </>
         )}
-      </div>
+      </div>}
 
       {/* Tab 1: Solve */}
       {tab === 'solve' && (
-        <div className="solve-flow" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+        <div className="solve-flow">
           {items.length === 0 ? (
             <div className="card card-pad" style={{ color: 'var(--text-soft)' }}>
               {t('assessments.itemsEmpty')}
             </div>
           ) : (
             <>
-              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+              <div className="solve-items">
+                {solving && workspace && workspace.revision.title.trim() !== assessment.title.trim() && (
+                  <h2 className="solve-item-title">{workspace.revision.title}</h2>
+                )}
                 {items.map((item) => (
                   <button
                     key={item.id}
                     type="button"
+                    aria-current={selectedItemId === item.id ? 'step' : undefined}
                     className={`btn btn-sm${selectedItemId === item.id ? ' btn-primary' : ''}`}
                     onClick={() => {
                       if (item.id === selectedItemId) return;
@@ -569,7 +571,7 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
                       setInitialEval(null);
                     }}
                   >
-                    #{item.ordinal} ({item.max_points} pts)
+                    #{item.ordinal} ({item.max_points} {t('problems.pointsUnit')})
                   </button>
                 ))}
               </div>
@@ -596,31 +598,23 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
                   <span style={{ fontSize: '14px', color: 'var(--text-muted)' }}>
                     {t('assessments.attemptRequiredToViewShuffled')}
                   </span>
-                  {user?.global_role === 'student' && !myAttempt && !isClosed && (
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-primary"
-                      onClick={() => void handleStartAttempt()}
-                    >
-                      {t('assessments.startAttempt')}
-                    </button>
-                  )}
                 </div>
               )}
 
               {workspace && (() => {
-                const { revision: itemRevision, descriptor, memberDescriptors, answerProps, canSubmit, submitting } = workspace;
+                const { revision: itemRevision, descriptor, memberDescriptors, answerProps, canSubmit } = workspace;
                 const objectiveProgress = workspace.inline && workspace.ready
                   ? computeObjectiveAnswerProgress(itemRevision.public_problem_config, answerProps.value) : null;
-                const draftSaved = workspace.draftSaved && hasNonEmptyAnswerContent(answerProps.value);
                 const reportSubmission = solveSubPage === 'report' ? itemSubmissions.find(s => s.id === activeSubId) ?? submissions.find(s => s.id === activeSubId) : undefined;
                 return (
                   <>
-                    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                    <div className="va-subtabs">
+                      <div className="va-subtab-list">
                       <button
                         type="button"
                         data-testid="subtab-solve"
-                        className={`btn btn-sm${solveSubPage === 'solve' ? ' btn-primary' : ''}`}
+                        aria-pressed={solveSubPage === 'solve'}
+                        className={`va-subtab${solveSubPage === 'solve' ? ' active' : ''}`}
                         onClick={() => setSolveSubPage('solve')}
                       >
                         {t('problems.subSolve')}
@@ -628,7 +622,8 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
                       <button
                         type="button"
                         data-testid="subtab-report"
-                        className={`btn btn-sm${solveSubPage === 'report' ? ' btn-primary' : ''}`}
+                        aria-pressed={solveSubPage === 'report'}
+                        className={`va-subtab${solveSubPage === 'report' ? ' active' : ''}`}
                         onClick={() => { setInitialEval(null); setSolveSubPage('report'); }}
                       >
                         {t('problems.subReport')}
@@ -636,26 +631,25 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
                       <button
                         type="button"
                         data-testid="subtab-submissions"
-                        className={`btn btn-sm${solveSubPage === 'submissions' ? ' btn-primary' : ''}`}
+                        aria-pressed={solveSubPage === 'submissions'}
+                        className={`va-subtab${solveSubPage === 'submissions' ? ' active' : ''}`}
                         onClick={() => setSolveSubPage('submissions')}
                       >
                         {t('problems.subSubmissions')} ({workspace.historyStatus === 'ready' ? itemSubmissions.length : '…'})
                       </button>
+                      </div>
                     </div>
 
                     {workspace.historyStatus === 'pending' && <span role="status">{t('solvePage.restoring')}</span>}
-                    {workspace.historyStatus === 'failed' && <div className="alert alert-warn" role="alert">{t('solvePage.historyFailed')}</div>}
+                    {workspace.historyStatus === 'failed' && (
+                      <PersistentError message={t('solvePage.historyFailed')} onRetry={workspace.retryHistory} />
+                    )}
                     {solveSubPage === 'solve' && (
                       <ProblemImageSource.Provider value={assessmentImageSource(assessmentId, selectedItemId)}>
                         {itemRevision.problem_kind === 'group' ? (
                           <ProblemGroupSolver
                             {...workspace.groupProps}
                             onSubmitGroup={canSubmit ? handleSubmit : undefined}
-                            footerMeta={
-                              myAttempt
-                                ? `${t('assessments.attemptStarted')}: ${formatDateTime(myAttempt.effective_deadline, locale)}`
-                                : undefined
-                            }
                           />
                         ) : !workspace.ready ? (
                           <SolveUnavailable workspace={workspace} submitTestId="assessment-submit-btn" />
@@ -663,15 +657,7 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
                           <div className="va-grid-sheet" data-testid="solve-layout-inline-sheet">
                             <section className="card va-pane-locked">
                               <div className="card-head">
-                                <strong>{itemRevision.title}</strong>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                  {draftSaved && (
-                                    <span className="badge" data-testid="local-draft-saved-badge">
-                                      {t('problems.draftSavedLocally')}
-                                    </span>
-                                  )}
-                                  <span className="badge mono">{itemRevision.plugin_id}</span>
-                                </div>
+                                <strong>{t('solveFocus.statement')}</strong>
                               </div>
                               <div className="va-pane-body" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
                                 <AnswerInputSlot {...answerProps} />
@@ -681,7 +667,6 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
                             <aside className="card va-pane-locked">
                               <div className="card-head">
                                 <strong>{t('problems.answerSheetTitle')}</strong>
-                                {isReadOnly && <span className="badge badge-err mono">readonly</span>}
                               </div>
                               <div className="va-pane-body" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
                                 <div
@@ -702,50 +687,16 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
                                   ))}
                                 </div>
                               </div>
-                              <div className="va-pane-foot">
-                                <span className="mono" style={{ fontSize: '12.5px', color: 'var(--text-soft)' }}>
-                                  {myAttempt
-                                    ? `${t('assessments.attemptStarted')}: ${formatDateTime(myAttempt.effective_deadline, locale)}`
-                                    : ''}
-                                </span>
-                                <button
-                                  type="button"
-                                  className="btn btn-primary"
-                                  data-testid="assessment-submit-btn"
-                                  disabled={!canSubmit}
-                                  onClick={() => void handleSubmit()}
-                                >
-                                  {submitting ? t('problems.submitting') : t('problems.submitAnswer')}
-                                </button>
-                              </div>
                             </aside>
                           </div>
                         ) : (
                           <SolveSplit
-                            heading={<>
-                              <strong>{itemRevision.title}</strong>
-                              <span className="badge mono">{itemRevision.plugin_id}</span>
+                            heading={<strong>{t('solveFocus.statement')}</strong>}
+                            statement={<>
+                              <SolveConstraints config={itemRevision.public_problem_config} />
+                              <SafeMarkdown content={solveStatement(itemRevision.title, itemRevision.statement_md)} />
                             </>}
-                            statement={<SafeMarkdown content={itemRevision.statement_md} />}
-                            actions={isReadOnly && <span className="badge badge-err mono">readonly</span>}
-                            footer={
-                              <>
-                                <span className="mono" style={{ fontSize: '12.5px', color: 'var(--text-soft)' }}>
-                                  {myAttempt
-                                    ? `${t('assessments.attemptStarted')}: ${formatDateTime(myAttempt.effective_deadline, locale)}`
-                                    : ''}
-                                </span>
-                                <button
-                                  type="button"
-                                  className="btn btn-primary"
-                                  data-testid="assessment-submit-btn"
-                                  disabled={!canSubmit}
-                                  onClick={() => void handleSubmit()}
-                                >
-                                  {submitting ? t('problems.submitting') : t('problems.submitAnswer')}
-                                </button>
-                              </>
-                            }
+                            actions={null}
                           >
                             <AnswerInputSlot {...answerProps} />
                           </SolveSplit>

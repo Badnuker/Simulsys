@@ -168,8 +168,14 @@ test('manual hand-in confirms gaps; expiry submits active and switched drafts wi
     const submit = student.getByTestId('assessment-submit-btn');
     await expect(answer).toHaveValue(template);
     await answer.fill('too short');
+    await student.getByRole('button', { name: /专注模式|Focus mode/ }).click();
     await submit.click();
     const dialog = student.getByRole('dialog');
+    await expect(dialog).toBeVisible();
+    await student.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(student.getByRole('timer')).toBeVisible();
+    await submit.click();
     await expect(dialog).toContainText(/未达到最少字数|Below the minimum/);
     await dialog.getByRole('button', { name: /继续作答|Continue editing/i }).click();
     await expect(answer).toHaveValue('too short');

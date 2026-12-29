@@ -7,6 +7,7 @@ import type { AnswerInputSlotProps } from '../components/plugin/AnswerInputSlot'
 import { extractAllowedLanguages } from '../components/widgets/AnswerInputRenderer';
 import type { ProblemGroupSolverProps } from '../components/widgets/ProblemGroupSolver';
 import { useLocale } from '../contexts/LocaleContext';
+import { useUnsavedChanges } from '../components/ui/Dialog';
 import type {
   AnswerPayload,
   AnswerAttachment,
@@ -18,6 +19,7 @@ import type {
 } from '../types/api';
 import { clearAnswerDraft, hasAnswerEdits, openAnswerDraft, saveAnswerDraft, type AnswerDraft, type DraftScope } from '../utils/answerDraft';
 import { isAnswerReady } from '../utils/answerReadiness';
+import { solveStatement } from '../utils/solveStatement';
 import { buildGroupSubmissionContent, buildInitialMemberAnswer, descriptorKey, groupAttachments, mergePreservedGroupAnswers, restoredFiles, submissionContent } from '../utils/groupSolving';
 import { validateAgainstJsonSchema, type SchemaValidationError } from '../utils/jsonSchemaValidator';
 import { notePaperSource } from '../utils/latencyDiagnostics';
@@ -212,11 +214,24 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
   const [submissions, setSubmissions] = useState<SubmissionView[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [draft, setDraft] = useState<AnswerDraft>({});
-  const [draftSaved, setDraftSaved] = useState(false);
+  const [saveState, setSaveState] = useState<'none' | 'saved' | 'failed'>('none');
+  // A failed write must not lose an item's answer when switching questions in this attempt.
+  const unsaved = useRef<Map<string, AnswerDraft> | null>(null);
+  useUnsavedChanges(saveState === 'failed' || !!unsaved.current?.size);
+  const [resetKey, setResetKey] = useState(0);
   const [validationErrors, setValidationErrors] = useState<SchemaValidationError[]>([]);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [uploading, setUploading] = useState(0);
+
+  async function restoreHistory(request: Promise<AnswerHistory | null>, signal: AbortSignal) {
+    const history = await request;
+    if (signal.aborted) return;
+    setSubmissions(history?.submissions ?? []);
+    setNextCursor(history?.nextCursor ?? null);
+    setInputs(loaded => loaded && { ...loaded, previous: history?.previous, historyRequest: undefined,
+      historyStatus: history ? 'ready' : 'failed' });
+  }
 
   useEffect(() => {
     if (!target) return;
@@ -238,9 +253,10 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
       notePaperSource(cached);
       if (active.current?.revisionId !== paper.revision.id) {
         const { key, edits } = openAnswerDraft(current, paper.revision);
-        active.current = { revisionId: paper.revision.id, key, edits: edits ?? {} };
+        const pendingDraft = key ? unsaved.current?.get(key) : undefined;
+        active.current = { revisionId: paper.revision.id, key, edits: pendingDraft ?? edits ?? {} };
         setDraft(active.current.edits);
-        setDraftSaved(Boolean(edits));
+        setSaveState(pendingDraft ? 'failed' : edits ? 'saved' : 'none');
       }
       setInputs({ target: current, signal, ...paper, historyStatus: 'pending', historyRequest });
     }
@@ -277,12 +293,7 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
 
       // History is not needed to display or edit the paper. Finish restoring untouched
       // answers before permitting submission, without replacing a concurrent member retry.
-      const history = await historyRequest;
-      if (signal.aborted) return;
-      setSubmissions(history?.submissions ?? []);
-      setNextCursor(history?.nextCursor ?? null);
-      setInputs(loaded => loaded && { ...loaded, previous: history?.previous, historyRequest: undefined,
-        historyStatus: history ? 'ready' : 'failed' });
+      await restoreHistory(historyRequest, signal);
     }
     void load().catch((cause: unknown) => {
       if (!signal.aborted) {
@@ -333,6 +344,14 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
     return !signal.aborted && active.current?.revisionId === revision.id ? active.current : null;
   }
 
+  function retryHistory() {
+    if (!target || inputs?.historyStatus !== 'failed' || !currentPaper()) return;
+    const readSignal = assessment?.attemptId ? AbortSignal.timeout(15_000) : AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
+    const historyRequest = loadAnswerHistory(target, revision.id, readSignal).catch(() => null);
+    setInputs(current => current && { ...current, historyStatus: 'pending', historyRequest });
+    void restoreHistory(historyRequest, signal);
+  }
+
   async function retry(memberId?: string) {
     const member = memberId ? members.find((m) => m.member_id === memberId) : null;
     const key = memberId ?? '';
@@ -381,18 +400,29 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
     }
   }
 
+  function saveDraft() {
+    const session = currentPaper();
+    if (!session?.key) return;
+    if (saveAnswerDraft(session.key, session.edits)) {
+      unsaved.current?.delete(session.key);
+      setSaveState('saved');
+    } else {
+      (unsaved.current ??= new Map()).set(session.key, session.edits);
+      setSaveState('failed');
+    }
+  }
+
   function edit(patch: AnswerDraft) {
     const session = currentPaper();
     if (!session || locked) return;
     session.edits = { ...session.edits, ...patch };
     setDraft(session.edits);
-    setDraftSaved(Boolean(session.key && saveAnswerDraft(session.key, session.edits)));
+    saveDraft();
     if (validationErrors.length) setValidationErrors([]);
-    if (submitError) setSubmitError(null);
   }
 
   const pendingAnswer: PendingAnswer = {
-    key: active.current?.key ?? null, edits: draft, saved: draftSaved,
+    key: active.current?.key ?? null, edits: draft, saved: saveState === 'saved',
     payload: answer.payload,
   };
 
@@ -442,7 +472,8 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
       const submitted = { ...result.submission, answer_payload: result.submission.answer_payload ?? pendingAnswer.payload() };
       session.edits = group ? { group: { answers: {}, flagged: group.flagged } } : {};
       setDraft(session.edits);
-      setDraftSaved(false);
+      if (session.key) unsaved.current?.delete(session.key);
+      setSaveState('none');
       setSubmissions((prev) => [submitted, ...prev]);
       setInputs((loaded) => loaded && { ...loaded, previous: submitted, historyStatus: 'ready' });
       onSuccess(result);
@@ -467,9 +498,14 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
     readOnly: locked,
   };
   const workspace: SolveWorkspace = {
-    revision, problem, descriptor, memberDescriptors, previous, inline, ready, canSubmit, draftSaved, historyStatus: inputs.historyStatus, signal,
+    revision, problem, descriptor, memberDescriptors, previous, inline, ready, canSubmit, saveState, saveDraft,
+    historyStatus: inputs.historyStatus, retryHistory, signal,
     submit, submitError, submitting, validationErrors, retry, retrying, retryFailed,
     startAgain: () => edit({ content: initial, attachments: [] }),
+    clear: () => {
+      edit({ content: isSubjectivePlugin(revision.plugin_id) ? { text: '' } : initial, attachments: [] });
+      setResetKey(key => key + 1);
+    },
     deadlineAnswer: assessment && !submitting && hasAnswerEdits(draft) &&
       (isSubjectivePlugin(revision.plugin_id) || members.some(member => isSubjectivePlugin(member.plugin_id)))
       ? prepareDeadlineAnswer : null,
@@ -477,11 +513,11 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
       ...shared,
       descriptor,
       publicProblemConfig: revision.public_problem_config,
-      statementMd: inline ? revision.statement_md : undefined,
+      statementMd: inline ? solveStatement(revision.title, revision.statement_md) : undefined,
       showStatement: inline,
       value: content,
       onChange: (next) => edit({ content: next }),
-      onClear: () => edit({ content: isSubjectivePlugin(revision.plugin_id) ? { text: '' } : initial, attachments: [] }),
+      resetKey,
       errors: validationErrors,
     },
     groupProps: {
@@ -494,7 +530,7 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
         edit({ group: { answers: {}, flagged: [], ...edits, files: { ...edits?.files, [id]: next } } });
       },
       title: revision.title,
-      statementMd: revision.statement_md,
+      statementMd: solveStatement(revision.title, revision.statement_md),
       members,
       descriptors: memberDescriptors,
       answersByMember: group?.answers ?? {},
@@ -518,7 +554,7 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
       },
       onRetryMember: retry,
       submitting,
-      draftSavedLocally: draftSaved,
+      draftSavedLocally: saveState === 'saved',
       submitError: retryFailed ? t('solvePage.retryFailed') : submitError,
     },
   };
@@ -530,8 +566,11 @@ export interface SolveWorkspace extends Omit<SolveInputs, 'target'> {
   inline: boolean;
   ready: boolean;
   canSubmit: boolean;
-  draftSaved: boolean;
+  saveState: 'none' | 'saved' | 'failed';
+  saveDraft: () => void;
+  retryHistory: () => void;
   startAgain: () => void;
+  clear: () => void;
   submit: (onSuccess: (response: CreateSubmissionResponse) => void, onInvalid?: () => void) => Promise<void>;
   submitError: string | null;
   submitting: boolean;
