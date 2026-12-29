@@ -441,8 +441,21 @@ func (s *ProblemService) CreateProblem(ctx context.Context, actor *auth.Principa
 	return view, nil
 }
 
+type practiceListItem struct {
+	ID               uuid.UUID         `json:"id"`
+	Slug             *string           `json:"slug,omitempty"`
+	Title            string            `json:"title"`
+	Visibility       string            `json:"visibility"`
+	ProblemKind      string            `json:"problem_kind"`
+	PluginID         string            `json:"plugin_id"`
+	PluginVersion    string            `json:"plugin_version"`
+	LatestRevisionID *uuid.UUID        `json:"latest_revision_id,omitempty"`
+	RevisionNo       *int              `json:"revision_no,omitempty"`
+	GroupSummary     *GroupSummaryView `json:"group_summary,omitempty"`
+}
+
 // ListProblems returns public problems + private problems maintained by actor (Admin sees all).
-func (s *ProblemService) ListProblems(ctx context.Context, actor *auth.Principal) ([]any, error) {
+func (s *ProblemService) ListProblems(ctx context.Context, actor *auth.Principal, solve bool) ([]any, error) {
 	if actor == nil {
 		return nil, ErrForbidden
 	}
@@ -451,6 +464,30 @@ func (s *ProblemService) ListProblems(ctx context.Context, actor *auth.Principal
 	}
 
 	isAdmin := actor.User.GlobalRole == rbac.RoleAdmin
+	if solve {
+		rows, err := s.problems.ListPracticeProblems(ctx, actor.User.ID, isAdmin)
+		if err != nil {
+			return nil, err
+		}
+		items := make([]any, 0, len(rows))
+		for _, row := range rows {
+			item := practiceListItem{
+				ID: row.ID, Slug: row.Slug, Title: row.Title, Visibility: row.Visibility,
+				ProblemKind: row.ProblemKind, PluginID: row.PluginID, PluginVersion: row.PluginVersion,
+				LatestRevisionID: row.LatestRevisionID, RevisionNo: row.RevisionNo,
+			}
+			if row.ProblemKind == store.ProblemKindGroup && row.RevisionNo != nil {
+				counts := make(map[string]int)
+				for _, id := range row.MemberPlugins {
+					counts[id]++
+				}
+				summary := buildGroupSummary(len(row.MemberPlugins), row.TotalPoints, counts)
+				item.GroupSummary = &summary
+			}
+			items = append(items, item)
+		}
+		return items, nil
+	}
 	items, err := s.problems.ListVisibleProblems(ctx, actor.User.ID, isAdmin)
 	if err != nil {
 		return nil, err
@@ -1521,19 +1558,27 @@ func (s *ProblemService) DeleteRevision(ctx context.Context, actor *auth.Princip
 
 func (s *ProblemService) projectRevisionForStudent(ctx context.Context, rev store.ProblemRevision) (RevisionPublicView, error) {
 	if rev.ProblemKind == store.ProblemKindGroup {
-		frozen, err := s.problems.ListGroupRevisionMembers(ctx, rev.ID)
+		frozen, err := s.problems.ListFrozenProblemGroupMembers(ctx, rev.ID)
 		if err != nil {
 			return RevisionPublicView{}, fmt.Errorf("load frozen group revision members: %w", err)
 		}
 		members := make([]GroupRevisionMemberPublicView, 0, len(frozen))
+		// Group members cannot themselves be groups. Resolve each pinned schema once per request.
+		schemas := make(map[pluginVersionKey]json.RawMessage)
 		for _, m := range frozen {
-			childRev, err := s.problems.GetRevision(ctx, m.ChildProblemRevisionID)
-			if err != nil {
-				return RevisionPublicView{}, fmt.Errorf("load child revision %s: %w", m.ChildProblemRevisionID, err)
+			key := pluginVersionKey{id: m.PluginID, version: m.PluginVersion}
+			schema, ok := schemas[key]
+			if !ok {
+				_, manifest, err := s.pluginSvc.GetByIDVersion(ctx, m.PluginID, m.PluginVersion)
+				if err != nil {
+					return RevisionPublicView{}, fmt.Errorf("load member plugin manifest: %w", err)
+				}
+				schema = manifest.ProblemConfigSchema
+				schemas[key] = schema
 			}
-			childPub, err := s.projectRevisionForStudent(ctx, childRev)
+			projected, err := jsonschema.ProjectStudentVisible(schema, m.ProblemConfigJSON)
 			if err != nil {
-				return RevisionPublicView{}, err
+				return RevisionPublicView{}, fmt.Errorf("project member %s: %w", m.MemberID, err)
 			}
 			members = append(members, GroupRevisionMemberPublicView{
 				MemberID:               m.MemberID,
@@ -1541,13 +1586,13 @@ func (s *ProblemService) projectRevisionForStudent(ctx context.Context, rev stor
 				Points:                 m.Points,
 				ChildProblemID:         m.ChildProblemID,
 				ChildProblemRevisionID: m.ChildProblemRevisionID,
-				ChildRevisionNo:        childRev.RevisionNo,
-				Title:                  childPub.Title,
-				StatementMD:            childPub.StatementMD,
-				PluginID:               childPub.PluginID,
-				PluginVersion:          childPub.PluginVersion,
-				PublicProblemConfig:    childPub.PublicProblemConfig,
-				DefaultScoring:         childPub.DefaultScoring,
+				ChildRevisionNo:        m.RevisionNo,
+				Title:                  m.Title,
+				StatementMD:            m.StatementMD,
+				PluginID:               m.PluginID,
+				PluginVersion:          m.PluginVersion,
+				PublicProblemConfig:    json.RawMessage(projected),
+				DefaultScoring:         json.RawMessage(m.DefaultScoringJSON),
 			})
 		}
 		return RevisionPublicView{

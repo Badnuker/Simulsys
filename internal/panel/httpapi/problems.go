@@ -124,7 +124,11 @@ func (h *ProblemHandler) handleListProblems(w http.ResponseWriter, r *http.Reque
 		WriteError(w, r, http.StatusUnauthorized, CodeUnauthorized, "authentication required", nil)
 		return
 	}
-	list, err := h.problems.ListProblems(r.Context(), p)
+	solve, ok := parseSolveView(w, r)
+	if !ok {
+		return
+	}
+	list, err := h.problems.ListProblems(r.Context(), p, solve)
 	if err != nil {
 		writeServiceError(w, r, "problem", err)
 		return

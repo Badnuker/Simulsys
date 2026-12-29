@@ -58,6 +58,28 @@ func TestPanel_ProblemSolveView_FrozenProjectionAndAccess(t *testing.T) {
 		maintainer bool
 	}{{"admin", admin, true}, {"maintainer", author, true}, {"student", student, false}} {
 		t.Run(tc.role, func(t *testing.T) {
+			catalog := scheduleJSON(t, tc.client.DoJSON(t, http.MethodGet, "/api/v1/problems?view=solve", nil), http.StatusOK)
+			var group, privateChoice map[string]any
+			for _, row := range catalog["problems"].([]any) {
+				item := row.(map[string]any)
+				if item["statement_md"] != nil || item["latest_revision"] != nil || item["draft_config"] != nil || item["group_members"] != nil {
+					t.Fatalf("practice list returned full question data for %v", item["id"])
+				}
+				switch item["id"] {
+				case groupID:
+					group = item
+				case choiceID:
+					privateChoice = item
+				}
+			}
+			if (privateChoice != nil) != tc.maintainer || group["title"] != "Published group" || group["revision_no"] != float64(1) || group["latest_revision_id"] != groupRev {
+				t.Fatalf("wrong practice catalog access or publication: %v", catalog)
+			}
+			composition := group["group_summary"].(map[string]any)
+			if composition["member_count"] != float64(2) || composition["total_points"] != float64(10) || len(composition["plugin_breakdown"].([]any)) != 2 {
+				t.Fatalf("practice catalog followed the draft instead of the frozen members: %v", composition)
+			}
+
 			body := scheduleJSON(t, tc.client.DoJSON(t, http.MethodGet, groupPath+"?view=solve", nil), http.StatusOK)
 			p := body["problem"].(map[string]any)
 			descriptors := p["ui_descriptors"].([]any)
@@ -137,6 +159,13 @@ func TestPanel_ProblemSolveView_FrozenProjectionAndAccess(t *testing.T) {
 	archive := scheduleJSON(t, author.DoJSON(t, http.MethodGet, groupRevisionPath, nil), http.StatusOK)["revision"].(map[string]any)
 	if archive["archived_at"] == nil {
 		t.Fatalf("maintainer lost the archived revision in the default view: %v", archive)
+	}
+	catalog := scheduleJSON(t, author.DoJSON(t, http.MethodGet, "/api/v1/problems?view=solve", nil), http.StatusOK)
+	for _, row := range catalog["problems"].([]any) {
+		item := row.(map[string]any)
+		if item["id"] == groupID && item["latest_revision_id"] != nil {
+			t.Fatal("catalog still permits reusing an archived paper")
+		}
 	}
 	archived := scheduleJSON(t, author.DoJSON(t, http.MethodGet, groupPath+"?view=solve", nil), http.StatusNotFound)
 	if archived["error"].(map[string]any)["code"] != "NO_PUBLISHED_REVISION" {

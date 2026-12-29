@@ -224,6 +224,40 @@ func (s *ProblemStore) SetLatestRevisionTx(ctx context.Context, tx pgx.Tx, probl
 	return err
 }
 
+// PracticeListRow contains no authoring or answer data. Composition always refers to the
+// published revision, even when its maintainer is editing a different draft.
+type PracticeListRow struct {
+	ID                                                      uuid.UUID
+	Slug                                                    *string
+	Title, Visibility, ProblemKind, PluginID, PluginVersion string
+	LatestRevisionID                                        *uuid.UUID
+	RevisionNo                                              *int
+	MemberPlugins                                           []string
+	TotalPoints                                             float64
+}
+
+func (s *ProblemStore) ListPracticeProblems(ctx context.Context, userID uuid.UUID, isAdmin bool) ([]PracticeListRow, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT p.id, p.slug, COALESCE(r.title, p.title), p.visibility, p.problem_kind,
+		       p.plugin_id, p.plugin_version, r.id, r.revision_no,
+		       array_agg(child.plugin_id) FILTER (WHERE child.id IS NOT NULL),
+		       COALESCE(sum(m.points), 0)
+		FROM problems p
+		LEFT JOIN problem_revisions r ON r.id = p.latest_revision_id AND r.archived_at IS NULL
+		LEFT JOIN problem_group_revision_members m ON m.group_revision_id = r.id
+		LEFT JOIN problem_revisions child ON child.id = m.child_problem_revision_id
+		WHERE p.visibility_scope = 'library'
+		  AND ($2 OR p.visibility = 'public' OR EXISTS (
+		      SELECT 1 FROM problem_maintainers pm WHERE pm.problem_id = p.id AND pm.user_id = $1
+		  ))
+		GROUP BY p.id, r.id
+		ORDER BY p.created_at DESC, p.id DESC`, userID, isAdmin)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[PracticeListRow])
+}
+
 // ListVisibleProblems returns all library-scoped problems for Admin, or public + maintained private library problems for other users.
 func (s *ProblemStore) ListVisibleProblems(ctx context.Context, userID uuid.UUID, isAdmin bool) ([]Problem, error) {
 	var (
@@ -297,7 +331,8 @@ func (s *ProblemStore) IsMaintainerTx(ctx context.Context, tx pgx.Tx, problemID,
 
 func isProblemMaintainer(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
-}, problemID, userID uuid.UUID) (bool, error) {
+}, problemID, userID uuid.UUID,
+) (bool, error) {
 	var ok bool
 	err := q.QueryRow(ctx, `
 		SELECT EXISTS (
@@ -388,7 +423,8 @@ func (s *ProblemStore) GetRevisionTx(ctx context.Context, tx pgx.Tx, revisionID 
 
 func getProblemRevision(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
-}, revisionID uuid.UUID) (ProblemRevision, error) {
+}, revisionID uuid.UUID,
+) (ProblemRevision, error) {
 	return scanRevision(q.QueryRow(ctx, `
 		SELECT id, problem_id, revision_no, title, statement_md, problem_kind, plugin_id, plugin_version,
 		       problem_config_json, dataset_digest, default_scoring_json, archived_at,

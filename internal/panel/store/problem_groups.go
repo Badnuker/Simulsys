@@ -66,7 +66,8 @@ func (s *ProblemStore) ListGroupDraftMembersTx(ctx context.Context, tx pgx.Tx, g
 
 func listGroupDraftMembers(ctx context.Context, q interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
-}, groupProblemID uuid.UUID) ([]ProblemGroupDraftMember, error) {
+}, groupProblemID uuid.UUID,
+) ([]ProblemGroupDraftMember, error) {
 	rows, err := q.Query(ctx, `
 		SELECT group_problem_id, member_id, ordinal, points,
 		       source_problem_id, pinned_source_revision_id, created_at, updated_at
@@ -113,6 +114,37 @@ func (s *ProblemStore) CreateGroupRevisionMembersTx(ctx context.Context, tx pgx.
 	return nil
 }
 
+// FrozenProblemGroupMember includes the pinned Problem Revision fields needed for solver projection.
+type FrozenProblemGroupMember struct {
+	ProblemGroupRevisionMember
+	RevisionNo                                  int
+	Title, StatementMD, PluginID, PluginVersion string
+	ProblemConfigJSON, DefaultScoringJSON       []byte
+}
+
+// ListFrozenProblemGroupMembers reads the members with their pinned revisions in publication order.
+func (s *ProblemStore) ListFrozenProblemGroupMembers(ctx context.Context, revisionID uuid.UUID) ([]FrozenProblemGroupMember, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT m.member_id, m.ordinal, m.points, m.child_problem_id, m.child_problem_revision_id,
+		       r.revision_no, r.title, r.statement_md, r.plugin_id, r.plugin_version,
+		       r.problem_config_json, r.default_scoring_json
+		FROM problem_group_revision_members m
+		JOIN problem_revisions r ON r.id = m.child_problem_revision_id
+		WHERE m.group_revision_id = $1
+		ORDER BY m.ordinal`, revisionID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (FrozenProblemGroupMember, error) {
+		var member FrozenProblemGroupMember
+		member.GroupRevisionID = revisionID
+		err := row.Scan(&member.MemberID, &member.Ordinal, &member.Points, &member.ChildProblemID, &member.ChildProblemRevisionID,
+			&member.RevisionNo, &member.Title, &member.StatementMD, &member.PluginID, &member.PluginVersion,
+			&member.ProblemConfigJSON, &member.DefaultScoringJSON)
+		return member, err
+	})
+}
+
 // ListGroupRevisionMembers returns all frozen members of groupRevisionID ordered by ordinal ASC.
 func (s *ProblemStore) ListGroupRevisionMembers(ctx context.Context, groupRevisionID uuid.UUID) ([]ProblemGroupRevisionMember, error) {
 	return listGroupRevisionMembers(ctx, s.pool, groupRevisionID)
@@ -125,7 +157,8 @@ func (s *ProblemStore) ListGroupRevisionMembersTx(ctx context.Context, tx pgx.Tx
 
 func listGroupRevisionMembers(ctx context.Context, q interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
-}, groupRevisionID uuid.UUID) ([]ProblemGroupRevisionMember, error) {
+}, groupRevisionID uuid.UUID,
+) ([]ProblemGroupRevisionMember, error) {
 	rows, err := q.Query(ctx, `
 		SELECT group_revision_id, member_id, ordinal, points,
 		       child_problem_id, child_problem_revision_id
