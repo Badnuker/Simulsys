@@ -224,6 +224,21 @@ describe('objectiveAuthoring', () => {
     expect(removeBlankPlaceholderFromMarkdown('1 + 1 = {{blank_1}}!', 'blank_1')).toBe('1 + 1 = !');
   });
 
+  it('only creates and removes blanks in Markdown prose, preserving literal examples verbatim', () => {
+    const examples = [
+      '`{{x}}` and ``a ` {{span}}`` and $x_{{i}}$',
+      '', '```js', '  {{x}}  +  {{fenced}}', '```',
+      '', '~~~', '{{tilde}}', '~~~',
+      '', '    {{indented}}',
+      '', '$$', '{{formula}} + {{x}}', '$$',
+    ].join('\n');
+    const stem = `${examples}\n\nFirst {{x}}, then {{second}}, repeat {{x}}.`;
+    expect(extractBlankIdsFromMarkdown(examples)).toEqual([]);
+    expect(syncBlanksWithStatement(stem, []).blanks.map((b) => b.blank_id)).toEqual(['x', 'second']);
+    expect(removeBlankPlaceholderFromMarkdown(stem, 'x')).toBe(`${examples}\n\nFirst , then {{second}}, repeat .`);
+    expect(deriveDefaultTitleFromMarkdown('`{{x}}` and {{x}}')).toBe('{{x}} and ____');
+  });
+
   it('derives concise plain-text title from statement_md', () => {
     expect(deriveDefaultTitleFromMarkdown('# **Hello** `World` [Link](https://example.com)')).toBe(
       'Hello World Link',

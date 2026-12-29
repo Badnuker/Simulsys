@@ -1,15 +1,82 @@
 import DOMPurify from 'dompurify';
 import katex from 'katex';
-import { marked } from 'marked';
+import { Marked, type Token } from 'marked';
 
-marked.setOptions({
+const blankPattern = /\{\{([\w-]+)\}\}/g;
+const blankStart = new RegExp(`^${blankPattern.source}`);
+
+function renderMath(expression: string, displayMode: boolean): string {
+  const html = katex.renderToString(expression.trim(), {
+    displayMode,
+    throwOnError: false,
+    strict: 'ignore',
+    trust: false,
+  });
+  return displayMode ? `<div class="katex-block-wrap">${html}</div>` : html;
+}
+
+// Let the Markdown lexer own code spans and blocks. Math is also an opaque
+// token, so authoring and both slot renderers see exactly the same blanks.
+const markdown = new Marked({
   gfm: true,
   breaks: true,
+  extensions: [
+    {
+      name: 'displayMath',
+      level: 'block',
+      tokenizer(src) {
+        const match = /^ {0,3}\$\$([\s\S]+?)\$\$/.exec(src);
+        if (match && /^[ \t]*(?:\n|$)/.test(src.slice(match[0].length))) {
+          return { type: 'displayMath', raw: match[0], text: match[1] };
+        }
+      },
+      renderer: (token) => renderMath(token.text, true),
+    },
+    {
+      name: 'math',
+      level: 'inline',
+      start: (src) => src.indexOf('$'),
+      tokenizer(src) {
+        if (src[0] !== '$' || this.lexer.state.inRawBlock) return;
+        const display = src.startsWith('$$');
+        const match = display ? /^\$\$([\s\S]+?)\$\$/.exec(src) : /^\$(?!\s)([^$\n]+?)(?<!\s)\$/.exec(src);
+        if (match) return { type: 'math', raw: match[0], text: match[1], display };
+      },
+      renderer: (token) => renderMath(token.text, token.display),
+    },
+    {
+      name: 'blank',
+      level: 'inline',
+      start: (src) => src.indexOf('{{'),
+      tokenizer(src) {
+        if (this.lexer.state.inRawBlock) return;
+        const match = blankStart.exec(src);
+        if (match) return { type: 'blank', raw: match[0], id: match[1] };
+      },
+      renderer: (token) => token.slot ?? token.raw,
+    },
+  ],
 });
 
-interface MathPlaceholder {
-  token: string;
-  html: string;
+export function markdownBlankIds(source: string): ReadonlySet<string> {
+  const ids = new Set<string>();
+  if (source.includes('{{')) {
+    markdown.walkTokens(markdown.lexer(source), (token) => {
+      if (token.type === 'blank') ids.add(token.id);
+    });
+  }
+  return ids;
+}
+
+export function replaceMarkdownBlanks(source: string, replacement: string, onlyId?: string): string {
+  if (!source.includes('{{')) return source;
+  // Marked doesn't expose source locations. Tag candidates by offset so even
+  // identical occurrences in code and prose can be edited losslessly.
+  const indexed = source.replace(blankPattern, (_, _id, offset) => `{{${offset}}}`);
+  const offsets = markdownBlankIds(indexed);
+  return source.replace(blankPattern, (raw, id, offset) =>
+    (onlyId === undefined || id === onlyId) && offsets.has(String(offset)) ? replacement : raw,
+  );
 }
 
 export interface RenderSafeMarkdownOptions {
@@ -25,93 +92,32 @@ export interface RenderSafeMarkdownOptions {
   staticBlankOrder?: readonly string[];
 }
 
-/**
- * Extracts fenced/inline code spans first so math delimiters inside code blocks
- * are not misinterpreted as LaTeX, renders $$...$$ and $...$ via offline KaTeX,
- * parses Markdown with `marked`, and sanitizes the output via DOMPurify.
- */
-export function renderSafeMarkdown(source: string, options?: RenderSafeMarkdownOptions): string {
-  if (!source) {
-    return '';
-  }
-
-  const codePlaceholders: Array<{ token: string; raw: string }> = [];
-  let text = source.replace(/(```[\s\S]*?```|`[^`\n]+`)/g, (match) => {
-    const token = `SIMULSYS_CODE_PH_${codePlaceholders.length}_END`;
-    codePlaceholders.push({ token, raw: match });
-    return token;
-  });
-
-  const mathPlaceholders: MathPlaceholder[] = [];
-  const renderMath = (expr: string, displayMode: boolean): string => {
-    const token = `SIMULSYS_MATH_PH_${mathPlaceholders.length}_END`;
-    const rendered = katex.renderToString(expr.trim(), {
-      displayMode,
-      throwOnError: false,
-      strict: 'ignore',
-      trust: false,
-    });
-    mathPlaceholders.push({
-      token,
-      html: displayMode ? `<div class="katex-block-wrap">${rendered}</div>` : rendered,
-    });
-    return token;
+function renderBlankSlots({ blankIds, staticBlankOrder }: RenderSafeMarkdownOptions) {
+  const numbers = new Map<string, number>();
+  if (!blankIds?.size) staticBlankOrder?.forEach((id, i) => numbers.set(id, i + 1));
+  return (token: Token) => {
+    if (token.type !== 'blank') return;
+    const id: string = token.id;
+    if (blankIds?.size) {
+      if (!blankIds.has(id)) return;
+      const occ = numbers.get(id) ?? 0;
+      numbers.set(id, occ + 1);
+      token.slot = `<span class="fb-inline-slot" data-blank-id="${id}" data-blank-occ="${occ}"></span>`;
+    } else {
+      const num = numbers.get(id);
+      if (num === undefined) return;
+      token.slot = `<span class="fb-static-slot" data-blank-id="${id}"><span class="fb-static-num">${num}</span><span class="fb-static-line"></span></span>`;
+    }
   };
+}
 
-  // Display math: $$...$$
-  text = text.replace(/\$\$([\s\S]+?)\$\$/g, (_m, expr: string) => renderMath(expr, true));
-  // Inline math: $...$ (avoid escaped \$ and pure currency like "$ 5")
-  text = text.replace(/(?<!\\)\$(?!\s)([^$\n]+?)(?<!\s)\$/g, (_m, expr: string) =>
-    renderMath(expr, false),
-  );
-
-  // Extract {{blank_id}} placeholders outside code & math spans.
-  const blankPlaceholders: Array<{ token: string; html: string }> = [];
-  if (options?.blankIds && options.blankIds.size > 0) {
-    const occCounts = new Map<string, number>();
-    text = text.replace(/\{\{([a-zA-Z0-9_-]+)\}\}/g, (match, id: string) => {
-      if (!options.blankIds?.has(id)) return match;
-      const occ = occCounts.get(id) ?? 0;
-      occCounts.set(id, occ + 1);
-      const token = `SIMULSYS_BLANK_PH_${blankPlaceholders.length}_END`;
-      blankPlaceholders.push({
-        token,
-        html: `<span class="fb-inline-slot" data-blank-id="${id}" data-blank-occ="${occ}"></span>`,
-      });
-      return token;
-    });
-  } else if (options?.staticBlankOrder && options.staticBlankOrder.length > 0) {
-    const indexById = new Map<string, number>();
-    options.staticBlankOrder.forEach((id, i) => indexById.set(id, i + 1));
-    text = text.replace(/\{\{([a-zA-Z0-9_-]+)\}\}/g, (match, id: string) => {
-      const num = indexById.get(id);
-      if (num === undefined) return match;
-      const token = `SIMULSYS_BLANK_PH_${blankPlaceholders.length}_END`;
-      blankPlaceholders.push({
-        token,
-        html: `<span class="fb-static-slot" data-blank-id="${id}"><span class="fb-static-num">${num}</span><span class="fb-static-line"></span></span>`,
-      });
-      return token;
-    });
-  }
-
-  // Restore code spans before Markdown parsing.
-  for (const ph of codePlaceholders) {
-    text = text.replaceAll(ph.token, ph.raw);
-  }
-
-  const rawHtml = marked.parse(text, { async: false }) as string;
-
-  // Restore KaTeX & blank slot HTML before DOMPurify pass so everything passes through DOMPurify.
-  let combinedHtml = rawHtml;
-  for (const ph of mathPlaceholders) {
-    combinedHtml = combinedHtml.replaceAll(ph.token, ph.html);
-  }
-  for (const ph of blankPlaceholders) {
-    combinedHtml = combinedHtml.replaceAll(ph.token, ph.html);
-  }
-
-  return DOMPurify.sanitize(combinedHtml, {
+export function renderSafeMarkdown(source: string, options?: RenderSafeMarkdownOptions): string {
+  if (!source) return '';
+  const html = markdown.parse(source, {
+    async: false,
+    walkTokens: options && source.includes('{{') ? renderBlankSlots(options) : undefined,
+  });
+  return DOMPurify.sanitize(html, {
     USE_PROFILES: { html: true, mathMl: true, svg: true },
     FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form', 'input', 'textarea', 'button'],
     FORBID_ATTR: ['onerror', 'onload', 'onclick', 'onmouseover', 'onfocus', 'onblur'],

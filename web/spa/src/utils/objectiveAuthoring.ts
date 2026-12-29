@@ -5,6 +5,7 @@ import type {
   ObjectivePartialCreditMode,
   ObjectiveReportMeta,
 } from '../types/api';
+import { markdownBlankIds, replaceMarkdownBlanks } from './safeMarkdown';
 
 export interface ObjectiveOptionAuthoring extends ObjectiveOption {
   extra?: Record<string, unknown>;
@@ -290,19 +291,7 @@ export function buildDefaultBlank(blankId = 'blank_1'): ObjectiveBlankAuthoring 
 }
 
 export function extractBlankIdsFromMarkdown(markdown: string): string[] {
-  const re = /\{\{([a-zA-Z0-9_-]+)\}\}/g;
-  const seen = new Set<string>();
-  const ordered: string[] = [];
-  let match: RegExpExecArray | null = re.exec(markdown);
-  while (match) {
-    const id = match[1];
-    if (!seen.has(id)) {
-      seen.add(id);
-      ordered.push(id);
-    }
-    match = re.exec(markdown);
-  }
-  return ordered;
+  return Array.from(markdownBlankIds(markdown));
 }
 
 export function nextOptionId(options: readonly ObjectiveOption[]): string {
@@ -342,8 +331,7 @@ export function syncBlanksWithStatement(
   statementMd: string,
   currentBlanks: readonly ObjectiveBlankAuthoring[],
 ): { blanks: ObjectiveBlankAuthoring[]; changed: boolean } {
-  const detected = extractBlankIdsFromMarkdown(statementMd);
-  const detectedSet = new Set(detected);
+  const detected = markdownBlankIds(statementMd);
   const byId = new Map<string, ObjectiveBlankAuthoring>();
   for (const b of currentBlanks) {
     byId.set(b.blank_id, b);
@@ -354,7 +342,7 @@ export function syncBlanksWithStatement(
     next.push(byId.get(id) ?? buildDefaultBlank(id));
   }
   for (const b of currentBlanks) {
-    if (!detectedSet.has(b.blank_id) && !isEmptyBlankConfig(b)) {
+    if (!detected.has(b.blank_id) && !isEmptyBlankConfig(b)) {
       next.push(b);
     }
   }
@@ -366,11 +354,7 @@ export function syncBlanksWithStatement(
 }
 
 export function removeBlankPlaceholderFromMarkdown(statementMd: string, blankId: string): string {
-  const escaped = blankId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return statementMd
-    .replace(new RegExp(`\\{\\{${escaped}\\}\\}`, 'g'), '')
-    .replace(/[ \t]{2,}/g, ' ')
-    .replace(/ +(\r?\n)/g, '$1');
+  return replaceMarkdownBlanks(statementMd, '', blankId);
 }
 
 export function reorderArray<T>(items: readonly T[], fromIndex: number, toIndex: number): T[] {
@@ -487,7 +471,7 @@ export function switchObjectiveKind(
 }
 
 export function deriveDefaultTitleFromMarkdown(markdown: string, maxLength = 36): string {
-  const plain = markdown
+  const plain = replaceMarkdownBlanks(markdown, '\x00BLANK\x00')
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
@@ -495,8 +479,7 @@ export function deriveDefaultTitleFromMarkdown(markdown: string, maxLength = 36)
     .replace(/\$([^$\n]+)\$/g, '$1')
     .replace(/`([^`]+)`/g, '$1')
     .replace(/^\s{0,3}(?:#{1,6}\s+|>\s+|[-*+]\s+|\d+\.\s+)/gm, '')
-    .replace(/\{\{[a-zA-Z0-9_-]+\}\}/g, '\x00BLANK\x00')
-    .replace(/[*_~]+/g, '')
+    .replace(/\{\{[\w-]+\}\}|[*_~]+/g, (match) => match.startsWith('{{') ? match : '')
     .replace(/\x00BLANK\x00/g, '____')
     .replace(/\s+/g, ' ')
     .trim();

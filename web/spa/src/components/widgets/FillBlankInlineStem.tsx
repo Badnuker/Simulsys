@@ -1,10 +1,9 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useLocale } from '../../contexts/LocaleContext';
 import type { ObjectiveBlank, ObjectivePublicConfig } from '../../types/api';
-import { extractBlankIdsFromMarkdown } from '../../utils/objectiveAuthoring';
 import { isObjectivePublicConfig } from '../../utils/objectiveProgress';
-import { renderSafeMarkdown } from '../../utils/safeMarkdown';
+import { markdownBlankIds, renderSafeMarkdown } from '../../utils/safeMarkdown';
 
 /**
  * Returns true when an objective fill_blank problem has a statement containing at least one
@@ -18,9 +17,8 @@ export function hasInlineFillBlanks(
   if (!statementMd?.trim() || !isObjectivePublicConfig(publicConfig)) return false;
   if (publicConfig.kind !== 'fill_blank' || !Array.isArray(publicConfig.blanks)) return false;
   if (publicConfig.blanks.length === 0) return false;
-  const blankIdSet = new Set(publicConfig.blanks.map((b) => b.blank_id));
-  const detected = extractBlankIdsFromMarkdown(statementMd);
-  return detected.some((id) => blankIdSet.has(id));
+  const detected = markdownBlankIds(statementMd);
+  return publicConfig.blanks.some((blank) => detected.has(blank.blank_id));
 }
 
 interface SlotHost {
@@ -45,6 +43,7 @@ export function FillBlankInlineStem({
   onChangeBlank,
 }: FillBlankInlineStemProps) {
   const { t } = useLocale();
+  const stemId = useId();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [hosts, setHosts] = useState<SlotHost[]>([]);
 
@@ -63,6 +62,8 @@ export function FillBlankInlineStem({
     [statementMd, blankIdSet],
   );
 
+  // Keep the portal hosts mounted while editing controlled answers.
+  const markup = useMemo(() => ({ __html: html }), [html]);
   useLayoutEffect(() => {
     const el = containerRef.current;
     if (!el) {
@@ -87,7 +88,7 @@ export function FillBlankInlineStem({
         ref={containerRef}
         className="md-prose fb-inline-stem"
         data-testid="fill-blank-inline-stem"
-        dangerouslySetInnerHTML={{ __html: html }}
+        dangerouslySetInnerHTML={markup}
       />
       {hosts.map(({ node, blankId, occ }) => {
         const entry = blankById.get(blankId);
@@ -101,7 +102,6 @@ export function FillBlankInlineStem({
 
         return createPortal(
           <span
-            id={isFirst ? `objective-blank-${blankId}` : undefined}
             data-testid={isFirst ? `objective-blank-${blankId}` : undefined}
             className={`fb-inline-wrap${blankVal.trim() ? ' is-filled' : ''}`}
             title={blank.case_insensitive ? t('widgets.caseInsensitiveHint') : undefined}
@@ -110,7 +110,7 @@ export function FillBlankInlineStem({
               {index + 1}
             </span>
             <input
-              id={isFirst ? `input-blank-${blankId}` : undefined}
+              id={`${stemId}-blank-${index}-${occ}`}
               type="text"
               className="fb-inline-input"
               aria-label={labelText}
@@ -149,6 +149,6 @@ export function getUnreferencedBlanks(
 ): ObjectiveBlank[] {
   if (!Array.isArray(config.blanks) || config.blanks.length === 0) return [];
   if (!statementMd?.trim()) return config.blanks;
-  const detected = new Set(extractBlankIdsFromMarkdown(statementMd));
+  const detected = markdownBlankIds(statementMd);
   return config.blanks.filter((b) => !detected.has(b.blank_id));
 }
