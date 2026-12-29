@@ -1,6 +1,6 @@
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, useLocation, type MemoryRouterProps } from 'react-router-dom';
+import { createMemoryRouter, MemoryRouter, RouterProvider, useLocation, type MemoryRouterProps } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { clearCsrfToken } from '../api/client';
@@ -17,10 +17,10 @@ function Location() {
   return <output aria-label="Address">{pathname + search + hash}</output>;
 }
 
-function openApp(initialEntries: MemoryRouterProps['initialEntries'], request: (url: URL) => Response | undefined) {
-  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+function openApp(initialEntries: MemoryRouterProps['initialEntries'], request: (url: URL, init?: RequestInit) => Response | undefined, editor = false) {
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const url = new URL(String(input), 'https://school.test');
-    const result = request(url);
+    const result = request(url, init);
     if (result) return result;
     switch (url.pathname) {
       case '/api/v1/auth/me':
@@ -30,7 +30,11 @@ function openApp(initialEntries: MemoryRouterProps['initialEntries'], request: (
       default: return response({ error: { code: 'NOT_FOUND', message: 'missing' } }, 404);
     }
   });
-  render(<MemoryRouter initialEntries={initialEntries}><App /><Location /></MemoryRouter>);
+  if (editor) {
+    // Dirty sheets use the data router's navigation blocker.
+    const router = createMemoryRouter([{ path: '*', element: <App /> }], { initialEntries });
+    render(<RouterProvider router={router} />);
+  } else render(<MemoryRouter initialEntries={initialEntries}><App /><Location /></MemoryRouter>);
 }
 
 afterEach(() => {
@@ -152,6 +156,40 @@ it.each([
   expect(screen.queryByText(/Private essay/)).not.toBeInTheDocument();
   expect(screen.getByLabelText('Address')).toHaveTextContent(link);
 });
+it('a student manager stages item changes, can cancel discard and retry the exact edit without starting an attempt', async () => {
+  const changes: unknown[] = [];
+  const item = { id: 'q', assessment_id: 'alpha', problem_id: 'p', problem_revision_id: 'r', ordinal: 1, max_points: 20,
+    policy_overrides: { shuffle_items: true, cooldown_seconds: 30 } };
+  openApp(['/authoring/assessments/alpha'], (url, init) => {
+    switch (url.pathname) {
+      case '/api/v1/assessments/collaboration': return response({ manage: true, review: true });
+      case '/api/v1/assessments/alpha': return response({ assessment, my_roles: ['manager'], items: [item] });
+      case '/api/v1/problems': return response({ problems: [{ id: 'p', latest_revision_id: 'r', title: 'Optics' }] });
+      case '/api/v1/assessments/alpha/items/q': {
+        const body = JSON.parse(String(init?.body));
+        changes.push(body);
+        return changes.length === 1 ? response({ error: { message: 'Offline' } }, 500) : response({ item: { ...item, ...body } });
+      }
+    }
+  }, true);
+  const user = userEvent.setup();
+  const open = await screen.findByRole('button', { name: 'Optics' });
+  expect(screen.queryByTestId('start-attempt-btn')).not.toBeInTheDocument();
+  await user.click(screen.getByRole('cell', { name: '20' }));
+  const select = screen.getByRole('combobox', { name: '打乱题组成员顺序' });
+  await user.selectOptions(select, 'inherit');
+  await user.keyboard('{Escape}');
+  await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '取消' }));
+  expect(select).toHaveValue('inherit');
+  expect(changes).toEqual([]);
+  await user.keyboard('{Control>}s{/Control}');
+  expect(await screen.findByRole('alert')).toHaveTextContent('Offline');
+  await user.click(screen.getByRole('button', { name: '保存题项' }));
+  expect(changes).toEqual([{ policy_overrides: { cooldown_seconds: 30 } }, { policy_overrides: { cooldown_seconds: 30 } }]);
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  await waitFor(() => expect(open).toHaveFocus());
+});
+
 it('drops the open management workspace when the server revokes access between tabs', async () => {
   openApp(['/authoring/assessments/alpha'], url => {
     switch (url.pathname) {
@@ -166,6 +204,53 @@ it('drops the open management workspace when the server revokes access between t
   expect(screen.queryByText('Lab seminar')).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: '授予角色' })).not.toBeInTheDocument();
 });
+it('protects a new assessment on Escape and keeps its policy editable after a failed create', async () => {
+  const requests: unknown[] = [];
+  openApp(['/authoring/assessments'], (url, init) => {
+    if (url.pathname === '/api/v1/auth/me') return response({ user: { ...student, global_role: 'instructor' } });
+    if (url.pathname === '/api/v1/assessments/collaboration') return response({ manage: true, review: true });
+    if (url.pathname === '/api/v1/assessments') {
+      if (init?.method === 'POST') {
+        requests.push(JSON.parse(String(init.body)));
+        return requests.length === 1 ? response({ error: { message: 'Offline' } }, 500) : response({ assessment });
+      }
+      return response({ assessments: [] });
+    }
+  }, true);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: '新建测评活动' }));
+  const sheet = within(await screen.findByRole('dialog'));
+  await user.type(sheet.getByLabelText('活动标题'), assessment.title);
+  await user.click(sheet.getByLabelText('打乱选择题选项顺序'));
+  await user.keyboard('{Escape}');
+  await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '取消' }));
+  const create = sheet.getByRole('button', { name: '新建测评活动' });
+  await user.click(create);
+  expect(await sheet.findByRole('alert')).toHaveTextContent('Offline');
+  expect(sheet.getByLabelText('活动标题')).toHaveValue(assessment.title);
+  await user.click(create);
+  expect(await screen.findByRole('link', { name: assessment.title })).toHaveAttribute('href', '/authoring/assessments/alpha');
+  expect(requests[1]).toMatchObject({ title: assessment.title, shuffle_options: true });
+});
+it('keeps joining, participation and grading separate for an invited student grader', async () => {
+  const writes: string[] = [];
+  openApp(['/assessments'], (url, init) => {
+    if (init?.method === 'POST') writes.push(url.pathname);
+    if (url.pathname === '/api/v1/assessments/collaboration') return response({ manage: false, review: true });
+    if (url.pathname === '/api/v1/assessments') return response({ assessments: [
+      { ...assessment, ends_at: '2099-12-31', access_mode: 'invite_code', my_roles: ['grader'] },
+    ] });
+    if (url.pathname === '/api/v1/assessments/alpha/join') return response({ joined: true });
+  });
+  const user = userEvent.setup();
+  const code = await screen.findByRole('textbox', { name: '邀请码' });
+  await user.type(code, 'OPTICS');
+  await user.click(screen.getByRole('button', { name: '加入活动' }));
+  expect(screen.getByLabelText('Address')).toHaveTextContent(/^\/assessments$/);
+  expect(await screen.findByText('参与者')).toBeVisible();
+  expect(screen.getByRole('link', { name: '进入人工评阅工作台' })).toHaveAttribute('href', '/review?assessmentId=alpha');
+  expect(writes).toEqual(['/api/v1/assessments/alpha/join']);
+});
 it('a student manager can enter only their managed activities without creation or problem authoring', async () => {
   openApp(['/authoring/assessments'], url => {
     if (url.pathname === '/api/v1/assessments/collaboration') return response({ manage: true, review: true });
@@ -178,5 +263,7 @@ it('a student manager can enter only their managed activities without creation o
   expect(sidebar.getByRole('link', { name: '人工评阅' })).toHaveAttribute('href', '/review');
   expect(sidebar.queryByRole('link', { name: '题目编排' })).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: '新建测评活动' })).not.toBeInTheDocument();
-  expect(screen.getByRole('link', { name: '进入活动' })).toHaveAttribute('href', '/authoring/assessments/alpha');
+  expect(screen.getByRole('link', { name: 'Lab seminar' })).toHaveAttribute('href', '/authoring/assessments/alpha');
+  await userEvent.click(screen.getByText('不限时'));
+  expect(screen.getByLabelText('Address')).toHaveTextContent('/authoring/assessments/alpha');
 });

@@ -9,9 +9,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = path.resolve(__dirname, '../../..');
 
 export function reviewQueueEntry(page: Page, submissionId: string) {
-  return page.getByTestId('review-workbench-3col').getByRole('button').filter({
-    has: page.getByTitle(submissionId, { exact: true }),
-  });
+  return page.getByTestId('review-workbench-3col').getByRole('link').and(page.getByTitle(submissionId, { exact: true }));
 }
 
 export interface StackInfo {

@@ -102,8 +102,11 @@ body:has(.review-workspace[data-full="true"]) { overflow: hidden; }
 .review-grid .va-pane-foot { padding: 10px 12px; }
 .review-members { padding: 8px; max-height: 20vh; overflow: auto; }
 .review-queue { padding: 8px; gap: 8px; }
-.review-queue .btn { flex-direction: column; align-items: start; text-align: start; padding: 8px; }
-.review-queue .btn[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
+.review-queue table { width: 100%; border-spacing: 0 4px; border-collapse: separate; }
+.review-queue td { border-radius: var(--radius-sm); padding: 8px; font-size: 13px; }
+.review-queue a { font-weight: 600; }
+.review-queue small { display: block; color: var(--text-muted); margin-block: 2px; }
+.review-queue tr[aria-selected="true"] td { box-shadow: inset 3px 0 var(--accent); background: var(--accent-soft); }
 @media (max-width: 980px) {
   .review-workspace { height: auto; }
   .review-grid, .review-grid .subjective-split { display: flex; flex-direction: column; gap: 12px; flex: none; }

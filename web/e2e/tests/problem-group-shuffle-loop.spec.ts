@@ -461,10 +461,7 @@ test.describe('Problem Group, 4-Kind Objective, Assessment Shuffling & Security 
     const createAssPromise = page.waitForResponse(
       (r) => r.url().endsWith('/api/v1/assessments') && r.request().method() === 'POST',
     );
-    const createAssCard = page
-      .locator('.card.card-pad')
-      .filter({ has: page.getByLabel(/活动标题|Title/) });
-    await createAssCard.locator('button.btn-primary').click();
+    await page.getByRole('dialog').getByRole('button', { name: /新建测评活动|New Assessment/ }).click();
     const createAssResp = await createAssPromise;
     expect(createAssResp.status()).toBe(201);
     const assessmentId = (
@@ -476,19 +473,18 @@ test.describe('Problem Group, 4-Kind Objective, Assessment Shuffling & Security 
       waitUntil: 'domcontentloaded',
     });
     await page.getByRole('button', { name: /题目与策略|Manage Items/ }).click();
-    const manageCard = page.locator('.card.card-pad').filter({ hasText: /problem_id/ });
-    await manageCard.locator('select').first().selectOption(groupId);
-    await manageCard.locator('button.btn-primary').click();
-    await expect(manageCard.locator('table')).toContainText(groupId);
+    await page.getByRole('button', { name: /添加题目|Add Item/ }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('combobox').first().selectOption(groupId);
+    await dialog.getByRole('button', { name: /添加题目|Add Item/ }).click();
+    await expect(page.getByTitle(groupId, { exact: true })).toBeVisible();
 
     await page.getByRole('button', { name: /成员与角色|Members/ }).click();
-    const membersCard = page
-      .locator('.card.card-pad')
-      .filter({ has: page.locator('select option[value="grader"]') });
-    await membersCard.locator('input').first().fill(graderId!);
-    await membersCard.locator('select').first().selectOption('grader');
-    await membersCard.locator('button.btn-primary').click();
-    await expect(membersCard.locator('table')).toContainText(graderId!);
+    await page.getByRole('button', { name: /授予角色|Grant Role/ }).click();
+    await dialog.getByLabel(/用户编号|User ID/).fill(graderId!);
+    await dialog.getByRole('combobox').selectOption('grader');
+    await dialog.getByRole('button', { name: /授予角色|Grant Role/ }).click();
+    await expect(page.getByRole('table')).toContainText(graderId!);
 
     await logoutViaUI(page);
 
@@ -762,7 +758,7 @@ test.describe('Problem Group, 4-Kind Objective, Assessment Shuffling & Security 
     await reviewTextareas.nth(0).fill('Accurate explanation of deterministic seeding.');
     await reviewTextareas.nth(1).fill('INTERNAL_GROUP_NOTE_NEVER_LEAK');
     await page.getByTestId('submit-review-btn').click();
-    await expect(page.locator('.alert-ok')).toBeVisible();
+    await expect(page.getByText(/评阅记录已保存|Review Record saved/)).toBeVisible();
     await logoutViaUI(page);
 
     // -------------------------------------------------------------------------

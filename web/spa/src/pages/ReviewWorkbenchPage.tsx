@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState, type CSSProperties } from 'react';
-import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { ResourceRow } from '../components/common/ResourceRow';
+import { PersistentError, Toast } from '../components/ui/Feedback';
 import { ApiError } from '../api/client';
 import { UnavailablePage } from '../components/layout/UnavailablePage';
 import { ResourceCrumb } from '../components/layout/ResourceCrumb';
@@ -54,39 +56,54 @@ function ReviewWorkbench({ user }: { user: User }) {
   const all = params.get('filter') === 'all';
   const [detail, setDetail] = useState<AssessmentDetailResponse>();
   const [queue, setQueue] = useState<SubmissionView[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [cursor, setCursor] = useState<string>();
+  const [loading, setLoading] = useState(true);
+  const [listing, setListing] = useState(true);
+  const [listRetry, setListRetry] = useState(0);
+  const scope = assessmentId + ':' + all;
+  const [page, setPage] = useState<{ scope: string; cursor: string }>();
+  const cursor = page?.scope === scope ? page.cursor : undefined;
+  const [loadedScope, setLoadedScope] = useState<string>();
   const [more, setMore] = useState<string>();
   const [paper, setPaper] = useState<Paper>();
   const [refresh, setRefresh] = useState(0);
   const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string>();
+  const [failed, setFailed] = useState(false);
+  const error = failed ? t('common.unknownError') : null;
   const [unavailable, setUnavailable] = useState(false);
   const handleError = useCallback((err: unknown) => {
     if (err instanceof ApiError && [400, 403, 404].includes(err.status)) setUnavailable(true);
-    else setError(t('common.unknownError'));
-  }, [t]);
-  const [notice, setNotice] = useState(false);
+    else setFailed(true);
+  }, []);
+  const [notice, setNotice] = useState(0);
+  const [advanceTo, setAdvanceTo] = useState<URLSearchParams>();
   const [preferredMember, setPreferredMember] = useState<string>();
   const [width, setWidth] = useState(55);
   const [full, setFull] = useState(false);
 
-  function select(submission?: string, member?: string, assessment = assessmentId, showAll = all) {
+  useEffect(() => {
+    setPage(undefined);
+    setPreferredMember(undefined);
+  }, [scope]);
+
+  function destination(submission?: string, member?: string, assessment = assessmentId, showAll = all) {
     const next = new URLSearchParams();
     if (assessment) next.set('assessmentId', assessment);
     if (showAll) next.set('filter', 'all');
     if (submission) next.set('submissionId', submission);
     if (member) next.set('memberId', member);
-    setParams(next);
-    setNotice(false);
-    setPreferredMember(undefined);
-    setError(undefined);
-    if (assessment !== assessmentId || showAll !== all) {
-      setCursor(undefined);
-      setQueue([]);
-      setDetail(undefined);
-    }
+    return next;
   }
+
+  function select(submission?: string, member?: string, assessment = assessmentId, showAll = all) {
+    navigate({ search: destination(submission, member, assessment, showAll).toString() }, { replace: true });
+  }
+
+  // Wait for the submitting form's navigation guard to unmount before advancing.
+  useEffect(() => {
+    if (!advanceTo) return;
+    setAdvanceTo(undefined);
+    navigate({ search: advanceTo.toString() }, { replace: true });
+  }, [advanceTo, navigate]);
 
   useEffect(() => {
     let active = true;
@@ -101,14 +118,19 @@ function ReviewWorkbench({ user }: { user: User }) {
       } while (after);
       setAssessments(list);
     }
-    void load().catch(err => { if (active) handleError(err); });
+    setListing(true);
+    void load().catch(err => { if (active) handleError(err); }).finally(() => { if (active) setListing(false); });
     return () => { active = false; };
-  }, [handleError]);
+  }, [handleError, listRetry]);
 
   useEffect(() => {
     if (!assessmentId) return;
     let active = true;
     setLoading(true);
+    if (!cursor) {
+      setQueue([]);
+      setMore(undefined);
+    }
     void Promise.all([
       assessmentsApi.get(assessmentId),
       submissionsApi.list({ view: 'review', assessment_id: assessmentId, status: all ? undefined : 'AwaitingReview', after: cursor, limit: 50 }),
@@ -118,6 +140,7 @@ function ReviewWorkbench({ user }: { user: User }) {
         setUnavailable(true);
         return;
       }
+      setLoadedScope(scope);
       setDetail(assessment);
       const submissions = list.submissions ?? [];
       setQueue(previous => cursor ? previous.concat(submissions) : submissions);
@@ -125,23 +148,23 @@ function ReviewWorkbench({ user }: { user: User }) {
     }).catch(err => { if (active) handleError(err); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [assessmentId, all, cursor, refresh, user.global_role, handleError]);
+  }, [assessmentId, scope, all, cursor, refresh, listRetry, user.global_role, handleError]);
 
   // Pin even an automatically opened submission. On refresh a competing
   // review can remove it from the queue without removing its local draft.
   useEffect(() => {
-    if (selected === null && memberId === null && queue.length && !loading && detail?.assessment.id === assessmentId && assessmentId) {
+    if (selected === null && memberId === null && loadedScope === scope && queue.length && !loading && detail?.assessment.id === assessmentId && assessmentId) {
       const next = new URLSearchParams(params);
       next.set('assessmentId', assessmentId);
       next.set('submissionId', queue[0].id);
       setParams(next);
     }
-  }, [selected, memberId, queue, loading, assessmentId, detail, params, setParams]);
+  }, [selected, memberId, queue, loading, assessmentId, detail, params, setParams, loadedScope, scope]);
 
   const authorized = !!detail && detail.assessment.id === assessmentId;
   useEffect(() => {
     setPaper(undefined);
-    if (!authorized || !selected || !assessmentId) return;
+    if (advanceTo || !authorized || !selected || !assessmentId) return;
     let active = true;
     async function load(id: string, assessment: string) {
       const { submission } = await submissionsApi.get(id);
@@ -165,7 +188,7 @@ function ReviewWorkbench({ user }: { user: User }) {
     }
     void load(selected, assessmentId).catch(err => { if (active) handleError(err); });
     return () => { active = false; };
-  }, [authorized, selected, assessmentId, refresh, user.id, handleError]);
+  }, [authorized, selected, assessmentId, advanceTo, refresh, user.id, handleError]);
 
   const current = authorized && paper?.submission.id === selected ? paper : undefined;
   const members = current?.evaluation.member_evaluations ?? [];
@@ -185,7 +208,8 @@ function ReviewWorkbench({ user }: { user: User }) {
 
   function reload() {
     setPaper(undefined);
-    setCursor(undefined);
+    setPage(undefined);
+    setFailed(false);
     setRefresh(n => n + 1);
   }
 
@@ -195,13 +219,13 @@ function ReviewWorkbench({ user }: { user: User }) {
       const sameItem = pending.find(s => s.assessment_item_id === itemId);
       const remaining = members.find(m => m.member_id !== member?.member_id && m.status === 'AwaitingReview');
       if (sameItem) {
-        select(sameItem.id);
+        setAdvanceTo(destination(sameItem.id));
         setPreferredMember(member?.member_id);
-      } else if (remaining && current) select(current.submission.id, remaining.member_id);
-      else select(pending[0]?.id, undefined, assessmentId, false);
+      } else if (remaining && current) setAdvanceTo(destination(current.submission.id, remaining.member_id));
+      else setAdvanceTo(destination(pending[0]?.id, undefined, assessmentId, false));
       setQueue([]);
     }
-    setNotice(true);
+    setNotice(n => n + 1);
     reload();
   }
 
@@ -211,14 +235,14 @@ function ReviewWorkbench({ user }: { user: User }) {
   }
 
   return <div className="review-workspace" data-full={full} onKeyDown={event => {
-    if (event.key === 'Escape') setFull(false);
+    if (event.key === 'Escape' && !event.nativeEvent.isComposing && !event.defaultPrevented && event.currentTarget.contains(event.target as Node)) setFull(false);
   }}>
     {authorized && <ResourceCrumb label={detail?.assessment.title} />}
     <header className="card card-pad subjective-row">
       <h1>{t('review.title')}</h1>
       <select className="input" aria-label={t('review.selectAssessment')} disabled={submitting}
         value={assessmentId ?? ''} onChange={e => select(undefined, undefined, e.target.value)}>
-        {!assessments.length && <option value="">{t('review.noAssessments')}</option>}
+        {!assessments.length && <option value="">{listing ? t('common.loading') : !error && t('review.noAssessments')}</option>}
         {assessments.map(a => <option key={a.id} value={a.id}>{a.title}</option>)}
       </select>
       {[false, true].map(showAll => <button type="button" key={String(showAll)} disabled={submitting}
@@ -230,22 +254,31 @@ function ReviewWorkbench({ user }: { user: User }) {
         {t(full ? 'authoring.subjective.exit' : 'authoring.subjective.fullscreen')}
       </button>
     </header>
-    {error && <div role="alert" className="alert alert-err">{error}</div>}
-    {notice && <div className="alert alert-ok" role="status">{t('review.reviewSubmitted')}</div>}
+    <PersistentError message={error} onRetry={() => {
+      setListRetry(n => n + 1);
+      setFailed(false);
+      if (!current && selected) reload();
+    }} />
+    {notice > 0 && <Toast key={notice} message={t('review.reviewSubmitted')} />}
     <div className="review-grid" data-testid="review-workbench-3col">
       <section className="card subjective-pane" aria-label={t('review.queueColTitle')}>
         <div className="card-head"><strong>{t('review.queueColTitle')}</strong><span className="badge mono">{queue.length}</span></div>
         <div className="subjective-scroll review-queue">
-          {!loading && !queue.length && t('review.queueEmpty')}
-          {queue.map(sub => <button key={sub.id} className="btn" type="button" disabled={submitting}
-            aria-pressed={sub.id === selected} onClick={() => select(sub.id)}>
-            <strong className="mono" title={sub.id}>{shortId(sub.id)}</strong>
-            <small>{formatDateTime(sub.created_at, locale)}</small>
-            <span>{t(`statuses.${sub.effective_status}`)}</span>
-            {sub.is_late && <span className="badge badge-warn">{t('submissions.lateBadge')}</span>}
-            {sub.has_review_record && <span className="badge badge-ok">{t('submissions.reviewedBadge')}</span>}
-          </button>)}
-          {loading ? t('common.loading') : more && <button type="button" className="btn btn-sm" onClick={() => setCursor(more)}>
+          {!error && !listing && (!assessmentId || (!loading && !queue.length)) && t('review.queueEmpty')}
+          {!!queue.length && loadedScope === scope && <table aria-label={t('review.queueColTitle')}><tbody>
+            {queue.map(sub => <ResourceRow key={sub.id} active={!submitting} aria-selected={sub.id === selected}>
+              <td>
+                <Link data-row-link className="mono" title={sub.id} aria-current={sub.id === selected ? 'true' : undefined}
+                  to={{ search: destination(sub.id).toString() }} replace aria-disabled={submitting}
+                  onClick={event => { if (submitting) event.preventDefault(); }}>{shortId(sub.id)}</Link>
+                <small>{formatDateTime(sub.created_at, locale)}</small>
+                <span>{t(`statuses.${sub.effective_status}`)}</span>{' '}
+                {sub.is_late && <span className="badge badge-warn">{t('submissions.lateBadge')}</span>}
+                {sub.has_review_record && <span className="badge badge-ok">{t('submissions.reviewedBadge')}</span>}
+              </td>
+            </ResourceRow>)}
+          </tbody></table>}
+          {listing || (assessmentId && loading) ? t('common.loading') : more && <button type="button" className="btn btn-sm" onClick={() => setPage({ scope, cursor: more })}>
             {t('submissions.loadMore')}
           </button>}
         </div>
@@ -272,9 +305,9 @@ function ReviewWorkbench({ user }: { user: User }) {
             history={member ? current.history.filter(rec => rec.member_id === member.member_id) : current.history}
             points={member?.points ?? detail.items.find(item => item.id === itemId)?.max_points}
             allowWaive={canWaiveLatePenalty(user.global_role, detail.my_roles)} submitting={submitting}
-            setSubmitting={setSubmitting} saved={saved} reload={reload} />
+            setSubmitting={setSubmitting} saved={saved} reload={reload} onRevoked={() => setUnavailable(true)} />
         </ProblemImageSource.Provider>
-      </div> : <p>{selected && !error ? t('common.loading') : t('review.selectSubmissionPrompt')}</p>}
+      </div> : selected && !error && <p>{t('common.loading')}</p>}
     </div>
   </div>;
 }

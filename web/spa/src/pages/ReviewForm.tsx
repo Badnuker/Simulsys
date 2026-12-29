@@ -7,6 +7,8 @@ import type { EvaluationView, ManualGrading, MemberEvaluationView, ReviewRecord,
 import { formatNormalizedScore } from '../utils/format';
 import { reviewScore, type ReviewScoreDraft } from '../utils/reviewValidation';
 import { useReviewDraft } from './useReviewDraft';
+import { ConfirmDialog, useUnsavedChanges } from '../components/ui/Dialog';
+import { PersistentError, Toast } from '../components/ui/Feedback';
 
 interface Props {
   reviewer: string;
@@ -21,22 +23,26 @@ interface Props {
   setSubmitting: (busy: boolean) => void;
   saved: (advance: boolean) => void;
   reload: () => void;
+  onRevoked: () => void;
 }
 
 export function ReviewForm({ reviewer, submission, evaluation, member, grading, history, points,
-  allowWaive, submitting, setSubmitting, saved, reload }: Props) {
+  allowWaive, submitting, setSubmitting, saved, reload, onRevoked }: Props) {
   const { t } = useLocale();
   const [error, setError] = useState<string>();
   const pane = useRef<HTMLElement>(null);
   const run = member?.evaluation_id ?? evaluation.id;
   const target = member ?? evaluation;
   const self = reviewer === submission.user_id;
-  const { draft, update, discard, conflict, setConflict, restored, unavailable } = useReviewDraft({
+  const [confirm, setConfirm] = useState<'clear' | 'discard' | 'submit' | 'advance'>();
+  const [savedDraft, setSavedDraft] = useState(0);
+  const { draft, update, discard, conflict, setConflict, restored, unavailable, unsaved, save } = useReviewDraft({
     reviewer, submission: submission.id, member: member?.member_id, evaluation: run,
     sequence: member ? member.next_review_seq ?? 0 : history.length,
     kind: target.status === 'AwaitingReview' ? 'initial_review' : 'score_override',
     grading, earned: target.effective_normalized_score,
   });
+  useUnsavedChanges(unsaved || submitting, undefined, submitting);
   const { kind, score, comment, internalNote, waive } = draft;
   const result = useMemo(() => reviewScore(grading, kind, score), [grading, kind, score]);
   const disabled = submitting || self || conflict || (target.status !== 'AwaitingReview' && target.status !== 'Completed');
@@ -59,10 +65,15 @@ export function ReviewForm({ reviewer, submission, evaluation, member, grading, 
     update({ score: { total, items } });
   }
 
-  async function submit(advance: boolean) {
+  async function submit(advance: boolean, confirmed = false) {
     if (disabled) return;
     if (!result.payload) {
       locate();
+      return;
+    }
+    if (!confirmed && (kind === 'score_override' || (allowWaive && waive))) {
+      setError(undefined);
+      setConfirm(advance ? 'advance' : 'submit');
       return;
     }
     setSubmitting(true);
@@ -75,17 +86,39 @@ export function ReviewForm({ reviewer, submission, evaluation, member, grading, 
       discard();
       saved(advance);
     } catch (err) {
-      if (err instanceof ApiError && err.status === 409) setConflict(true);
+      if (err instanceof ApiError && [403, 404].includes(err.status)) onRevoked();
+      else if (err instanceof ApiError && err.status === 409) {
+        setConfirm(undefined);
+        setConflict(true);
+      }
       else setError(err instanceof Error ? err.message : t('common.unknownError'));
     } finally { setSubmitting(false); }
   }
 
   return <section className="card subjective-pane" aria-label={t('review.formColTitle')} ref={pane}
     onKeyDown={event => {
-      if (event.key !== 'Enter' || !(event.ctrlKey || event.metaKey) || event.nativeEvent.isComposing) return;
+      if (confirm || event.defaultPrevented || !(event.ctrlKey || event.metaKey) || event.nativeEvent.isComposing) return;
+      if (event.key.toLowerCase() === 's') {
+        event.preventDefault();
+        if (!event.repeat && !disabled && save()) setSavedDraft(n => n + 1);
+        return;
+      }
+      if (event.key !== 'Enter') return;
       event.preventDefault();
       if (!event.repeat) void submit(false);
     }}>
+    {savedDraft > 0 && <Toast key={savedDraft} message={t('review.localSaved')} />}
+    {confirm && <ConfirmDialog open busy={submitting} onClose={() => { setConfirm(undefined); setError(undefined); }}
+      title={t(confirm === 'clear' ? 'review.clear' : confirm === 'discard' ? 'review.discard' : kind === 'score_override' ? 'review.kindOverride' : 'review.submitReview')}
+      description={confirm === 'clear' ? t('review.clearRisk') : confirm === 'discard' ? t('review.discardRisk') :
+        t('review.submitRisk', { score: result.sum, total: result.maximum }) + (allowWaive && waive ? ' · ' + t('review.waiveLatePenaltyLabel') : '')}
+      confirmLabel={t(confirm === 'clear' ? 'review.clear' : confirm === 'discard' ? 'account.discard' : confirm === 'advance' ? 'review.continue' : 'review.submitReview')}
+      error={confirm === 'submit' || confirm === 'advance' ? error : undefined}
+      onConfirm={() => {
+        if (confirm === 'clear') { fill('clear'); setConfirm(undefined); }
+        else if (confirm === 'discard') { discard(); reload(); }
+        else void submit(confirm === 'advance', true);
+      }} />}
     <div className="card-head subjective-row">
       <strong>{t(kind === 'initial_review' ? 'review.kindInitial' : 'review.kindOverride')}</strong>
       {member && <span data-testid="review-target-member-banner">{t('groupReport.targetMemberLabel')}: {member.title} · {member.member_id}</span>}
@@ -95,14 +128,14 @@ export function ReviewForm({ reviewer, submission, evaluation, member, grading, 
     {unavailable && <div role="alert" className="alert alert-warn">{t('review.draftUnavailable')}</div>}
     {conflict && <div role="alert" className="alert alert-warn">
       {t('review.conflict')}{' '}
-      <button type="button" className="btn btn-sm" onClick={() => { discard(); reload(); }}>{t('review.discard')}</button>
+      <button type="button" className="btn btn-sm" onClick={() => setConfirm('discard')}>{t('review.discard')}</button>
     </div>}
     <div className="subjective-scroll">
       <ReviewGuidance grading={grading} />
       <div className="subjective-row">
         <button type="button" className="btn btn-sm" disabled={disabled} onClick={() => fill('full')}>{t('review.full')}</button>
         <button type="button" className="btn btn-sm" disabled={disabled} onClick={() => fill('zero')}>{t('review.zero')}</button>
-        <button type="button" className="btn btn-sm" disabled={disabled} onClick={() => fill('clear')}>{t('review.clear')}</button>
+        <button type="button" className="btn btn-sm" disabled={disabled} onClick={() => setConfirm('clear')}>{t('review.clear')}</button>
       </div>
       <ReviewScoreFields grading={grading} kind={kind} draft={score} result={result} disabled={disabled}
         showSummary={false} onChange={score => update({ score })} />
@@ -130,7 +163,7 @@ export function ReviewForm({ reviewer, submission, evaluation, member, grading, 
       </section>)}
     </div>
     <footer className="va-pane-foot">
-      {error && <div className="alert alert-err" role="alert">{error}</div>}
+      {!confirm && <PersistentError message={error ?? null} />}
       <div className="subjective-row" aria-live="polite">
         <ReviewScoreSummary result={result} grading={grading} points={points} disabled={disabled} locate={locate} />
       </div>

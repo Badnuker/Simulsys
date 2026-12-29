@@ -4,7 +4,7 @@ import { assessmentsApi } from '../api/assessments';
 import { ApiError } from '../api/client';
 import { UnavailablePage } from '../components/layout/UnavailablePage';
 import { ResourceCrumb } from '../components/layout/ResourceCrumb';
-import { problemsApi } from '../api/problems';
+import { AssessmentManagement } from './AssessmentManagement';
 import { AnswerInputSlot } from '../components/plugin/AnswerInputSlot';
 import { GradeReportWidget } from '../components/widgets/GradeReportWidget';
 import { ResourceRow } from '../components/common/ResourceRow';
@@ -15,11 +15,11 @@ import { ProblemGroupSolver } from '../components/widgets/ProblemGroupSolver';
 import { SafeMarkdown } from '../components/widgets/SafeMarkdown';
 import { SolveSplit } from '../components/widgets/SolveSplit';
 import { SolveActions } from './SolveActions';
-import { PersistentError } from '../components/ui/Feedback';
+import { PersistentError, Toast } from '../components/ui/Feedback';
 import { solveStatement } from '../utils/solveStatement';
 import { SolveFocus, useSolveFocus } from '../components/widgets/SolveFocus';
 import { SolveConstraints } from '../components/widgets/SolveConstraints';
-import { Dialog, DialogClose } from '../components/ui/Dialog';
+import { ConfirmDialog, Dialog, DialogClose } from '../components/ui/Dialog';
 import { assessmentImageSource, ProblemImageSource } from '../contexts/ProblemImages';
 import { useAuth } from '../contexts/AuthContext';
 import { useCountdown } from '../contexts/CountdownContext';
@@ -29,20 +29,14 @@ import type {
   AssessmentAttempt,
   AssessmentDetailResponse,
   AssessmentItem,
-  AssessmentItemScore,
-  AssessmentMember,
   AssessmentRole,
   AssessmentSummary,
   EvaluationView,
-  ProblemSummary,
-  RejudgeBatchView,
   SubmissionView,
 } from '../types/api';
 import {
   formatDateTime,
-  formatNormalizedScore,
   shortId,
-  verdictBadgeClass,
 } from '../utils/format';
 import { computeObjectiveAnswerProgress } from '../utils/objectiveProgress';
 import { SolveUnavailable, useSolveWorkspace } from './useSolveWorkspace';
@@ -87,29 +81,15 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
   const [activeSubId, setActiveSubId] = useState<string | null>(null);
   const [activeEvalId, setActiveEvalId] = useState<string | null>(null);
   const [initialEval, setInitialEval] = useState<EvaluationView | null>(null);
-  // Manager state
-  const [availableProblems, setAvailableProblems] = useState<ProblemSummary[]>([]);
-  const [newItemProblemId, setNewItemProblemId] = useState('');
-  const [newItemMaxPoints, setNewItemMaxPoints] = useState('100');
-  const [newItemOrdinal, setNewItemOrdinal] = useState('');
-  const [newItemOverrides, setNewItemOverrides] = useState('{}');
-  const [newItemShuffleItemsOverride, setNewItemShuffleItemsOverride] = useState<'inherit' | 'on' | 'off'>('inherit');
-  const [newItemShuffleOptionsOverride, setNewItemShuffleOptionsOverride] = useState<'inherit' | 'on' | 'off'>('inherit');
-  const [editShuffleItems, setEditShuffleItems] = useState(false);
-  const [editShuffleOptions, setEditShuffleOptions] = useState(false);
-  const [savingShuffle, setSavingShuffle] = useState(false);
-  const [members, setMembers] = useState<AssessmentMember[]>([]);
-  const [grantUserId, setGrantUserId] = useState('');
-  const [grantRole, setGrantRole] = useState<AssessmentRole>('participant');
-  const [scores, setScores] = useState<AssessmentItemScore[]>([]);
-  const [submissions, setSubmissions] = useState<SubmissionView[]>([]);
-  const [forceOverride, setForceOverride] = useState(false);
-  const [rejudgeReason, setRejudgeReason] = useState('');
-  const [lastBatch, setLastBatch] = useState<RejudgeBatchView | null>(null);
+  const [managerReport, setManagerReport] = useState<SubmissionView>();
+  const [confirmClose, setConfirmClose] = useState(false);
+  const [closing, setClosing] = useState(false);
+  const [closeError, setCloseError] = useState<string>();
 
   const isManager = user?.global_role === 'admin' || myRoles.includes('manager');
   const isGrader = isManager || myRoles.includes('grader');
 
+  const onRevoked = useCallback(() => setAssessment(null), []);
   const assessmentRequest = useRef(0);
   const loadAssessment = useCallback(async () => {
     if (!assessmentId) return;
@@ -124,12 +104,10 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
         return;
       }
       setAssessment(res.assessment);
-      setEditShuffleItems(Boolean(res.assessment.shuffle_items));
-      setEditShuffleOptions(Boolean(res.assessment.shuffle_options));
       setItems(res.items ?? []);
       setWorkload(res.review_workload);
       setMyRoles(res.my_roles ?? []);
-      setMyAttempt(res.my_attempt ?? null);
+      setMyAttempt(managementMode ? null : res.my_attempt ?? null);
       setSelectedItemId((id) => res.items?.some((item) => item.id === id) ? id : res.items?.[0]?.id ?? '');
     } catch (err) {
       if (request !== assessmentRequest.current) return;
@@ -163,40 +141,6 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
     };
   }, [myAttempt, assessment, setActiveCountdown, clearCountdown]);
 
-  // Load manager datasets when switching to manager tabs.
-  useEffect(() => {
-    if (!assessment || !isManager || tab === 'solve') return;
-    let active = true;
-    async function loadTab() {
-      if (tab === 'manage') {
-        const result = await problemsApi.list();
-        if (!active) return;
-        const list = (result.problems ?? []).filter(p => p.latest_revision_id);
-        setAvailableProblems(list);
-        setNewItemProblemId(id => id || list[0]?.id || '');
-      } else if (tab === 'members') {
-        const result = await assessmentsApi.listMembers(assessmentId);
-        if (active) setMembers(result.members ?? []);
-      } else {
-        const [gb, subs] = await Promise.all([
-          assessmentsApi.getGradebook(assessmentId),
-          assessmentsApi.listSubmissions(assessmentId),
-        ]);
-        if (!active) return;
-        setScores(gb.scores ?? []);
-        setSubmissions(subs.submissions ?? []);
-      }
-    }
-    void loadTab().catch(err => {
-      if (!active) return;
-      if (err instanceof ApiError && [403, 404].includes(err.status)) {
-        setAssessment(null);
-        setError(null);
-      } else setError(t('common.unknownError'));
-    });
-    return () => { active = false; };
-  }, [assessment, assessmentId, isManager, tab, t]);
-
   const isClosed = Boolean(assessment?.closed_at);
   const handIn = useAssessmentHandIn(!isClosed && myAttempt?.assessment_id === assessmentId && myAttempt.user_id === user?.id ? myAttempt : null, items);
   const isReadOnly = isClosed || handIn.locked || (Boolean(myAttempt) && countdownExpired);
@@ -205,11 +149,11 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
   const selected = assessment && items.find((item) => item.id === selectedItemId && item.assessment_id === assessmentId);
   const problemId = selected?.problem_id;
   const revisionId = selected?.problem_revision_id;
-  const target = useMemo(() => problemId && revisionId && user?.id ? {
+  const target = useMemo(() => tab === 'solve' && problemId && revisionId && user?.id ? {
     problemId,
     userId: user.id,
     assessment: { assessmentId, itemId: selectedItemId, revisionId, attemptId: myAttempt?.id },
-  } : null, [assessmentId, selectedItemId, problemId, revisionId, myAttempt?.id, user?.id]);
+  } : null, [tab, assessmentId, selectedItemId, problemId, revisionId, myAttempt?.id, user?.id]);
   const { workspace, loadError: itemError, reload, submissions: itemSubmissions, setSubmissions: setItemSubmissions } = useSolveWorkspace(target, isReadOnly);
   const { evaluation: liveEval, refresh: refreshEval, error: reportError } = useEvaluationLiveStream({
     evaluationId: solveSubPage === 'report' ? activeEvalId : null,
@@ -265,163 +209,17 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
   }
 
   async function handleCloseAssessment() {
-    if (!assessmentId) return;
-    setError(null);
+    setClosing(true);
+    setCloseError(undefined);
     try {
       await assessmentsApi.close(assessmentId);
+      setConfirmClose(false);
       await loadAssessment();
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('common.unknownError'));
-    }
-  }
-
-  async function handleSaveShufflePolicy() {
-    if (!assessmentId || savingShuffle) return;
-    setSavingShuffle(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const res = await assessmentsApi.update(assessmentId, {
-        shuffle_items: editShuffleItems,
-        shuffle_options: editShuffleOptions,
-      });
-      setAssessment(res.assessment);
-      setNotice(t('assessments.shufflePolicySaved'));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('common.unknownError'));
+      if (err instanceof ApiError && [403, 404].includes(err.status)) setAssessment(null);
+      else setCloseError(err instanceof Error ? err.message : t('common.unknownError'));
     } finally {
-      setSavingShuffle(false);
-    }
-  }
-
-  async function handleUpdateItemShuffleOverride(
-    item: AssessmentItem,
-    field: 'shuffle_items' | 'shuffle_options',
-    value: 'inherit' | 'on' | 'off',
-  ) {
-    if (!assessmentId) return;
-    setError(null);
-    try {
-      const nextOverrides: Record<string, unknown> = { ...(item.policy_overrides ?? {}) };
-      if (value === 'inherit') {
-        delete nextOverrides[field];
-      } else {
-        nextOverrides[field] = value === 'on';
-      }
-      const res = await assessmentsApi.updateItem(assessmentId, item.id, {
-        policy_overrides: nextOverrides,
-      });
-      setItems((prev) => prev.map((it) => (it.id === item.id ? res.item : it)));
-      setNotice(t('assessments.shufflePolicySaved'));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('common.unknownError'));
-    }
-  }
-
-  async function handleAddItem() {
-    if (!assessmentId || !newItemProblemId) return;
-    setError(null);
-    try {
-      const overrides = newItemOverrides.trim()
-        ? (JSON.parse(newItemOverrides) as Record<string, unknown>)
-        : {};
-      if (newItemShuffleItemsOverride !== 'inherit') {
-        overrides.shuffle_items = newItemShuffleItemsOverride === 'on';
-      }
-      if (newItemShuffleOptionsOverride !== 'inherit') {
-        overrides.shuffle_options = newItemShuffleOptionsOverride === 'on';
-      }
-      await assessmentsApi.addItem(assessmentId, {
-        problem_id: newItemProblemId,
-        max_points: Number(newItemMaxPoints) || 100,
-        ordinal: newItemOrdinal.trim() ? Number(newItemOrdinal) : 0,
-        policy_overrides: overrides,
-      });
-      await loadAssessment();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('common.unknownError'));
-    }
-  }
-
-  async function handleGrantMember() {
-    if (!assessmentId || !grantUserId.trim()) return;
-    setError(null);
-    try {
-      await assessmentsApi.grantMember(assessmentId, grantUserId.trim(), grantRole);
-      if (grantRole !== 'participant') await loadAssessment();
-      setGrantUserId('');
-      const res = await assessmentsApi.listMembers(assessmentId);
-      setMembers(res.members ?? []);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('common.unknownError'));
-    }
-  }
-
-  async function handleRevokeMember(userId: string, role: AssessmentRole) {
-    if (!assessmentId) return;
-    setError(null);
-    try {
-      await assessmentsApi.revokeMember(assessmentId, userId, role);
-      if (role !== 'participant') await loadAssessment();
-      const res = await assessmentsApi.listMembers(assessmentId);
-      setMembers(res.members ?? []);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('common.unknownError'));
-    }
-  }
-
-  async function handleRebuildGradebook() {
-    if (!assessmentId) return;
-    setError(null);
-    setNotice(null);
-    try {
-      await assessmentsApi.rebuildGradebook(assessmentId);
-      const gb = await assessmentsApi.getGradebook(assessmentId);
-      setScores(gb.scores ?? []);
-      setNotice(t('assessments.gradebookRebuilt'));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('common.unknownError'));
-    }
-  }
-
-  async function handleBatchRejudge() {
-    if (!assessmentId) return;
-    if (forceOverride && !rejudgeReason.trim()) {
-      setError(t('assessments.rejudgeReasonRequired'));
-      return;
-    }
-    setError(null);
-    setNotice(null);
-    try {
-      const res = await assessmentsApi.createRejudgeBatch({
-        assessment_id: assessmentId,
-        force_override_reviewed: forceOverride,
-        reason: rejudgeReason.trim() || undefined,
-      });
-      setLastBatch(res.batch);
-      setNotice(`${t('assessments.batchRejudgeCreated')} (${shortId(res.batch.id)})`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('common.unknownError'));
-    }
-  }
-
-  async function handleSingleRejudge(submissionId: string) {
-    if (forceOverride && !rejudgeReason.trim()) {
-      setError(t('assessments.rejudgeReasonRequired'));
-      return;
-    }
-    setError(null);
-    setNotice(null);
-    try {
-      await assessmentsApi.rejudgeSubmission(submissionId, {
-        force_override_reviewed: forceOverride,
-        reason: rejudgeReason.trim() || undefined,
-      });
-      setNotice(t('assessments.singleRejudgeCreated'));
-      const subs = await assessmentsApi.listSubmissions(assessmentId);
-      setSubmissions(subs.submissions ?? []);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('common.unknownError'));
+      setClosing(false);
     }
   }
 
@@ -451,7 +249,7 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
         {solving && <SolveFocus {...focus} />}
         {solving && workspace && <SolveActions workspace={workspace} assessment onSubmit={() => handleSubmit()} />}
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
-          {user?.global_role === 'student' && !myAttempt && !isClosed && (
+          {!managementMode && tab === 'solve' && user?.global_role === 'student' && !myAttempt && !isClosed && (
             <button
               type="button"
               className="btn btn-sm btn-primary"
@@ -466,11 +264,11 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
               {t('assessments.openReviewWorkbench')}
             </Link>
           )}
-          {isManager && !isClosed && (
+          {isManager && tab !== 'solve' && !isClosed && (
             <button
               type="button"
               className="btn btn-sm"
-              onClick={() => void handleCloseAssessment()}
+              onClick={() => { setCloseError(undefined); setConfirmClose(true); }}
             >
               {t('assessments.closeAssessment')}
             </button>
@@ -507,42 +305,27 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
           {visibleError}
         </div>
       )}
-      {notice && <div className="alert alert-ok">{notice}</div>}
+      {notice && <Toast message={notice} />}
+      {confirmClose && <ConfirmDialog open title={t('assessments.closeAssessment')}
+        description={t('assessments.closeRisk', { title: assessment.title })}
+        confirmLabel={t('assessments.closeAssessment')} busy={closing} error={closeError}
+        onConfirm={handleCloseAssessment} onClose={() => setConfirmClose(false)} />}
 
       {/* Role Tabs */}
       {isManager && <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-        <button
+        {managementMode ? <Link className="btn btn-sm" to={'/assessments/' + assessment.id}>{t('assessments.tabSolve')}</Link> : <button
           type="button"
           className={`btn btn-sm${tab === 'solve' ? ' btn-primary' : ''}`}
           onClick={() => setTab('solve')}
         >
           {t('assessments.tabSolve')}
-        </button>
-        {isManager && (
-          <>
-            <button
-              type="button"
-              className={`btn btn-sm${tab === 'manage' ? ' btn-primary' : ''}`}
-              onClick={() => setTab('manage')}
-            >
-              {t('assessments.tabManage')}
-            </button>
-            <button
-              type="button"
-              className={`btn btn-sm${tab === 'members' ? ' btn-primary' : ''}`}
-              onClick={() => setTab('members')}
-            >
-              {t('assessments.tabMembers')}
-            </button>
-            <button
-              type="button"
-              className={`btn btn-sm${tab === 'gradebook' ? ' btn-primary' : ''}`}
-              onClick={() => setTab('gradebook')}
-            >
-              {t('assessments.tabGradebook')}
-            </button>
-          </>
-        )}
+        </button>}
+        {(['manage', 'members', 'gradebook'] as const).map(value => (
+          <button key={value} type="button" aria-pressed={tab === value}
+            className={`btn btn-sm${tab === value ? ' btn-primary' : ''}`} onClick={() => setTab(value)}>
+            {t(value === 'manage' ? 'assessments.tabManage' : value === 'members' ? 'assessments.tabMembers' : 'assessments.tabGradebook')}
+          </button>
+        ))}
       </div>}
 
       {/* Tab 1: Solve */}
@@ -607,7 +390,8 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
                 const { revision: itemRevision, descriptor, memberDescriptors, answerProps, canSubmit } = workspace;
                 const objectiveProgress = workspace.inline && workspace.ready
                   ? computeObjectiveAnswerProgress(itemRevision.public_problem_config, answerProps.value) : null;
-                const reportSubmission = solveSubPage === 'report' ? itemSubmissions.find(s => s.id === activeSubId) ?? submissions.find(s => s.id === activeSubId) : undefined;
+                const reportSubmission = solveSubPage === 'report' ? itemSubmissions.find(s => s.id === activeSubId) ??
+                  (managerReport?.id === activeSubId ? managerReport : undefined) : undefined;
                 return (
                   <>
                     <div className="va-subtabs">
@@ -825,419 +609,17 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
         </section>
       )}
 
-      {/* Tab 2: Manage Items */}
-      {tab === 'manage' && isManager && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-          <div className="card card-pad" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }} data-testid="assessment-shuffle-policy-card">
-            <div style={{ fontWeight: 700 }}>{t('assessments.shufflePolicyTitle')}</div>
-            <div style={{ fontSize: '12.5px', color: 'var(--text-soft)' }}>
-              {t('assessments.shufflePolicyHint')}
-            </div>
-            <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', alignItems: 'center' }}>
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '13px', cursor: 'pointer' }}>
-                <input
-                  type="checkbox"
-                  checked={editShuffleItems}
-                  onChange={(e) => setEditShuffleItems(e.target.checked)}
-                  data-testid="manage-shuffle-items-toggle"
-                />
-                <span>{t('assessments.shuffleItemsLabel')}</span>
-              </label>
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '13px', cursor: 'pointer' }}>
-                <input
-                  type="checkbox"
-                  checked={editShuffleOptions}
-                  onChange={(e) => setEditShuffleOptions(e.target.checked)}
-                  data-testid="manage-shuffle-options-toggle"
-                />
-                <span>{t('assessments.shuffleOptionsLabel')}</span>
-              </label>
-              <button
-                type="button"
-                className="btn btn-sm btn-primary"
-                disabled={savingShuffle}
-                onClick={() => void handleSaveShufflePolicy()}
-                data-testid="manage-save-shuffle-btn"
-              >
-                {t('assessments.saveShufflePolicy')}
-              </button>
-            </div>
-          </div>
-
-          <div className="card card-pad" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-            <div style={{ fontWeight: 700 }}>{t('assessments.addItemTitle')}</div>
-            <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
-                gap: '10px',
-              }}
-            >
-              <label>
-                <div style={{ fontSize: '12.5px', fontWeight: 600, marginBottom: '4px' }}>
-                  {t('assessments.addItemProblem')}
-                </div>
-                <select
-                  className="input"
-                  value={newItemProblemId}
-                  onChange={(e) => setNewItemProblemId(e.target.value)}
-                >
-                  {availableProblems.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.title} ({p.visibility})
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                <div style={{ fontSize: '12.5px', fontWeight: 600, marginBottom: '4px' }}>
-                  {t('assessments.addItemMaxPoints')}
-                </div>
-                <input
-                  type="number"
-                  min="1"
-                  className="input mono"
-                  value={newItemMaxPoints}
-                  onChange={(e) => setNewItemMaxPoints(e.target.value)}
-                />
-              </label>
-              <label>
-                <div style={{ fontSize: '12.5px', fontWeight: 600, marginBottom: '4px' }}>
-                  {t('assessments.addItemOrdinal')}
-                </div>
-                <input
-                  type="number"
-                  min="0"
-                  className="input mono"
-                  value={newItemOrdinal}
-                  onChange={(e) => setNewItemOrdinal(e.target.value)}
-                />
-              </label>
-              <label>
-                <div style={{ fontSize: '12.5px', fontWeight: 600, marginBottom: '4px' }}>
-                  {t('assessments.shuffleItemsLabel')}
-                </div>
-                <select
-                  className="input"
-                  value={newItemShuffleItemsOverride}
-                  onChange={(e) => setNewItemShuffleItemsOverride(e.target.value as 'inherit' | 'on' | 'off')}
-                  data-testid="add-item-shuffle-items-select"
-                >
-                  <option value="inherit">{t('assessments.overrideInherit')}</option>
-                  <option value="on">{t('assessments.overrideEnabled')}</option>
-                  <option value="off">{t('assessments.overrideDisabled')}</option>
-                </select>
-              </label>
-              <label>
-                <div style={{ fontSize: '12.5px', fontWeight: 600, marginBottom: '4px' }}>
-                  {t('assessments.shuffleOptionsLabel')}
-                </div>
-                <select
-                  className="input"
-                  value={newItemShuffleOptionsOverride}
-                  onChange={(e) => setNewItemShuffleOptionsOverride(e.target.value as 'inherit' | 'on' | 'off')}
-                  data-testid="add-item-shuffle-options-select"
-                >
-                  <option value="inherit">{t('assessments.overrideInherit')}</option>
-                  <option value="on">{t('assessments.overrideEnabled')}</option>
-                  <option value="off">{t('assessments.overrideDisabled')}</option>
-                </select>
-              </label>
-            </div>
-            <label>
-              <div style={{ fontSize: '12.5px', fontWeight: 600, marginBottom: '4px' }}>
-                {t('assessments.addItemOverrides')}
-              </div>
-              <textarea
-                className="input mono"
-                rows={2}
-                value={newItemOverrides}
-                onChange={(e) => setNewItemOverrides(e.target.value)}
-              />
-            </label>
-            <div>
-              <button type="button" className="btn btn-sm btn-primary" onClick={() => void handleAddItem()}>
-                {t('assessments.addItemSubmit')}
-              </button>
-            </div>
-
-            <table className="tbl">
-              <thead>
-                <tr>
-                  <th>#</th>
-                  <th>problem_id</th>
-                  <th>problem_revision_id</th>
-                  <th>{t('assessments.addItemMaxPoints')}</th>
-                  <th>{t('assessments.colShuffleOverride')}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {items.map((it) => {
-                  const ov = (it.policy_overrides ?? {}) as Record<string, unknown>;
-                  const itemsVal: 'inherit' | 'on' | 'off' =
-                    typeof ov.shuffle_items === 'boolean' ? (ov.shuffle_items ? 'on' : 'off') : 'inherit';
-                  const optsVal: 'inherit' | 'on' | 'off' =
-                    typeof ov.shuffle_options === 'boolean' ? (ov.shuffle_options ? 'on' : 'off') : 'inherit';
-                  return (
-                    <tr key={it.id}>
-                      <td className="mono">{it.ordinal}</td>
-                      <td className="mono">{it.problem_id}</td>
-                      <td className="mono">{it.problem_revision_id}</td>
-                      <td className="mono">{it.max_points}</td>
-                      <td>
-                        <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                          <select
-                            className="input"
-                            style={{ width: 'auto', padding: '2px 6px', fontSize: '12px' }}
-                            aria-label={t('assessments.shuffleItemsLabel')}
-                            value={itemsVal}
-                            onChange={(e) =>
-                              void handleUpdateItemShuffleOverride(
-                                it,
-                                'shuffle_items',
-                                e.target.value as 'inherit' | 'on' | 'off',
-                              )
-                            }
-                          >
-                            <option value="inherit">{t('assessments.overrideInherit')}</option>
-                            <option value="on">{t('assessments.overrideEnabled')}</option>
-                            <option value="off">{t('assessments.overrideDisabled')}</option>
-                          </select>
-                          <select
-                            className="input"
-                            style={{ width: 'auto', padding: '2px 6px', fontSize: '12px' }}
-                            aria-label={t('assessments.shuffleOptionsLabel')}
-                            value={optsVal}
-                            onChange={(e) =>
-                              void handleUpdateItemShuffleOverride(
-                                it,
-                                'shuffle_options',
-                                e.target.value as 'inherit' | 'on' | 'off',
-                              )
-                            }
-                          >
-                            <option value="inherit">{t('assessments.overrideInherit')}</option>
-                            <option value="on">{t('assessments.overrideEnabled')}</option>
-                            <option value="off">{t('assessments.overrideDisabled')}</option>
-                          </select>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      {/* Tab 3: Members & Roles */}
-      {tab === 'members' && isManager && (
-        <div className="card card-pad" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-          <div style={{ fontWeight: 700 }}>{t('assessments.grantMemberTitle')}</div>
-          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', maxWidth: '620px' }}>
-            <input
-              className="input mono"
-              style={{ flex: 1, minWidth: '220px' }}
-              placeholder={t('assessments.memberUserId')}
-              value={grantUserId}
-              onChange={(e) => setGrantUserId(e.target.value)}
-            />
-            <select
-              className="input"
-              style={{ width: 'auto' }}
-              value={grantRole}
-              onChange={(e) => setGrantRole(e.target.value as AssessmentRole)}
-            >
-              <option value="participant">{t('assessments.roleParticipant')}</option>
-              <option value="grader">{t('assessments.roleGrader')}</option>
-              <option value="manager">{t('assessments.roleManager')}</option>
-            </select>
-            <button type="button" className="btn btn-sm btn-primary" onClick={() => void handleGrantMember()}>
-              {t('assessments.grantBtn')}
-            </button>
-          </div>
-
-          {members.length === 0 ? (
-            <div style={{ color: 'var(--text-soft)' }}>{t('assessments.membersEmpty')}</div>
-          ) : (
-            <table className="tbl">
-              <thead>
-                <tr>
-                  <th>{t('assessments.memberUserId')}</th>
-                  <th>{t('assessments.memberRole')}</th>
-                  <th />
-                </tr>
-              </thead>
-              <tbody>
-                {members.map((m) => (
-                  <tr key={`${m.user_id}-${m.role}`}>
-                    <td className="mono">{m.user_id}</td>
-                    <td>
-                      <span className="badge badge-accent">{m.role}</span>
-                    </td>
-                    <td>
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() => void handleRevokeMember(m.user_id, m.role)}
-                      >
-                        {t('assessments.revokeBtn')}
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </div>
-      )}
-
-      {/* Tab 4: Gradebook & Rejudge */}
-      {tab === 'gradebook' && isManager && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-          <div className="card card-pad" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <strong>{t('assessments.gradebookTitle')}</strong>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => void handleRebuildGradebook()}
-              >
-                {t('assessments.rebuildGradebook')}
-              </button>
-            </div>
-            {scores.length === 0 ? (
-              <div style={{ color: 'var(--text-soft)' }}>{t('assessments.gradebookEmpty')}</div>
-            ) : (
-              <table className="tbl">
-                <thead>
-                  <tr>
-                    <th>{t('assessments.colUser')}</th>
-                    <th>{t('assessments.colItem')}</th>
-                    <th>{t('assessments.colEffectivePoints')}</th>
-                    <th>{t('submissions.colVerdict')}</th>
-                    <th>{t('assessments.colSubmissionCount')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {scores.map((s) => (
-                    <tr key={`${s.user_id}-${s.assessment_item_id}`}>
-                      <td className="mono">{s.user_id}</td>
-                      <td className="mono" title={s.assessment_item_id}>{shortId(s.assessment_item_id)}</td>
-                      <td className="mono">{s.effective_points?.toFixed(2) ?? '—'}</td>
-                      <td>
-                        {s.effective_verdict ? (
-                          <span className={`badge ${verdictBadgeClass(s.effective_verdict)}`}>
-                            {s.effective_verdict}
-                          </span>
-                        ) : (
-                          '—'
-                        )}
-                      </td>
-                      <td className="mono">{s.submission_count}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </div>
-
-          {/* Rejudge Controls (Single, Batch, Force Override with Required Reason) */}
-          <div className="card card-pad" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-            <strong>{t('assessments.rejudgeSectionTitle')}</strong>
-            <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13.5px' }}>
-              <input
-                type="checkbox"
-                checked={forceOverride}
-                onChange={(e) => setForceOverride(e.target.checked)}
-              />
-              <span>{t('assessments.forceOverrideLabel')}</span>
-            </label>
-            {forceOverride && (
-              <div className="alert alert-warn">{t('assessments.forceOverrideWarning')}</div>
-            )}
-            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-              <input
-                className="input"
-                style={{ flex: 1, minWidth: '240px' }}
-                placeholder={t('assessments.rejudgeReasonPlaceholder')}
-                value={rejudgeReason}
-                onChange={(e) => setRejudgeReason(e.target.value)}
-              />
-              <button
-                type="button"
-                className="btn btn-sm btn-primary"
-                onClick={() => void handleBatchRejudge()}
-              >
-                {t('assessments.batchRejudgeSubmit')}
-              </button>
-            </div>
-            {lastBatch && (
-              <div className="alert" style={{ fontSize: '13px' }}>
-                <code className="mono">{lastBatch.id}</code> · {lastBatch.status} · enqueued:{' '}
-                {lastBatch.enqueued_count}, skipped: {lastBatch.skipped_count}
-              </div>
-            )}
-
-            <table className="tbl">
-              <thead>
-                <tr>
-                  <th>{t('submissions.colSubId')}</th>
-                  <th>{t('assessments.colUser')}</th>
-                  <th>{t('submissions.colStatus')}</th>
-                  <th>{t('submissions.colScore')}</th>
-                  <th />
-                </tr>
-              </thead>
-              <tbody>
-                {submissions.map((sub) => (
-                  <tr key={sub.id}>
-                    <td className="mono" title={sub.id}>{shortId(sub.id)}</td>
-                    <td className="mono" title={sub.user_id}>{shortId(sub.user_id)}</td>
-                    <td>
-                      <span className="badge">{sub.effective_status}</span>{' '}
-                      {sub.has_review_record && (
-                        <span className="badge badge-accent">{t('submissions.reviewedBadge')}</span>
-                      )}
-                    </td>
-                    <td className="mono">
-                      {formatNormalizedScore(sub.effective_normalized_score)}
-                    </td>
-                    <td style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                      {sub.active_evaluation_id && (
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          onClick={() => {
-                            setActiveSubId(sub.id);
-                            setActiveEvalId(sub.active_evaluation_id ?? null);
-                            setInitialEval(null);
-                            if (sub.assessment_item_id) {
-                              setSelectedItemId(sub.assessment_item_id);
-                            }
-                            setTab('solve');
-                            setSolveSubPage('report');
-                          }}
-                        >
-                          {t('submissions.viewReport')}
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() => void handleSingleRejudge(sub.id)}
-                      >
-                        {t('assessments.singleRejudgeBtn')}
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
+      {isManager && tab !== 'solve' && <AssessmentManagement key={tab} tab={tab} assessment={assessment}
+        items={items} setAssessment={setAssessment} setItems={setItems} refresh={loadAssessment}
+        onRevoked={onRevoked} notify={setNotice} openReport={sub => {
+          setManagerReport(sub);
+          setActiveSubId(sub.id);
+          setActiveEvalId(sub.active_evaluation_id ?? null);
+          setInitialEval(null);
+          if (sub.assessment_item_id) setSelectedItemId(sub.assessment_item_id);
+          setTab('solve');
+          setSolveSubPage('report');
+        }} />}
     </div>
   );
 }

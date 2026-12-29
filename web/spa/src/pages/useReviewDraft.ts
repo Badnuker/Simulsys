@@ -62,22 +62,33 @@ export function useReviewDraft(target: Target) {
   const [conflict, setConflict] = useState(initial.conflict);
   const [unavailable, setUnavailable] = useState(initial.unavailable);
   const saved = useRef(initial.raw);
+  const [unsaved, setUnsaved] = useState(false);
 
   function update(change: Partial<ReviewDraft>) {
     if (conflict) return;
     const next = { ...draft, ...change };
     setDraft(next);
-    if (initial.unavailable) return;
+    setUnsaved(true);
+    persist(next);
+  }
+
+  function persist(next: ReviewDraft) {
+    if (conflict) return false;
     try {
       if (localStorage.getItem(initial.key) !== saved.current) {
         setConflict(true);
-        return;
+        return false;
       }
       const raw = JSON.stringify(next);
-      localStorage.setItem(initial.key, raw);
+      if (saved.current !== raw) localStorage.setItem(initial.key, raw);
       saved.current = raw;
       setUnavailable(false);
-    } catch { setUnavailable(true); }
+      setUnsaved(false);
+      return true;
+    } catch {
+      setUnavailable(true);
+      return false;
+    }
   }
 
   function discard() {
@@ -88,5 +99,5 @@ export function useReviewDraft(target: Target) {
     } catch { setUnavailable(true); }
   }
 
-  return { draft, update, discard, conflict, setConflict, unavailable, restored: initial.raw !== null };
+  return { draft, update, discard, conflict, setConflict, unavailable, unsaved, save: () => persist(draft), restored: initial.raw !== null };
 }

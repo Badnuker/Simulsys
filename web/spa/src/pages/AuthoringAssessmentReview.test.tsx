@@ -244,6 +244,23 @@ describe('ReviewWorkbenchPage (Rubric sum, waive_late_penalty visibility, self-r
     expect(screen.getByTestId('submit-review-btn')).toBeDisabled();
   });
 
+  it('links to a specific review and keeps the score when a clear is canceled', async () => {
+    renderReviewWorkbench({ userId: 'reviewer', globalRole: 'student', assessmentRoles: ['grader'], submissionUserId: 'author' });
+    const user = userEvent.setup();
+    const row = await screen.findByRole('link', { name: /sub-1/ });
+    expect(row).toHaveAttribute('href', '/review?assessmentId=a-1&submissionId=sub-1');
+    const score = await screen.findByRole('spinbutton', { name: /Clarity/ });
+    await user.type(score, '4');
+    const clear = screen.getByRole('button', { name: '清空评分' });
+    await user.click(clear);
+    expect(await screen.findByRole('alertdialog')).toBeVisible();
+    await user.keyboard('{Escape}');
+    expect(score).toHaveValue(4);
+    await waitFor(() => expect(clear).toHaveFocus());
+    await user.click(clear);
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '清空评分' }));
+    expect(score).toHaveValue(null);
+  });
   it('shows waive_late_penalty for Assessment Manager', async () => {
     renderReviewWorkbench({
       userId: 'u-mgr',

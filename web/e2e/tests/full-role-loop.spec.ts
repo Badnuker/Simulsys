@@ -525,8 +525,7 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
     const createAssRespPromise = page.waitForResponse(
       (r) => r.url().endsWith('/api/v1/assessments') && r.request().method() === 'POST',
     );
-    const createAssessmentCard = page.locator('.card.card-pad').filter({ has: page.getByLabel(/活动标题|Title/) });
-    await createAssessmentCard.locator('button.btn-primary').click();
+    await page.getByRole('dialog').getByRole('button', { name: /新建测评活动|New Assessment/ }).click();
     const createAssResp = await createAssRespPromise;
     expect(createAssResp.status()).toBe(201);
     const createdAss = (await createAssResp.json()) as { assessment: { id: string } };
@@ -538,24 +537,23 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
     });
     await page.getByRole('button', { name: /题目与策略|Manage Items/ }).click();
     for (const [idx, pid] of [subjectiveProblemId, objectiveProblemId, oiProblemId].entries()) {
-      const manageCard = page.locator('.card.card-pad').filter({ hasText: /problem_id/ });
-      await manageCard.locator('select').first().selectOption(pid);
-      await manageCard.locator('input[type="number"]').nth(1).fill(String(idx + 1));
-      await manageCard.locator('button.btn-primary').click();
-      await expect(manageCard.locator('table')).toContainText(pid);
+      await page.getByRole('button', { name: /添加题目|Add Item/ }).click();
+      const sheet = page.getByRole('dialog');
+      await sheet.getByRole('combobox').first().selectOption(pid);
+      await sheet.getByLabel(/题号顺序|Ordinal/).fill(String(idx + 1));
+      await sheet.getByRole('button', { name: /添加题目|Add Item/ }).click();
+      await expect(page.getByTitle(pid, { exact: true })).toBeVisible();
     }
 
     await page.getByRole('button', { name: /成员与角色|Members/ }).click();
-    const membersCard = page.locator('.card.card-pad').filter({ has: page.locator('select option[value="grader"]') });
-    await membersCard.locator('input').first().fill(studentId!);
-    await membersCard.locator('select').first().selectOption('participant');
-    await membersCard.locator('button.btn-primary').click();
-    await expect(membersCard.locator('table')).toContainText(studentId!);
-
-    await membersCard.locator('input').first().fill(graderId!);
-    await membersCard.locator('select').first().selectOption('grader');
-    await membersCard.locator('button.btn-primary').click();
-    await expect(membersCard.locator('table')).toContainText(graderId!);
+    for (const [id, role] of [[studentId!, 'participant'], [graderId!, 'grader']]) {
+      await page.getByRole('button', { name: /授予角色|Grant Role/ }).click();
+      const dialog = page.getByRole('dialog');
+      await dialog.getByLabel(/用户编号|User ID/).fill(id);
+      await dialog.getByRole('combobox').selectOption(role);
+      await dialog.getByRole('button', { name: /授予角色|Grant Role/ }).click();
+      await expect(page.getByRole('table')).toContainText(id);
+    }
 
     await logoutViaUI(page);
 
@@ -777,7 +775,7 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
     await reviewTextareas.nth(1).fill('SECRET_GRADER_NOTE_DO_NOT_LEAK');
 
     await page.getByTestId('submit-review-btn').click();
-    await expect(page.locator('.alert-ok')).toBeVisible();
+    await expect(page.getByText(/评阅记录已保存|Review Record saved/)).toBeVisible();
     await logoutViaUI(page);
 
     // Log back in as student1 and verify public review is visible while internal_note NEVER leaks.

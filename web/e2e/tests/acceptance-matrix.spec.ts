@@ -874,15 +874,17 @@ test('lab report: author, rehearse, grade and revisit the same mixed group in pr
     const assessmentURL = `/assessments/${assessment.id}`;
     await teacher.goto('/authoring' + assessmentURL);
     await teacher.getByRole('button', { name: 'Items & Policy' }).click();
+    await teacher.getByRole('button', { name: 'Add Item' }).click();
     await teacher.getByRole('combobox', { name: 'Problem', exact: true }).selectOption(group.problem_id);
     await teacher.getByLabel('Max Points').fill('40');
     await teacher.getByRole('button', { name: 'Add Item' }).click();
     await expect(teacher.getByText(/Subjective problems: 2 \(30 points\)/)).toBeVisible();
     await teacher.getByRole('button', { name: 'Members & Roles' }).click();
-    await teacher.getByPlaceholder('User ID').fill(ids[grader]);
-    await teacher.getByRole('combobox').selectOption('grader');
     await teacher.getByRole('button', { name: 'Grant Role' }).click();
-    await expect(teacher.getByRole('row').filter({ hasText: ids[grader] })).toContainText('grader');
+    await teacher.getByLabel('User ID').fill(ids[grader]);
+    await teacher.getByRole('combobox').selectOption('grader');
+    await teacher.getByRole('dialog').getByRole('button', { name: 'Grant Role' }).click();
+    await expect(teacher.getByRole('row').filter({ hasText: ids[grader] })).toContainText('Grader');
 
     const learner = await signIn(student);
     const banner = learner.getByTestId('group-member-status-pills');
@@ -1142,8 +1144,35 @@ test('collaboration links: login restores a specific review member, management s
     await expect(page.getByText('Managed seminar')).toBeVisible();
     await expect(page.getByText('Review seminar')).toHaveCount(0);
     await expect(page.getByRole('button', { name: '新建测评活动' })).toHaveCount(0);
-    await page.getByRole('link', { name: '进入活动' }).click();
+    await page.getByRole('link', { name: 'Managed seminar' }).click();
     await expect(page.getByRole('button', { name: '成员与角色' })).toBeVisible();
+    await expect(page.getByTestId('start-attempt-btn')).toHaveCount(0);
+    const settings = page.getByRole('button', { name: '活动设置' });
+    await settings.click();
+    const shuffle = page.getByLabel('打乱题组成员顺序');
+    await shuffle.check();
+    await page.keyboard.press('Escape');
+    await page.getByRole('alertdialog').getByRole('button', { name: '取消' }).click();
+    await expect(shuffle).toBeChecked();
+    await shuffle.press('Control+s');
+    await expect(page.getByText('打乱策略已保存')).toBeVisible();
+    await expect(settings).toBeFocused();
+    await page.reload();
+    await settings.click();
+    await expect(shuffle).toBeChecked();
+    await page.keyboard.press('Escape');
+    await page.getByTestId('locale-toggle').click();
+    await page.getByTestId('theme-toggle').click();
+    await page.getByRole('button', { name: 'Add Item' }).click();
+    await page.getByRole('combobox', { name: 'Problem', exact: true }).selectOption(group);
+    await page.getByLabel('Max Points').fill('20');
+    await page.screenshot({ path: test.info().outputPath('alpha-10-assessment-sheet.png') });
+    await page.getByRole('dialog').getByRole('button', { name: 'Add Item' }).click();
+    await expect(page.getByRole('button', { name: /Proofs/ })).toBeVisible();
+    await page.getByRole('button', { name: 'Close Assessment' }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel' }).click();
+    await expect(page.getByRole('button', { name: 'Close Assessment' })).toBeFocused();
+    await page.getByTestId('locale-toggle').click();
     await page.goto('/authoring/assessments/' + exam);
     await expect(page.getByRole('heading', { name: '页面不可用' })).toBeVisible();
     const revoked = await admin.request.delete(members(exam) + '/' + ids[ta] + '?role=grader', { headers: admin.headers });
@@ -1186,7 +1215,7 @@ test('continuous review: recover a partial rubric, continue after success and st
     const assessment = await createAssessment(manager, unique('mx_hydrology'));
     await addAssessmentItem(manager, assessment, problem, 25);
     const answers = ['Rain falls', 'Clouds form and rain falls'];
-    const essays = [];
+    const essays: { exam: Page; id: string; run: string }[] = [];
     for (const [index, student] of students.entries()) {
       const learner = await uiLogin(browser, stack, student, PASSWORD);
       contexts.push(learner.context);
@@ -1226,6 +1255,10 @@ test('continuous review: recover a partial rubric, continue after success and st
     await expect(first).toBeFocused();
     await itemComment.fill('Only rain mentioned.');
     await comment.fill('Explain evaporation.');
+    await comment.press('Control+s');
+    await expect(page.getByText(/已保存本地评分草稿|Review draft saved locally/)).toBeVisible();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.screenshot({ path: test.info().outputPath('alpha-10-review.png') });
     const resize = page.getByRole('separator', { name: /调整答卷宽度|Resize answer pane/ });
     const originalWidth = await resize.getAttribute('aria-valuenow');
     await resize.press('ArrowRight');
@@ -1258,6 +1291,7 @@ test('continuous review: recover a partial rubric, continue after success and st
     await page.getByRole('button', { name: /全部满分|Full marks for all/ }).click();
     await expect(second).toHaveValue('6');
     await page.getByRole('button', { name: /清空评分|Clear scores/ }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: /清空评分|Clear scores/ }).click();
     await expect(first).toHaveValue('');
     await page.getByRole('button', { name: /全部零分|Zero for all/ }).click();
     await expect(second).toHaveValue('0');
@@ -1310,9 +1344,23 @@ test('continuous review: recover a partial rubric, continue after success and st
     await expect(comment).toHaveValue('');
     await override.fill('4');
     await comment.fill('Old override');
-    const redo = await manager.request.post(`/api/v1/submissions/${essays[0].id}/rejudge`, {
-      headers: manager.headers, data: { force_override_reviewed: true, reason: 'Check the preflight again' },
-    });
+    await page.getByTestId('submit-review-btn').click();
+    await expect(page.getByRole('alertdialog')).toContainText('4 / 10');
+    await page.keyboard.press('Escape');
+    await expect(override).toHaveValue('4');
+    const gradebook = await reviewer.context.newPage();
+    await gradebook.goto('/authoring/assessments/' + assessment);
+    await gradebook.getByRole('button', { name: /成绩册与重测|Gradebook & Rejudge/ }).click();
+    const paper = gradebook.getByRole('row').filter({ has: gradebook.getByTitle(essays[0].id, { exact: true }) });
+    await paper.getByRole('button', { name: /单条重测|^Rejudge$/ }).click();
+    const rejudge = gradebook.getByRole('dialog');
+    await rejudge.getByRole('checkbox').check();
+    await rejudge.getByRole('button', { name: /单条重测|^Rejudge$/ }).click();
+    await expect(rejudge.getByRole('alert')).toContainText(/原因|reason/);
+    await rejudge.getByRole('textbox').fill('Check the preflight again');
+    const submittedRejudge = gradebook.waitForResponse(r => r.url().endsWith('/' + essays[0].id + '/rejudge') && r.request().method() === 'POST');
+    await rejudge.getByRole('button', { name: /单条重测|^Rejudge$/ }).click();
+    const redo = await submittedRejudge;
     expect(redo.status(), await redo.text()).toBe(202);
     const { evaluation } = await redo.json();
     await expect.poll(async () => (await (await manager.request.get(`/api/v1/evaluations/${evaluation.id}`)).json()).evaluation.status)
@@ -1325,6 +1373,7 @@ test('continuous review: recover a partial rubric, continue after success and st
     await expect(comment).toHaveValue('Old override');
     await expect(page.getByTestId('submit-review-btn')).toBeDisabled();
     await page.getByRole('button', { name: /放弃此草稿|Discard this draft/ }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: /放弃修改|Discard changes/ }).click();
     await expect(first).toHaveValue('');
     await expect(comment).toHaveValue('');
   } finally {
