@@ -47,6 +47,7 @@ pnpm --filter @simulsys/e2e exec playwright install chromium
 pnpm --filter @simulsys/e2e test:e2e
 ```
 
+- **同一工作树的构建顺序**：Vite 会先清理并重写 `internal/panel/webui/dist`，Go 通过 `go:embed` 读取该目录。先等 `pnpm -r build` 成功，再启动涉及面板的 Go 构建、测试、架构检查或 Playwright；运行中不要重建前端。需要并行时使用不同工作树。
 - **插件产物**：修改槽位或桥接 SDK 后，运行 `pnpm -r build`，将生成的插件资源随源码一起提交。提交后运行 `pnpm run check:slots`，它按 `HEAD` 核对两个插件包的生成文件，包含暂存和未跟踪的差异。`pnpm run test:slots` 检查漂移检测和重复构建的一致性。
 - **共享作答行为**：在[浏览器测试](web/e2e/tests/)中按入口选择验收场景。`acceptance-matrix.spec.ts` 覆盖自由练习与测评中的代表性角色和题型组合；试做见 `problem-group-practice.spec.ts`，归档见 `archived-report.spec.ts`。模拟延迟、乱序、失败与取消时，在 Playwright 用 `web/e2e/support/network-gate.ts`，在 Vitest 用 `web/spa/src/test/deferred-response.ts`，按请求到达和完成事件推进。
 
