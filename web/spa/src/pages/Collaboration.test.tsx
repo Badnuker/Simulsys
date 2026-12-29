@@ -272,6 +272,34 @@ it('a student manager stages item changes, can cancel discard and retry the exac
   await waitFor(() => expect(open).toHaveFocus());
 });
 
+it('links the authorized item report, but never opens the report of a different item', async () => {
+  const sub = { id: 'paper', user_id: student.id, problem_id: 'p', problem_revision_id: 'r', assessment_id: 'alpha',
+    assessment_item_id: 'q', active_evaluation_id: 'run', effective_status: 'Completed' };
+  openApp(['/assessments/alpha'], url => {
+    switch (url.pathname) {
+      case '/api/v1/assessments/alpha': return response({ assessment, my_roles: ['participant'], items: [
+        { id: 'q', assessment_id: 'alpha', ordinal: 1, max_points: 10, problem_id: 'p', problem_revision_id: 'r' },
+      ] });
+      case '/api/v1/assessments/alpha/items/q/revision': return response({ revision: {
+        id: 'r', problem_id: 'p', title: 'Optics', statement_md: 'First question', plugin_id: '', plugin_version: '',
+      } });
+      case '/api/v1/submissions': return response({ submissions: [sub, { ...sub, id: 'hidden', active_evaluation_id: null }] });
+      case '/api/v1/submissions/paper': return response({ submission: { ...sub, assessment_item_id: 'other' } });
+      case '/api/v1/evaluations/run': return response({ evaluation: { id: 'run', submission_id: 'paper',
+        status: 'Completed', verdict: 'Accepted', report: { summary: 'Private result' } } });
+    }
+  });
+  const user = userEvent.setup();
+  await user.click(await screen.findByTestId('subtab-submissions'));
+  const history = within(await screen.findByTestId('subpage-submissions'));
+  const report = await history.findByRole('link', { name: /查看报告/ });
+  expect(report).toHaveTextContent('paper');
+  expect(history.getByText('hidden').closest('a')).toBeNull();
+  await user.click(report);
+  expect(await screen.findByText(/未找到该评测报告/)).toBeVisible();
+  expect(screen.queryByText('Private result')).not.toBeInTheDocument();
+});
+
 it('refreshes paged submissions with a fresh cursor after rejudging a later row', async () => {
   let rejudged = false;
   openApp(['/authoring/assessments/alpha'], url => {

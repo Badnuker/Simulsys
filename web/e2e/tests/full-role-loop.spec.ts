@@ -802,7 +802,7 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
     expect(reviewsResp.status()).toBe(403);
     await page.goto(`${stack.baseUrl}/assessments/${assessmentId}`, { waitUntil: 'domcontentloaded' });
     await page.getByTestId('subtab-submissions').click();
-    await page.getByRole('button', { name: /查看报告|View Report/ }).click();
+    await page.getByRole('link', { name: /查看报告|View Report/ }).click();
     await expect(page.getByTestId('report-score-value')).toContainText('85%');
     await expect(page.getByTestId('report-score-items')).toContainText('Good examples.');
     await expect(page.getByTestId('subpage-report')).toContainText('Clear explanation of opaque origin isolation.');

@@ -237,7 +237,7 @@ test('inline images leave the required PDF slot free and survive hand-in, review
     await exam.clock.fastForward(3600000);
     await expect(exam.getByText(/已自动提交 1|Automatically submitted 1/)).toBeVisible();
     await exam.getByTestId('subtab-submissions').click();
-    await exam.getByRole('button', { name: /查看报告|View Report/ }).click();
+    await exam.getByRole('link', { name: /查看报告|View Report/ }).click();
     await expect(exam.getByTestId('subpage-report').getByRole('img')).toHaveJSProperty('naturalWidth', 1);
     await expect(exam.getByTestId('subpage-report').getByRole('link', { name: 'report.pdf' })).toBeVisible();
     await expect.poll(async () => {

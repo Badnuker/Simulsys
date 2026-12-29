@@ -10,6 +10,7 @@ interface ReportRequest {
   submissionId: string | null;
   evaluationId: string | null;
   submission?: SubmissionView;
+  assessment?: { assessmentId: string; itemId: string; revisionId: string };
 }
 
 // A link can address a previous rejudge, or a submission outside the first page of history.
@@ -24,6 +25,9 @@ async function loadReport(request: ReportRequest, signal: AbortSignal) {
   if (!id) return null;
   const submission = request.submission ?? (await submissionsApi.get(id, signal)).submission;
   if (submission.id !== id || submission.problem_id !== problemId) return null;
+  const scope = request.assessment;
+  if (scope && (submission.assessment_id !== scope.assessmentId || submission.assessment_item_id !== scope.itemId ||
+    submission.problem_revision_id !== scope.revisionId || !submission.active_evaluation_id)) return null;
 
   let selectedId = evaluationId ?? submission.active_evaluation_id;
   if (!selectedId) {
@@ -74,12 +78,13 @@ export function useSubmissionReport(
   evaluationId: string | null,
   opened: { submission: SubmissionView; evaluation?: EvaluationView } | null,
   workspace: SolveWorkspace | null,
+  assessment?: ReportRequest['assessment'],
 ) {
   const [lookup, setLookup] = useState<ReportLookup | null>(null);
   const request = useMemo(() => submissionId || evaluationId ? {
-    problemId, submissionId, evaluationId,
+    problemId, submissionId, evaluationId, assessment,
     submission: opened?.submission.id === submissionId ? opened.submission : undefined,
-  } : null, [problemId, submissionId, evaluationId, opened]);
+  } : null, [problemId, submissionId, evaluationId, opened, assessment]);
   const initial = opened?.evaluation;
   const justSubmitted = initial && initial.id === evaluationId && initial.submission_id === submissionId
     ? initial : null;
@@ -103,7 +108,7 @@ export function useSubmissionReport(
 
   const report = justSubmitted && request?.submission
     ? { submission: request.submission, evaluation: justSubmitted } : resolved?.report;
-  const paper = useReportPaper(problemId, report?.submission.problem_revision_id, workspace);
+  const paper = useReportPaper(problemId, assessment ? undefined : report?.submission.problem_revision_id, workspace);
   return {
     report, paper,
     loading: !!request && !report && !resolved,

@@ -7,6 +7,8 @@ import { ResourceCrumb } from '../components/layout/ResourceCrumb';
 import { AssessmentManagement } from './AssessmentManagement';
 import { AnswerInputSlot } from '../components/plugin/AnswerInputSlot';
 import { GradeReportWidget } from '../components/widgets/GradeReportWidget';
+import { assessmentReportUrl } from '../components/widgets/EvaluationHistory';
+import { useSubmissionReport } from './useSubmissionReport';
 import { ResourceRow } from '../components/common/ResourceRow';
 import { SubmissionResultCells, updateSubmissionResult } from '../components/widgets/SubmissionResult';
 import { AnswerAttachments } from '../components/widgets/AnswerAttachments';
@@ -71,28 +73,20 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [tab, setTab] = useState<DetailTab>(managementMode ? 'manage' : 'solve');
+  const [localTab, setLocalTab] = useState<DetailTab>(managementMode ? 'manage' : 'solve');
 
   // Solve state
   const [params, setParams] = useSearchParams();
   const [pickedItemId, setPickedItemId] = useState('');
   const linkedItem = params.get('itemId');
   const selectedItemId = linkedItem ?? pickedItemId;
-  function selectItem(id: string) {
-    setPickedItemId(id);
-    if (linkedItem !== null) {
-      const next = new URLSearchParams(params);
-      next.set('itemId', id);
-      setParams(next, { replace: true });
-    }
-  }
-  const [solveSubPage, setSolveSubPage] = useState<SolveSubPage>('solve');
+  const linkedReport = params.get('tab') === 'report';
+  const tab = linkedReport ? 'solve' : localTab;
+  const [localPage, setLocalPage] = useState<SolveSubPage>('solve');
+  const solveSubPage = linkedReport ? 'report' : localPage;
   const solving = tab === 'solve' && solveSubPage === 'solve';
   const focus = useSolveFocus(solving);
-  const [activeSubId, setActiveSubId] = useState<string | null>(null);
-  const [activeEvalId, setActiveEvalId] = useState<string | null>(null);
-  const [initialEval, setInitialEval] = useState<EvaluationView | null>(null);
-  const [managerReport, setManagerReport] = useState<SubmissionView>();
+  const [opened, setOpened] = useState<{ submission: SubmissionView; evaluation?: EvaluationView } | null>(null);
   const [confirmClose, setConfirmClose] = useState(false);
   const [closing, setClosing] = useState(false);
   const [closeError, setCloseError] = useState<string>();
@@ -167,11 +161,35 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
     assessment: { assessmentId, itemId: selectedItemId, revisionId, attemptId: myAttempt?.id },
   } : null, [tab, assessmentId, selectedItemId, problemId, revisionId, myAttempt?.id, user?.id]);
   const { workspace, loadError: itemError, reload, submissions: itemSubmissions, setSubmissions: setItemSubmissions } = useSolveWorkspace(target, isReadOnly);
-  const { evaluation: liveEval, refresh: refreshEval, error: reportError } = useEvaluationLiveStream({
-    evaluationId: solveSubPage === 'report' ? activeEvalId : null,
-    initialEvaluation: initialEval,
+  const showingReport = tab === 'solve' && solveSubPage === 'report' && !!target && (!linkedReport || !!linkedItem);
+  const localReport = opened?.submission.assessment_item_id === selectedItemId ? opened : null;
+  const submissionId = linkedReport ? params.get('submissionId') : localReport?.submission.id;
+  const evaluationId = linkedReport ? params.get('evaluationId') : localReport?.evaluation?.id;
+  const selection = useSubmissionReport(problemId ?? '', showingReport ? submissionId ?? null : null,
+    showingReport && submissionId ? evaluationId ?? null : null,
+    !linkedReport && localReport?.evaluation ? localReport : null, workspace, target?.assessment);
+  const reportSubmission = selection.report?.submission;
+  const activeEvalId = selection.report?.evaluation.id ?? null;
+  const { evaluation: liveEval, refresh: refreshEval, error: streamError } = useEvaluationLiveStream({
+    evaluationId: activeEvalId,
+    initialEvaluation: selection.report?.evaluation,
     onUpdate: (run) => setItemSubmissions((rows) => rows.map((sub) => updateSubmissionResult(sub, run))),
   });
+  const reportError = selection.error ?? streamError;
+
+  function setSolveSubPage(page: SolveSubPage, nextTab: DetailTab = 'solve') {
+    if (linkedReport && (page !== 'report' || nextTab !== 'solve')) {
+      setParams({ itemId: selectedItemId }, { replace: true });
+    }
+    if (reportSubmission && page !== 'report') setOpened({ submission: reportSubmission });
+    setLocalTab(nextTab);
+    setLocalPage(page);
+  }
+
+  function selectRun(id: string) {
+    if (!reportSubmission) return;
+    setParams({ itemId: selectedItemId, tab: 'report', submissionId: reportSubmission.id, evaluationId: id }, { replace: true });
+  }
   useLayoutEffect(() => {
     if (myAttempt && workspace) handIn.pending.set(selectedItemId, workspace.deadlineAnswer);
   }, [handIn.pending, selectedItemId, myAttempt, workspace]);
@@ -213,9 +231,7 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
     setWarning(undefined);
     setError(null);
     void workspace.submit(({ submission, evaluation }) => {
-      setActiveSubId(submission.id);
-      setActiveEvalId(evaluation.id);
-      setInitialEval(evaluation);
+      setOpened({ submission, evaluation });
       setSolveSubPage('report');
     });
   }
@@ -239,7 +255,7 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
     return <div className="card card-pad">{t('common.loading')}</div>;
   }
 
-  if (!assessment || (linkedItem !== null && !selected)) {
+  if (!assessment || (linkedItem !== null && !selected) || (linkedReport && (!linkedItem || !submissionId))) {
     return <UnavailablePage retry={error ? loadAssessment : undefined} />;
   }
 
@@ -328,13 +344,13 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
         {managementMode ? <Link className="btn btn-sm" to={'/assessments/' + assessment.id}>{t('assessments.tabSolve')}</Link> : <button
           type="button"
           className={`btn btn-sm${tab === 'solve' ? ' btn-primary' : ''}`}
-          onClick={() => setTab('solve')}
+          onClick={() => setSolveSubPage('solve')}
         >
           {t('assessments.tabSolve')}
         </button>}
         {(['manage', 'members', 'gradebook'] as const).map(value => (
           <button key={value} type="button" aria-pressed={tab === value}
-            className={`btn btn-sm${tab === value ? ' btn-primary' : ''}`} onClick={() => setTab(value)}>
+            className={`btn btn-sm${tab === value ? ' btn-primary' : ''}`} onClick={() => setSolveSubPage('solve', value)}>
             {t(value === 'manage' ? 'assessments.tabManage' : value === 'members' ? 'assessments.tabMembers' : 'assessments.tabGradebook')}
           </button>
         ))}
@@ -361,11 +377,11 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
                     className={`btn btn-sm${selectedItemId === item.id ? ' btn-primary' : ''}`}
                     onClick={() => {
                       if (item.id === selectedItemId) return;
-                      selectItem(item.id);
-                      setSolveSubPage('solve');
-                      setActiveSubId(null);
-                      setActiveEvalId(null);
-                      setInitialEval(null);
+                      setPickedItemId(item.id);
+                      if (linkedItem !== null) setParams({ itemId: item.id }, { replace: true });
+                      setLocalTab('solve');
+                      setLocalPage('solve');
+                      setOpened(null);
                     }}
                   >
                     #{item.ordinal} ({item.max_points} {t('problems.pointsUnit')})
@@ -402,8 +418,6 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
                 const { revision: itemRevision, descriptor, memberDescriptors, answerProps, canSubmit } = workspace;
                 const objectiveProgress = workspace.inline && workspace.ready
                   ? computeObjectiveAnswerProgress(itemRevision.public_problem_config, answerProps.value) : null;
-                const reportSubmission = solveSubPage === 'report' ? itemSubmissions.find(s => s.id === activeSubId) ??
-                  (managerReport?.id === activeSubId ? managerReport : undefined) : undefined;
                 return (
                   <>
                     <div className="va-subtabs">
@@ -422,7 +436,7 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
                         data-testid="subtab-report"
                         aria-pressed={solveSubPage === 'report'}
                         className={`va-subtab${solveSubPage === 'report' ? ' active' : ''}`}
-                        onClick={() => { setInitialEval(null); setSolveSubPage('report'); }}
+                        onClick={() => setSolveSubPage('report')}
                       >
                         {t('problems.subReport')}
                       </button>
@@ -515,23 +529,23 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
                         </div>
                         {reportError ? (
                           <div role="alert" className="alert alert-err">
-                            {t(reportError)} <button type="button" className="btn btn-sm" onClick={() => void refreshEval()}>{t('common.retry')}</button>
+                            {t(reportError)} <button type="button" className="btn btn-sm" onClick={selection.error ? selection.retry : () => void refreshEval()}>{t('common.retry')}</button>
                           </div>
-                        ) : liveEval && liveEval.id === activeEvalId && liveEval.submission_id === activeSubId ? (
+                        ) : reportSubmission && liveEval && liveEval.id === activeEvalId && liveEval.submission_id === reportSubmission.id ? (
                           <div className="card card-pad">
                             <ProblemImageSource.Provider value={assessmentImageSource(assessmentId, selectedItemId)}>
                               <GradeReportWidget
                                 key={liveEval.id}
-                                onSelectRun={(id) => { setInitialEval(null); setActiveEvalId(id); }}
+                                onSelectRun={selectRun}
                                 evaluation={liveEval}
-                                submissionId={activeSubId}
+                                submissionId={reportSubmission.id}
                                 submission={reportSubmission}
                                 groupMembers={itemRevision.group_members}
                                 descriptor={descriptor}
                                 memberDescriptors={memberDescriptors}
                                 slotMode={isGrader ? 'review' : 'readonly'}
                                 canRejudgeMembers={isManager}
-                                canReviewMembers={isManager || (isGrader && !!reportSubmission && reportSubmission.user_id !== user?.id)}
+                                canReviewMembers={isManager || (isGrader && reportSubmission.user_id !== user?.id)}
                                 onRefresh={() => void refreshEval()}
                               />
                               <SubmittedAnswer submission={reportSubmission} config={itemRevision.public_problem_config} />
@@ -540,7 +554,7 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
                           </div>
                         ) : (
                           <div className="card card-pad" style={{ color: 'var(--text-soft)' }}>
-                            {activeEvalId ? t('common.loading') : t('submissions.empty')}
+                            {selection.loading || activeEvalId ? t('common.loading') : t('submissions.empty')}
                           </div>
                         )}
                       </div>
@@ -575,28 +589,18 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
                                 </tr>
                               </thead>
                               <tbody>
-                                {itemSubmissions.map((sub) => (
-                                  <ResourceRow key={sub.id} active={Boolean(sub.active_evaluation_id)}>
+                                {itemSubmissions.map(sub => {
+                                  const report = assessmentReportUrl(assessmentId, sub);
+                                  return <ResourceRow key={sub.id} active={!!report}>
                                     <td className="mono" title={sub.id}>
-                                      {sub.active_evaluation_id ? (
-                                        <button
-                                          type="button"
-                                          data-row-link aria-label={t('submissions.viewReport')}
-                                          onClick={() => {
-                                            setActiveSubId(sub.id);
-                                            setActiveEvalId(sub.active_evaluation_id ?? null);
-                                            setInitialEval(null);
-                                            setSolveSubPage('report');
-                                          }}
-                                        >
-                                          {shortId(sub.id)}
-                                        </button>
-                                      ) : shortId(sub.id)}
+                                      {report ? <Link to={report} data-row-link aria-label={t('submissions.viewReport') + ' ' + shortId(sub.id)}>
+                                        {shortId(sub.id)}
+                                      </Link> : shortId(sub.id)}
                                     </td>
                                     <SubmissionResultCells submission={sub} maximum={selected?.max_points} />
                                     <td className="mono">{formatDateTime(sub.created_at, locale)}</td>
-                                  </ResourceRow>
-                                ))}
+                                  </ResourceRow>;
+                                })}
                               </tbody>
                             </table>
                           </div>
@@ -615,7 +619,7 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
         <section className={`alert ${workload.reviewers ? '' : 'alert-warn'}`}>
           <strong>{t('assessments.reviewWorkload', { ...workload, points: Number(workload.points.toFixed(2)) })}</strong>
           <div>{t(workload.reviewers ? 'assessments.reviewStaffed' : 'assessments.reviewUnstaffed')}</div>
-          {tab === 'manage' && <button className="btn btn-sm" type="button" onClick={() => setTab('members')}>
+          {tab === 'manage' && <button className="btn btn-sm" type="button" onClick={() => setLocalTab('members')}>
             {t('assessments.assignReviewers')}
           </button>}
         </section>
@@ -623,15 +627,7 @@ function AssessmentDetail({ assessmentId, managementMode }: { assessmentId: stri
 
       {isManager && tab !== 'solve' && <AssessmentManagement key={tab} tab={tab} assessment={assessment}
         items={items} setAssessment={setAssessment} setItems={setItems} refresh={loadAssessment}
-        onRevoked={onRevoked} notify={setNotice} openReport={sub => {
-          setManagerReport(sub);
-          setActiveSubId(sub.id);
-          setActiveEvalId(sub.active_evaluation_id ?? null);
-          setInitialEval(null);
-          if (sub.assessment_item_id) selectItem(sub.assessment_item_id);
-          setTab('solve');
-          setSolveSubPage('report');
-        }} />}
+        onRevoked={onRevoked} notify={setNotice} />}
     </div>
   );
 }

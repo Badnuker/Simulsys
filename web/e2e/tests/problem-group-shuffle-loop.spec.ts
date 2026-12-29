@@ -811,7 +811,7 @@ test.describe('Problem Group, 4-Kind Objective, Assessment Shuffling & Security 
       waitUntil: 'domcontentloaded',
     });
     await page.getByTestId('subtab-submissions').click();
-    await page.getByRole('button', { name: /查看报告|View Report/ }).first().click();
+    await page.getByRole('link', { name: /查看报告|View Report/ }).first().click();
     await expect(page.getByTestId('subpage-report')).toBeVisible();
     await expect(page.getByTestId('group-report-heterogeneous')).toBeVisible();
 

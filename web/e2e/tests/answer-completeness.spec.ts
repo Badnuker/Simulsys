@@ -181,7 +181,15 @@ test('deadline retires unsaved answers only after successful submission', async 
     await student.getByRole('button', { name: /^#1 / }).click();
     await expect(student.getByTestId('markdown-editor-preview')).toContainText('first final answer');
     await expect(failure).toBeHidden();
-    await student.getByRole('link', { name: /工作台|Workbench/ }).first().click();
+    await student.getByRole('button', { name: /^#2 / }).click();
+    await student.getByTestId('subtab-submissions').click();
+    const tab = student.context().waitForEvent('page');
+    await student.getByRole('link', { name: /查看报告|View Report/ }).click({ modifiers: ['ControlOrMeta'] });
+    const report = await tab;
+    await expect(report.getByRole('button', { name: /^#2 / })).toHaveAttribute('aria-current', 'step');
+    await expect(report.getByTestId('report-status-value')).toContainText(/待评阅|待人工评阅|Awaiting Review/);
+    await report.close();
+    await student.getByRole('complementary').getByRole('link', { name: /工作台|Dashboard/ }).click();
     await expect(student).not.toHaveURL(/assessments/);
   } finally { await student.close(); }
 });

@@ -973,7 +973,7 @@ test('lab report: author, rehearse, grade and revisit the same mixed group in pr
     async function reopenReport() {
       await learner.goto(assessmentURL);
       await learner.getByTestId('subtab-submissions').click();
-      await learner.getByRole('button', { name: '查看报告' }).click();
+      await learner.getByRole('link', { name: /查看报告/ }).click();
     }
     await reopenReport();
     await expect(banner).toContainText('30 / 35');
@@ -1608,7 +1608,7 @@ test('continuous review: recover a partial rubric, continue after success and st
     const exam = essays[0].exam;
     await exam.reload();
     await exam.getByTestId('subtab-submissions').click();
-    await exam.getByRole('button', { name: /查看报告|View Report/ }).click();
+    await exam.getByRole('link', { name: /查看报告|View Report/ }).click();
     await expect(exam.getByTestId('report-score-value')).toContainText('30%');
     await expect(exam.getByTestId('subpage-report')).toContainText('Explain evaporation.');
     await expect(exam.getByTestId('subpage-report')).toContainText('Only rain mentioned.');
@@ -1732,11 +1732,33 @@ test('subjective authoring: holistic marks scale from five to twenty-five withou
     await exam.reload();
     await exam.getByTestId('subtab-submissions').click();
     await expect(exam.getByTestId('subpage-submissions')).toContainText('20 / 25');
-    await exam.getByRole('button', { name: /查看报告|View Report/ }).click();
+    const reportLink = exam.getByRole('link', { name: /查看报告|View Report/ });
+    const tab = exam.context().waitForEvent('page');
+    await reportLink.click({ button: 'middle' });
+    const copy = await tab;
+    await expect(copy.getByTestId('subpage-report')).toContainText('Good explanation.');
+    await expect(copy.locator('body')).not.toContainText('Private criterion');
+    await copy.close();
+    await reportLink.press('Enter');
     await expect(exam.getByTestId('report-score-value')).toContainText('80%');
     await expect(exam.getByTestId('subpage-report')).toContainText('Good explanation.');
     await expect(exam.getByTestId('subpage-report')).toContainText('Chlorophyll reflects green light.');
     await expect(exam.locator('body')).not.toContainText('Private criterion');
+    await exam.reload();
+    await expect(exam.getByTestId('subpage-report')).toContainText('Good explanation.');
+    await expect(exam.locator('body')).not.toContainText('Private criterion');
+    await page.goto('/authoring/assessments/' + assessmentId);
+    await page.getByRole('button', { name: /成绩册与重测|Gradebook & Rejudge/ }).click();
+    const row = page.getByRole('row').filter({ has: page.getByTitle(submission.id, { exact: true }) });
+    const report = page.context().waitForEvent('page');
+    await row.getByRole('link', { name: /查看报告|View Report/ }).click({ modifiers: ['ControlOrMeta'] });
+    const audit = await report;
+    await audit.setViewportSize({ width: 1440, height: 850 });
+    await expect(audit).toHaveURL(new RegExp('submissionId=' + submission.id));
+    await expect(audit.getByTestId('subpage-report')).toContainText('Good explanation.');
+    await expect(audit.getByTestId('report-score-value')).toContainText('80%');
+    await audit.screenshot({ path: test.info().outputPath('alpha-16-assessment-report.png'), animations: 'disabled' });
+    await expect(row.getByRole('button', { name: /单条重测|^Rejudge$/ })).toBeVisible();
   } finally {
     for (const context of contexts) await context.close();
   }

@@ -54,6 +54,12 @@ export function EvaluationHistory({ submission, evaluation, onSelect }: Props) {
   </nav>;
 }
 
+export function assessmentReportUrl(assessmentId: string, submission: SubmissionView) {
+  if (submission.assessment_id !== assessmentId || !submission.assessment_item_id || !submission.active_evaluation_id) return null;
+  const query = new URLSearchParams({ itemId: submission.assessment_item_id, tab: 'report', submissionId: submission.id });
+  return `/assessments/${encodeURIComponent(assessmentId)}?${query}`;
+}
+
 export function reportUrl(submission: Pick<SubmissionView, 'id' | 'problem_id' | 'active_evaluation_id'>, evaluationId = submission.active_evaluation_id) {
   const query = new URLSearchParams({ tab: 'report', submissionId: submission.id });
   if (evaluationId) query.set('evaluationId', evaluationId);

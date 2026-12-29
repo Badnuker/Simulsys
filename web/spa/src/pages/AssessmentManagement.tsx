@@ -7,6 +7,7 @@ import { ResourceRow } from '../components/common/ResourceRow';
 import { ConfirmDialog, Dialog, DialogClose, Sheet } from '../components/ui/Dialog';
 import { PersistentError } from '../components/ui/Feedback';
 import { SubmissionResultCells } from '../components/widgets/SubmissionResult';
+import { assessmentReportUrl } from '../components/widgets/EvaluationHistory';
 import { useAuth } from '../contexts/AuthContext';
 import { useLocale } from '../contexts/LocaleContext';
 import type { TranslationKey } from '../i18n';
@@ -25,7 +26,6 @@ interface Props {
   refresh: () => Promise<void>;
   onRevoked: () => void;
   notify: (message: string | null) => void;
-  openReport: (submission: SubmissionView) => void;
 }
 
 // Keep failed writes in their originating dialog. A failed refresh must never replay a write.
@@ -287,7 +287,7 @@ function Gradebook(props: Props & {
 }) {
   const { t } = useLocale();
   const { user } = useAuth();
-  const { assessment, scores, submissions, openReport, reload, batch, setBatch } = props;
+  const { assessment, scores, submissions, reload, batch, setBatch } = props;
   const { run, busy, error, reset } = useAction(props);
   const [rebuild, setRebuild] = useState(false);
   const [target, setTarget] = useState<string>();
@@ -364,20 +364,23 @@ function Gradebook(props: Props & {
       {!rows.length ? <div className="card-pad">{t('submissions.empty')}</div> : <table className="tbl">
         <thead><tr><th>{t('submissions.colSubId')}</th><th>{t('assessments.colUser')}</th><th>{t('submissions.colStatus')}</th>
           <th>{t('submissions.colVerdict')}</th><th>{t('submissions.colScore')}</th><th /></tr></thead>
-        <tbody>{rows.map(sub => <ResourceRow key={sub.id} active={!!sub.active_evaluation_id}>
-          <td className="mono" title={sub.id}>{sub.active_evaluation_id ? <button type="button" data-row-link
-            aria-label={t('submissions.viewReport') + ' ' + shortId(sub.id)} onClick={() => openReport(sub)}>{shortId(sub.id)}</button> : shortId(sub.id)}</td>
-          <td className="mono" title={sub.user_id}>{shortId(sub.user_id)}</td>
-          <SubmissionResultCells submission={sub} />
-          <td><div className="subjective-row">
-            {sub.user_id !== user?.id && sub.active_evaluation_id &&
-              (sub.effective_status === 'Completed' || sub.effective_status === 'AwaitingReview') && <Link className="btn btn-sm"
-              to={'/review?filter=all&assessmentId=' + assessment.id + '&submissionId=' + sub.id}>
-              {t(sub.effective_status === 'Completed' ? 'review.kindOverride' : 'review.kindInitial')}
-            </Link>}
-            <button type="button" className="btn btn-sm" onClick={() => setTarget(sub.id)}>{t('assessments.singleRejudgeBtn')}</button>
-          </div></td>
-        </ResourceRow>)}</tbody>
+        <tbody>{rows.map(sub => {
+          const report = assessmentReportUrl(assessment.id, sub);
+          return <ResourceRow key={sub.id} active={!!report}>
+            <td className="mono" title={sub.id}>{report ? <Link to={report} data-row-link
+              aria-label={t('submissions.viewReport') + ' ' + shortId(sub.id)}>{shortId(sub.id)}</Link> : shortId(sub.id)}</td>
+            <td className="mono" title={sub.user_id}>{shortId(sub.user_id)}</td>
+            <SubmissionResultCells submission={sub} />
+            <td><div className="subjective-row">
+              {sub.user_id !== user?.id && sub.active_evaluation_id &&
+                (sub.effective_status === 'Completed' || sub.effective_status === 'AwaitingReview') && <Link className="btn btn-sm"
+                to={'/review?filter=all&assessmentId=' + assessment.id + '&submissionId=' + sub.id}>
+                {t(sub.effective_status === 'Completed' ? 'review.kindOverride' : 'review.kindInitial')}
+              </Link>}
+              <button type="button" className="btn btn-sm" onClick={() => setTarget(sub.id)}>{t('assessments.singleRejudgeBtn')}</button>
+            </div></td>
+          </ResourceRow>;
+        })}</tbody>
       </table>}
       {loadError ? <PersistentError message={t('common.unknownError')} onRetry={more} /> : after &&
         <button type="button" className="btn btn-sm" disabled={loading} onClick={more}>{t('submissions.loadMore')}</button>}
