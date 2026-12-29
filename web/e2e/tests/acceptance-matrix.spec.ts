@@ -1224,6 +1224,85 @@ test('command palette: authorized recents, account changes and timed attempts', 
   }
 });
 
+test('desktop practice: recover a catalog search and reopen the same report across lists', async ({ browser, page, stack }, info) => {
+  const admin = await apiLogin(browser, stack, stack.adminUser, stack.adminPass);
+  const username = unique('mx_practice');
+  try {
+    await importUsers(admin, stack, [{ username, global_role: 'student' }]);
+    const title = '离散数学 · 素数集合';
+    for (const [name, question] of [[title, objectiveKindCases[1]], ['离散数学 · 集合运算', objectiveKindCases[3]]] as const) {
+      const problem = await createProblem(admin, {
+        title: name, statement_md: question.statement, visibility: 'public',
+        plugin_id: 'builtin.objective', plugin_version: '1.0.0', draft_config: question.config,
+      });
+      await publishProblem(admin, problem);
+    }
+    await page.setViewportSize({ width: 1120, height: 600 });
+    await loginViaUI(page, stack.baseUrl, username, PASSWORD);
+    await page.getByRole('link', { name: '浏览题库' }).press('Enter');
+    const search = page.getByRole('searchbox');
+    const gate = await createNetworkGate(page, url => url.pathname === '/api/v1/problems' && url.searchParams.get('q') === '离散数学', { times: 1 });
+    try {
+      await search.fill('离散数学');
+      await gate.abort();
+      await page.getByRole('alert').getByRole('button', { name: '重试' }).click();
+    } finally {
+      await gate.dispose();
+    }
+    await expect(search).toHaveValue('离散数学');
+    const row = page.getByRole('row').filter({ hasText: title });
+    await row.getByRole('cell').last().click();
+    await expect(page.getByRole('heading', { name: title })).toBeVisible();
+    await answerObjective(page, 'multi_choice');
+    const submit = page.getByTestId('submit-answer-button');
+    await expect(submit).toBeInViewport();
+    await submit.press('Enter');
+    const score = page.getByTestId('report-score-value');
+    await expect(score).toContainText('100%');
+    const report = page.url();
+    const main = page.getByRole('main');
+    await expect(main).not.toContainText(/builtin\.|plugin\.|rev-\d|staged_dag/, { timeout: 1000 });
+    await page.getByRole('link', { name: '返回题库' }).click();
+    await expect(row).toContainText('通过');
+    await expect(search).toHaveValue('离散数学');
+    await expect(page.getByRole('link', { name: '离散数学 · 集合运算' })).toBeVisible();
+    await page.mouse.move(20, 20);
+    await page.screenshot({ path: info.outputPath('alpha-13-catalog-zh.png'), animations: 'disabled' });
+    await row.getByRole('link', { name: title }).press('Enter');
+    await page.getByTestId('subtab-submissions').click();
+    const history = page.getByTestId('subpage-submissions');
+    const link = history.getByRole('link', { name: '查看报告' });
+    await expect(link).toHaveAttribute('href', report.slice(stack.baseUrl.length));
+    const popup = page.context().waitForEvent('page');
+    await history.getByRole('cell', { name: '100%' }).click({ modifiers: ['Control'] });
+    const copy = await popup;
+    await expect(copy.getByTestId('report-score-value')).toContainText('100%');
+    await copy.close();
+    await link.press('Enter');
+    await expect(page).toHaveURL(report);
+    await page.getByTestId('locale-toggle').click();
+    await page.getByTestId('theme-toggle').click();
+    await expect(page.getByTestId('report-verdict-value')).toHaveText('Accepted');
+    await expect(score).toBeInViewport();
+    await expect(main).not.toContainText(/builtin\.|plugin\.|rev-\d|staged_dag/);
+    await page.setViewportSize({ width: 1440, height: 850 });
+    await page.screenshot({ path: info.outputPath('alpha-13-report-en.png'), animations: 'disabled' });
+    await page.keyboard.press('Meta+k');
+    const query = page.getByRole('dialog').getByRole('combobox');
+    await query.fill('My Submissions');
+    await expect(page.getByRole('option', { name: 'My Submissions' })).toBeVisible();
+    await query.press('Enter');
+    const submissions = page.getByTestId('submissions-table');
+    await submissions.getByRole('link', { name: title }).click();
+    await expect(submit).toBeVisible();
+    await page.goBack();
+    await submissions.getByRole('cell', { name: '100%' }).click();
+    await expect(page).toHaveURL(report);
+    await expect(score).toContainText('100%');
+  } finally {
+    await admin.context.close();
+  }
+});
 test('learner dashboard: resume a timed attempt, hand in and open released feedback', async ({ browser, page, stack }, info) => {
   const admin = await apiLogin(browser, stack, stack.adminUser, stack.adminPass);
   const username = unique('mx_home');

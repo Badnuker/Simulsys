@@ -26,6 +26,7 @@ export interface GradeReportWidgetProps {
   evaluation: EvaluationView | null;
   submissionId?: string | null;
   submission?: SubmissionView;
+  revisionNumber?: number;
   groupMembers?: GroupRevisionMemberPublicView[];
   connectionMode?: LiveConnectionMode;
   onRefresh?: () => void;
@@ -50,6 +51,7 @@ export function GradeReportWidget({
   evaluation,
   submissionId,
   submission,
+  revisionNumber,
   groupMembers,
   connectionMode = 'idle',
   onRefresh,
@@ -251,6 +253,7 @@ export function GradeReportWidget({
       <section className="card card-pad" style={{ display: 'grid', gap: '8px', overflowWrap: 'anywhere' }}>
         <div style={{ display: 'flex', gap: '12px', alignItems: 'center', flexWrap: 'wrap', color: 'var(--text-muted)', fontSize: '13px' }}>
           <strong>{t('report.evalSeqLabel')} #{evaluation.eval_seq}</strong>
+          {revisionNumber != null && <span>{t('solveFocus.revision', { number: revisionNumber })}</span>}
           <span>{t('report.statusLabel')}: <span data-testid="report-status-value">{t(statusLabelKey)}</span></span>
           <span>{t('report.updatedAtLabel')} · {formatDateTime(evaluation.updated_at, locale)}</span>
           {connectionBadge && <span className={connectionBadge.cls} data-testid="report-connection-badge">{connectionBadge.text}</span>}

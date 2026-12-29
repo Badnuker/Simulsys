@@ -373,11 +373,14 @@ test('editable template and bilingual word limits agree in preview and free prac
     await student.reload();
     await expect(answer).toHaveValue('计算机网络课');
     const restore = student.getByRole('button', { name: /恢复模板|Restore template/ });
-    student.once('dialog', d => d.dismiss());
     await restore.click();
+    const confirmation = student.getByRole('alertdialog');
+    await expect(confirmation.getByRole('button', { name: /取消|Cancel/ })).toBeFocused({ timeout: 2000 });
+    await student.keyboard.press('Escape');
+    await expect(restore).toBeFocused();
     await expect(answer).toHaveValue('计算机网络课');
-    student.once('dialog', d => d.accept());
     await restore.click();
+    await confirmation.getByRole('button', { name: /恢复模板|Restore template/ }).click();
     await expect(answer).toHaveValue(template);
     await answer.fill(`${template}\nTCP 三次握手`);
     const submitted = student.waitForResponse(r => r.url().endsWith('/submissions') && r.request().method() === 'POST');

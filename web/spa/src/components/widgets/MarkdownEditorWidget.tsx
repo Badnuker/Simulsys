@@ -3,6 +3,7 @@ import { useLocale } from '../../contexts/LocaleContext';
 import type { SchemaValidationError } from '../../utils/jsonSchemaValidator';
 import type { AnswerAttachment, SubjectivePublicConfig } from '../../types/api';
 import type { AttachmentUploadContext } from '../../api/submissions';
+import { ConfirmDialog } from '../ui/Dialog';
 import { AnswerMarkdown } from './AnswerMarkdown';
 import { useInlineImageUpload, type TrialInput } from './useInlineImageUpload';
 import { checkSubjectiveAnswer } from '../../utils/subjectiveAnswer';
@@ -37,6 +38,7 @@ export function MarkdownEditorWidget({
 }: MarkdownEditorWidgetProps) {
   const { t } = useLocale();
   const [mode, setMode] = useState<ViewMode>(readOnly ? 'preview' : 'split');
+  const [restoring, setRestoring] = useState(false);
   const { min_words: minWords, max_words: maxWords, answer_template_md: template } = config ?? {};
   const { words, issue, state, fileIssue } = checkSubjectiveAnswer(config, value,
     !!(trial?.files ?? attachments)?.length, trial?.images ?? images);
@@ -105,10 +107,18 @@ export function MarkdownEditorWidget({
           {config?.answer_mode && <span aria-live="polite">
             {t(`groupSolving.${trial?.invalid ? 'partial' : state}`)}{issue && ` · ${t(issue)}`}{fileIssue && ` · ${t(fileIssue)}`}
           </span>}
-          {template && !readOnly && <button type="button" className="btn btn-xs" disabled={value === template}
-            onClick={() => { if (window.confirm(t('answerControl.confirmRestore'))) { upload.cancel(); onChange(template); } }}>
-            {t('answerControl.restoreTemplate')}
-          </button>}
+          {template && !readOnly && <>
+            <button type="button" className="btn btn-xs" disabled={value === template} onClick={() => setRestoring(true)}>
+              {t('answerControl.restoreTemplate')}
+            </button>
+            <ConfirmDialog open={restoring} title={t('answerControl.restoreTemplate')}
+              description={t('answerControl.confirmRestore')} confirmLabel={t('answerControl.restoreTemplate')}
+              onClose={() => setRestoring(false)} onConfirm={() => {
+                setRestoring(false);
+                upload.cancel();
+                onChange(template);
+              }} />
+          </>}
         </div>
       </div>
 

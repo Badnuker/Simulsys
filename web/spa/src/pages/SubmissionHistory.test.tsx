@@ -171,8 +171,8 @@ describe('Historical submission reports', () => {
       pending.json({ problem: currentProblem });
     }
     await screen.findByRole('button', { name: 'Back to Solve' });
-    expect(screen.getByText('rev-1')).toBeInTheDocument();
-    expect(screen.getByText('builtin.subjective@1.0.0')).toBeInTheDocument();
+    expect(screen.getByText('Revision 1')).toBeVisible();
+    expect(screen.queryByText(/builtin\.subjective/)).not.toBeInTheDocument();
     expect(screen.queryByText('New publication')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Resubmit' })).not.toBeInTheDocument();
   });
@@ -308,7 +308,9 @@ describe('Historical submission reports', () => {
     const history = screen.getByTestId('subpage-submissions');
     expect(history).toHaveTextContent('Accepted');
     expect(history).toHaveTextContent('100%');
-    await user.click(within(history).getByRole('button', { name: /View Report/i }));
+    const report = within(history).getByRole('link', { name: /View Report/i });
+    expect(report).toHaveAttribute('href', '/problems/quiz?tab=report&submissionId=previous&evaluationId=rejudge');
+    await user.click(report);
     expect(await screen.findByText('Accepted on rejudge')).toBeInTheDocument();
     await user.click(screen.getByTestId('subtab-solve'));
     expect(screen.getByRole('heading', { name: 'New publication' })).toBeInTheDocument();

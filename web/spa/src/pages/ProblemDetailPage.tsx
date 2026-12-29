@@ -4,6 +4,7 @@ import { submissionsApi } from '../api/submissions';
 import { ResourceCrumb } from '../components/layout/ResourceCrumb';
 import { AnswerInputSlot } from '../components/plugin/AnswerInputSlot';
 import { GradeReportWidget } from '../components/widgets/GradeReportWidget';
+import { reportUrl } from '../components/widgets/EvaluationHistory';
 import { ResourceRow } from '../components/common/ResourceRow';
 import { SubmissionResultCells, updateSubmissionResult } from '../components/widgets/SubmissionResult';
 import { ProblemGroupSolver } from '../components/widgets/ProblemGroupSolver';
@@ -12,6 +13,7 @@ import { SolveSplit } from '../components/widgets/SolveSplit';
 import { SolveFocus, useSolveFocus } from '../components/widgets/SolveFocus';
 import { SolveConstraints } from '../components/widgets/SolveConstraints';
 import { SolveActions } from './SolveActions';
+import { ConfirmDialog } from '../components/ui/Dialog';
 import { PersistentError } from '../components/ui/Feedback';
 import { solveStatement } from '../utils/solveStatement';
 import { SelfCheckComparison } from '../components/widgets/SelfCheckComparison';
@@ -72,6 +74,7 @@ function ProblemDetail({ problemId, user }: { problemId: string; user: User | nu
   const [archiveStatus, setArchiveStatus] = useState<'pending' | 'ready' | 'failed'>('pending');
   const [after, setAfter] = useState<string | null>(null);
   const [pageFailed, setPageFailed] = useState(false);
+  const [replaceDraft, setReplaceDraft] = useState(false);
   const loadFirst = !!loadError && subPage !== 'solve' && archiveStatus === 'pending';
   const historyStatus = workspace?.historyStatus ?? archiveStatus;
   useEffect(() => {
@@ -185,6 +188,11 @@ function ProblemDetail({ problemId, user }: { problemId: string; user: User | nu
   const badgeVerdict = liveEvaluation?.verdict ?? badgeSubmission?.effective_verdict;
   const badgeStatus = liveEvaluation?.status ?? badgeSubmission?.effective_status;
   const SolveView = workspace?.inline ? InlineSheetSolveView : SplitSolveView;
+  function startAgain() {
+    workspace?.startAgain();
+    setReplaceDraft(false);
+    syncSubPage('solve', null);
+  }
   async function handleSubmit() {
     await workspace?.submit(({ submission, evaluation }) => syncSubPage('report', submission, evaluation),
       () => syncSubPage('solve', null));
@@ -198,19 +206,9 @@ function ProblemDetail({ problemId, user }: { problemId: string; user: User | nu
         <Link to="/problems" className="btn btn-xs">{t('problems.backToList')}</Link>
         {paper === workspace && problem?.slug && <span className="mono solve-code">{problem.slug}</span>}
         <h1>{revision?.title ?? t(subPage === 'report' ? 'problems.subReport' : 'problems.subSubmissions')}</h1>
-        {subPage === 'solve' ? <>
+        {subPage === 'solve' && <>
           <SolveFocus {...focus} />
           {workspace && <SolveActions workspace={workspace} onSubmit={handleSubmit} />}
-        </> : <>
-          {revision?.plugin_id && (
-            <span className="badge badge-accent mono">
-              {revision.plugin_id}@{paper?.descriptor?.resolved_version ?? revision.plugin_version}
-            </span>
-          )}
-          {revision && <span className="badge mono">rev-{revision.revision_no}</span>}
-          {report && <span className="badge mono" title={report.submission.id}>
-            {t('submissions.colSubId')}: {shortId(report.submission.id)}
-          </span>}
         </>}
       </div>
       <div className="va-subtabs">
@@ -237,7 +235,7 @@ function ProblemDetail({ problemId, user }: { problemId: string; user: User | nu
               ? undefined : latestSubmission)}
           >
             <span>{t('problems.subReport')}</span>
-            {badgeStatus && (
+            {subPage !== 'report' && badgeStatus && (
               <span className={verdictBadgeClass(badgeVerdict, badgeStatus)}>
                 {formatVerdictOrStatus(badgeVerdict, badgeStatus, t)}
               </span>
@@ -295,14 +293,14 @@ function ProblemDetail({ problemId, user }: { problemId: string; user: User | nu
                 {t('problems.backToSolve')}
               </button>
             )}
-            {workspace && selfCheck && report?.submission.user_id === user?.id && (
+            {workspace && selfCheck && report?.submission.user_id === user?.id && <>
               <button type="button" className="btn btn-sm btn-primary" disabled={!workspace.canSubmit}
-                onClick={() => {
-                  if (workspace.saveState !== 'none' && !window.confirm(t('selfCheck.replaceDraft'))) return;
-                  workspace.startAgain();
-                  syncSubPage('solve', null);
-                }}>{t('selfCheck.again')}</button>
-            )}
+                onClick={() => workspace.saveState === 'none' ? startAgain() : setReplaceDraft(true)}>
+                {t('selfCheck.again')}
+              </button>
+              <ConfirmDialog open={replaceDraft} title={t('selfCheck.again')} description={t('selfCheck.replaceDraft')}
+                confirmLabel={t('selfCheck.again')} onConfirm={startAgain} onClose={() => setReplaceDraft(false)} />
+            </>}
             {workspace && canResubmit && !selfCheck && (
               <button
                 type="button"
@@ -328,6 +326,7 @@ function ProblemDetail({ problemId, user }: { problemId: string; user: User | nu
               evaluation={liveEvaluation}
               submissionId={report?.submission.id}
               submission={report?.submission}
+              revisionNumber={revision?.revision_no}
               groupMembers={selection.paper?.revision.group_members}
               connectionMode={stream.connectionMode}
               descriptor={selection.paper?.descriptor}
@@ -390,13 +389,14 @@ function ProblemDetail({ problemId, user }: { problemId: string; user: User | nu
                     {submissions.map((sub) => (
                       <ResourceRow key={sub.id}>
                         <td className="mono" title={sub.id}>
-                          <button
-                            type="button"
-                            data-row-link aria-label={t('submissions.viewReport')}
-                            onClick={() => syncSubPage('report', sub)}
-                          >
+                          <Link to={reportUrl(sub)} data-row-link aria-label={t('submissions.viewReport')}
+                            onClick={event => {
+                              if (!(event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)) {
+                                setOpened({ submission: sub });
+                              }
+                            }}>
                             {shortId(sub.id)}
-                          </button>
+                          </Link>
                         </td>
                         <SubmissionResultCells submission={sub} />
                         <td className="mono" style={{ fontSize: '13px', color: 'var(--text-soft)' }}>

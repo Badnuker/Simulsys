@@ -243,8 +243,8 @@ test('an author tries files against live requirements without sending the trial 
   await preview.getByTestId('widget-attachment-uploader').dispatchEvent('drop', { dataTransfer: pdf });
   await expect(first).toContainText('local.pdf');
   await expect(preview).toContainText('已完成');
-  page.once('dialog', dialog => dialog.accept());
   await preview.getByRole('button', { name: '恢复模板' }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: '恢复模板' }).click();
   await expect(answer).toHaveValue('## Second');
   await expect(first).toContainText('local.pdf');
   await answer.fill('Text before reload');

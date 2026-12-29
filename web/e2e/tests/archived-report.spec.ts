@@ -89,7 +89,7 @@ test('A student can revisit a group report after its only publication is archive
     await page.getByTestId('subtab-submissions').click();
     const history = page.getByTestId('subpage-submissions');
     await expect(history.getByTitle(submission.id, { exact: true })).toBeVisible();
-    await history.getByRole('button', { name: /查看报告|View Report/ }).click();
+    await history.getByRole('link', { name: /查看报告|View Report/ }).click();
     await expect(page.getByTestId('report-score-value')).toContainText('40%');
     await page.reload({ waitUntil: 'domcontentloaded' });
     await expect(page.getByTestId('group-report-total-points')).toContainText('2 / 5');
