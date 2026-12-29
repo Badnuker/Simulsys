@@ -64,18 +64,10 @@ func (s *ProblemStore) PracticeCatalog(ctx context.Context, userID uuid.UUID, fi
 			       s.effective_verdict, s.effective_normalized_score, p.problem_kind
 			FROM submissions s JOIN candidates p ON p.revision_id = s.problem_revision_id
 			WHERE s.user_id = $1 AND s.assessment_id IS NULL
-		), members AS (
-			-- A member rejudge replaces only its slot within the active parent.
-			SELECT DISTINCT ON (e.parent_evaluation_id, e.group_member_id)
-			       e.parent_evaluation_id, e.verdict, e.effective_normalized_score AS score, e.member_points
-			FROM attempts a JOIN evaluations e ON e.parent_evaluation_id = a.active_evaluation_id
-			WHERE a.problem_kind = 'group'
-			ORDER BY e.parent_evaluation_id, e.group_member_id, e.eval_seq DESC
+		), practice_parents AS (
+			SELECT active_evaluation_id FROM attempts WHERE problem_kind = 'group'
 		), portions AS (
-			SELECT parent_evaluation_id, sum(score * member_points) AS earned,
-			       sum(member_points) FILTER (WHERE score IS NOT NULL) AS maximum,
-			       sum(member_points) FILTER (WHERE verdict = 'SelfCheck') AS self_check_points
-			FROM members GROUP BY parent_evaluation_id
+			`+practicePortions+`
 		), results AS (
 			SELECT a.problem_id, a.submission_order, a.effective_status = 'Completed' AS complete,
 			       CASE WHEN a.effective_status <> 'Completed' THEN a.effective_status

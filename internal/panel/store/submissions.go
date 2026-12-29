@@ -83,21 +83,27 @@ func (s *SubmissionStore) CreateTx(ctx context.Context, tx pgx.Tx, sub Submissio
 	return err
 }
 
+// practicePortions takes the caller's practice_parents, counting only the latest
+// run per member. Zero contributes to the maximum; self-checks never do.
+const practicePortions = `
+	SELECT parent_evaluation_id, sum(score * member_points) AS earned,
+	       sum(member_points) FILTER (WHERE score IS NOT NULL) AS maximum,
+	       sum(member_points) FILTER (WHERE verdict = 'SelfCheck') AS self_check_points
+	FROM (
+		SELECT DISTINCT ON (e.parent_evaluation_id, e.group_member_id)
+		       e.parent_evaluation_id, e.verdict, e.effective_normalized_score AS score, e.member_points
+		FROM practice_parents a JOIN evaluations e ON e.parent_evaluation_id = a.active_evaluation_id
+		ORDER BY e.parent_evaluation_id, e.group_member_id, e.eval_seq DESC
+	) members GROUP BY parent_evaluation_id`
+
 // Keep the projection, progress hint and latest member runs in one MVCC snapshot.
 // Only a mixed practice group has both a SelfCheck verdict and scored members.
 const submissionResultColumns = `, EXISTS (SELECT 1 FROM evaluations e
 	WHERE e.submission_id=submissions.id AND e.trigger_kind <> 'initial' AND e.status IN ('Pending','Running')) AS rejudging,
 	CASE WHEN assessment_id IS NULL AND effective_verdict = 'SelfCheck' THEN (
-		SELECT json_build_object(
-			'earned', SUM(member_points * effective_normalized_score),
-			'maximum', SUM(member_points) FILTER (WHERE effective_normalized_score IS NOT NULL),
-			'self_check', SUM(member_points) FILTER (WHERE verdict = 'SelfCheck'))
-		FROM (
-			SELECT DISTINCT ON (group_member_id) member_points, effective_normalized_score, verdict
-			FROM evaluations WHERE parent_evaluation_id = submissions.active_evaluation_id
-			ORDER BY group_member_id, eval_seq DESC
-		) latest
-		HAVING COUNT(effective_normalized_score) > 0
+		WITH practice_parents AS (SELECT submissions.active_evaluation_id)
+		SELECT json_build_object('earned', earned, 'maximum', maximum, 'self_check', self_check_points)
+		FROM (` + practicePortions + `) portion WHERE earned IS NOT NULL
 	) END AS portion`
 
 // GetByID fetches a Submission by primary key.
