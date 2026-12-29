@@ -22,7 +22,25 @@ interface RecentPractice {
   slug: string;
 }
 
+interface MaintainedProblem {
+  id: string;
+  title: string;
+  slug: string | null;
+  updated_at: string;
+}
+
+interface TeachingAssessment {
+  id: string;
+  title: string;
+  manage: boolean;
+  pending: number;
+}
+
 export const homeApi = {
+  maintenance: async (signal: AbortSignal) =>
+    (await apiClient.get<{ problems: MaintainedProblem[] }>('/api/v1/home/maintenance', { signal })).problems,
+  teaching: async (signal: AbortSignal) =>
+    (await apiClient.get<{ assessments: TeachingAssessment[] }>('/api/v1/home/teaching', { signal })).assessments,
   assessments: async (signal: AbortSignal) =>
     (await apiClient.get<{ assessments: PendingAssessment[] }>('/api/v1/home/assessments', { signal })).assessments,
   feedback: async (signal: AbortSignal) =>

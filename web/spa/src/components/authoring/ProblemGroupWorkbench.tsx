@@ -32,6 +32,7 @@ import { SmartBatchImportModal } from './SmartBatchImportModal';
 import { useGroupPreview, type EditableMember, type PreviewMode } from './useGroupPreview';
 
 export interface ProblemGroupWorkbenchProps {
+  resourceOnly?: boolean;
   detail: ProblemAuthoringDetail;
   plugins: PluginListItem[];
   onReload: () => Promise<void>;
@@ -66,6 +67,7 @@ export function ProblemGroupWorkbench(props: ProblemGroupWorkbenchProps) {
 }
 
 function GroupEditor({
+  resourceOnly,
   detail,
   plugins,
   onReload,
@@ -709,8 +711,8 @@ function GroupEditor({
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', flex: 1 }}>
-            <Link to="/authoring/problems" className="btn btn-xs">
-              {t('problemGroup.backToLibrary')}
+            <Link to={resourceOnly ? '/' : '/authoring/problems'} className="btn btn-xs">
+              {t(resourceOnly ? 'home.title' : 'problemGroup.backToLibrary')}
             </Link>
             <span className="badge badge-accent">{t('problemGroup.typeBadge')}</span>
             {detail.slug && <span className="badge mono">{detail.slug}</span>}
@@ -883,7 +885,7 @@ function GroupEditor({
                 >
                   + {t('problemGroup.pickFromLibrary')}
                 </button>
-                {inlineCapablePlugins.map((pl) => (
+                {!resourceOnly && inlineCapablePlugins.map((pl) => (
                   <button
                     key={`${pl.plugin_id}@${pl.version}`}
                     type="button"
@@ -895,7 +897,7 @@ function GroupEditor({
                     + {t('problemGroup.createInlineBtn', { type: formatPluginLabel(pl.plugin_id) })}
                   </button>
                 ))}
-                {objectiveInlinePlugin && (
+                {!resourceOnly && objectiveInlinePlugin && (
                   <button
                     type="button"
                     className="btn btn-sm"
@@ -906,7 +908,7 @@ function GroupEditor({
                     {t('problemGroup.batchImportBtn')}
                   </button>
                 )}
-                <button
+                {!resourceOnly && <button
                   type="button"
                   className="btn btn-sm"
                   disabled={saveBusy}
@@ -914,7 +916,7 @@ function GroupEditor({
                   data-testid="open-quick-create-attach-btn"
                 >
                   + {t('problemGroup.quickCreateAndAttach')}
-                </button>
+                </button>}
               </div>
             </div>
 
@@ -1124,7 +1126,7 @@ function GroupEditor({
                               ? t('problemGroup.inlineCloseEditor')
                               : t('problemGroup.inlineEditBtn')}
                           </button>
-                          <button
+                          {!resourceOnly && <button
                             type="button"
                             className="btn btn-xs"
                             disabled={promotingMemberId !== null || saveBusy}
@@ -1134,7 +1136,7 @@ function GroupEditor({
                             {promotingMemberId === m.member_id
                               ? t('common.loading')
                               : t('problemGroup.promoteToBankBtn')}
-                          </button>
+                          </button>}
                         </>
                       ) : (
                         <>

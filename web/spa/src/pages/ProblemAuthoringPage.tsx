@@ -6,6 +6,7 @@ import { ConfirmDialog, Dialog, DialogClose, useUnsavedChanges } from '../compon
 import { PersistentError, Toast } from '../components/ui/Feedback';
 import { authoringApi } from '../api/authoring';
 import { ResourceCrumb } from '../components/layout/ResourceCrumb';
+import { UnavailablePage } from '../components/layout/UnavailablePage';
 import { ApiError } from '../api/client';
 import { ProblemManagement } from '../components/authoring/ProblemManagement';
 import {
@@ -93,7 +94,11 @@ function AuthoringSession() {
   const [attachingToGroup, setAttachingToGroup] = useState(false);
   const navigate = useNavigate();
   const { t } = useLocale();
-  const userId = useAuth().user?.id;
+  const { user } = useAuth();
+  const userId = user?.id;
+  const resourceOnly = user?.global_role === 'student';
+  const returnPath = resourceOnly ? '/' : '/authoring/problems';
+  const [unavailable, setUnavailable] = useState(false);
   const archiveInputRef = useRef<HTMLInputElement | null>(null);
 
   const [plugins, setPlugins] = useState<PluginListItem[]>([]);
@@ -215,7 +220,10 @@ function AuthoringSession() {
         ]);
         if (request !== detailRequest.current) return;
         const p = probRes.problem;
-        if (p.draft_version === undefined) throw new Error(t('common.accessDeniedTitle'));
+        if (p.draft_version === undefined || (resourceOnly && (!p.is_maintainer || p.visibility_scope !== 'library'))) {
+          setUnavailable(true);
+          return;
+        }
         let cached: AuthoringRecovery | null = null;
         try {
           const recovery = userId ? readAuthoringRecovery(userId, p.id) : null;
@@ -251,10 +259,12 @@ function AuthoringSession() {
         directCurrent.current = recovered?.directData ?? {};
         setDirectData(directCurrent.current);
       } catch (err) {
-        if (request === detailRequest.current) setError(err instanceof Error ? err.message : t('common.unknownError'));
+        if (request !== detailRequest.current) return;
+        if (err instanceof ApiError && [400, 403, 404].includes(err.status)) setUnavailable(true);
+        else setError(err instanceof Error ? err.message : t('common.unknownError'));
       }
     },
-    [t, userId],
+    [t, userId, resourceOnly],
   );
 
   useEffect(() => {
@@ -757,6 +767,12 @@ function AuthoringSession() {
     }
   }
 
+  if (!selectedId || unavailable) return <UnavailablePage />;
+  if (resourceOnly && !detail) {
+    return error ? <UnavailablePage retry={() => void loadProblemDetail(selectedId)} />
+      : <p role="status">{t('common.loading')}</p>;
+  }
+
   const management = detail && <ProblemManagement problem={detail} revisions={revisions}
     onRevisions={next => {
       setRevisions(next);
@@ -767,7 +783,7 @@ function AuthoringSession() {
     onDiscard={deleted => {
       backupWriter.current?.(null);
       flushSync(() => setDetail(null));
-      if (deleted) navigate('/authoring/problems');
+      if (deleted) navigate(returnPath);
       else void loadProblemDetail(detail.id, false).then(() => setNotice(t('authoring.reverted')));
     }} />;
 
@@ -776,6 +792,7 @@ function AuthoringSession() {
     return (
       <><ResourceCrumb label={detail.slug || detail.title} />
       <ProblemGroupWorkbench
+        resourceOnly={resourceOnly}
         detail={detail}
         plugins={plugins}
         onReload={() => loadProblemDetail(detail.id, false)}
@@ -832,11 +849,11 @@ function AuthoringSession() {
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
           <Link
-            to="/authoring/problems"
+            to={returnPath}
             className="btn btn-sm"
             style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
           >
-            &larr; {t('authoring.backToList')}
+            &larr; {t(resourceOnly ? 'home.title' : 'authoring.backToList')}
           </Link>
           <h1 style={{ margin: 0, fontSize: '18px', fontWeight: 700 }}>
             {detail?.slug ? `${detail.slug} - ` : ''}{(isSubjectiveWorkbench ? title : detail?.title) || t('authoring.title')}

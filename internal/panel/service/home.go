@@ -19,6 +19,20 @@ func (s *AssessmentService) Pending(ctx context.Context, actor *auth.Principal) 
 	return s.assessments.Pending(ctx, actor.User.ID, s.clk.Now())
 }
 
+func (s *AssessmentService) Teaching(ctx context.Context, actor *auth.Principal) ([]store.TeachingAssessment, error) {
+	if actor == nil || !actor.AllowsScope(rbac.ScopeAssessmentsRead) || !actor.AllowsScope(rbac.ScopeSubmissionsRead) {
+		return nil, ErrForbidden
+	}
+	return s.assessments.Teaching(ctx, actor.User.ID)
+}
+
+func (s *ProblemService) RecentMaintenance(ctx context.Context, actor *auth.Principal) ([]store.MaintainedProblem, error) {
+	if actor == nil || !actor.AllowsScope(rbac.ScopeProblemsRead) {
+		return nil, ErrForbidden
+	}
+	return s.problems.RecentMaintenance(ctx, actor.User.ID)
+}
+
 func (s *SubmissionService) RecentPractice(ctx context.Context, actor *auth.Principal) ([]store.RecentPractice, error) {
 	if actor == nil || !actor.AllowsScope(rbac.ScopeSubmissionsRead) || !actor.AllowsScope(rbac.ScopeProblemsRead) {
 		return nil, ErrForbidden

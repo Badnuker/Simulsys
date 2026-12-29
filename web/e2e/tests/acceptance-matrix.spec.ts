@@ -1024,6 +1024,104 @@ test('lab report: author, rehearse, grade and revisit the same mixed group in pr
   }
 });
 
+test('staff dashboard: a student can study, grade, manage and maintain only assigned resources', async ({ browser, page, stack }, info) => {
+  const admin = await apiLogin(browser, stack, stack.adminUser, stack.adminPass);
+  const contexts = [admin.context];
+  const teacher = unique('instructor');
+  const ta = unique('assistant');
+  const student = unique('learner');
+  try {
+    const ids = await importUsers(admin, stack, [
+      { username: teacher, global_role: 'instructor' },
+      { username: ta, global_role: 'student' },
+      { username: student, global_role: 'student' },
+    ]);
+    const owner = await apiLogin(browser, stack, teacher, PASSWORD);
+    contexts.push(owner.context);
+    const essay = await createProblem(owner, {
+      title: '水循环的主要过程', statement_md: '简述水循环的主要过程。', visibility: 'private',
+      plugin_id: 'builtin.subjective', plugin_version: '1.0.0',
+      draft_config: { answer_mode: 'online', manual_grading: { mode: 'holistic', max_points: 10 } },
+    });
+    await publishProblem(owner, essay);
+    const exam = await createAssessment(owner, '环境科学 · 实验报告');
+    const seminar = await createAssessment(owner, '地球科学 · 研讨课');
+    const quiz = await createAssessment(owner, '自然地理 · 随堂测验');
+    await addAssessmentItem(owner, exam, essay);
+    await addAssessmentItem(owner, quiz, essay);
+    const draft = await createProblem(owner, {
+      title: '地表径流与地下径流', statement_md: '比较两种径流的特点。', visibility: 'private',
+      plugin_id: 'builtin.subjective', plugin_version: '1.0.0',
+    });
+    const maintainers = '/api/v1/problems/' + draft + '/maintainers';
+    const grant = await owner.request.post(maintainers, { headers: owner.headers, data: { user_id: ids[ta] } });
+    expect(grant.status()).toBe(201);
+    for (const [id, role] of [[exam, 'grader'], [seminar, 'manager']]) {
+      const res = await owner.request.post('/api/v1/assessments/' + id + '/members', {
+        headers: owner.headers, data: { user_id: ids[ta], role },
+      });
+      expect(res.status()).toBe(201);
+    }
+    const learner = await uiLogin(browser, stack, student, PASSWORD);
+    contexts.push(learner.context);
+    await learner.page.goto('/assessments/' + exam);
+    await startTimedAttempt(learner.page);
+    await learner.page.getByTestId('markdown-editor-textarea').fill('蒸发、凝结、降水与径流。');
+    await learner.page.getByTestId('assessment-submit-btn').click();
+    await expect(learner.page.getByTestId('report-status-value')).toContainText(/待人工评阅|待评阅/);
+
+    await page.setViewportSize({ width: 1120, height: 640 });
+    await loginViaUI(page, stack.baseUrl, ta, PASSWORD);
+    await page.goto(stack.baseUrl + '/assessments/' + quiz);
+    await startTimedAttempt(page);
+    await page.getByRole('complementary').getByRole('link', { name: '工作台' }).click();
+    const main = page.getByRole('main');
+    await expect(main.getByRole('row').first()).toContainText('自然地理');
+    await expect(main.getByRole('row').filter({ hasText: '实验报告' })).toContainText('1 份待评阅');
+    await expect(main.getByRole('link', { name: /研讨课/ })).toHaveAttribute('href', '/authoring/assessments/' + seminar);
+    await expect(main.getByRole('link', { name: /地表径流/ })).toBeVisible();
+    await page.mouse.move(50, 40);
+    await page.screenshot({ path: info.outputPath('alpha-07-assistant-zh.png'), animations: 'disabled', fullPage: true });
+    await main.getByText('1 份待评阅').click();
+    await expect(page.getByText('蒸发、凝结、降水与径流。')).toBeVisible();
+    await page.goto(stack.baseUrl);
+    await main.getByRole('link', { name: /地表径流/ }).press('Enter');
+    await expect(main.getByRole('button', { name: '保存草稿' })).toBeVisible();
+    const revoke = await owner.request.delete(maintainers + '/' + ids[ta], { headers: owner.headers });
+    expect(revoke.status()).toBe(200);
+    await page.reload();
+    await expect(main.getByRole('heading', { name: '页面不可用' })).toBeVisible();
+    await expect(main.getByText(/地表径流/)).toHaveCount(0);
+
+    const instructor = await owner.context.newPage();
+    await instructor.setViewportSize({ width: 1440, height: 850 });
+    await instructor.goto('/');
+    await instructor.getByTestId('theme-toggle').click();
+    await instructor.getByTestId('locale-toggle').click();
+    await expect(instructor.getByRole('region', { name: 'Recently edited problems' }).getByRole('row').first()).toContainText('地表径流');
+    await expect(instructor.getByRole('link', { name: 'Manage assessments' })).toBeVisible();
+    await instructor.mouse.move(50, 40);
+    await instructor.screenshot({ path: info.outputPath('alpha-07-teacher-en.png'), animations: 'disabled' });
+
+    const ops = await admin.context.newPage();
+    const gate = await createNetworkGate(ops, '**/api/v1/admin/ops/status', { times: 1 });
+    await ops.goto('/');
+    await gate.abort();
+    const alerts = ops.getByRole('region', { name: '当前告警' });
+    await expect(alerts.getByRole('alert')).toBeVisible();
+    await expect(ops.getByRole('link', { name: '全局评阅' })).toHaveAttribute('href', '/review');
+    await expect(ops.getByRole('region', { name: '教学协作' })).not.toContainText('环境科学');
+    await gate.dispose();
+    await alerts.getByRole('button', { name: '重试' }).click();
+    await expect(alerts.getByRole('alert')).toHaveCount(0);
+    await expect(alerts.getByRole('status')).toHaveCount(0);
+    await alerts.getByRole('link', { name: '运维监控' }).click();
+    await expect(ops.getByRole('button', { name: stack.nodeName })).toBeVisible();
+  } finally {
+    await Promise.all(contexts.map(context => context.close()));
+  }
+});
+
 test('learner dashboard: resume a timed attempt, hand in and open released feedback', async ({ browser, page, stack }, info) => {
   const admin = await apiLogin(browser, stack, stack.adminUser, stack.adminPass);
   const username = unique('mx_home');

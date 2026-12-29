@@ -40,6 +40,7 @@ func NewProblemHandler(problems *service.ProblemService, middleware *AuthMiddlew
 func (h *ProblemHandler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/v1/problems", h.middleware.RequireAuth(http.HandlerFunc(h.handleCreateProblem)))
 	mux.Handle("GET /api/v1/problems", h.middleware.RequireAuth(http.HandlerFunc(h.handleListProblems)))
+	mux.Handle("GET /api/v1/home/maintenance", h.middleware.RequireAuth(http.HandlerFunc(h.handleRecentMaintenance)))
 	mux.Handle("GET /api/v1/problems/{problem_id}", h.middleware.RequireAuth(http.HandlerFunc(h.handleGetProblem)))
 	mux.Handle("PATCH /api/v1/problems/{problem_id}", h.middleware.RequireAuth(http.HandlerFunc(h.handleUpdateDraft)))
 	mux.Handle("POST /api/v1/problems/{problem_id}/draft/discard", h.middleware.RequireAuth(http.HandlerFunc(h.handleDiscardDraft)))
@@ -123,6 +124,16 @@ func parseSolveView(w http.ResponseWriter, r *http.Request) (solve, ok bool) {
 		WriteError(w, r, http.StatusBadRequest, CodeBadRequest, "view must be 'solve' or omitted", nil)
 	}
 	return solve, err == nil
+}
+
+func (h *ProblemHandler) handleRecentMaintenance(w http.ResponseWriter, r *http.Request) {
+	p, _ := auth.PrincipalFromContext(r.Context())
+	problems, err := h.problems.RecentMaintenance(r.Context(), p)
+	if err != nil {
+		writeServiceError(w, r, "problem", err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{"problems": problems})
 }
 
 func (h *ProblemHandler) handleListProblems(w http.ResponseWriter, r *http.Request) {

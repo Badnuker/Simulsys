@@ -56,7 +56,7 @@ function buildAuditQueryString(
 }
 
 export const adminApi = {
-  getOpsStatus: () => apiClient.get<OpsStatusSummary>('/api/v1/admin/ops/status'),
+  getOpsStatus: (signal?: AbortSignal) => apiClient.get<OpsStatusSummary>('/api/v1/admin/ops/status', { signal }),
 
   listNodes: () => apiClient.get<ListNodesResponse>('/api/v1/admin/nodes'),
 

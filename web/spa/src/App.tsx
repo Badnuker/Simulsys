@@ -200,7 +200,7 @@ export function AppRoutes() {
       <Route
         path="/authoring/problems/:problemId"
         element={
-          <RequireAuth allowedRoles={STAFF_ROLES}>
+          <RequireAuth>
             <ProblemAuthoringPage />
           </RequireAuth>
         }

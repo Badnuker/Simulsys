@@ -74,6 +74,10 @@ func (h *AssessmentHandler) RegisterRoutes(mux *http.ServeMux) {
 		pending, err := h.assessments.Pending(r.Context(), p)
 		return map[string]any{"assessments": pending}, err
 	})
+	register("GET /api/v1/home/teaching", http.StatusOK, false, func(_ http.ResponseWriter, r *http.Request, p *auth.Principal, _, _ uuid.UUID) (any, error) {
+		assessments, err := h.assessments.Teaching(r.Context(), p)
+		return map[string]any{"assessments": assessments}, err
+	})
 	register("GET /api/v1/assessments/collaboration", http.StatusOK, false, func(_ http.ResponseWriter, r *http.Request, p *auth.Principal, _, _ uuid.UUID) (any, error) {
 		return h.assessments.Collaboration(r.Context(), p)
 	})

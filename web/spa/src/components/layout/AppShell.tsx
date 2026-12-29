@@ -58,7 +58,8 @@ export function AppShell({ children, countdownSlot, collaboration }: AppShellPro
   if (!user) return null;
 
   const navGroups = getNavGroupsForRole(user.global_role, collaboration);
-  const breadcrumb = resolveBreadcrumb(location.pathname);
+  const breadcrumb = user.global_role === 'student' && location.pathname.startsWith('/authoring/problems/')
+    ? resolveBreadcrumb('/') : resolveBreadcrumb(location.pathname);
   const roleLabelKey = `roles.${user.global_role}` as TranslationKey;
   const displayName = user.display_name || user.username;
   const toggleLabel = t(expanded ? 'nav.collapse' : 'nav.expand');

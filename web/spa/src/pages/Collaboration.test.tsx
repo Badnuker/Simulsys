@@ -27,6 +27,8 @@ function openApp(initialEntries: MemoryRouterProps['initialEntries'], request: (
       case '/api/v1/auth/login': return response({ user: student });
       case '/api/v1/auth/config': return response({ self_registration_enabled: false });
       case '/api/v1/tokens': return response({ api_tokens: [] });
+      case '/api/v1/home/teaching': return response({ assessments: [] });
+      case '/api/v1/home/maintenance': return response({ problems: [] });
       default: return response({ error: { code: 'NOT_FOUND', message: 'missing' } }, 404);
     }
   });
@@ -94,6 +96,64 @@ it('keeps timed attempts first and leaves real tasks usable when a section needs
   expect(crumbs.getByText('Lab seminar')).toBeVisible();
 });
 
+it('keeps student work ahead of grading and management, recovering the teaching queue independently', async () => {
+  let offline = true;
+  openApp(['/'], url => {
+    switch (url.pathname) {
+      case '/api/v1/home/assessments': return response({ assessments: [
+        { ...assessment, started: true, duration_seconds: 600, deadline: '2030-05-08T15:30:00Z' },
+      ] });
+      case '/api/v1/home/practice': return response({ problems: [] });
+      case '/api/v1/home/feedback': return response({ feedback: [] });
+      case '/api/v1/assessments/collaboration': return response({ manage: true, review: true });
+      case '/api/v1/home/teaching': return offline ? response({}, 503) : response({ assessments: [
+        { id: 'lab', title: 'Lab reports', manage: false, pending: 3 },
+        { id: 'design', title: 'Course design', manage: true, pending: 0 },
+      ] });
+    }
+  });
+  const main = within(await screen.findByRole('main'));
+  const exam = await main.findByRole('link', { name: 'Lab seminar' });
+  const teaching = within(await main.findByRole('region', { name: '教学协作' }));
+  offline = false;
+  await userEvent.click(await teaching.findByRole('button', { name: '重试' }));
+  const lab = await teaching.findByRole('link', { name: 'Lab reports' });
+  expect(lab).toHaveAttribute('href', '/review?assessmentId=lab');
+  expect(teaching.getByText('3 份待评阅')).toBeVisible();
+  expect(teaching.getByRole('link', { name: 'Course design' })).toHaveAttribute('href', '/authoring/assessments/design');
+  expect(main.getAllByRole('row')[0]).toContainElement(exam);
+  expect(main.queryByRole('link', { name: '管理题目' })).not.toBeInTheDocument();
+  expect(main.queryByRole('link', { name: '全局评阅' })).not.toBeInTheDocument();
+});
+
+it('lets a student maintain a shared group but not create problems, and rechecks a stale dashboard link', async () => {
+  let revoked = false;
+  const shared = { id: 'proofs', title: 'Proof set', slug: 'G2000', updated_at: '2026-02-05T08:00:00Z' };
+  openApp(['/'], url => {
+    switch (url.pathname) {
+      case '/api/v1/home/assessments': return response({ assessments: [] });
+      case '/api/v1/home/practice': return response({ problems: [] });
+      case '/api/v1/home/feedback': return response({ feedback: [] });
+      case '/api/v1/home/maintenance': return response({ problems: [shared] });
+      case '/api/v1/problems/proofs': return response({ problem: revoked ? shared : {
+        ...shared, draft_version: 1, visibility_scope: 'library', is_maintainer: true, problem_kind: 'group',
+      } });
+      case '/api/v1/problems/proofs/revisions': return response({ revisions: [] });
+      case '/api/v1/plugins': return response({ plugins: [] });
+    }
+  });
+  const main = within(await screen.findByRole('main'));
+  await userEvent.click(await main.findByRole('link', { name: 'Proof set' }));
+  expect(await main.findByRole('button', { name: '保存题组' })).toBeVisible();
+  expect(main.queryByRole('button', { name: /新建/ })).not.toBeInTheDocument();
+  expect(document.querySelector('a[href="/authoring/problems"]')).toBeNull();
+  await userEvent.click(main.getByRole('link', { name: /工作台/ }));
+  const stale = await main.findByRole('link', { name: 'Proof set' });
+  revoked = true;
+  await userEvent.click(stale);
+  expect(await main.findByRole('heading', { name: '页面不可用' })).toBeVisible();
+  expect(main.queryByRole('button', { name: '保存题组' })).not.toBeInTheDocument();
+});
 async function signIn() {
   const user = userEvent.setup();
   await user.type(await screen.findByLabelText('用户名或邮箱'), 'student');

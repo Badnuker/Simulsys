@@ -26,6 +26,7 @@
 .home-section td:first-child { padding-left: 20px; width: 100%; }
 .home-section td:last-child { padding-right: 20px; }
 .home-section td.mono { width: 1%; padding-right: 0; color: var(--text-soft); font-size: 13px; }
+.home-code { margin-right: 12px; color: var(--text-soft); font-size: 13px; }
 .home-section [data-row-link] { font-weight: 550; overflow-wrap: anywhere; }
 .home-section time, .home-section small { display: block; color: var(--text-soft); font-size: 12.5px; white-space: nowrap; }
 .home-section .badge + .badge { margin-top: 4px; }

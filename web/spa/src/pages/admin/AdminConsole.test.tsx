@@ -221,6 +221,35 @@ describe('Admin Ops Dashboard, Governance & Troubleshooting Workbench', () => {
     expect(input).toHaveValue('alice1');
   });
 
+  it('separates global review from personal teaching and recovers only current dashboard alerts', async () => {
+    let offline = true;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      if (input === '/api/v1/auth/me') return jsonRes(ADMIN_ME);
+      if (input === '/api/v1/home/teaching') return jsonRes({ assessments: [
+        { id: 'ta', title: 'Seminar', manage: true, pending: 2 },
+      ] });
+      if (input === '/api/v1/home/maintenance' || input === '/api/v1/home/practice') return jsonRes({ problems: [] });
+      if (input === '/api/v1/home/feedback') return jsonRes({ feedback: [] });
+      if (input === '/api/v1/admin/ops/status') return offline ? jsonRes({}, 503) : jsonRes({
+        ...HEALTHY_OPS, red_flags: { ...HEALTHY_OPS.red_flags, unmatchable_work_units: 7, offline_active_nodes: ['node1'] },
+      });
+      return jsonRes({}, 404);
+    });
+    renderAdminRoute('/');
+    const main = within(await screen.findByRole('main'));
+    expect(await main.findByRole('link', { name: 'Seminar' })).toHaveAttribute('href', '/review?assessmentId=ta');
+    expect(main.getByRole('link', { name: '活动管理' })).toHaveAttribute('href', '/authoring/assessments/ta');
+    expect(main.getByRole('link', { name: '全局评阅' })).toHaveAttribute('href', '/review');
+    const alerts = within(main.getByRole('region', { name: '当前告警' }));
+    expect(await alerts.findByRole('alert')).toBeVisible();
+    expect(alerts.queryByText('当前无高危告警。')).not.toBeInTheDocument();
+    offline = false;
+    await userEvent.click(alerts.getByRole('button', { name: '重试' }));
+    expect(await alerts.findByRole('link', { name: '工作单元等待匹配' })).toHaveAttribute('href', '/admin/ops');
+    expect(alerts.getByText('7')).toBeVisible();
+    expect(alerts.getByRole('link', { name: '活跃节点离线' })).toHaveAttribute('href', '/admin/nodes');
+    expect(alerts.getAllByRole('row')).toHaveLength(2);
+  });
   it('retains the paused snapshot on refresh failure, without presenting stale data as healthy', async () => {
     const user = userEvent.setup();
     let status = 0;

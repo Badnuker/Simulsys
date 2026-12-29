@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { homeApi, type PendingAssessment, type Feedback } from '../api/home';
+import { adminApi } from '../api/admin';
 import { ResourceRow } from '../components/common/ResourceRow';
 import { ClockIcon } from '../components/icons/Icons';
 import { PersistentError } from '../components/ui/Feedback';
@@ -11,11 +12,12 @@ import { Link } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { useLocale } from '../contexts/LocaleContext';
 
-function Section<T>({ load, title, error, empty, children, action }: {
+function Section<T>({ load, title, error, empty, children, action, pollMs }: {
+  pollMs?: number;
   load: (signal: AbortSignal) => Promise<T[]>;
   title: string;
   error: string;
-  empty: string;
+  empty?: string;
   children: (items: T[], refresh: () => void) => ReactNode;
   action?: ReactNode;
 }) {
@@ -29,17 +31,23 @@ function Section<T>({ load, title, error, empty, children, action }: {
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
+    let timer: number | undefined;
     void load(signal).then(data => {
-      if (!signal.aborted) setItems(data);
+      if (signal.aborted) return;
+      setItems(data);
+      if (pollMs) timer = window.setTimeout(() => setAttempt(n => n + 1), pollMs);
     }, () => {
       if (!signal.aborted) setItems(null);
     });
-    return () => controller.abort();
-  }, [attempt, load]);
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [attempt, load, pollMs]);
 
-  if (items?.length === 0) return <section className="home-empty" aria-label={title}>
+  if (items?.length === 0) return empty ? <section className="home-empty" aria-label={title}>
     <span>{empty}</span>{action}
-  </section>;
+  </section> : null;
   return <section className="card home-section" aria-label={title}>
     <header className="card-head"><h2>{title}</h2>{action}</header>
     {items === undefined ? <p role="status" className="card-pad">{t('common.loading')}</p>
@@ -114,7 +122,68 @@ function FeedbackRows({ feedback }: { feedback: Feedback[] }) {
   })}</tbody>;
 }
 
-export function HomePage({ teaching, alerts }: { teaching?: ReactNode; alerts?: ReactNode }) {
+function Teaching({ student }: { student: boolean }) {
+  const { t } = useLocale();
+  return <Section load={homeApi.teaching} title={t('staffHome.teaching')} error={t('staffHome.teachingError')}
+    empty={student ? undefined : t('staffHome.noTeaching')}>
+    {activities => <tbody>{activities.map(({ id, title, pending, manage }) => {
+      const management = '/authoring/assessments/' + id;
+      const review = '/review?assessmentId=' + id + (pending ? '' : '&filter=all');
+      const manageFirst = manage && !pending;
+      return <ResourceRow key={id}>
+        <td><Link data-row-link to={manageFirst ? management : review}>{title}</Link></td>
+        <td><span className={pending ? 'badge badge-accent' : 'badge'}>
+          {pending ? t('staffHome.pending', { count: pending }) : t('staffHome.caughtUp')}
+        </span></td>
+        <td>{manage && <Link className="btn btn-xs" to={manageFirst ? review : management}>
+          {t(manageFirst ? 'review.filterAll' : 'nav.items.authoringAssessments')}
+        </Link>}</td>
+      </ResourceRow>;
+    })}</tbody>}
+  </Section>;
+}
+
+async function currentAlerts(signal: AbortSignal) {
+  const { red_flags: flags, blob_gc, storage_free_percent } = await adminApi.getOpsStatus(signal);
+  return ([
+    { label: 'staffHome.unmatched', value: flags.unmatchable_work_units, to: '/admin/ops' },
+    { label: 'staffHome.disk', value: flags.disk_redline_nodes.length, to: '/admin/nodes' },
+    { label: 'staffHome.circuit', value: flags.open_circuit_plugins.length, to: '/admin/ops' },
+    { label: 'staffHome.sidecar', value: flags.sidecar_unhealthy_nodes.length, to: '/admin/nodes' },
+    { label: 'staffHome.offline', value: flags.offline_active_nodes.length, to: '/admin/nodes' },
+    { label: 'staffHome.gc', value: flags.blob_gc_failing && blob_gc.consecutive_failures, to: '/admin/ops' },
+    { label: 'staffHome.storage', value: flags.panel_storage_low_space && storage_free_percent.toFixed(1) + '%', to: '/admin/ops' },
+  ] as const).filter(alert => alert.value);
+}
+
+function Alerts() {
+  const { t } = useLocale();
+  return <Section load={currentAlerts} pollMs={30_000} title={t('staffHome.alerts')} error={t('staffHome.alertError')}
+    empty={t('admin.ops.healthyBanner')} action={<Link to="/admin/ops">{t('nav.items.adminOps')}</Link>}>
+    {alerts => <tbody>{alerts.map(alert => <ResourceRow key={alert.label}>
+      <td><Link data-row-link to={alert.to}>{t(alert.label)}</Link></td>
+      <td><span className="badge badge-warn">{alert.value}</span></td>
+    </ResourceRow>)}</tbody>}
+  </Section>;
+}
+
+function Maintenance({ student }: { student: boolean }) {
+  const { t, locale } = useLocale();
+  return <Section load={homeApi.maintenance} title={t('staffHome.maintenance')} error={t('staffHome.maintenanceError')}
+    empty={student ? undefined : t('staffHome.noMaintenance')}>
+    {problems => <tbody>{problems.map(problem => <ResourceRow key={problem.id}>
+      <td>
+        {problem.slug && <span className="home-code mono">{problem.slug}</span>}
+        <Link data-row-link to={'/authoring/problems/' + problem.id}>
+          {problem.title || t('authoring.subjective.untitled')}
+        </Link>
+      </td>
+      <td><time dateTime={problem.updated_at}>{formatDateTime(problem.updated_at, locale)}</time></td>
+    </ResourceRow>)}</tbody>}
+  </Section>;
+}
+
+export function HomePage() {
   const { user } = useAuth();
   const { t } = useLocale();
   if (!user) return null;
@@ -123,6 +192,7 @@ export function HomePage({ teaching, alerts }: { teaching?: ReactNode; alerts?: 
     <header className="page-head">
       <h1 className="page-title">{t('home.title')}</h1>
       <div className="home-actions">
+        {user.global_role === 'admin' && <Link className="btn btn-sm" to="/review">{t('staffHome.globalReview')}</Link>}
         <Link className="btn btn-sm" to={student ? '/assessments' : '/authoring/assessments'}>
           {t(student ? 'home.browseAssessments' : 'home.manageAssessments')}
         </Link>
@@ -134,8 +204,9 @@ export function HomePage({ teaching, alerts }: { teaching?: ReactNode; alerts?: 
     {student && <Section load={homeApi.assessments} title={t('home.pending')} error={t('home.taskError')} empty={t('home.noTasks')}>
       {(tasks, refresh) => <AssessmentRows tasks={tasks} refresh={refresh} />}
     </Section>}
-    {teaching}
-    {alerts}
+    <Teaching student={student} />
+    {user.global_role === 'admin' && <Alerts />}
+    <Maintenance student={student} />
     <div className="home-recent">
       <Section load={homeApi.feedback} title={t('home.feedback')} error={t('home.feedbackError')} empty={t('home.noFeedback')}
         action={<Link to="/submissions">{t('home.history')}</Link>}>

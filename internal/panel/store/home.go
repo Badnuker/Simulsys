@@ -41,6 +41,51 @@ func (s *AssessmentStore) Pending(ctx context.Context, user uuid.UUID, now time.
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[PendingAssessment])
 }
 
+type TeachingAssessment struct {
+	ID      uuid.UUID `json:"id"`
+	Title   string    `json:"title"`
+	Manage  bool      `json:"manage"`
+	Pending int       `json:"pending"`
+}
+
+// Collapse grants before joining submissions: two roles or multiple group members still mean one paper.
+func (s *AssessmentStore) Teaching(ctx context.Context, user uuid.UUID) ([]TeachingAssessment, error) {
+	rows, err := s.pool.Query(ctx, `
+		WITH mine AS (
+			SELECT assessment_id, bool_or(role=$2) AS manage
+			FROM assessment_members WHERE user_id=$1 AND role IN ($2,$3)
+			GROUP BY assessment_id
+		)
+		SELECT a.id, a.title, m.manage, count(s.id) AS pending
+		FROM mine m JOIN assessments a ON a.id=m.assessment_id
+		LEFT JOIN submissions s ON s.assessment_id=a.id AND s.user_id<>$1 AND s.effective_status='AwaitingReview'
+		GROUP BY a.id, m.manage ORDER BY pending DESC, a.ends_at DESC, a.id`,
+		user, AssessmentRoleManager, AssessmentRoleGrader)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[TeachingAssessment])
+}
+
+type MaintainedProblem struct {
+	ID        uuid.UUID `json:"id"`
+	Slug      *string   `json:"slug"`
+	Title     string    `json:"title"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+func (s *ProblemStore) RecentMaintenance(ctx context.Context, user uuid.UUID) ([]MaintainedProblem, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT p.id, p.slug, p.title, p.updated_at
+		FROM problem_maintainers m JOIN problems p ON p.id=m.problem_id
+		WHERE m.user_id=$1 AND p.visibility_scope='library'
+		ORDER BY p.updated_at DESC, p.id DESC LIMIT 4`, user)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[MaintainedProblem])
+}
+
 type RecentPractice struct {
 	ID    uuid.UUID `json:"id"`
 	Slug  string    `json:"slug"`
