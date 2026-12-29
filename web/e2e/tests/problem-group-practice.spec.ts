@@ -235,10 +235,43 @@ test('Creator practices from the library; other roles get the same frozen questi
   });
   expect(imported.status(), await imported.text()).toBe(201);
   const { users } = (await imported.json()) as { users: { username: string; id: string }[] };
+  const adminHeaders = await csrfHeaders(page, stack.baseUrl);
+  const library = await page.request.post(`${stack.baseUrl}/api/v1/problems`, {
+    headers: adminHeaders,
+    data: {
+      title: 'Public library item', statement_md: 'Find the additive identity.', visibility: 'public',
+      plugin_id: 'builtin.objective', plugin_version: '1.0.0',
+      draft_config: {
+        kind: 'single_choice', options: options('Zero', 'One'), answer_key: 'opt_1',
+        explanation_md: 'Private identity proof',
+      },
+    },
+  });
+  expect(library.status()).toBe(201);
+  const sourceId = (await library.json()).problem.id;
+  const publishSource = await page.request.post(`${stack.baseUrl}/api/v1/problems/${sourceId}/publish`, { headers: adminHeaders });
+  expect(publishSource.status()).toBe(201);
   await logoutViaUI(page);
 
   await loginViaUI(page, stack.baseUrl, creator, password);
   const { url, headers, title, firstSourceId } = await createDraft(page, stack, `Practice ${suffix}`);
+  // A public source can be tried without granting its answer or including it in the simulated score.
+  await page.getByTestId('open-library-picker-btn').click();
+  await page.getByTestId(`picker-item-${sourceId}`).click();
+  await page.getByTestId('picker-confirm-btn').click();
+  await page.getByTestId('group-try-open').click();
+  const trial = page.getByTestId('group-try-view');
+  const publicItem = trial.locator('[data-testid^="group-member-card-"]').filter({ hasText: 'Find the additive identity.' });
+  await publicItem.getByRole('radio', { name: /Zero/ }).check();
+  await trial.getByTestId('group-try-grade').click();
+  await expect(trial.getByTestId('group-try-score')).toContainText(/\/\s*20\b/);
+  await expect(publicItem).toBeVisible();
+  await expect(publicItem.getByTestId('objective-grade-card')).toHaveCount(0);
+  await expect(trial).not.toContainText('Private identity proof');
+  await trial.getByTestId('group-try-close').click();
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await expect(page.getByTestId('group-member-card-4')).toBeVisible();
+  await expect(page.getByTestId('group-member-card-5')).toHaveCount(0);
   const grant = await page.request.post(`${url}/maintainers`, {
     headers, data: { user_id: users.find((u) => u.username === maintainer)!.id },
   });
@@ -351,4 +384,82 @@ test('Creator practices from the library; other roles get the same frozen questi
     await loginViaUI(page, stack.baseUrl, account, account === stack.adminUser ? stack.adminPass : password);
     expect(await openFromLibrary(account !== student)).toEqual(frozen);
   }
+});
+
+test('Full group preview grades unsaved edits through shuffle and returns without saving or submitting', async ({
+  page, stack,
+}) => {
+  await loginViaUI(page, stack.baseUrl, stack.adminUser, stack.adminPass);
+  await createDraft(page, stack, 'Preview before publishing');
+  const writes: string[] = [];
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname;
+    if (request.method() !== 'GET' && /\/problems\b|\/submissions\b|\/uploads\b/.test(path)) {
+      writes.push(`${request.method()} ${path}`);
+    }
+  });
+
+  const material = page.getByTestId('group-shared-material-input');
+  const points = page.getByTestId('member-points-input-0');
+  const stem = page.getByTestId('inline-editor-stem-ocean');
+  await material.fill('Unsaved shared passage');
+  await points.fill('4');
+  await page.getByTestId('member-edit-inline-0').click();
+  await stem.fill('Which ocean borders Chile?');
+  await page.getByTestId('inline-member-editor-ocean').getByRole('radio').first().check();
+  await page.getByTestId('group-try-open').click();
+  const view = page.getByTestId('group-try-view');
+  const sheet = view.getByTestId('group-solver-pure-objective');
+  const ocean = sheet.getByTestId('group-member-card-ocean');
+  await expect(sheet.getByTestId('group-shared-material')).toContainText('Unsaved shared passage');
+  await expect(ocean).toContainText('Which ocean borders Chile?');
+  await expect(ocean).not.toContainText(oceanStem);
+  await expect(view.getByTestId('group-submit-btn')).toHaveCount(0);
+  await expect(sheet).not.toContainText(rawFields);
+  await answerSheet(sheet, 'pacific');
+
+  // Any one shuffle may legitimately leave a particular list in canonical order.
+  const order = () => sheet.locator('[data-testid^="group-member-card-"], [data-testid^="objective-option-"]')
+    .evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-testid')));
+  const original = await order();
+  await view.getByTestId('preview-simulate-shuffle-items').check();
+  await view.getByTestId('preview-simulate-shuffle-options').check();
+  const shuffled = await order();
+  await view.getByTestId('preview-reroll-shuffle-btn').click();
+  await expect(controls(sheet).pacific).toBeChecked();
+  await expect(controls(sheet).france).toHaveValue('Paris');
+  expect([shuffled, await order()]).not.toEqual([original, original]);
+
+  await page.getByTestId('group-try-grade').click();
+  await expect(ocean.getByTestId('objective-ref-option-opt_1')).toBeVisible();
+  await expect(ocean.getByTestId('objective-grade-score')).toContainText('4 / 4');
+  await expect(sheet.getByTestId('group-member-card-capitals').getByTestId('objective-grade-score'))
+    .toContainText('2.5 / 10');
+  await expect(page.getByTestId('group-try-score')).toContainText(/12\.50*\s*\/\s*22/);
+  await page.getByTestId('group-try-solve').click();
+  await expect(controls(sheet).pacific).toBeChecked();
+  await page.getByTestId('group-try-close').click();
+  await expect(material).toHaveValue('Unsaved shared passage');
+  await expect(points).toHaveValue('4');
+  await expect(stem).toHaveValue('Which ocean borders Chile?');
+
+  // Changes to scoring regrade the same selections. Changing a stem resets only that item.
+  await points.fill('5');
+  await page.getByTestId('inline-member-editor-ocean').getByRole('radio').nth(1).check();
+  await page.getByTestId('group-try-open').click();
+  await expect(controls(sheet).pacific).toBeChecked();
+  await page.getByTestId('group-try-grade').click();
+  await expect(page.getByTestId('group-try-score')).toContainText(/8\.50*\s*\/\s*23/);
+  await page.getByTestId('group-try-close').click();
+  await stem.fill(oceanStem);
+  await page.getByTestId('group-try-open').click();
+  await page.getByTestId('group-try-solve').click();
+  await expect(controls(sheet).pacific).not.toBeChecked();
+  await expect(controls(sheet).france).toHaveValue('Paris');
+  await expect(controls(sheet).mars).toBeChecked();
+  await page.getByTestId('group-try-clear').click();
+  await expect(sheet.getByTestId('group-answer-sheet-progress')).toHaveText('0 / 5');
+  await expect(controls(sheet).france).toHaveValue('');
+  await page.getByTestId('group-try-close').click();
+  expect(writes).toEqual([]);
 });

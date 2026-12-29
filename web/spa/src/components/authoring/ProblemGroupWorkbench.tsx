@@ -1,10 +1,9 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { authoringApi } from '../../api/authoring';
 import { problemsApi } from '../../api/problems';
 import { useLocale } from '../../contexts/LocaleContext';
 import type {
-  GroupDraftMemberView,
   PluginListItem,
   ProblemAuthoringDetail,
   ProblemSummary,
@@ -14,10 +13,13 @@ import {
   parsedObjectiveItemToDraftConfig,
   type ParsedObjectiveItem,
 } from '../../utils/objectiveBatchParser';
+import { deriveDefaultTitleFromMarkdown } from '../../utils/objectiveAuthoring';
 import { SafeMarkdown } from '../widgets/SafeMarkdown';
 import { GroupLibraryPickerDrawer } from './GroupLibraryPickerDrawer';
-import { InlineGroupMemberEditor } from './InlineGroupMemberEditor';
+import { GroupTryView, QuickGroupPreview, type TrySession } from './GroupPreview';
+import { InlineGroupMemberEditor, type InlineMemberDraft } from './InlineGroupMemberEditor';
 import { SmartBatchImportModal } from './SmartBatchImportModal';
+import { useGroupPreview, type EditableMember, type PreviewMode } from './useGroupPreview';
 
 export interface ProblemGroupWorkbenchProps {
   detail: ProblemAuthoringDetail;
@@ -25,60 +27,33 @@ export interface ProblemGroupWorkbenchProps {
   onReload: () => Promise<void>;
 }
 
-interface EditableMember extends GroupDraftMemberView {
-  localKey: string;
+interface InlineEdits {
+  expanded: string | null;
+  drafts: Map<string, InlineMemberDraft>;
+}
+
+function withoutInlineDraft({ expanded, drafts }: InlineEdits, id: string): InlineEdits {
+  if (drafts.has(id)) {
+    drafts = new Map(drafts);
+    drafts.delete(id);
+  }
+  return { expanded: expanded === id ? null : expanded, drafts };
+}
+
+function inlineTitle(draft: InlineMemberDraft, fallback: string) {
+  return draft.title.trim() || deriveDefaultTitleFromMarkdown(draft.statementMd) || fallback;
 }
 
 function roundPoints(val: number): number {
   return Math.round(val * 100) / 100;
 }
 
-function hashSeed(input: string): number {
-  let h = 2166136261 >>> 0;
-  for (let i = 0; i < input.length; i++) {
-    h ^= input.charCodeAt(i);
-    h = Math.imul(h, 16777619) >>> 0;
-  }
-  return h || 1;
+export function ProblemGroupWorkbench(props: ProblemGroupWorkbenchProps) {
+  // The trial and its authorized revision cache belong to one editing session.
+  return <GroupEditor key={props.detail.id} {...props} />;
 }
 
-function deterministicShufflePreview<T>(items: T[], seedStr: string): T[] {
-  const out = [...items];
-  if (out.length < 2) return out;
-  let state = hashSeed(seedStr);
-  for (let i = out.length - 1; i > 0; i--) {
-    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
-    const j = state % (i + 1);
-    const tmp = out[i];
-    out[i] = out[j];
-    out[j] = tmp;
-  }
-  return out;
-}
-
-interface PreviewObjectiveOption {
-  option_id: string;
-  content_md: string;
-}
-
-function extractPreviewObjective(
-  member: EditableMember,
-): { kind: string; options: PreviewObjectiveOption[] } | null {
-  const cfg = (member.source_draft_config ?? member.source_public_config) as
-    | Record<string, unknown>
-    | undefined;
-  if (!cfg || typeof cfg.kind !== 'string') return null;
-  const rawOptions = Array.isArray(cfg.options) ? cfg.options : [];
-  const options: PreviewObjectiveOption[] = rawOptions
-    .filter((o): o is Record<string, unknown> => Boolean(o && typeof o === 'object'))
-    .map((o, idx) => ({
-      option_id: typeof o.option_id === 'string' ? o.option_id : `opt_${idx}`,
-      content_md: typeof o.content_md === 'string' ? o.content_md : '',
-    }));
-  return { kind: cfg.kind, options };
-}
-
-export function ProblemGroupWorkbench({
+function GroupEditor({
   detail,
   plugins,
   onReload,
@@ -117,7 +92,10 @@ export function ProblemGroupWorkbench({
   const [quickCreating, setQuickCreating] = useState(false);
 
   // Inline authoring, promote, sync, and smart batch import states
-  const [expandedInlineMemberId, setExpandedInlineMemberId] = useState<string | null>(null);
+  const [{ expanded: expandedInlineMemberId, drafts: inlineDrafts }, setInlineEdits] = useState<InlineEdits>(
+    () => ({ expanded: null, drafts: new Map() }),
+  );
+  const [savingInlineMemberId, setSavingInlineMemberId] = useState<string | null>(null);
   const [expandedDiffMemberId, setExpandedDiffMemberId] = useState<string | null>(null);
   const [inlineCreatingPlugin, setInlineCreatingPlugin] = useState<string | null>(null);
   const [promotingMemberId, setPromotingMemberId] = useState<string | null>(null);
@@ -125,10 +103,20 @@ export function ProblemGroupWorkbench({
   const [batchImportOpen, setBatchImportOpen] = useState(false);
   const [batchImporting, setBatchImporting] = useState(false);
 
-  // Local student preview simulated shuffle state
-  const [simShuffleItems, setSimShuffleItems] = useState(false);
-  const [simShuffleOptions, setSimShuffleOptions] = useState(false);
-  const [previewSeed, setPreviewSeed] = useState(1);
+  const saveBusy = saving || publishing || savingInlineMemberId !== null;
+  const inlineSaveBlocked = saveBusy || inlineCreatingPlugin !== null || promotingMemberId !== null ||
+    syncingTarget !== null || batchImporting;
+  const [mode, setMode] = useState<PreviewMode>('edit');
+  const [trial, setTrial] = useState<TrySession>(() => ({ responses: new Map(), flagged: [] }));
+  const editingScroll = useRef<number | null>(null);
+  const editing = mode === 'edit';
+
+  useLayoutEffect(() => {
+    if (editingScroll.current === null) return;
+    const top = editing ? editingScroll.current : 0;
+    if (window.scrollY !== top) window.scrollTo({ top });
+    if (editing) editingScroll.current = null;
+  }, [editing]);
 
   useEffect(() => {
     setTitle(detail.title || '');
@@ -194,11 +182,80 @@ export function ProblemGroupWorkbench({
   );
 
   const previewMembers = useMemo(() => {
-    if (!simShuffleItems || members.length < 2) {
-      return members;
+    if (!inlineDrafts.size) return members;
+    return members.map((m) => {
+      const draft = inlineDrafts.get(m.localKey);
+      if (!draft) return m;
+      return {
+        ...m,
+        source_title: inlineTitle(draft, m.source_title),
+        source_statement_md: draft.statementMd,
+        source_draft_config: draft.config,
+        needs_inline_publish: true,
+      };
+    });
+  }, [members, inlineDrafts]);
+  const preview = useGroupPreview(detail.id, previewMembers, plugins, mode);
+
+  function clearInlineDraft(id: string) {
+    setInlineEdits((prev) => withoutInlineDraft(prev, id));
+    setError(null);
+  }
+
+  async function saveInlineMember(member: EditableMember, submitted: InlineMemberDraft) {
+    if (inlineSaveBlocked) return;
+    const id = member.localKey;
+    setSavingInlineMemberId(id);
+    setError(null);
+    try {
+      const { problem } = await authoringApi.updateDraft(member.source_problem_id, {
+        title: inlineTitle(submitted, member.source_title),
+        statement_md: submitted.statementMd,
+        draft_config: submitted.config,
+        expected_draft_version: submitted.version,
+      });
+      // A child PATCH doesn't advance the group version. Keep local order, points and material.
+      setMembers((prev) => prev.map((item) => item.localKey === id ? {
+        ...item,
+        source_title: problem.title,
+        source_statement_md: problem.statement_md,
+        source_draft_config: problem.draft_config,
+        source_draft_version: problem.draft_version,
+        needs_inline_publish: true,
+      } : item));
+      setInlineEdits((prev) => {
+        const latest = prev.drafts.get(id);
+        // Each edit replaces the draft. Only close the exact snapshot we submitted.
+        if (!latest || latest === submitted) return withoutInlineDraft(prev, id);
+        const drafts = new Map(prev.drafts).set(id, { ...latest, version: problem.draft_version });
+        return { ...prev, drafts };
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('common.unknownError'));
+    } finally {
+      setSavingInlineMemberId(null);
     }
-    return deterministicShufflePreview(members, `preview:items:${detail.id}:${previewSeed}`);
-  }, [members, simShuffleItems, detail.id, previewSeed]);
+  }
+
+  function checkInlineChanges() {
+    const index = members.findIndex((m) => inlineDrafts.has(m.localKey));
+    if (index === -1) return true;
+    setError(t('groupTry.saveInlineFirst', { number: index + 1 }));
+    setInlineEdits((prev) => ({ ...prev, expanded: members[index].member_id }));
+    return false;
+  }
+
+  const saveShortcutRef = useRef(saveGroup);
+  saveShortcutRef.current = saveGroup;
+  useEffect(() => {
+    const handleShortcut = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.key.toLowerCase() !== 's') return;
+      event.preventDefault();
+      if (editing && !saveBusy) void saveShortcutRef.current();
+    };
+    window.addEventListener('keydown', handleShortcut);
+    return () => window.removeEventListener('keydown', handleShortcut);
+  }, [editing, saveBusy]);
 
   function formatPluginLabel(pluginId: string): string {
     const qType = getQuestionTypeFromPluginId(pluginId);
@@ -221,24 +278,32 @@ export function ProblemGroupWorkbench({
   }
 
   function handleAddFromPicker(selected: ProblemSummary[], defaultPoints: number) {
-    const appended: EditableMember[] = selected.map((p, idx) => ({
-      localKey: `new_${Date.now()}_${idx}_${p.id}`,
-      member_id: '',
-      ordinal: members.length + idx + 1,
-      points: defaultPoints,
-      source_problem_id: p.id,
-      source_slug: p.slug ?? null,
-      source_title: p.title,
-      source_visibility: p.visibility,
-      source_visibility_scope: p.visibility_scope ?? 'library',
-      source_plugin_id: p.plugin_id,
-      source_plugin_version: p.plugin_version,
-      pinned_source_revision_id: p.latest_revision_id ?? null,
-      pinned_revision_no: p.latest_revision?.revision_no ?? 1,
-      latest_source_revision_id: p.latest_revision_id ?? null,
-      latest_revision_no: p.latest_revision?.revision_no ?? null,
-      has_upstream_update: false,
-    }));
+    const appended = selected.map((p, idx): EditableMember => {
+      const pinned = p.latest_revision?.id === p.latest_revision_id ? p.latest_revision : null;
+      return {
+        // The API accepts caller-assigned member IDs. Keep this position's ID
+        // through reorder and save, even for two copies of the same problem.
+        localKey: `m_${crypto.getRandomValues(new Uint32Array(4)).join('_')}`,
+        member_id: '',
+        ordinal: members.length + idx + 1,
+        points: defaultPoints,
+        source_problem_id: p.id,
+        source_slug: p.slug ?? null,
+        source_title: p.title,
+        pinned_revision_title: pinned?.title,
+        source_statement_md: pinned?.statement_md,
+        source_public_config: pinned?.public_problem_config,
+        source_visibility: p.visibility,
+        source_visibility_scope: p.visibility_scope ?? 'library',
+        source_plugin_id: p.plugin_id,
+        source_plugin_version: p.plugin_version,
+        pinned_source_revision_id: p.latest_revision_id ?? null,
+        pinned_revision_no: pinned?.revision_no ?? 1,
+        latest_source_revision_id: p.latest_revision_id ?? null,
+        latest_revision_no: pinned?.revision_no ?? null,
+        has_upstream_update: false,
+      };
+    });
     setMembers((prev) => [...prev, ...appended]);
     setDirty(true);
   }
@@ -263,6 +328,7 @@ export function ProblemGroupWorkbench({
   }
 
   function removeMember(index: number) {
+    clearInlineDraft(members[index].localKey);
     setMembers((prev) => prev.filter((_, i) => i !== index).map((m, i) => ({ ...m, ordinal: i + 1 })));
     setDirty(true);
   }
@@ -292,6 +358,7 @@ export function ProblemGroupWorkbench({
   }
 
   async function saveGroup(): Promise<number | null> {
+    if (!checkInlineChanges()) return null;
     setSaving(true);
     setError(null);
     setNotice(null);
@@ -308,7 +375,7 @@ export function ProblemGroupWorkbench({
       const memRes = await authoringApi.replaceGroupMembers(detail.id, {
         expected_draft_version: draftVersion,
         members: members.map((m) => ({
-          member_id: m.member_id || undefined,
+          member_id: m.localKey,
           source_problem_id: m.source_problem_id,
           pinned_source_revision_id: m.pinned_source_revision_id ?? undefined,
           points: m.points,
@@ -328,6 +395,7 @@ export function ProblemGroupWorkbench({
   }
 
   async function handlePublish() {
+    if (!checkInlineChanges()) return;
     if (members.length === 0) {
       setError(t('problemGroup.publishEmptyError'));
       return;
@@ -363,6 +431,7 @@ export function ProblemGroupWorkbench({
       if (res.deleted) {
         navigate('/authoring/problems');
       } else {
+        setInlineEdits({ expanded: null, drafts: new Map() });
         await onReload();
       }
     } catch (err) {
@@ -424,7 +493,7 @@ export function ProblemGroupWorkbench({
       const createdId = res.created_member_ids[0] ?? null;
       await onReload();
       if (createdId) {
-        setExpandedInlineMemberId(createdId);
+        setInlineEdits((prev) => ({ ...prev, expanded: createdId }));
       }
       setNotice(t('problemGroup.inlineCreatedNotice'));
     } catch (err) {
@@ -435,7 +504,7 @@ export function ProblemGroupWorkbench({
   }
 
   async function handlePromoteMember(member: EditableMember) {
-    if (promotingMemberId || !member.member_id) return;
+    if (promotingMemberId || !member.member_id || !checkInlineChanges()) return;
     setPromotingMemberId(member.member_id);
     setError(null);
     setNotice(null);
@@ -446,9 +515,7 @@ export function ProblemGroupWorkbench({
         expected_draft_version: draftVersion,
         visibility: 'private',
       });
-      if (expandedInlineMemberId === member.member_id) {
-        setExpandedInlineMemberId(null);
-      }
+      setInlineEdits((prev) => prev.expanded === member.member_id ? { ...prev, expanded: null } : prev);
       setNotice(
         t('problemGroup.promotedNotice', {
           code: res.promoted_problem.slug || res.promoted_problem.title,
@@ -529,6 +596,25 @@ export function ProblemGroupWorkbench({
     }
   }
 
+  if (!editing) {
+    return (
+      <div data-testid="problem-group-workbench">
+        <GroupTryView
+          title={title.trim() || detail.title}
+          statementMd={statementMd}
+          preview={preview}
+          grading={mode === 'grade'}
+          onGrade={(grade) => setMode(grade ? 'grade' : 'solve')}
+          saved={trial}
+          onClose={(session) => {
+            setTrial(session);
+            setMode('edit');
+          }}
+        />
+      </div>
+    );
+  }
+
   const revNo = detail.latest_revision?.revision_no;
 
   return (
@@ -564,7 +650,7 @@ export function ProblemGroupWorkbench({
             <span className="badge badge-accent" data-testid="group-header-total-points">
               {t('problemGroup.totalPointsLabel', { points: String(totalPoints) })}
             </span>
-            {dirty && (
+            {(dirty || inlineDrafts.size > 0) && (
               <span style={{ fontSize: '12px', color: 'var(--warn, #d97706)' }}>
                 {t('problemGroup.unsavedHint')}
               </span>
@@ -575,7 +661,19 @@ export function ProblemGroupWorkbench({
             <button
               type="button"
               className="btn btn-sm"
-              disabled={saving || publishing}
+              data-testid="group-try-open"
+              disabled={!members.length || saving || publishing}
+              onClick={() => {
+                editingScroll.current = window.scrollY;
+                setMode('solve');
+              }}
+            >
+              {t('groupTry.open')}
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={saveBusy}
               onClick={() => void saveGroup()}
               data-testid="group-save-btn"
             >
@@ -584,7 +682,7 @@ export function ProblemGroupWorkbench({
             <button
               type="button"
               className="btn btn-primary btn-sm"
-              disabled={saving || publishing}
+              disabled={saveBusy}
               onClick={() => void handlePublish()}
               data-testid="group-publish-btn"
             >
@@ -593,7 +691,7 @@ export function ProblemGroupWorkbench({
             <button
               type="button"
               className="btn btn-sm"
-              disabled={saving || publishing}
+              disabled={saveBusy}
               onClick={() => void handleDiscard()}
               data-testid="group-discard-btn"
             >
@@ -656,7 +754,7 @@ export function ProblemGroupWorkbench({
           <button
             type="button"
             className="btn btn-primary btn-xs"
-            disabled={syncingTarget !== null || saving || publishing}
+            disabled={syncingTarget !== null || saveBusy}
             onClick={() => void handleSyncMembers()}
             data-testid="group-sync-all-btn"
           >
@@ -740,7 +838,7 @@ export function ProblemGroupWorkbench({
                     key={`${pl.plugin_id}@${pl.version}`}
                     type="button"
                     className="btn btn-sm"
-                    disabled={inlineCreatingPlugin !== null || saving || publishing}
+                    disabled={inlineCreatingPlugin !== null || saveBusy}
                     onClick={() => void handleCreateInlineMember(pl)}
                     data-testid={`create-inline-btn-${pl.plugin_id}`}
                   >
@@ -751,6 +849,7 @@ export function ProblemGroupWorkbench({
                   <button
                     type="button"
                     className="btn btn-sm"
+                    disabled={saveBusy}
                     onClick={() => setBatchImportOpen(true)}
                     data-testid="open-batch-import-btn"
                   >
@@ -760,6 +859,7 @@ export function ProblemGroupWorkbench({
                 <button
                   type="button"
                   className="btn btn-sm"
+                  disabled={saveBusy}
                   onClick={() => setQuickCreateOpen(true)}
                   data-testid="open-quick-create-attach-btn"
                 >
@@ -902,6 +1002,9 @@ export function ProblemGroupWorkbench({
                               <span className="badge" data-testid={`member-inline-badge-${idx}`}>
                                 {t('problemGroup.inlinePrivateBadge')}
                               </span>
+                              {inlineDrafts.has(m.localKey) && (
+                                <span className="badge badge-warn">{t('groupTry.unsavedInline')}</span>
+                              )}
                               {m.needs_inline_publish && (
                                 <span className="badge badge-warn">
                                   {t('problemGroup.inlinePendingPublishBadge')}
@@ -955,9 +1058,9 @@ export function ProblemGroupWorkbench({
                             type="button"
                             className="btn btn-xs"
                             onClick={() =>
-                              setExpandedInlineMemberId((cur) =>
-                                cur === m.member_id ? null : m.member_id,
-                              )
+                              setInlineEdits((prev) => ({
+                                ...prev, expanded: prev.expanded === m.member_id ? null : m.member_id,
+                              }))
                             }
                             data-testid={`member-edit-inline-${idx}`}
                           >
@@ -968,7 +1071,7 @@ export function ProblemGroupWorkbench({
                           <button
                             type="button"
                             className="btn btn-xs"
-                            disabled={promotingMemberId !== null || saving || publishing}
+                            disabled={promotingMemberId !== null || saveBusy}
                             onClick={() => void handlePromoteMember(m)}
                             data-testid={`member-promote-${idx}`}
                           >
@@ -999,7 +1102,7 @@ export function ProblemGroupWorkbench({
                             <button
                               type="button"
                               className="btn btn-primary btn-xs"
-                              disabled={syncingTarget !== null || saving || publishing}
+                              disabled={syncingTarget !== null || saveBusy}
                               onClick={() => void handleSyncMembers([m.member_id])}
                               data-testid={`member-sync-btn-${idx}`}
                             >
@@ -1048,8 +1151,13 @@ export function ProblemGroupWorkbench({
                       expandedInlineMemberId === m.member_id && (
                         <InlineGroupMemberEditor
                           member={m}
-                          onSaved={onReload}
-                          onClose={() => setExpandedInlineMemberId(null)}
+                          draft={inlineDrafts.get(m.localKey)}
+                          saveState={savingInlineMemberId === m.localKey ? 'saving' : inlineSaveBlocked ? 'blocked' : 'ready'}
+                          onChange={(draft) => setInlineEdits((prev) => ({
+                            ...prev, drafts: new Map(prev.drafts).set(m.localKey, draft),
+                          }))}
+                          onSave={(submitted) => void saveInlineMember(m, submitted)}
+                          onClose={() => clearInlineDraft(m.localKey)}
                         />
                       )}
                     {m.has_upstream_update &&
@@ -1267,127 +1375,7 @@ export function ProblemGroupWorkbench({
             )}
           </section>
 
-          {/* Local Student Preview Panel with Simulate Shuffle Toggles */}
-          <section className="card card-pad" data-testid="group-preview-panel">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '10px' }}>
-              <h3 style={{ margin: 0, fontSize: '14px', fontWeight: 700 }}>
-                {t('problemGroup.previewTitle')}
-              </h3>
-              {(simShuffleItems || simShuffleOptions) && (
-                <button
-                  type="button"
-                  className="btn btn-xs"
-                  onClick={() => setPreviewSeed((s) => s + 1)}
-                  data-testid="preview-reroll-shuffle-btn"
-                >
-                  {t('problemGroup.previewRerollBtn')}
-                </button>
-              )}
-            </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '10px' }}>
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12.5px', cursor: 'pointer' }}>
-                <input
-                  type="checkbox"
-                  checked={simShuffleItems}
-                  onChange={(e) => setSimShuffleItems(e.target.checked)}
-                  data-testid="preview-simulate-shuffle-items"
-                />
-                <span>{t('problemGroup.previewSimulateShuffleItems')}</span>
-              </label>
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12.5px', cursor: 'pointer' }}>
-                <input
-                  type="checkbox"
-                  checked={simShuffleOptions}
-                  onChange={(e) => setSimShuffleOptions(e.target.checked)}
-                  data-testid="preview-simulate-shuffle-options"
-                />
-                <span>{t('problemGroup.previewSimulateShuffleOptions')}</span>
-              </label>
-            </div>
-            {statementMd.trim() && (
-              <div
-                data-testid="preview-shared-material"
-                style={{
-                  padding: '8px 10px',
-                  borderRadius: '6px',
-                  border: '1px solid var(--border)',
-                  background: 'var(--bg-muted, rgba(0,0,0,0.02))',
-                  marginBottom: '10px',
-                  fontSize: '12.5px',
-                }}
-              >
-                <div style={{ fontWeight: 600, fontSize: '11.5px', color: 'var(--text-muted)', marginBottom: '4px' }}>
-                  {t('problemGroup.previewSharedPinned')}
-                </div>
-                <SafeMarkdown content={statementMd} />
-              </div>
-            )}
-            {previewMembers.length === 0 ? (
-              <div style={{ fontSize: '12.5px', color: 'var(--text-muted)' }}>
-                {t('problemGroup.noBreakdown')}
-              </div>
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }} data-testid="preview-member-list">
-                {previewMembers.map((m, idx) => {
-                  const obj = extractPreviewObjective(m);
-                  const canShuffleOpts =
-                    simShuffleOptions &&
-                    obj != null &&
-                    (obj.kind === 'single_choice' || obj.kind === 'multi_choice') &&
-                    obj.options.length > 1;
-                  const displayOpts = obj
-                    ? canShuffleOpts
-                      ? deterministicShufflePreview(
-                          obj.options,
-                          `preview:opts:${detail.id}:${m.member_id}:${previewSeed}`,
-                        )
-                      : obj.options
-                    : [];
-                  return (
-                    <div
-                      key={m.localKey}
-                      data-testid={`preview-member-${m.member_id || idx}`}
-                      style={{
-                        padding: '8px 10px',
-                        borderRadius: '6px',
-                        border: '1px solid var(--border)',
-                        fontSize: '12.5px',
-                      }}
-                    >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: '6px', fontWeight: 600 }}>
-                        <span>
-                          #{idx + 1} {m.source_title}
-                        </span>
-                        <span className="mono" style={{ color: 'var(--text-muted)' }}>
-                          {m.points}
-                        </span>
-                      </div>
-                      {obj && (obj.kind === 'single_choice' || obj.kind === 'multi_choice') && displayOpts.length > 0 && (
-                        <ul
-                          style={{ margin: '6px 0 0', paddingLeft: '16px', display: 'flex', flexDirection: 'column', gap: '3px' }}
-                          data-testid={`preview-options-${m.member_id || idx}`}
-                        >
-                          {displayOpts.map((opt, oi) => (
-                            <li key={opt.option_id} data-testid={`preview-option-${opt.option_id}`}>
-                              <span className="mono" style={{ marginRight: '4px' }}>
-                                {String.fromCharCode(65 + oi)}.
-                              </span>
-                              <span>{opt.content_md}</span>
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                      {obj && obj.kind === 'true_false' && (
-                        <div style={{ marginTop: '4px', fontSize: '11.5px', color: 'var(--text-muted)' }}>
-                          {t('problemGroup.previewTrueFalseFixed')}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </section>
+          <QuickGroupPreview statementMd={statementMd} preview={preview} />
         </aside>
       </div>
 

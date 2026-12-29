@@ -7,7 +7,7 @@ import {
   test,
   type StackInfo,
 } from '../support/stack';
-import type { Page } from '@playwright/test';
+import type { Page, Request } from '@playwright/test';
 
 async function getCsrfToken(page: Page, baseUrl: string): Promise<string> {
   const cookies = await page.context().cookies(baseUrl);
@@ -396,6 +396,36 @@ test.describe('Problem Group, 4-Kind Objective, Assessment Shuffling & Security 
     await grpWb.getByTestId('preview-simulate-shuffle-options').check();
     await expect(grpWb.getByTestId('preview-reroll-shuffle-btn')).toBeVisible();
     await expect(grpWb.getByTestId('preview-shared-material')).toContainText('Shared Exam Passage');
+
+    // Trial inputs use the real native and sandboxed controls, without a file upload or evaluation.
+    const previewWrites: string[] = [];
+    const recordPreviewWrite = (request: Request) => {
+      if (request.method() === 'POST' && /\/(uploads|submissions)\b/.test(new URL(request.url()).pathname)) {
+        previewWrites.push(request.url());
+      }
+    };
+    page.on('request', recordPreviewWrite);
+    await page.getByTestId('group-try-open').click();
+    const trial = page.getByTestId('group-try-view');
+    const trialMember = (title: string) => trial.locator('[data-testid^="group-member-section-"]').filter({ hasText: title });
+    await trialMember('Which protocol is stateless?').getByTestId('objective-option-opt_b').getByRole('radio').check();
+    await trial.getByTestId('markdown-editor-textarea').fill('Try answering the essay.');
+    const trialCode = trialMember('OI Group Coding Task');
+    await trialCode.locator('[data-testid^="toggle-member-"]').click();
+    await trialCode.getByTestId('codemirror-container').locator('.cm-content').fill('int main() {}');
+    const trialCustom = trialMember('Third-Party Custom Slot Task');
+    await trialCustom.locator('[data-testid^="toggle-member-"]').click();
+    const trialFrame = trialCustom.frameLocator('[data-testid="plugin-slot-iframe-answer_input"]');
+    await trialFrame.getByTestId('ref-answer-textarea').fill('Local preview only');
+    await trialCustom.locator('[data-testid^="clear-member-"]').click();
+    await expect(trialFrame.getByTestId('ref-answer-textarea')).toHaveValue('');
+    await trialFrame.getByTestId('ref-upload-blob-btn').click();
+    await expect(trialFrame.getByTestId('ref-upload-error')).toBeVisible();
+    await trial.getByTestId('group-try-grade').click();
+    await expect(trial.getByTestId('group-try-score')).toContainText(/10(?:\.0+)?\s*\/\s*60/);
+    await trial.getByTestId('group-try-close').click();
+    page.off('request', recordPreviewWrite);
+    expect(previewWrites).toEqual([]);
 
     // 3h. Publish Problem Group and verify G1000+ Problem Code
     const pubGrpPromise = page.waitForResponse(

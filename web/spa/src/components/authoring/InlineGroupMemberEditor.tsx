@@ -1,75 +1,87 @@
-import { useState } from 'react';
-import { authoringApi } from '../../api/authoring';
+import { useRef } from 'react';
 import { useLocale } from '../../contexts/LocaleContext';
 import type { GroupDraftMemberView, ObjectiveKind } from '../../types/api';
 import { getQuestionTypeFromPluginId } from '../../utils/codingAuthoring';
 import {
   buildDefaultChoiceOptions,
-  deriveDefaultTitleFromMarkdown,
+  extractBlankIdsFromMarkdown,
+  nextBlankId,
   nextOptionId,
   readObjectiveConfig,
+  removeBlankPlaceholderFromMarkdown,
   serializeObjectiveConfig,
   switchObjectiveKind,
+  syncBlanksWithStatement,
+  type ObjectiveDraftConfig,
   type ObjectiveKindCache,
 } from '../../utils/objectiveAuthoring';
 
+export interface InlineMemberDraft {
+  title: string;
+  statementMd: string;
+  config: Record<string, unknown>;
+  kindCache: ObjectiveKindCache;
+  version?: number;
+}
+
 export interface InlineGroupMemberEditorProps {
   member: GroupDraftMemberView;
-  onSaved: () => Promise<void>;
+  draft?: InlineMemberDraft;
+  saveState: 'ready' | 'saving' | 'blocked';
+  onChange: (draft: InlineMemberDraft) => void;
+  onSave: (draft: InlineMemberDraft) => void;
   onClose: () => void;
 }
 
 export function InlineGroupMemberEditor({
   member,
-  onSaved,
+  draft,
+  saveState,
+  onChange,
+  onSave,
   onClose,
 }: InlineGroupMemberEditorProps) {
   const { t } = useLocale();
   const qType = getQuestionTypeFromPluginId(member.source_plugin_id);
 
-  const [title, setTitle] = useState(member.source_title || '');
-  const [statementMd, setStatementMd] = useState(member.source_statement_md || '');
-  const [draftConfig, setDraftConfig] = useState<Record<string, unknown>>(
-    member.source_draft_config ?? {},
-  );
-  const [kindCache, setKindCache] = useState<ObjectiveKindCache>({});
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
+  const current: InlineMemberDraft = draft ?? {
+    title: member.source_title,
+    statementMd: member.source_statement_md ?? '',
+    config: member.source_draft_config ?? {},
+    version: member.source_draft_version,
+    kindCache: {},
+  };
+  const { title, statementMd, config: draftConfig, kindCache } = current;
+  const stemRef = useRef<HTMLTextAreaElement>(null);
   const objCfg = qType === 'objective' ? readObjectiveConfig(draftConfig) : null;
-  const objKind: ObjectiveKind = objCfg?.kind ?? 'single_choice';
+  const objKind = objCfg?.kind;
 
-  function updateObjective(updater: (cur: ReturnType<typeof readObjectiveConfig>) => ReturnType<typeof readObjectiveConfig>) {
-    const next = updater(readObjectiveConfig(draftConfig));
-    setDraftConfig(serializeObjectiveConfig(next));
+  const referenced = new Set(objKind === 'fill_blank' ? extractBlankIdsFromMarkdown(statementMd) : []);
+
+  function updateObjective(updater: (cur: ObjectiveDraftConfig) => ObjectiveDraftConfig) {
+    if (!objCfg) return;
+    onChange({ ...current, config: serializeObjectiveConfig(updater(objCfg)) });
   }
 
-  async function handleSave() {
-    setSaving(true);
-    setError(null);
-    try {
-      const effectiveTitle =
-        title.trim() ||
-        deriveDefaultTitleFromMarkdown(statementMd) ||
-        member.source_title ||
-        'Untitled Inline Question';
-      await authoringApi.updateDraft(member.source_problem_id, {
-        title: effectiveTitle,
-        statement_md: statementMd,
-        draft_config: draftConfig,
-        expected_draft_version: member.source_draft_version,
-      });
-      await onSaved();
-      onClose();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('common.unknownError'));
-    } finally {
-      setSaving(false);
+  function changeStem(next: string) {
+    if (objCfg?.kind === 'fill_blank') {
+      const synced = syncBlanksWithStatement(next, objCfg.blanks ?? []);
+      if (synced.changed) {
+        onChange({ ...current, statementMd: next, config: serializeObjectiveConfig({ ...objCfg, blanks: synced.blanks }) });
+        return;
+      }
     }
+    onChange({ ...current, statementMd: next });
+  }
+
+  function insertBlank(id = nextBlankId(objCfg?.blanks ?? [])) {
+    const start = stemRef.current?.selectionStart ?? statementMd.length;
+    const end = stemRef.current?.selectionEnd ?? start;
+    changeStem(`${statementMd.slice(0, start)}{{${id}}}${statementMd.slice(end)}`);
   }
 
   return (
-    <div
+    <fieldset
       data-testid={`inline-member-editor-${member.member_id}`}
       style={{
         width: '100%',
@@ -83,8 +95,6 @@ export function InlineGroupMemberEditor({
         gap: '10px',
       }}
     >
-      {error && <div className="alert alert-err">{error}</div>}
-
       <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
         <input
           type="text"
@@ -92,7 +102,7 @@ export function InlineGroupMemberEditor({
           style={{ flex: '1 1 220px', fontSize: '13.5px', fontWeight: 600 }}
           value={title}
           placeholder={t('problemGroup.inlineTitlePlaceholder')}
-          onChange={(e) => setTitle(e.target.value)}
+          onChange={(e) => onChange({ ...current, title: e.target.value })}
           data-testid={`inline-editor-title-${member.member_id}`}
         />
 
@@ -102,11 +112,12 @@ export function InlineGroupMemberEditor({
               <button
                 key={k}
                 type="button"
+                aria-pressed={objKind === k}
                 className={`btn btn-xs ${objKind === k ? 'btn-primary' : ''}`}
                 onClick={() => {
+                  if (objCfg?.kind === k) return;
                   const switched = switchObjectiveKind(draftConfig, k, kindCache, statementMd);
-                  setDraftConfig(switched.config);
-                  setKindCache(switched.cache);
+                  onChange({ ...current, config: switched.config, kindCache: switched.cache });
                 }}
               >
                 {k === 'single_choice'
@@ -127,12 +138,14 @@ export function InlineGroupMemberEditor({
         rows={3}
         placeholder={t('problemGroup.inlineStemPlaceholder')}
         value={statementMd}
-        onChange={(e) => setStatementMd(e.target.value)}
+        ref={stemRef}
+        onChange={(e) => changeStem(e.target.value)}
         data-testid={`inline-editor-stem-${member.member_id}`}
       />
 
       {qType === 'objective' && objCfg && (
         <>
+          {!objKind && <div className="alert">{t('authoring.objective.selectKindPrompt')}</div>}
           {(objKind === 'single_choice' || objKind === 'multi_choice') && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
               {(objCfg.options ?? buildDefaultChoiceOptions()).map((opt, idx) => {
@@ -145,6 +158,7 @@ export function InlineGroupMemberEditor({
                     <input
                       type={objKind === 'single_choice' ? 'radio' : 'checkbox'}
                       name={`inline-ans-${member.member_id}`}
+                      aria-label={t('authoring.objective.markCorrectAria', { letter: String.fromCharCode(65 + idx) })}
                       checked={isAnswer}
                       onChange={() => {
                         updateObjective((cur) => {
@@ -167,6 +181,7 @@ export function InlineGroupMemberEditor({
                       className="input"
                       style={{ flex: 1, fontSize: '13px', padding: '4px 8px' }}
                       value={opt.content_md}
+                      data-testid={`inline-option-${member.member_id}-${opt.option_id}`}
                       onChange={(e) => {
                         const val = e.target.value;
                         updateObjective((cur) => ({
@@ -177,6 +192,15 @@ export function InlineGroupMemberEditor({
                         }));
                       }}
                     />
+                    <button type="button" className="btn btn-xs" onClick={() => updateObjective((cur) => ({
+                      ...cur,
+                      options: (cur.options ?? buildDefaultChoiceOptions()).filter((o) => o.option_id !== opt.option_id),
+                      answer_key: Array.isArray(cur.answer_key)
+                        ? cur.answer_key.filter((id) => id !== opt.option_id)
+                        : cur.answer_key === opt.option_id ? undefined : cur.answer_key,
+                    }))}>
+                      {t('authoring.objective.removeOption')}
+                    </button>
                   </div>
                 );
               })}
@@ -217,14 +241,32 @@ export function InlineGroupMemberEditor({
 
           {objKind === 'fill_blank' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-              {(objCfg.blanks ?? [{ blank_id: 'blank_1', accepted_answers: [] }]).map((blank, bIdx) => (
-                <div key={blank.blank_id} style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <div>
+                <button type="button" className="btn btn-xs" onClick={() => insertBlank()}
+                  data-testid={`inline-insert-blank-${member.member_id}`}>
+                  {t('authoring.objective.insertBlankBtn')}
+                </button>
+              </div>
+              {!objCfg.blanks?.length && <span>{t('authoring.objective.blanksEmptyHint')}</span>}
+              {objCfg.blanks?.map((blank, bIdx) => (
+                <div key={blank.blank_id} style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                   <span className="mono" style={{ fontSize: '12px' }}>{blank.blank_id}</span>
+                  {!referenced.has(blank.blank_id) && (
+                    <>
+                      <span className="badge badge-warn">{t('authoring.objective.blankUnreferencedBadge')}</span>
+                      <button type="button" className="btn btn-xs" onClick={() => insertBlank(blank.blank_id)}>
+                        {t('authoring.objective.insertExistingBlankBtn')}
+                      </button>
+                    </>
+                  )}
                   <input
                     type="text"
                     className="input"
                     style={{ flex: 1, fontSize: '12.5px', padding: '4px 8px' }}
-                    value={blank.accepted_answers.join(' | ')}
+                    defaultValue={blank.accepted_answers.join(' | ')}
+                    aria-label={`${t('authoring.objective.acceptedAnswersLabel')} ${blank.blank_id}`}
+                    placeholder={t('groupTry.acceptedAnswers')}
+                    data-testid={`inline-blank-${member.member_id}-${blank.blank_id}`}
                     onChange={(e) => {
                       const accepted = e.target.value
                         .split('|')
@@ -233,12 +275,20 @@ export function InlineGroupMemberEditor({
                       updateObjective((cur) => ({
                         ...cur,
                         kind: 'fill_blank',
-                        blanks: (cur.blanks ?? [{ blank_id: 'blank_1', accepted_answers: [] }]).map((b, bi) =>
-                          bi === bIdx ? { ...b, accepted_answers: accepted } : b,
-                        ),
+                        blanks: cur.blanks?.map((b, bi) => bi === bIdx ? { ...b, accepted_answers: accepted } : b),
                       }));
                     }}
                   />
+                  <button type="button" className="btn btn-xs" onClick={() => onChange({
+                    ...current,
+                    statementMd: removeBlankPlaceholderFromMarkdown(statementMd, blank.blank_id),
+                    config: serializeObjectiveConfig({
+                      ...objCfg,
+                      blanks: objCfg.blanks?.filter((b) => b.blank_id !== blank.blank_id),
+                    }),
+                  })}>
+                    {t('authoring.objective.removeOption')}
+                  </button>
                 </div>
               ))}
             </div>
@@ -247,14 +297,10 @@ export function InlineGroupMemberEditor({
           <textarea
             className="input"
             rows={2}
+            aria-label={t('authoring.objective.explanationTitle')}
             placeholder={t('authoring.objective.explanationPlaceholder')}
             value={objCfg.explanation_md ?? ''}
-            onChange={(e) =>
-              updateObjective((cur) => ({
-                ...cur,
-                explanation_md: e.target.value,
-              }))
-            }
+            onChange={(e) => onChange({ ...current, config: { ...draftConfig, explanation_md: e.target.value } })}
           />
         </>
       )}
@@ -267,10 +313,7 @@ export function InlineGroupMemberEditor({
             placeholder={t('problemGroup.inlineReferenceSolutionPlaceholder')}
             value={typeof draftConfig.reference_solution === 'string' ? draftConfig.reference_solution : ''}
             onChange={(e) =>
-              setDraftConfig((prev) => ({
-                ...prev,
-                reference_solution: e.target.value,
-              }))
+              onChange({ ...current, config: { ...draftConfig, reference_solution: e.target.value } })
             }
             data-testid={`inline-editor-ref-${member.member_id}`}
           />
@@ -278,19 +321,19 @@ export function InlineGroupMemberEditor({
       )}
 
       <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
-        <button type="button" className="btn btn-xs" disabled={saving} onClick={onClose}>
+        <button type="button" className="btn btn-xs" disabled={saveState === 'saving'} onClick={onClose}>
           {t('authoring.cancel')}
         </button>
         <button
           type="button"
           className="btn btn-primary btn-xs"
-          disabled={saving}
-          onClick={() => void handleSave()}
+          disabled={saveState !== 'ready'}
+          onClick={() => onSave(current)}
           data-testid={`inline-editor-save-${member.member_id}`}
         >
-          {saving ? t('common.loading') : t('problemGroup.inlineSaveBtn')}
+          {saveState === 'saving' ? t('common.loading') : t('problemGroup.inlineSaveBtn')}
         </button>
       </div>
-    </div>
+    </fieldset>
   );
 }

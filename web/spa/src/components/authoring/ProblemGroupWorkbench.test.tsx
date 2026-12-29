@@ -1,14 +1,16 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { authoringApi } from '../../api/authoring';
 import { problemsApi } from '../../api/problems';
 import { LocaleProvider } from '../../contexts/LocaleContext';
+import { ThemeProvider } from '../../contexts/ThemeContext';
 import { AuthoringProblemsPage } from '../../pages/AuthoringProblemsPage';
 import { ProblemsPage } from '../../pages/ProblemsPage';
-import type { PluginListItem, ProblemAuthoringDetail, ProblemSummary } from '../../types/api';
+import type { GroupDraftMemberView, PluginListItem, PluginUIDescriptor, ProblemAuthoringDetail, ProblemSummary } from '../../types/api';
 import { ProblemGroupWorkbench } from './ProblemGroupWorkbench';
+import { useGroupPreview } from './useGroupPreview';
 
 vi.mock('../../api/authoring', () => ({
   authoringApi: {
@@ -29,6 +31,8 @@ vi.mock('../../api/problems', () => ({
   problemsApi: {
     list: vi.fn(),
     listForSolve: vi.fn(),
+    getRevision: vi.fn(),
+    getPluginUIDescriptor: vi.fn(),
   },
 }));
 
@@ -156,10 +160,59 @@ const MOCK_GROUP_DETAIL: ProblemAuthoringDetail = {
   updated_at: '2026-06-01T00:00:00Z',
 };
 
+const choiceConfig = {
+  kind: 'single_choice',
+  points: 5,
+  options: [
+    { option_id: 'alpha', content_md: '**Alpha**' },
+    { option_id: 'beta', content_md: 'Beta' },
+  ],
+  answer_key: 'alpha',
+  explanation_md: 'Private rationale',
+};
+
+function inline(id: string, config: Record<string, unknown>, overrides: Partial<GroupDraftMemberView> = {}): GroupDraftMemberView {
+  return {
+    member_id: id, source_problem_id: `source-${id}`, ordinal: 1, points: 10,
+    source_plugin_id: 'builtin.objective', source_plugin_version: '1.0.0',
+    source_title: `Title ${id}`, source_statement_md: `Stem ${id}`,
+    source_visibility: 'private', source_visibility_scope: 'group_private',
+    source_draft_config: config, source_draft_version: 3, pinned_revision_no: 0,
+    has_upstream_update: false, needs_inline_publish: true, ...overrides,
+  };
+}
+
+function workbench(members: GroupDraftMemberView[], plugins = MOCK_PLUGINS) {
+  return (
+    <ThemeProvider>
+      <LocaleProvider>
+        <MemoryRouter>
+          <ProblemGroupWorkbench detail={{ ...MOCK_GROUP_DETAIL, group_members: members }}
+            plugins={plugins} onReload={vi.fn().mockResolvedValue(undefined)} />
+        </MemoryRouter>
+      </LocaleProvider>
+    </ThemeProvider>
+  );
+}
+
 describe('ProblemGroupWorkbench & Library Integration', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(problemsApi.list).mockResolvedValue({ problems: MOCK_LIBRARY_PROBLEMS });
+    vi.mocked(problemsApi.getRevision).mockImplementation(async (problem, id) => {
+      const revision = MOCK_LIBRARY_PROBLEMS.find((p) => p.id === problem)?.latest_revision;
+      if (!revision || revision.id !== id) throw new Error('Revision unavailable');
+      return { revision: { ...revision, problem_config: problem === 'p-obj-1' ? choiceConfig : { allowed_languages: ['cpp'] } } };
+    });
+    vi.mocked(problemsApi.getPluginUIDescriptor).mockImplementation(async (id, version): Promise<PluginUIDescriptor> => ({
+      plugin_id: id, requested_version: version, resolved_version: version, display_name: id,
+      execution_mode: 'single_shot', answer_payload_schema: { type: 'object' },
+      ui_schema: {
+        answer_input: id === 'builtin.short_answer'
+          ? { widget: 'markdown_editor', attachments_widget: 'attachment_uploader' }
+          : { widget: 'form', layout: 'objective_item' }
+      },
+    }));
     vi.mocked(authoringApi.listPlugins).mockResolvedValue({ plugins: MOCK_PLUGINS });
     vi.mocked(authoringApi.updateDraft).mockResolvedValue({
       problem: { ...MOCK_GROUP_DETAIL, draft_version: 2 },
@@ -245,6 +298,373 @@ describe('ProblemGroupWorkbench & Library Integration', () => {
       );
       expect(authoringApi.publishRevision).toHaveBeenCalledWith('group-1', 3);
     });
+  });
+
+  it('previews a just-picked revision and unsaved material without saving, even with two independent copies of the same source', async () => {
+    const user = userEvent.setup();
+    render(workbench([]));
+    await user.click(screen.getByTestId('toggle-shared-material-btn'));
+    await user.type(screen.getByTestId('group-shared-material-input'), 'Trial **material**');
+    for (let i = 0; i < 2; i++) {
+      await user.click(screen.getByTestId('open-library-picker-btn'));
+      await user.click(screen.getByTestId('picker-item-p-obj-1'));
+      await user.click(screen.getByTestId('picker-confirm-btn'));
+    }
+    const quick = screen.getByTestId('group-preview-panel');
+    expect(within(quick).getAllByText('Q1 stem')).toHaveLength(2);
+    expect(within(quick).getAllByText('Alpha')[0].tagName).toBe('STRONG');
+    expect(quick).not.toHaveTextContent('Private rationale');
+    expect(problemsApi.getRevision).toHaveBeenCalledWith('p-obj-1', 'rev-obj-1');
+    const storage = Object.entries(localStorage);
+    const scroll = vi.fn();
+    vi.stubGlobal('scrollTo', scroll);
+    vi.stubGlobal('scrollY', 241);
+    try {
+      await user.click(screen.getByTestId('group-try-open'));
+      expect(scroll).toHaveBeenCalledWith({ top: 0 });
+      vi.stubGlobal('scrollY', 0);
+      expect(screen.getByTestId('group-shared-material')).toHaveTextContent('Trial material');
+      const first = (await screen.findAllByTestId('objective-option-alpha'))[0];
+      await user.click(first);
+      await user.click(screen.getAllByTestId('objective-option-beta')[1]);
+      expect(screen.getByTestId('group-answer-sheet-progress')).toHaveTextContent('2 / 2');
+      expect(screen.queryByTestId('group-submit-btn')).not.toBeInTheDocument();
+      fireEvent.keyDown(window, { ctrlKey: true, key: 's' });
+      await user.click(screen.getByTestId('preview-simulate-shuffle-items'));
+      await user.click(screen.getByTestId('preview-simulate-shuffle-options'));
+      await user.click(screen.getByTestId('preview-reroll-shuffle-btn'));
+      await user.click(screen.getByTestId('group-try-grade'));
+      expect(await screen.findByTestId('group-try-score')).toHaveTextContent('10 / 20');
+      expect(screen.getAllByTestId('objective-grade-score').map((el) => el.textContent)).toEqual(
+        expect.arrayContaining([expect.stringMatching(/^10 \/ 10/), expect.stringMatching(/^0 \/ 10/)]),
+      );
+      await user.click(screen.getByTestId('group-try-close'));
+      expect(scroll).toHaveBeenLastCalledWith({ top: 241 });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(screen.getByTestId('group-shared-material-input')).toHaveValue('Trial **material**');
+    await user.click(screen.getByTestId('preview-simulate-shuffle-items'));
+    await user.click(screen.getByTestId('member-move-up-1'));
+    await user.click(screen.getByTestId('group-try-open'));
+    expect(within(screen.getAllByTestId('objective-option-beta')[0]).getByRole('radio')).toBeChecked();
+    expect(within(screen.getAllByTestId('objective-option-alpha')[1]).getByRole('radio')).toBeChecked();
+    await user.click(screen.getByTestId('group-try-clear'));
+    expect(screen.getByTestId('group-answer-sheet-progress')).toHaveTextContent('0 / 2');
+    expect(authoringApi.updateDraft).not.toHaveBeenCalled();
+    expect(authoringApi.replaceGroupMembers).not.toHaveBeenCalled();
+    expect(authoringApi.publishRevision).not.toHaveBeenCalled();
+    expect(Object.entries(localStorage)).toEqual(storage);
+  });
+
+  it('scores only authorized objective items at assigned points, including false, proportional credit and partial blanks', async () => {
+    const user = userEvent.setup();
+    const shortAnswer = {
+      ...MOCK_PLUGINS[0], plugin_id: 'builtin.short_answer',
+      manifest: {
+        problem_config_schema: {
+          properties: {
+            min_words: { 'x-student-visible': true }, max_words: { 'x-student-visible': true },
+            allow_attachments: { 'x-student-visible': true },
+          }
+        }
+      },
+    };
+    const publicConfig = { kind: 'true_false' };
+    vi.mocked(problemsApi.getRevision).mockResolvedValue({
+      revision: {
+        id: 'pinned', problem_id: 'source-locked', revision_no: 2, title: 'Pinned title', statement_md: 'Pinned stem',
+        plugin_id: 'builtin.objective', plugin_version: '1.0.0', public_problem_config: publicConfig, created_at: '2026-06-01',
+      }
+    });
+    render(workbench([
+      inline('one', choiceConfig, { points: 20 }),
+      inline('many', {
+        kind: 'multi_choice', partial_credit_mode: 'proportional', answer_key: ['x', 'y'],
+        options: [{ option_id: 'x', content_md: 'X' }, { option_id: 'y', content_md: 'Y' }],
+      }),
+      inline('boolean', { kind: 'true_false', answer_key: false }, { points: 20 }),
+      inline('fill', {
+        kind: 'fill_blank', blanks: [
+          { blank_id: 'left', accepted_answers: ['hidden answer'] },
+          { blank_id: 'right', accepted_answers: ['secret answer'] },
+        ],
+      }, { source_statement_md: 'Two blanks: {{left}} and {{right}}.' }),
+      inline('essay', { min_words: 5, max_words: 25, allow_attachments: true, reference_solution: 'Private notes' }, {
+        source_plugin_id: 'builtin.short_answer', points: 20,
+      }),
+      inline('locked', { ...publicConfig, answer_key: false, explanation_md: 'Unrelated draft' }, {
+        source_visibility_scope: 'library', source_public_config: publicConfig, points: 20,
+        pinned_source_revision_id: 'pinned', latest_source_revision_id: 'newer', pinned_revision_no: 2,
+        source_statement_md: 'Pinned stem', pinned_revision_title: 'Pinned title',
+      }),
+    ], [...MOCK_PLUGINS, shortAnswer]));
+    const quick = screen.getByTestId('preview-member-fill');
+    expect(quick.querySelectorAll('.fb-static-slot')).toHaveLength(2);
+    expect(quick).not.toHaveTextContent('{{left}}');
+    expect(screen.getByTestId('group-preview-panel')).not.toHaveTextContent(/hidden answer|secret answer|Private notes|Unrelated draft/);
+    await user.click(screen.getByTestId('group-try-open'));
+    expect(screen.getByTestId('group-solver-heterogeneous')).toBeInTheDocument();
+    await user.click(await screen.findByTestId('objective-option-alpha'));
+    await user.click(screen.getByTestId('objective-option-x'));
+    await user.click(within(screen.getByTestId('group-member-section-boolean')).getByTestId('objective-tf-false'));
+    await user.type(within(screen.getByTestId('objective-blank-left')).getByRole('textbox'), 'hidden answer');
+    await user.type(screen.getByTestId('markdown-editor-textarea'), 'My essay');
+    expect(screen.getByTestId('markdown-word-count')).toHaveTextContent('5–25');
+    expect(document.querySelector('input[type=file]:enabled')).toBeNull();
+    expect(screen.getByTestId('group-try-view')).not.toHaveTextContent(/secret answer|Private notes|Private rationale|Unrelated draft/);
+    await user.click(screen.getByTestId('group-try-grade'));
+    expect(await screen.findByTestId('group-try-score')).toHaveTextContent('50 / 60');
+    expect(screen.getByTestId('group-try-skipped')).toHaveTextContent(/2.*40/);
+    expect(screen.getAllByTestId('objective-grade-card')).toHaveLength(4);
+    expect(screen.getByTestId('objective-report-blank-right')).toHaveTextContent('secret answer');
+    expect(screen.getByTestId('objective-report-explanation')).toHaveTextContent('Private rationale');
+    expect(screen.getByTestId('group-try-view')).not.toHaveTextContent(/Private notes|Unrelated draft/);
+    expect(problemsApi.getRevision).toHaveBeenCalledWith('source-locked', 'pinned');
+    await user.click(screen.getByTestId('group-try-solve'));
+    expect(screen.getByTestId('markdown-editor-textarea')).toHaveValue('My essay');
+    expect(screen.queryByTestId('objective-grade-card')).not.toBeInTheDocument();
+  });
+
+  it('retains unsaved inline edits and regrades a changed key, but invalidates only the changed question when option content changes', async () => {
+    const user = userEvent.setup();
+    render(workbench([inline('one', choiceConfig), inline('two', { kind: 'true_false', answer_key: true })]));
+    await user.click(screen.getByTestId('member-edit-inline-0'));
+    fireEvent.change(screen.getByTestId('inline-editor-stem-one'), { target: { value: 'Edited **stem**' } });
+    expect(screen.getByTestId('preview-member-one')).toHaveTextContent('Edited stem');
+    await user.click(screen.getByTestId('group-try-open'));
+    expect(screen.getByTestId('group-try-view')).toHaveTextContent('Edited stem');
+    await user.click(await screen.findByTestId('objective-option-alpha'));
+    await user.click(screen.getByTestId('objective-tf-true'));
+    await user.click(screen.getByTestId('group-try-close'));
+    expect(screen.getByTestId('inline-editor-stem-one')).toHaveValue('Edited **stem**');
+    fireEvent.change(screen.getByTestId('member-points-input-0'), { target: { value: '30' } });
+    await user.click(within(screen.getByTestId('inline-member-editor-one')).getAllByRole('radio')[1]);
+    fireEvent.change(screen.getByDisplayValue('Private rationale'), { target: { value: 'New rationale' } });
+    await user.click(screen.getByTestId('member-edit-inline-0'));
+    await user.click(screen.getByTestId('group-publish-btn'));
+    expect(screen.getByTestId('group-error-alert')).toHaveTextContent('1');
+    expect(authoringApi.updateDraft).not.toHaveBeenCalled();
+    expect(authoringApi.publishRevision).not.toHaveBeenCalled();
+    await user.click(screen.getByTestId('group-try-open'));
+    expect(within(screen.getByTestId('objective-option-alpha')).getByRole('radio')).toBeChecked();
+    await user.click(screen.getByTestId('group-try-grade'));
+    expect(screen.getByTestId('group-try-score')).toHaveTextContent('10 / 40');
+    expect(screen.getByTestId('objective-ref-option-beta')).toBeInTheDocument();
+    expect(screen.getByTestId('objective-report-explanation')).toHaveTextContent('New rationale');
+    await user.click(screen.getByTestId('group-try-close'));
+    fireEvent.change(screen.getByTestId('inline-option-one-alpha'), { target: { value: 'New option' } });
+    await user.click(screen.getByTestId('group-try-open'));
+    expect(screen.getByTestId('group-try-reset')).toHaveTextContent('1');
+    expect(within(screen.getByTestId('objective-option-alpha')).getByRole('radio')).not.toBeChecked();
+    expect(within(screen.getByTestId('objective-tf-true')).getByRole('radio')).toBeChecked();
+  });
+
+  it('keeps newer edits across preview and resaves them against the completed child PATCH', async () => {
+    const user = userEvent.setup();
+    const saved = {
+      ...MOCK_LIBRARY_PROBLEMS[0], id: 'source-one', title: 'Title one', statement_md: 'Submitted stem',
+      draft_config: choiceConfig, draft_version: 7,
+    };
+    let complete!: () => void;
+    vi.mocked(authoringApi.updateDraft)
+      .mockReturnValueOnce(new Promise((resolve) => { complete = () => resolve({ problem: saved }); }))
+      .mockResolvedValueOnce({ problem: {
+        ...saved, statement_md: 'Newer stem', draft_config: { ...choiceConfig, answer_key: 'beta' }, draft_version: 8,
+      } });
+    render(workbench([inline('one', choiceConfig), inline('two', { kind: 'true_false', answer_key: true })]));
+    await user.click(screen.getByTestId('member-edit-inline-0'));
+    fireEvent.change(screen.getByTestId('inline-editor-stem-one'), { target: { value: 'Submitted stem' } });
+    await user.click(screen.getByTestId('inline-editor-save-one'));
+    expect(authoringApi.updateDraft).toHaveBeenCalledWith('source-one', expect.objectContaining({
+      statement_md: 'Submitted stem', expected_draft_version: 3,
+    }));
+
+    await user.click(screen.getByTestId('group-try-open'));
+    expect(screen.getByTestId('group-try-view')).toHaveTextContent('Submitted stem');
+    await user.click(screen.getByTestId('group-try-close'));
+    expect(screen.getByTestId('inline-editor-stem-one')).toBeEnabled();
+    fireEvent.change(screen.getByTestId('inline-editor-stem-one'), { target: { value: 'Newer stem' } });
+    await user.click(within(screen.getByTestId('inline-member-editor-one')).getAllByRole('radio')[1]);
+    await user.click(screen.getByTestId('member-move-up-1'));
+    await user.click(screen.getByTestId('member-edit-inline-0'));
+    fireEvent.change(screen.getByTestId('inline-editor-stem-two'), { target: { value: 'Other unsaved stem' } });
+    expect(screen.getByTestId('inline-editor-save-two')).toBeDisabled();
+    await user.click(screen.getByTestId('member-edit-inline-1'));
+    expect(screen.getByTestId('inline-editor-save-one')).toBeDisabled();
+    expect(authoringApi.updateDraft).toHaveBeenCalledTimes(1);
+
+    complete();
+    await waitFor(() => expect(screen.getByTestId('inline-editor-save-one')).toBeEnabled());
+    expect(within(screen.getByTestId('group-member-card-1')).getByTestId('inline-editor-stem-one')).toHaveValue('Newer stem');
+    expect(screen.getByTestId('preview-member-one')).toHaveTextContent('Newer stem');
+    expect(screen.getByTestId('preview-member-two')).toHaveTextContent('Other unsaved stem');
+    await user.click(screen.getByTestId('inline-editor-save-one'));
+    expect(authoringApi.updateDraft).toHaveBeenLastCalledWith('source-one', expect.objectContaining({
+      statement_md: 'Newer stem', expected_draft_version: 7, draft_config: { ...choiceConfig, answer_key: 'beta' },
+    }));
+    expect(screen.queryByTestId('inline-member-editor-one')).not.toBeInTheDocument();
+    await user.click(screen.getByTestId('group-save-btn'));
+    expect(screen.getByTestId('inline-editor-stem-two')).toHaveValue('Other unsaved stem');
+    expect(authoringApi.replaceGroupMembers).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { config: {} },
+    { config: { points: 5, options: [{ option_id: 'unfinished', note: 'Keep this' }], custom: { enabled: true } } },
+  ])('edits only the explanation of an incomplete objective draft: $config', async ({ config }) => {
+    const user = userEvent.setup();
+    render(workbench([inline('empty', config)]));
+    await user.click(screen.getByTestId('member-edit-inline-0'));
+    const editor = within(screen.getByTestId('inline-member-editor-empty'));
+    expect(editor.getByText(/请先选择客观题题型|Select an objective question type/)).toBeVisible();
+    expect(editor.queryByRole('radio')).not.toBeInTheDocument();
+    await user.type(editor.getByRole('textbox', { name: /题目解析|Explanation/ }), 'Rationale');
+    await user.click(editor.getByTestId('inline-editor-save-empty'));
+    expect(vi.mocked(authoringApi.updateDraft).mock.calls[0][1].draft_config).toStrictEqual({
+      ...config, explanation_md: 'Rationale',
+    });
+  });
+
+  it('initializes single choice only when selected explicitly on a blank draft', async () => {
+    const user = userEvent.setup();
+    render(workbench([inline('empty', {})]));
+    await user.click(screen.getByTestId('member-edit-inline-0'));
+    const editor = within(screen.getByTestId('inline-member-editor-empty'));
+    await user.type(editor.getByRole('textbox', { name: /题目解析|Explanation/ }), 'Rationale');
+    await user.click(editor.getByRole('button', { name: /单选题|Single Choice/, pressed: false }));
+    expect(editor.getByRole('button', { name: /单选题|Single Choice/, pressed: true })).toBeVisible();
+    expect(editor.getAllByRole('radio')[0]).toBeEnabled();
+    await user.click(editor.getByTestId('inline-editor-save-empty'));
+    expect(authoringApi.updateDraft).toHaveBeenCalledWith('source-empty', expect.objectContaining({
+      draft_config: expect.objectContaining({ kind: 'single_choice', explanation_md: 'Rationale' }),
+    }));
+  });
+
+  it('synchronizes typed, repeated and removed blanks without inventing a default blank or grading incomplete keys', async () => {
+    const user = userEvent.setup();
+    render(workbench([inline('fill', { kind: 'fill_blank' }, { source_statement_md: '' })]));
+    await user.click(screen.getByTestId('member-edit-inline-0'));
+    expect(screen.queryByTestId(/inline-blank-fill-/)).not.toBeInTheDocument();
+    const stem = screen.getByTestId('inline-editor-stem-fill');
+    fireEvent.change(stem, { target: { value: 'A {{x}} B {{y}} C {{x}}' } });
+    expect(screen.getAllByTestId(/inline-blank-fill-/)).toHaveLength(2);
+    fireEvent.change(stem, { target: { value: 'A {{x}} B {{x}}' } });
+    expect(screen.queryByTestId('inline-blank-fill-y')).not.toBeInTheDocument();
+    await user.click(screen.getByTestId('group-try-open'));
+    await user.type(within(await screen.findByTestId('objective-blank-x')).getByRole('textbox'), 'second');
+    await user.click(screen.getByTestId('group-try-grade'));
+    expect(screen.queryByTestId('group-try-score')).not.toBeInTheDocument();
+    expect(screen.getByTestId('group-try-skipped')).toHaveTextContent(/1.*10/);
+    await user.click(screen.getByTestId('group-try-close'));
+    await user.type(screen.getByTestId('inline-blank-fill-x'), 'first | second');
+    await user.click(screen.getByTestId('group-try-open'));
+    await user.click(screen.getByTestId('group-try-grade'));
+    expect(screen.getByTestId('group-try-score')).toHaveTextContent('10 / 10');
+    await user.click(screen.getByTestId('group-try-close'));
+    await user.click(screen.getByTestId('inline-insert-blank-fill'));
+    expect(screen.getByTestId('inline-blank-fill-blank_1')).toBeInTheDocument();
+    await user.click(screen.getByTestId('inline-editor-save-fill'));
+    expect(authoringApi.updateDraft).toHaveBeenCalledWith('source-fill', expect.objectContaining({
+      expected_draft_version: 3,
+      draft_config: expect.objectContaining({
+        blanks: expect.arrayContaining([
+          expect.objectContaining({ blank_id: 'x', accepted_answers: ['first', 'second'] }),
+          expect.objectContaining({ blank_id: 'blank_1', accepted_answers: [] }),
+        ])
+      }),
+    }));
+  });
+
+  it('isolates pinned plugin content from its private config and lazy-loads the real sandboxed slot', async () => {
+    const user = userEvent.setup();
+    const plugin = {
+      ...MOCK_PLUGINS[1], plugin_id: 'thirdparty.sim_slots',
+      manifest: { problem_config_schema: { properties: { prompt: { 'x-student-visible': true } } } },
+    };
+    const slot = inline('custom', {}, {
+      source_plugin_id: plugin.plugin_id, source_visibility_scope: 'library', source_statement_md: undefined,
+      pinned_source_revision_id: 'frozen', latest_source_revision_id: 'newer',
+    });
+    vi.mocked(problemsApi.getRevision).mockResolvedValue({
+      revision: {
+        problem_id: 'source-custom', id: 'frozen', revision_no: 1, title: 'Slot', statement_md: 'Frozen prompt',
+        plugin_id: plugin.plugin_id, plugin_version: '1.0.0', created_at: '2026-06-01',
+        public_problem_config: { prompt: 'Visible' },
+        problem_config: { prompt: 'Private prompt', grading_notes: 'Private' },
+      }
+    });
+    vi.mocked(problemsApi.getPluginUIDescriptor).mockResolvedValue({
+      plugin_id: plugin.plugin_id, requested_version: '1.0.0', resolved_version: '1.0.0',
+      execution_mode: 'staged_dag', display_name: 'Simulator', answer_payload_schema: { type: 'object' },
+      ui_slots: { answer_input: { entry: 'answer.html', mode: 'replace' } },
+    });
+    const sources = [{ ...slot, localKey: 'custom' }, {
+      ...inline('fill', {
+        kind: 'fill_blank', explanation_md: 'Secret', blanks: [{ blank_id: 'x', accepted_answers: ['Secret'], extra_key: 'Secret' }],
+      }), localKey: 'fill'
+    }];
+    const projected = renderHook(() => useGroupPreview('g', sources, [plugin], 'edit'), { wrapper: LocaleProvider });
+    await waitFor(() => expect(projected.result.current.questions[0].public_problem_config).toEqual({ prompt: 'Visible' }));
+    expect(projected.result.current.questions[0]).not.toHaveProperty('problem_config');
+    expect(projected.result.current.questions[1].public_problem_config).toEqual({
+      kind: 'fill_blank', points: 10, blanks: [{ blank_id: 'x' }],
+    });
+    projected.unmount();
+    render(workbench([slot], [plugin]));
+    expect(await screen.findByText('Frozen prompt')).toBeInTheDocument();
+    await user.click(screen.getByTestId('group-try-open'));
+    expect(await screen.findByTestId('member-collapsed-hint-custom')).toBeInTheDocument();
+    expect(screen.queryByTestId('plugin-slot-iframe-answer_input')).not.toBeInTheDocument();
+    await user.click(screen.getByTestId('toggle-member-custom'));
+    expect(screen.getByTestId('plugin-slot-iframe-answer_input')).toHaveAttribute('sandbox', 'allow-scripts');
+    expect(screen.getByTestId('group-try-view')).toHaveTextContent('Frozen prompt');
+  });
+
+  it('distinguishes incomplete inline stems from legacy published items and retries only a failed descriptor', async () => {
+    const user = userEvent.setup();
+    vi.mocked(problemsApi.getPluginUIDescriptor).mockRejectedValueOnce(new Error('Temporary failure'));
+    render(workbench([
+      inline('unfinished', choiceConfig, { source_statement_md: '  ' }),
+      inline('legacy', {}, {
+        source_visibility_scope: 'library', pinned_source_revision_id: 'legacy-pin',
+        pinned_revision_title: 'Legacy title', source_statement_md: '',
+        source_public_config: { kind: 'true_false' },
+      }),
+    ]));
+    await user.click(screen.getByTestId('group-try-open'));
+    const retry = await screen.findByTestId('retry-member-legacy');
+    expect(screen.queryByTestId('retry-member-unfinished')).not.toBeInTheDocument();
+    expect(screen.getByTestId('group-try-view')).not.toHaveTextContent('selected_option_id');
+    await user.click(retry);
+    expect(await screen.findByTestId('objective-tf-false')).toBeInTheDocument();
+    expect(screen.getByTestId('group-member-card-legacy')).toHaveTextContent('Legacy title');
+    expect(screen.queryByTestId('objective-option-alpha')).not.toBeInTheDocument();
+  });
+
+  it('retries a failed pinned revision in place and invalidates only that answer on a version change', async () => {
+    const user = userEvent.setup();
+    const local = inline('local', { kind: 'true_false', answer_key: false });
+    const library = inline('bank', {}, {
+      source_visibility_scope: 'library', source_problem_id: 'p-obj-1',
+      pinned_source_revision_id: 'rev-obj-1', latest_source_revision_id: 'rev-obj-2',
+    });
+    vi.mocked(problemsApi.getRevision).mockRejectedValueOnce(new Error('No network'));
+    const view = render(workbench([library, local]));
+    await user.click(screen.getByTestId('group-try-open'));
+    await user.click(await screen.findByTestId('objective-tf-false'));
+    expect(screen.getByTestId('group-try-view')).not.toHaveTextContent('selected_option_id');
+    await user.click(screen.getByTestId('retry-member-bank'));
+    await user.click(await screen.findByTestId('objective-option-alpha'));
+    await user.click(screen.getByTestId('group-try-close'));
+    view.rerender(workbench([{
+      ...library, pinned_source_revision_id: 'rev-obj-2', source_statement_md: 'Q1 stem',
+      source_public_config: { kind: 'single_choice', options: [...choiceConfig.options].reverse() },
+    }, local]));
+    await user.click(screen.getByTestId('group-try-open'));
+    expect(screen.getByTestId('group-try-reset')).toHaveTextContent('1');
+    expect(within(screen.getByTestId('objective-option-alpha')).getByRole('radio')).not.toBeChecked();
+    expect(within(screen.getByTestId('objective-tf-false')).getByRole('radio')).toBeChecked();
   });
 
   it('lists Problem Groups with member count & plugin breakdown badges and creates a new Problem Group from AuthoringProblemsPage', async () => {
