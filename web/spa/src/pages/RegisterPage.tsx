@@ -1,84 +1,47 @@
-import { useEffect, useState, type FormEvent } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
-import * as authApi from '../api/auth';
+import { useState, type FormEvent } from 'react';
+import { Link, Navigate, useLocation } from 'react-router-dom';
+import { register } from '../api/auth';
 import { ApiError } from '../api/client';
 import { AuthLayout } from '../components/layout/AuthLayout';
+import { useUnsavedChanges } from '../components/ui/Dialog';
+import { PersistentError } from '../components/ui/Feedback';
 import { useAuth } from '../contexts/AuthContext';
 import { useLocale } from '../contexts/LocaleContext';
+import { useRegistration } from './useRegistration';
 
 export function RegisterPage() {
   const { setSessionNotice } = useAuth();
   const { t } = useLocale();
-  const navigate = useNavigate();
   const { state } = useLocation();
-
-  const [selfRegEnabled, setSelfRegEnabled] = useState<boolean | null>(null);
+  const registration = useRegistration();
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [registered, setRegistered] = useState(false);
+  const [validate, setValidate] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const dirty = !!(username || email || displayName || password || confirmPassword);
+  useUnsavedChanges(!!registration.enabled && !registered && dirty, undefined, submitting);
 
-  useEffect(() => {
-    let active = true;
-    authApi
-      .getAuthConfig()
-      .then((cfg) => {
-        if (active) setSelfRegEnabled(cfg.self_registration_enabled);
-      })
-      .catch(() => {
-        if (active) setSelfRegEnabled(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
+  if (registered) return <Navigate to="/login" replace state={{ from: state?.from, prefillUsername: username.trim() }} />;
 
-  async function handleSubmit(e: FormEvent) {
-    e.preventDefault();
-    setErrorMsg(null);
-
-    if (!username.trim() || !email.trim() || !password) {
-      setErrorMsg(t('auth.requiredFields'));
-      return;
-    }
-    if (password.length < 8) {
-      setErrorMsg(t('auth.passwordTooShort'));
-      return;
-    }
-    if (password !== confirmPassword) {
-      setErrorMsg(t('auth.passwordMismatch'));
-      return;
-    }
-
+  async function handleSubmit(event: FormEvent) {
+    event.preventDefault();
+    setError(null);
+    setValidate(true);
+    if (!username.trim() || !email.trim() || password.length < 8 || password !== confirmPassword) return;
     setSubmitting(true);
     try {
-      await authApi.register({
-        username: username.trim(),
-        email: email.trim(),
-        display_name: displayName.trim() || undefined,
-        password,
-      });
+      await register({ username: username.trim(), email: email.trim(), display_name: displayName.trim() || undefined, password });
       setSessionNotice('registered');
-      navigate('/login', {
-        replace: true,
-        state: { from: state?.from, prefillUsername: username.trim() },
-      });
+      setRegistered(true);
     } catch (err) {
-      if (err instanceof ApiError) {
-        if (err.code === 'SELF_REGISTRATION_DISABLED') {
-          setSelfRegEnabled(false);
-          setErrorMsg(t('auth.selfRegistrationDisabledTitle'));
-        } else if (err.code === 'CONFLICT') {
-          setErrorMsg(t('auth.conflictError'));
-        } else {
-          setErrorMsg(err.message || t('common.unknownError'));
-        }
-      } else {
-        setErrorMsg(t('common.networkError'));
-      }
+      if (err instanceof ApiError && err.code === 'SELF_REGISTRATION_DISABLED') registration.disable();
+      else if (err instanceof ApiError && err.code === 'CONFLICT') setError(t('auth.conflictError'));
+      else setError(err instanceof ApiError ? err.message : t('common.networkError'));
     } finally {
       setSubmitting(false);
     }
@@ -90,193 +53,54 @@ export function RegisterPage() {
         <header>
           <h1>{t('auth.registerTitle')}</h1>
         </header>
-
-        <div>
-          {selfRegEnabled === null && (
-            <p style={{ margin: 0, color: 'var(--text-muted)' }}>{t('common.loading')}</p>
-          )}
-
-          {selfRegEnabled === false && (
-            <div>
-              <div className="alert alert-warn" role="status" style={{ marginBottom: '16px' }}>
-                <div style={{ fontWeight: 700, marginBottom: '4px' }}>
-                  {t('auth.selfRegistrationDisabledTitle')}
-                </div>
-                <div>{t('auth.selfRegistrationDisabledBody')}</div>
-              </div>
-              <Link to="/login" state={state} className="btn btn-primary" style={{ width: '100%' }}>
-                {t('auth.goToLogin')}
-              </Link>
+        {registration.failed ? <PersistentError message={t('account.registrationError')} onRetry={registration.retry} />
+          : registration.enabled === null ? <p role="status">{t('common.loading')}</p>
+          : !registration.enabled ? (
+            <div className="alert alert-warn" role="status">
+              <strong>{t('auth.selfRegistrationDisabledTitle')}</strong>
+              <div>{t('auth.selfRegistrationDisabledBody')}</div>
             </div>
+          ) : (
+            <form className="account-form" onSubmit={handleSubmit} noValidate>
+              <label>{t('auth.registerUsernameLabel')}
+                <input id="reg-username" type="text" autoComplete="username" className="input" required
+                  placeholder={t('auth.registerUsernamePlaceholder')} value={username} disabled={submitting}
+                  aria-invalid={validate && !username.trim()} aria-describedby="username-error"
+                  onChange={e => setUsername(e.target.value)} />
+              </label>
+              <PersistentError id="username-error" message={validate && !username.trim() ? t('auth.requiredFields') : null} />
+              <label>{t('auth.emailLabel')}
+                <input id="reg-email" type="email" autoComplete="email" className="input" required
+                  placeholder={t('auth.emailPlaceholder')} value={email} disabled={submitting}
+                  aria-invalid={validate && !email.trim()} aria-describedby="email-error"
+                  onChange={e => setEmail(e.target.value)} />
+              </label>
+              <PersistentError id="email-error" message={validate && !email.trim() ? t('auth.requiredFields') : null} />
+              <label>{t('auth.displayNameLabel')}
+                <input id="reg-display-name" type="text" className="input" placeholder={t('auth.displayNamePlaceholder')}
+                  value={displayName} disabled={submitting} onChange={e => setDisplayName(e.target.value)} />
+              </label>
+              <label>{t('auth.passwordLabel')}
+                <input id="reg-password" type="password" className="input" autoComplete="new-password" required
+                  placeholder={t('auth.passwordPlaceholder')} value={password} disabled={submitting}
+                  aria-invalid={validate && password.length < 8} aria-describedby="password-error"
+                  onChange={e => setPassword(e.target.value)} />
+              </label>
+              <PersistentError id="password-error" message={validate && password.length < 8 ? t('auth.passwordTooShort') : null} />
+              <label>{t('auth.confirmPasswordLabel')}
+                <input id="reg-confirm-password" type="password" className="input" autoComplete="new-password" required
+                  placeholder={t('auth.confirmPasswordPlaceholder')} value={confirmPassword} disabled={submitting}
+                  aria-invalid={validate && password !== confirmPassword} aria-describedby="repeat-error"
+                  onChange={e => setConfirmPassword(e.target.value)} />
+              </label>
+              <PersistentError id="repeat-error" message={validate && password !== confirmPassword ? t('auth.passwordMismatch') : null} />
+              <PersistentError message={error} />
+              <button type="submit" className="btn btn-primary" disabled={submitting}>
+                {t(submitting ? 'auth.registering' : 'auth.registerButton')}
+              </button>
+            </form>
           )}
-
-          {selfRegEnabled === true && (
-            <>
-              {errorMsg && (
-                <div className="alert alert-err" role="alert" style={{ marginBottom: '14px' }}>
-                  {errorMsg}
-                </div>
-              )}
-
-              <form onSubmit={handleSubmit} noValidate>
-                <div style={{ marginBottom: '12px' }}>
-                  <label
-                    htmlFor="reg-username"
-                    style={{
-                      display: 'block',
-                      fontSize: '13.5px',
-                      fontWeight: 600,
-                      color: 'var(--text-muted)',
-                      marginBottom: '5px',
-                    }}
-                  >
-                    {t('auth.registerUsernameLabel')}
-                  </label>
-                  <input
-                    id="reg-username"
-                    type="text"
-                    autoComplete="username"
-                    className="input"
-                    placeholder={t('auth.registerUsernamePlaceholder')}
-                    value={username}
-                    onChange={(e) => setUsername(e.target.value)}
-                    disabled={submitting}
-                    required
-                  />
-                </div>
-
-                <div style={{ marginBottom: '12px' }}>
-                  <label
-                    htmlFor="reg-email"
-                    style={{
-                      display: 'block',
-                      fontSize: '13.5px',
-                      fontWeight: 600,
-                      color: 'var(--text-muted)',
-                      marginBottom: '5px',
-                    }}
-                  >
-                    {t('auth.emailLabel')}
-                  </label>
-                  <input
-                    id="reg-email"
-                    type="email"
-                    autoComplete="email"
-                    className="input"
-                    placeholder={t('auth.emailPlaceholder')}
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    disabled={submitting}
-                    required
-                  />
-                </div>
-
-                <div style={{ marginBottom: '12px' }}>
-                  <label
-                    htmlFor="reg-display-name"
-                    style={{
-                      display: 'block',
-                      fontSize: '13.5px',
-                      fontWeight: 600,
-                      color: 'var(--text-muted)',
-                      marginBottom: '5px',
-                    }}
-                  >
-                    {t('auth.displayNameLabel')}
-                  </label>
-                  <input
-                    id="reg-display-name"
-                    type="text"
-                    className="input"
-                    placeholder={t('auth.displayNamePlaceholder')}
-                    value={displayName}
-                    onChange={(e) => setDisplayName(e.target.value)}
-                    disabled={submitting}
-                  />
-                </div>
-
-                <div style={{ marginBottom: '12px' }}>
-                  <label
-                    htmlFor="reg-password"
-                    style={{
-                      display: 'block',
-                      fontSize: '13.5px',
-                      fontWeight: 600,
-                      color: 'var(--text-muted)',
-                      marginBottom: '5px',
-                    }}
-                  >
-                    {t('auth.passwordLabel')}
-                  </label>
-                  <input
-                    id="reg-password"
-                    type="password"
-                    autoComplete="new-password"
-                    className="input"
-                    placeholder={t('auth.passwordPlaceholder')}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    disabled={submitting}
-                    required
-                  />
-                </div>
-
-                <div style={{ marginBottom: '18px' }}>
-                  <label
-                    htmlFor="reg-confirm-password"
-                    style={{
-                      display: 'block',
-                      fontSize: '13.5px',
-                      fontWeight: 600,
-                      color: 'var(--text-muted)',
-                      marginBottom: '5px',
-                    }}
-                  >
-                    {t('auth.confirmPasswordLabel')}
-                  </label>
-                  <input
-                    id="reg-confirm-password"
-                    type="password"
-                    autoComplete="new-password"
-                    className="input"
-                    placeholder={t('auth.confirmPasswordPlaceholder')}
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                    disabled={submitting}
-                    required
-                  />
-                </div>
-
-                <button
-                  type="submit"
-                  className="btn btn-primary"
-                  style={{ width: '100%' }}
-                  disabled={submitting}
-                >
-                  {submitting ? t('auth.registering') : t('auth.registerButton')}
-                </button>
-              </form>
-
-              <div
-                style={{
-                  marginTop: '16px',
-                  paddingTop: '14px',
-                  borderTop: '1px solid var(--border)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  fontSize: '13.5px',
-                  color: 'var(--text-muted)',
-                }}
-              >
-                <span>{t('auth.haveAccountPrompt')}</span>
-                <Link to="/login" state={state} style={{ color: 'var(--accent)', fontWeight: 600 }}>
-                  {t('auth.goToLogin')}
-                </Link>
-              </div>
-            </>
-          )}
-        </div>
+        <p>{registration.enabled && t('auth.haveAccountPrompt')} <Link to="/login" state={state}>{t('auth.goToLogin')}</Link></p>
       </section>
     </AuthLayout>
   );

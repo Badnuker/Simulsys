@@ -30,7 +30,6 @@ export const NAV_GROUPS: readonly NavGroupDef[] = [
       { id: 'problems', to: '/problems', labelKey: 'nav.items.problems', roles: ALL_ROLES },
       { id: 'assessments', to: '/assessments', labelKey: 'nav.items.assessments', roles: ALL_ROLES },
       { id: 'submissions', to: '/submissions', labelKey: 'nav.items.submissions', roles: ALL_ROLES },
-      { id: 'profile', to: '/profile', labelKey: 'nav.items.profile', roles: ALL_ROLES },
     ],
   },
   {
@@ -85,6 +84,7 @@ export function resolveBreadcrumb(pathname: string): {
   groupLabelKey: TranslationKey | null;
   itemLabelKey: TranslationKey | null;
 } {
+  if (pathname === '/profile') return { groupLabelKey: null, itemLabelKey: 'nav.items.profile' };
   for (const group of NAV_GROUPS) {
     for (const item of group.items) {
       if (pathname === item.to || pathname.startsWith(`${item.to}/`)) {

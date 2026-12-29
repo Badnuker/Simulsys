@@ -103,6 +103,18 @@ describe('Auth flows (Login & Controlled Self-Registration)', () => {
     );
   });
 
+  it('offers recovery rather than claiming registration is disabled on a configuration failure', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(jsonRes({}, 401))
+      .mockRejectedValueOnce(new TypeError('offline'))
+      .mockResolvedValueOnce(jsonRes({ self_registration_enabled: true }));
+    renderApp(['/register']);
+    expect(await screen.findByRole('alert')).toHaveTextContent('网络连接异常');
+    expect(screen.queryByText('当前未开放自注册')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '重试' }));
+    expect(await screen.findByLabelText('用户名')).toBeVisible();
+  });
   it('blocks /register form when self_registration_enabled is false', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input.toString();

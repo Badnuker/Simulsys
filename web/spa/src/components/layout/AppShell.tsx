@@ -1,11 +1,13 @@
-import { useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import type { AssessmentCollaboration } from '../../api/assessments';
-import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
 import { useLocale } from '../../contexts/LocaleContext';
 import { useCountdown } from '../../contexts/CountdownContext';
 import type { TranslationKey } from '../../i18n';
-import { ClockIcon, LogoutIcon } from '../icons/Icons';
+import { ClockIcon, KeyIcon, LogoutIcon, ShieldIcon, SunIcon, UserIcon } from '../icons/Icons';
+import { ConfirmDialog } from '../ui/Dialog';
+import { Menu, MenuItem, MenuSeparator } from '../ui/Menu';
 import { DisplayControls } from './DisplayControls';
 import { getNavGroupsForRole, resolveBreadcrumb } from './navigation';
 
@@ -13,7 +15,6 @@ const navPaths: Record<string, string> = {
   problems: 'M12 6Q8 3 2 5v14q6-2 10 1 4-3 10-1V5q-6-2-10 1v14',
   assessments: 'M9 5H5v16h14V5h-4M9 3h6v4H9zM8 12h8m-8 4h5',
   submissions: 'M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v6l3 2',
-  profile: 'M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM4 21v-2a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v2',
   authoringProblems: 'M13 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-8M18 2l4 4-10 10-5 1 1-5Z',
   authoringAssessments: 'M4 5h16v16H4zM8 3v4m8-4v4M4 10h16m-12 5h4m-2-2v4',
   review: 'M14 3H5v18h14V8ZM14 3v5h5M8 14l3 3 5-6',
@@ -46,7 +47,10 @@ export function AppShell({ children, countdownSlot, collaboration }: AppShellPro
   const location = useLocation();
   const countdown = useCountdown();
   const navigate = useNavigate();
+  const avatar = useRef<HTMLButtonElement>(null);
+  const [confirmLogout, setConfirmLogout] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
+  const [logoutFailed, setLogoutFailed] = useState(false);
   const [expanded, setExpanded] = useState(readSidebarExpanded);
 
   if (!user) return null;
@@ -68,9 +72,12 @@ export function AppShell({ children, countdownSlot, collaboration }: AppShellPro
 
   async function handleLogout() {
     setLoggingOut(true);
+    setLogoutFailed(false);
     try {
       await logout();
       navigate('/login', { replace: true });
+    } catch {
+      setLogoutFailed(true);
     } finally {
       setLoggingOut(false);
     }
@@ -96,13 +103,33 @@ export function AppShell({ children, countdownSlot, collaboration }: AppShellPro
             </div>
           ))}
         </nav>
-        <div className="va-account" title={expanded ? undefined : `${displayName} · @${user.username}`}>
-          <span className="va-avatar" aria-hidden="true">{displayName.match(/^./u)?.[0]}</span>
-          <div>
-            <strong>{displayName}</strong>
-            <span>@{user.username}</span>
-          </div>
-        </div>
+        <Menu side="right" label={<>@{user.username} · <span>{t(roleLabelKey)}</span></>} trigger={
+          <button ref={avatar} type="button" className="va-account" data-testid="account-menu"
+            aria-label={`${t('account.menu')} · ${displayName}`} title={`${t('account.menu')} · ${displayName}`}>
+            <span className="va-avatar" aria-hidden="true">{displayName.match(/^./u)?.[0]}</span>
+            <div>
+              <strong>{displayName}</strong>
+              <span>@{user.username}</span>
+            </div>
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true">
+              <path d="m5 6 3-3 3 3m-6 4 3 3 3-3" />
+            </svg>
+          </button>
+        }>
+          <MenuSeparator />
+          <MenuItem asChild><Link to="/profile#profile"><UserIcon />{t('account.profile')}</Link></MenuItem>
+          <MenuItem asChild><Link to="/profile#security"><ShieldIcon />{t('account.security')}</Link></MenuItem>
+          <MenuItem asChild><Link to="/profile#tokens"><KeyIcon />{t('account.tokens')}</Link></MenuItem>
+          <MenuItem asChild><Link to="/profile#preferences"><SunIcon />{t('account.preferences')}</Link></MenuItem>
+          <MenuSeparator />
+          <MenuItem danger onSelect={() => { setLogoutFailed(false); setConfirmLogout(true); }} data-testid="logout-button">
+            <LogoutIcon />{t('topbar.signOut')}
+          </MenuItem>
+        </Menu>
+        <ConfirmDialog open={confirmLogout} onClose={() => setConfirmLogout(false)} returnFocus={avatar}
+          title={t('topbar.signOut')} description={t('account.logoutHint')} busy={loggingOut}
+          error={logoutFailed ? t('account.logoutFailed') : null}
+          confirmLabel={t('topbar.signOut')} onConfirm={handleLogout} />
       </aside>
 
       <div className="va-main">
@@ -133,12 +160,7 @@ export function AppShell({ children, countdownSlot, collaboration }: AppShellPro
               <span>{countdownSlot ?? (countdown.expired ? t('assessments.countdownExpiredShort') :
                 (countdown.formatted ?? t('topbar.countdownPlaceholder')))}</span>
             </div>
-            <span className="va-role">{t(roleLabelKey)}</span>
             <DisplayControls />
-            <button type="button" className="va-tool" data-testid="logout-button" onClick={handleLogout}
-              disabled={loggingOut} title={t('topbar.signOut')} aria-label={t('topbar.signOut')}>
-              <LogoutIcon size={17} />
-            </button>
           </div>
         </header>
         <main className="va-content">{children}</main>

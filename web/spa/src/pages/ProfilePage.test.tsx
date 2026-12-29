@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -44,7 +44,7 @@ describe('ProfilePage (Change Password & PAT Lifecycle)', () => {
         name: 'Existing CLI Token',
         token_prefix: 'sim_pat_exist1',
         scopes: ['problems:read'],
-        expires_at: '2027-01-01T00:00:00Z',
+        expires_at: '2099-01-01T00:00:00Z',
         created_at: '2026-06-01T10:00:00Z',
       },
     ];
@@ -77,7 +77,7 @@ describe('ProfilePage (Change Password & PAT Lifecycle)', () => {
           name: body.name,
           token_prefix: 'sim_pat_new999',
           scopes: body.scopes,
-          expires_at: '2027-06-01T00:00:00Z',
+          expires_at: '2099-06-01T00:00:00Z',
           created_at: '2026-12-07T10:00:00Z',
         };
         tokens.unshift(created);
@@ -105,14 +105,24 @@ describe('ProfilePage (Change Password & PAT Lifecycle)', () => {
     await screen.findByText('Existing CLI Token');
     expect(screen.getByText('sim_pat_exist1')).toBeInTheDocument();
 
-    // Create a new PAT
+    const issue = screen.getByRole('button', { name: '签发新令牌' });
+    await user.click(issue);
     await user.type(screen.getByLabelText('令牌名称'), 'CI Grading Bot');
+    await user.keyboard('{Escape}');
+    const discard = await screen.findByRole('alertdialog');
+    await waitFor(() => expect(within(discard).getByRole('button', { name: '取消' })).toHaveFocus());
+    await user.keyboard('{Escape}');
+    expect(screen.getByLabelText('令牌名称')).toHaveValue('CI Grading Bot');
+    expect(screen.queryByRole('checkbox', { name: /admin/ })).not.toBeInTheDocument();
     await user.click(screen.getByLabelText(/problems:read/));
     await user.click(screen.getByLabelText(/submissions:write/));
     await user.click(screen.getByRole('button', { name: '创建令牌' }));
 
     // One-time plaintext token is displayed
-    await screen.findByText('sim_pat_new999_full_plaintext_secret_once');
+    await screen.findByDisplayValue('sim_pat_new999_full_plaintext_secret_once');
+    await user.click(screen.getByRole('button', { name: '关闭' }));
+    await waitFor(() => expect(issue).toHaveFocus());
+    expect(screen.queryByDisplayValue('sim_pat_new999_full_plaintext_secret_once')).not.toBeInTheDocument();
     expect(screen.getByText('CI Grading Bot')).toBeInTheDocument();
 
     // Verify CSRF header on POST /api/v1/tokens
@@ -122,9 +132,13 @@ describe('ProfilePage (Change Password & PAT Lifecycle)', () => {
     expect(postCall).toBeDefined();
     expect(new Headers(postCall?.[1]?.headers).get('X-CSRF-Token')).toBe('csrf-profile-777');
 
-    // Revoke the existing token via inline confirmation
-    const revokeBtns = screen.getAllByRole('button', { name: '吊销' });
-    await user.click(revokeBtns[revokeBtns.length - 1]);
+    const revoke = within(screen.getByRole('row', { name: /Existing CLI Token/ })).getByRole('button', { name: '吊销' });
+    await user.click(revoke);
+    expect(await screen.findByRole('alertdialog')).toHaveTextContent('Existing CLI Token');
+    await user.click(screen.getByRole('button', { name: '取消' }));
+    await waitFor(() => expect(revoke).toHaveFocus());
+    expect(fetchSpy.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false);
+    await user.click(revoke);
     await user.click(screen.getByRole('button', { name: '确认吊销' }));
 
     await waitFor(() => {
@@ -137,6 +151,40 @@ describe('ProfilePage (Change Password & PAT Lifecycle)', () => {
     await screen.findByText('已吊销');
   });
 
+  it('retries a failed token list, guards dirty preferences and applies only explicit saves', async () => {
+    const user = userEvent.setup();
+    let attempts = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async url => {
+      if (url === '/api/v1/auth/me') {
+        return jsonRes({ user: { id: 'student', username: 'student', global_role: 'student', is_active: true } });
+      }
+      if (url === '/api/v1/tokens') {
+        if (!attempts++) throw new TypeError('offline');
+        return jsonRes({ api_tokens: [] });
+      }
+      return jsonRes({}, 404);
+    });
+    renderProfile();
+    expect(await screen.findByRole('alert')).toHaveTextContent('未能加载令牌列表');
+    expect(screen.queryByText('尚未创建任何个人 API 令牌。')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '重试' }));
+    await screen.findByText('尚未创建任何个人 API 令牌。');
+    const edit = screen.getByRole('button', { name: '偏好设置' });
+    await user.click(edit);
+    await user.selectOptions(screen.getByLabelText('主题'), 'dark');
+    await user.click(screen.getByRole('button', { name: '取消' }));
+    await user.click(screen.getByRole('button', { name: '放弃修改' }));
+    await waitFor(() => expect(edit).toHaveFocus());
+    expect(document.documentElement.dataset.theme).toBe('light');
+    await user.click(edit);
+    await user.selectOptions(screen.getByLabelText('主题'), 'dark');
+    await user.selectOptions(screen.getByLabelText('界面语言'), 'en-US');
+    await user.click(screen.getByRole('button', { name: '保存偏好' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('Preferences updated');
+    await waitFor(() => expect(edit).toHaveFocus());
+    expect(document.documentElement.dataset.theme).toBe('dark');
+    expect(document.documentElement.lang).toBe('en-US');
+  });
   it('changes password with X-CSRF-Token and redirects to /login with confirmation banner', async () => {
     const user = userEvent.setup();
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
@@ -171,11 +219,14 @@ describe('ProfilePage (Change Password & PAT Lifecycle)', () => {
 
     renderProfile();
 
-    await screen.findByText('修改登录密码');
+    await user.click(await screen.findByRole('button', { name: '修改登录密码' }));
     await user.type(screen.getByLabelText('当前密码'), 'OldPass123!');
     await user.type(screen.getByLabelText('新密码'), 'NewStrongPass456!');
     await user.type(screen.getByLabelText('确认新密码'), 'NewStrongPass456!');
     await user.click(screen.getByRole('button', { name: '更新密码' }));
+    const confirm = await screen.findByRole('alertdialog');
+    expect(confirm).toHaveTextContent('当前及历史登录会话将立即失效');
+    await user.click(within(confirm).getByRole('button', { name: '更新密码' }));
 
     await screen.findByText('密码已更新，所有旧会话已失效，请使用新密码重新登录。');
     const pwCall = fetchSpy.mock.calls.find(

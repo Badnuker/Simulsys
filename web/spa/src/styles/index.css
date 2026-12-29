@@ -5,6 +5,7 @@
 @import '@fontsource-variable/jetbrains-mono/index.css';
 @import './tokens.css';
 @import './shell.css';
+@import './interactions.css';
 @import './catalog.css';
 @import './group-solving.css';
 @import './solve.css';

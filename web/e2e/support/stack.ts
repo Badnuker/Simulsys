@@ -204,7 +204,9 @@ export async function loginViaUI(
 }
 
 export async function logoutViaUI(page: Page): Promise<void> {
+  await page.getByTestId('account-menu').click();
   await page.getByTestId('logout-button').click();
+  await page.getByRole('alertdialog').getByRole('button', { name: /退出登录|Sign Out/ }).click();
   await page.waitForURL((u) => u.pathname.endsWith('/login'), { timeout: 15_000 });
 }
 

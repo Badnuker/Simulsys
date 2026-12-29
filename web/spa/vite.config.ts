@@ -20,6 +20,11 @@ function preserveGoEmbedPlaceholder(outDir: string): Plugin {
     name: 'simulsys-preserve-go-embed-placeholder',
     apply: 'build',
     generateBundle() {
+      this.emitFile({
+        type: 'asset',
+        fileName: 'assets/radix-ui-LICENSE.txt',
+        source: fs.readFileSync(path.join(__dirname, 'node_modules/@radix-ui/react-dialog/LICENSE')),
+      });
       for (const font of ['geist', 'geist-mono', 'jetbrains-mono', 'noto-sans-sc']) {
         this.emitFile({
           type: 'asset',

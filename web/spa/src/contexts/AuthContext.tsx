@@ -92,13 +92,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const logout = useCallback(async () => {
-    try {
-      await authApi.logout();
-    } finally {
-      setUser(null);
-      setStatus('unauthenticated');
-      setSessionNotice(null);
-    }
+    await authApi.logout();
+    setUser(null);
+    setStatus('unauthenticated');
+    setSessionNotice(null);
   }, []);
 
   const value = useMemo(

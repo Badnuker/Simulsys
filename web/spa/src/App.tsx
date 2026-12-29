@@ -4,6 +4,7 @@ import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { AppShell } from './components/layout/AppShell';
 import { UnavailablePage } from './components/layout/UnavailablePage';
 import { LatencyRouteObserver } from './components/layout/LatencyRouteObserver';
+import { UnsavedChangesProvider } from './components/ui/Dialog';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { CountdownProvider } from './contexts/CountdownContext';
 import { LocaleProvider, useLocale } from './contexts/LocaleContext';
@@ -289,7 +290,9 @@ export function App() {
         <LocaleProvider>
           <AuthProvider>
             <CountdownProvider>
-              <AppRoutes />
+              <UnsavedChangesProvider>
+                <AppRoutes />
+              </UnsavedChangesProvider>
             </CountdownProvider>
           </AuthProvider>
         </LocaleProvider>

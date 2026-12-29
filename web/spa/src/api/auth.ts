@@ -4,7 +4,7 @@ import type {
   MeResponse,
   RegisterResponse,
 } from '../types/api';
-import { apiClient, clearCsrfToken, setCsrfToken } from './client';
+import { ApiError, apiClient, clearCsrfToken, setCsrfToken } from './client';
 
 export async function getAuthConfig(): Promise<AuthConfigResponse> {
   return apiClient.get<AuthConfigResponse>('/api/v1/auth/config', {
@@ -50,9 +50,10 @@ export async function logout(): Promise<void> {
     await apiClient.post<{ status: string }>('/api/v1/auth/logout', undefined, {
       suppressUnauthorizedRedirect: true,
     });
-  } finally {
-    clearCsrfToken();
+  } catch (error) {
+    if (!(error instanceof ApiError && error.status === 401)) throw error;
   }
+  clearCsrfToken();
 }
 
 export async function changePassword(

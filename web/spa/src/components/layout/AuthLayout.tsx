@@ -8,7 +8,6 @@ export function AuthLayout({ children }: { children: ReactNode }) {
     <div className="auth-layout">
       <div className="auth-brand">
         <strong>{t('brand.title')}</strong>
-        <span>{t('brand.subtitle')}</span>
       </div>
       <header className="va-tools"><DisplayControls /></header>
       <main>{children}</main>

@@ -1,6 +1,7 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import * as authApi from '../api/auth';
+import { PersistentError, Toast } from '../components/ui/Feedback';
+import { useRegistration } from './useRegistration';
 import { ApiError } from '../api/client';
 import { AuthLayout } from '../components/layout/AuthLayout';
 import { useAuth } from '../contexts/AuthContext';
@@ -19,24 +20,9 @@ export function LoginPage() {
 
   const [username, setUsername] = useState(navState?.prefillUsername ?? '');
   const [password, setPassword] = useState('');
-  const [selfRegEnabled, setSelfRegEnabled] = useState<boolean | null>(null);
+  const registration = useRegistration();
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-
-  useEffect(() => {
-    let active = true;
-    authApi
-      .getAuthConfig()
-      .then((cfg) => {
-        if (active) setSelfRegEnabled(cfg.self_registration_enabled);
-      })
-      .catch(() => {
-        if (active) setSelfRegEnabled(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -81,27 +67,15 @@ export function LoginPage() {
         </header>
 
         <div>
-          {sessionNotice === 'registered' && (
-            <div className="alert alert-ok" role="status" style={{ marginBottom: '14px' }}>
-              {t('auth.registerSuccessBanner')}
-            </div>
-          )}
-          {sessionNotice === 'password_changed' && (
-            <div className="alert alert-ok" role="status" style={{ marginBottom: '14px' }}>
-              {t('auth.passwordChangedBanner')}
-            </div>
-          )}
+          {sessionNotice === 'registered' && <Toast message={t('auth.registerSuccessBanner')} />}
+          {sessionNotice === 'password_changed' && <Toast message={t('auth.passwordChangedBanner')} />}
           {sessionNotice === 'expired' && (
             <div className="alert alert-warn" role="status" style={{ marginBottom: '14px' }}>
               {t('auth.sessionExpiredBanner')}
             </div>
           )}
 
-          {errorMsg && (
-            <div className="alert alert-err" role="alert" style={{ marginBottom: '14px' }}>
-              {errorMsg}
-            </div>
-          )}
+          <PersistentError message={errorMsg} />
 
           <form onSubmit={handleSubmit} noValidate>
             <div style={{ marginBottom: '14px' }}>
@@ -171,7 +145,8 @@ export function LoginPage() {
             </button>
           </form>
 
-          {selfRegEnabled === true && (
+          {registration.failed && <PersistentError message={t('account.registrationError')} onRetry={registration.retry} />}
+          {registration.enabled && (
             <div
               style={{
                 marginTop: '16px',

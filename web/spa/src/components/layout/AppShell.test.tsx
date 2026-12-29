@@ -42,14 +42,14 @@ function mockMeFetch(role: GlobalRole) {
   });
 }
 
-function renderShell(role: GlobalRole) {
+function renderShell(role: GlobalRole, review = false) {
   const fetchSpy = mockMeFetch(role);
   render(
     <MemoryRouter initialEntries={['/profile']}>
       <ThemeProvider>
         <LocaleProvider>
           <AuthProvider>
-            <AppShell>
+            <AppShell collaboration={{ manage: false, review }}>
               <div>workspace-content</div>
             </AppShell>
           </AuthProvider>
@@ -73,7 +73,25 @@ describe('AppShell (Variant A role-adaptive sidebar & topbar utilities)', () => 
     expect(within(sidebar).getByText('学习与作答')).toBeInTheDocument();
     expect(within(sidebar).queryByText('题库与评阅')).not.toBeInTheDocument();
     expect(within(sidebar).queryByText('系统运维')).not.toBeInTheDocument();
-    expect(within(sidebar).getByRole('link', { name: '个人中心' })).toBeInTheDocument();
+    expect(within(sidebar).queryByRole('link', { name: '个人中心' })).not.toBeInTheDocument();
+  });
+
+  it('opens account actions by keyboard in both sidebar modes and returns focus on Escape', async () => {
+    const user = userEvent.setup();
+    renderShell('student');
+    const avatar = await screen.findByRole('button', { name: /账号菜单/ });
+    for (const mode of ['展开侧边栏', '收起侧边栏']) {
+      avatar.focus();
+      await user.keyboard('{Enter}');
+      const menu = await screen.findByRole('menu');
+      expect(within(menu).getByText('考生')).toBeVisible();
+      expect(within(menu).getByRole('menuitem', { name: '个人资料' })).toHaveFocus();
+      await user.keyboard('{ArrowDown}');
+      expect(within(menu).getByRole('menuitem', { name: '账号安全' })).toHaveFocus();
+      await user.keyboard('{Escape}');
+      await waitFor(() => expect(avatar).toHaveFocus());
+      await user.click(screen.getByRole('button', { name: mode }));
+    }
   });
 
   it('shows Learning & Authoring nav groups (but not Operations) for instructor role', async () => {
@@ -83,9 +101,34 @@ describe('AppShell (Variant A role-adaptive sidebar & topbar utilities)', () => 
     expect(within(sidebar).getByText('学习与作答')).toBeInTheDocument();
     expect(within(sidebar).getByText('题库与评阅')).toBeInTheDocument();
     expect(within(sidebar).queryByText('系统运维')).not.toBeInTheDocument();
-    expect(within(sidebar).getByRole('link', { name: '人工评阅' })).toBeInTheDocument();
+    expect(within(sidebar).getByRole('link', { name: '活动管理' })).toBeInTheDocument();
+    expect(within(sidebar).queryByRole('link', { name: '人工评阅' })).not.toBeInTheDocument();
   });
 
+  it.each(['student', 'instructor'] as const)('shows review to an authorized %s', async role => {
+    renderShell(role, true);
+    const sidebar = await screen.findByRole('complementary');
+    expect(within(sidebar).getByRole('link', { name: '人工评阅' })).toHaveAttribute('href', '/review');
+    if (role === 'student') expect(within(sidebar).queryByRole('link', { name: '活动管理' })).not.toBeInTheDocument();
+  });
+
+  it('keeps the session on a failed logout and lets the user cancel or retry', async () => {
+    const user = userEvent.setup();
+    const fetch = renderShell('student');
+    const avatar = await screen.findByRole('button', { name: /账号菜单/ });
+    fetch.mockRejectedValueOnce(new TypeError('offline'));
+    await user.click(avatar);
+    await user.click(screen.getByRole('menuitem', { name: '退出登录' }));
+    await user.click(screen.getByRole('button', { name: '退出登录' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('未能退出登录');
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(avatar).toHaveFocus());
+    expect(screen.getByText('workspace-content')).toBeVisible();
+    await user.click(avatar);
+    await user.click(screen.getByRole('menuitem', { name: '退出登录' }));
+    await user.click(screen.getByRole('button', { name: '退出登录' }));
+    await waitFor(() => expect(avatar).not.toBeInTheDocument());
+  });
   it('shows all three nav groups for admin role', async () => {
     renderShell('admin');
 
@@ -124,8 +167,10 @@ describe('AppShell (Variant A role-adaptive sidebar & topbar utilities)', () => 
     expect(within(sidebar).queryByText('系统运维')).not.toBeInTheDocument();
 
     // Logout sends POST /api/v1/auth/logout with X-CSRF-Token
-    const logoutBtn = screen.getByTestId('logout-button');
-    await user.click(logoutBtn);
+    await user.click(screen.getByRole('button', { name: /Account menu/ }));
+    await user.click(screen.getByRole('menuitem', { name: 'Sign Out' }));
+    const confirm = await screen.findByRole('alertdialog');
+    await user.click(within(confirm).getByRole('button', { name: 'Sign Out' }));
 
     await waitFor(() => {
       const logoutCall = fetchSpy.mock.calls.find(([url]) => url === '/api/v1/auth/logout');
