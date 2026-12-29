@@ -349,6 +349,20 @@ describe('objective authoring workbench integration', () => {
     await waitFor(() => expect(screen.getByTestId('publish-revision-btn')).toBeEnabled());
   });
 
+  it('does not let the parent save shortcut overwrite a group being edited', async () => {
+    const group = { ...problem, problem_kind: 'group' as const, plugin_id: '', plugin_version: '',
+      draft_config: {}, group_members: [], title: 'Previous group title' };
+    vi.mocked(authoringApi.getProblem).mockResolvedValue({ problem: group });
+    render(<LocaleProvider><MemoryRouter initialEntries={['/authoring/problems/p1']}><Routes>
+      <Route path="/authoring/problems/:problemId" element={<ProblemAuthoringPage />} />
+    </Routes></MemoryRouter></LocaleProvider>);
+    const title = await screen.findByTestId('group-title-input');
+    fireEvent.change(title, { target: { value: 'Edited group title' } });
+    fireEvent.keyDown(window, { key: 's', ctrlKey: true });
+    expect(authoringApi.updateDraft).not.toHaveBeenCalledWith('p1', expect.objectContaining({ title: group.title }));
+    expect(title).toHaveValue('Edited group title');
+  });
+
   it('hides Dataset Workspace, supports Ctrl+S save, and restores local draft recovery', async () => {
     vi.mocked(problemsApi.list).mockResolvedValue({ problems: [objectiveProblem] });
     vi.mocked(authoringApi.getProblem).mockResolvedValue({ problem: objectiveProblem });

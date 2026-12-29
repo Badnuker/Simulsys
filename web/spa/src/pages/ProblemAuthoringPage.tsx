@@ -517,7 +517,7 @@ export function ProblemAuthoringPage() {
   }
 
   async function handleSaveDraft() {
-    if (!detail || saving || publishing || uploadingDataset || jsonError || isCodingWorkbench && !dataset) return;
+    if (!detail || detail.problem_kind === 'group' || saving || publishing || uploadingDataset || jsonError || isCodingWorkbench && !dataset) return;
     if (clientSchemaErrors.length > 0) {
       setError(t('authoring.schemaErrorsTitle'));
       return;
@@ -544,6 +544,7 @@ export function ProblemAuthoringPage() {
   saveShortcutRef.current = handleSaveDraft;
 
   useEffect(() => {
+    if (detail?.problem_kind === 'group') return;
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 's') {
         e.preventDefault();
@@ -552,7 +553,7 @@ export function ProblemAuthoringPage() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [detail?.problem_kind]);
 
   async function handlePublish() {
     if (!detail || missingObjectiveStem || publishing || uploadingDataset || jsonError || isCodingWorkbench && !dataset) return;
