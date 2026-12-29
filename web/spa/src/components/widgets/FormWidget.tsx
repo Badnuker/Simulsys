@@ -5,7 +5,7 @@ import type { SchemaValidationError } from '../../utils/jsonSchemaValidator';
 import {
   computeObjectiveAnswerProgress,
   isObjectivePublicConfig,
-} from '../../utils/objectiveDraftStorage';
+} from '../../utils/objectiveProgress';
 import {
   FillBlankInlineStem,
   getUnreferencedBlanks,

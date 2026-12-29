@@ -7,7 +7,7 @@ import {
   computeObjectiveAnswerProgress,
   hasNonEmptyAnswerContent,
   isObjectivePublicConfig,
-} from './objectiveDraftStorage';
+} from './objectiveProgress';
 
 const GROUP_DRAFT_STORAGE_PREFIX = 'simulsys.group_answer_draft.v1:';
 

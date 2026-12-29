@@ -42,12 +42,10 @@ import {
 import {
   buildAssessmentDraftKey,
   clearLocalAnswerDraft,
-  computeObjectiveAnswerProgress,
-  hasNonEmptyAnswerContent,
-  isObjectivePublicConfig,
   loadLocalAnswerDraft,
   saveLocalAnswerDraft,
 } from '../utils/objectiveDraftStorage';
+import { computeObjectiveAnswerProgress, hasNonEmptyAnswerContent, isObjectivePublicConfig } from '../utils/objectiveProgress';
 import {
   buildAssessmentGroupDraftKey,
   buildGroupSubmissionContent,

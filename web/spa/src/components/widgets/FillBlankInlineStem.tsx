@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { useLocale } from '../../contexts/LocaleContext';
 import type { ObjectiveBlank, ObjectivePublicConfig } from '../../types/api';
 import { extractBlankIdsFromMarkdown } from '../../utils/objectiveAuthoring';
-import { isObjectivePublicConfig } from '../../utils/objectiveDraftStorage';
+import { isObjectivePublicConfig } from '../../utils/objectiveProgress';
 import { renderSafeMarkdown } from '../../utils/safeMarkdown';
 
 /**
