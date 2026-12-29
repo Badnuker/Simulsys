@@ -4,6 +4,7 @@ import {
   buildTarArchive,
   expect,
   loginViaUI,
+  logoutViaUI,
   reviewQueueEntry,
   test,
   type StackInfo,
@@ -622,6 +623,179 @@ test('subjective authoring: stem only, automatic titles and responsive preview',
   await publishDraft();
   await page.getByRole('tab', { name: /答案与评分|Answers and grading/ }).click();
   await expect(page.getByRole('spinbutton', { name: /整体满分|Holistic maximum/ })).toHaveValue('10');
+});
+
+test('continuous review: recover a partial rubric, continue after success and stop on a competing review', async ({ browser, stack }) => {
+  const admin = await apiLogin(browser, stack, stack.adminUser, stack.adminPass);
+  const contexts = [admin.context];
+  const teacher = unique('mx_manager');
+  const students = [unique('mx_first'), unique('mx_second')];
+  try {
+    await importUsers(admin, stack, [
+      { username: teacher, global_role: 'instructor' },
+      ...students.map(username => ({ username, global_role: 'student' as const })),
+    ]);
+    const manager = await apiLogin(browser, stack, teacher, PASSWORD);
+    contexts.push(manager.context);
+    const problem = await createProblem(manager, {
+      title: unique('mx_review'), statement_md: 'Explain the water cycle.', visibility: 'public',
+      plugin_id: 'builtin.subjective', plugin_version: '1.0.0',
+      draft_config: {
+        answer_mode: 'online', answer_instructions_md: 'Name each phase.', min_words: 3,
+        manual_grading: {
+          mode: 'analytic', reference_answer_md: 'Evaporation and condensation.', grading_notes_md: 'Private cycle notes.',
+          rubric: [{ id: 'a', label: 'Accuracy', max_points: 4 }, { id: 'b', label: 'Reasoning', max_points: 6 }],
+        },
+      },
+    });
+    await publishProblem(manager, problem);
+    const assessment = await createAssessment(manager, unique('mx_hydrology'));
+    await addAssessmentItem(manager, assessment, problem, 25);
+    const answers = ['Rain falls', 'Clouds form and rain falls'];
+    const essays = [];
+    for (const [index, student] of students.entries()) {
+      const learner = await uiLogin(browser, stack, student, PASSWORD);
+      contexts.push(learner.context);
+      const exam = learner.page;
+      await exam.goto(`/assessments/${assessment}`);
+      await exam.getByTestId('start-attempt-btn').click();
+      await expect(exam.getByTestId('start-attempt-btn')).toHaveCount(0);
+      await expect(exam.getByTestId('assessment-submit-btn')).toBeEnabled();
+      await exam.getByTestId('markdown-editor-textarea').fill(answers[index]);
+      const sent = exam.waitForResponse(r => r.url().endsWith('/submissions') && r.request().method() === 'POST');
+      await exam.getByTestId('assessment-submit-btn').click();
+      if (!index) await exam.getByRole('button', { name: /仍然提交|Submit anyway/ }).click();
+      const { submission, evaluation } = await (await sent).json();
+      await expect(exam.getByTestId('report-status-value')).toContainText(/AwaitingReview|待人工评阅|待评阅/);
+      essays.push({ exam, id: submission.id, run: evaluation.id });
+    }
+    const reviewer = await uiLogin(browser, stack, teacher, PASSWORD);
+    contexts.push(reviewer.context);
+    const page = reviewer.page;
+    const review = `/review?assessmentId=${assessment}`;
+    await page.goto(review);
+    await reviewQueueEntry(page, essays[0].id).click();
+    await expect(page.getByText('Explain the water cycle.')).toBeVisible();
+    await expect(page.getByText('Name each phase.')).toBeVisible();
+    await expect(page.getByText(/字数要求|Word Limit/)).toContainText('3');
+    await expect(page.getByText(/未达到最少字数|minimum word count/i)).toBeVisible();
+    await expect(page.getByText('Private cycle notes.')).toBeVisible();
+    await expect(page.getByText(/得分: 未评分|Score: Ungraded/)).toBeVisible();
+    const first = page.getByRole('spinbutton', { name: /Accuracy/ });
+    const second = page.getByRole('spinbutton', { name: /Reasoning/ });
+    const comment = page.getByRole('textbox', { name: /公开评语|Public Comment/ });
+    const itemComment = page.getByRole('textbox', { name: /Accuracy/ });
+    await first.fill('3');
+    await first.press('Tab');
+    await expect(itemComment).toBeFocused();
+    await itemComment.press('Shift+Tab');
+    await expect(first).toBeFocused();
+    await itemComment.fill('Only rain mentioned.');
+    await comment.fill('Explain evaporation.');
+    const resize = page.getByRole('separator', { name: /调整答卷宽度|Resize answer pane/ });
+    const originalWidth = await resize.getAttribute('aria-valuenow');
+    await resize.press('ArrowRight');
+    await expect(resize).not.toHaveAttribute('aria-valuenow', originalWidth!);
+    await page.getByRole('button', { name: /工作台全屏|Full screen workspace/ }).click();
+    await page.getByRole('button', { name: /退出工作台全屏|Exit full screen workspace/ }).click();
+    await expect(comment).toHaveValue('Explain evaporation.');
+    await comment.press('Control+Enter');
+    await expect(second).toBeFocused();
+    await page.reload();
+    await expect(first).toHaveValue('3');
+    await expect(second).toHaveValue('');
+    await expect(comment).toHaveValue('Explain evaporation.');
+    await expect(itemComment).toHaveValue('Only rain mentioned.');
+    const returnToDraft = page.url();
+    await logoutViaUI(page);
+    await loginViaUI(page, stack.baseUrl, stack.adminUser, stack.adminPass);
+    await page.goto(returnToDraft);
+    await expect(first).toHaveValue('');
+    await expect(comment).toHaveValue('');
+    await logoutViaUI(page);
+    await loginViaUI(page, stack.baseUrl, teacher, PASSWORD);
+    await page.goto(returnToDraft);
+    await expect(first).toHaveValue('3');
+    const history = `/api/v1/evaluations/${essays[0].run}/reviews`;
+    expect((await (await manager.request.get(history)).json()).reviews ?? []).toEqual([]);
+    await reviewQueueEntry(page, essays[1].id).click();
+    await expect(page.getByText(answers[1])).toBeVisible();
+    await expect(first).toHaveValue('');
+    await page.getByRole('button', { name: /全部满分|Full marks for all/ }).click();
+    await expect(second).toHaveValue('6');
+    await page.getByRole('button', { name: /清空评分|Clear scores/ }).click();
+    await expect(first).toHaveValue('');
+    await page.getByRole('button', { name: /全部零分|Zero for all/ }).click();
+    await expect(second).toHaveValue('0');
+    await comment.fill('Check this answer again.');
+    await reviewQueueEntry(page, essays[0].id).click();
+    await expect(first).toHaveValue('3');
+    await second.fill('0');
+    await expect(page.getByText(/7.5 \/ 25/)).toBeVisible();
+    const next = page.getByRole('button', { name: /提交并继续|Submit and continue/ });
+    const gate = await createNetworkGate(page, url => url.pathname === history, { times: 1 });
+    try {
+      await next.click();
+      await gate.waitForRequest();
+      await gate.abort();
+      await expect(page.getByRole('alert')).toBeVisible();
+      await expect(comment).toHaveValue('Explain evaporation.');
+    } finally { await gate.dispose(); }
+    await next.click();
+    await expect(comment).toHaveValue('Check this answer again.');
+    await expect(first).toHaveValue('0');
+    const other = await uiLogin(browser, stack, stack.adminUser, stack.adminPass);
+    contexts.push(other.context);
+    await other.page.goto(review);
+    await reviewQueueEntry(other.page, essays[1].id).click();
+    await expect(other.page.getByRole('spinbutton', { name: /Accuracy/ })).toHaveValue('');
+    await other.page.getByRole('button', { name: /全部满分|Full marks for all/ }).click();
+    await other.page.getByRole('textbox', { name: /公开评语|Public Comment/ }).press('Control+Enter');
+    await expect(other.page.getByText(/评阅记录已保存|Review Record saved/i)).toBeVisible();
+    await next.click();
+    await expect(page.getByRole('alert')).toContainText(/评阅冲突|Review conflict/);
+    await expect(comment).toHaveValue('Check this answer again.');
+    await page.reload();
+    await expect(page.getByRole('alert')).toContainText(/评阅冲突|Review conflict/);
+    await expect(next).toBeDisabled();
+    const exam = essays[0].exam;
+    await exam.reload();
+    await exam.getByTestId('subtab-submissions').click();
+    await exam.getByRole('button', { name: /查看报告|View Report/ }).click();
+    await expect(exam.getByTestId('report-score-value')).toContainText('30%');
+    await expect(exam.getByTestId('subpage-report')).toContainText('Explain evaporation.');
+    await expect(exam.getByTestId('subpage-report')).toContainText('Only rain mentioned.');
+    await expect(exam.locator('body')).not.toContainText('Private cycle notes.');
+
+    // Success removed the first draft only. A rejudge must invalidate a new override
+    // draft even if nobody else has reviewed this submission in the meantime.
+    await page.getByRole('button', { name: /全部提交|All Submissions/ }).click();
+    await reviewQueueEntry(page, essays[0].id).click();
+    const override = page.getByRole('spinbutton', { name: /修改总分|Override total/ });
+    await expect(override).toHaveValue('3');
+    await expect(comment).toHaveValue('');
+    await override.fill('4');
+    await comment.fill('Old override');
+    const redo = await manager.request.post(`/api/v1/submissions/${essays[0].id}/rejudge`, {
+      headers: manager.headers, data: { force_override_reviewed: true, reason: 'Check the preflight again' },
+    });
+    expect(redo.status(), await redo.text()).toBe(202);
+    const { evaluation } = await redo.json();
+    await expect.poll(async () => (await (await manager.request.get(`/api/v1/evaluations/${evaluation.id}`)).json()).evaluation.status)
+      .toBe('AwaitingReview');
+    await page.reload();
+    await expect(page.getByRole('alert')).toContainText(/评阅冲突|Review conflict/);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(page.getByText(answers[0], { exact: true })).toBeVisible();
+    await expect(override).toHaveValue('4');
+    await expect(comment).toHaveValue('Old override');
+    await expect(page.getByTestId('submit-review-btn')).toBeDisabled();
+    await page.getByRole('button', { name: /放弃此草稿|Discard this draft/ }).click();
+    await expect(first).toHaveValue('');
+    await expect(comment).toHaveValue('');
+  } finally {
+    await Promise.all(contexts.map(context => context.close()));
+  }
 });
 
 test('subjective authoring: holistic marks scale from five to twenty-five without disclosing grading notes', async ({ browser, stack }) => {

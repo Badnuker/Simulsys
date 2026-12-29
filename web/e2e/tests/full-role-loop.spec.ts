@@ -749,6 +749,8 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
     await expect(cookie).toHaveAttribute('aria-pressed', 'true');
     await expect(dom).toHaveAttribute('aria-pressed', 'false');
     await dom.click();
+    await page.reload();
+    await expect(correctness).toHaveValue('45');
     await expect(cookie).toHaveAttribute('aria-pressed', 'false');
     await expect(dom).toHaveAttribute('aria-pressed', 'true');
     await expect(page.getByRole('textbox', { name: /Correctness/ })).toHaveValue('');

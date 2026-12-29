@@ -216,10 +216,18 @@ test('group flags leave completeness intact; practice locates issues and exams k
     await page.getByTestId('review-member-tab-b').click();
     await expect(page.getByText('TCP', { exact: true })).toBeVisible();
     await expect(page.getByText(/未达到最少字数|Below the minimum/)).toBeVisible();
+    const mark = page.getByRole('spinbutton', { name: /整体得分|Holistic score/ });
+    await mark.fill('0');
     await page.getByTestId('review-member-tab-c').click();
     await expect(page.getByText('计算机网络', { exact: true })).toBeVisible();
+    await expect(mark).toHaveValue('');
+    await mark.fill('9.5');
+    await page.reload();
+    await expect(mark).toHaveValue('9.5');
+    await page.getByTestId('review-member-tab-b').click();
+    await expect(mark).toHaveValue('0');
     await page.getByTestId('review-member-tab-a').click();
-    await expect(page.getByTestId('review-member-tab-a')).toContainText('Completed');
+    await expect(page.getByTestId('review-member-tab-a')).toContainText(/已完成|Completed/);
   } finally {
     await student.close();
   }

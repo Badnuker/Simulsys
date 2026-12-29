@@ -64,6 +64,49 @@ body:has(.inline-member-editor[data-full="true"], .subjective-workspace[data-ful
 .subjective-markdown { gap: 8px; }
 .rubric-editor, .rubric-item { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .rubric-item [draggable] { cursor: grab; }
+.review-workspace {
+  height: calc(100dvh - 112px);
+  min-height: 540px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.review-workspace[data-full="true"] {
+  position: fixed;
+  inset: 0;
+  height: 100dvh;
+  background: var(--bg);
+  padding: 12px;
+  overflow: auto;
+  z-index: 50;
+}
+body:has(.review-workspace[data-full="true"]) { overflow: hidden; }
+.review-workspace h1 { font-size: 18px; margin: 0 10px 0 0; }
+.review-workspace header select { flex: 1; min-width: 140px; max-width: 100%; }
+.review-grid {
+  display: grid;
+  grid-template-columns: minmax(155px, 17%) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  min-height: 0;
+  gap: 12px;
+  flex: 1;
+}
+.review-grid .card-head { padding: 10px 12px; flex-wrap: wrap; }
+.review-grid .subjective-pane { gap: 0; overflow: hidden; }
+.review-grid .subjective-pane > :not(.subjective-scroll) { flex-shrink: 0; }
+.review-grid .va-pane-foot, .review-grid .btn { white-space: normal; overflow-wrap: anywhere; }
+.review-grid .va-pane-foot { padding: 10px 12px; }
+.review-members { padding: 8px; max-height: 20vh; overflow: auto; }
+.review-queue { padding: 8px; gap: 8px; }
+.review-queue .btn { flex-direction: column; align-items: start; text-align: start; padding: 8px; }
+.review-queue .btn[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
+@media (max-width: 980px) {
+  .review-workspace { height: auto; }
+  .review-grid, .review-grid .subjective-split { display: flex; flex-direction: column; gap: 12px; flex: none; }
+  .review-grid .review-queue { flex-direction: row; max-height: 150px; flex: none; }
+  .review-grid [role="separator"] { display: none; }
+  .review-grid .subjective-split > .subjective-pane { height: max(500px, 78dvh); }
+}
 .rubric-points { width: 8rem; }
 .subjective-row > .rubric-editor { flex-basis: 100%; }
 .rubric-import { max-height: 40vh; overflow: auto; }

@@ -10,16 +10,17 @@ interface Props {
   grading?: ManualGrading;
   kind: ReviewKind;
   points?: number;
+  showSummary?: boolean;
   disabled?: boolean;
   draft: ReviewScoreDraft;
   result: ReviewScoreResult;
   onChange: (draft: ReviewScoreDraft) => void;
 }
 
-export function ReviewScoreFields({ grading, kind, points, disabled, draft, result, onChange }: Props) {
+export function ReviewScoreFields({ grading, kind, points, disabled, draft, result, onChange, showSummary = true }: Props) {
   const { t } = useLocale();
   const root = useRef<HTMLDivElement>(null);
-  const { maximum, sum, rate, issues } = result;
+  const { maximum, issues } = result;
   // A restored draft can outlive an edited level. Keep the mark and comment,
   // but don't let an obsolete selection reappear when the rule changes again.
   useEffect(() => {
@@ -37,19 +38,19 @@ export function ReviewScoreFields({ grading, kind, points, disabled, draft, resu
     }
     if (changed) onChange({ ...draft, items: changed });
   }, [grading, kind, draft, issues, onChange]);
-  const scaled = points != null && rate != null && (
-    <output>{t('review.scaled')}: {Number((rate * points).toFixed(2))} / {points}</output>
-  );
+  const summary = showSummary && <ReviewScoreSummary result={result} grading={grading} points={points} disabled={disabled}
+    locate={() => root.current?.querySelector<HTMLInputElement>('[data-review-issue]')?.focus()} />;
   if (grading?.mode !== 'analytic' || kind === 'score_override') {
     const label = grading?.mode === 'holistic' ? 'authoring.subjective.score'
       : grading?.mode === 'analytic' ? 'review.overrideTotal' : 'review.normalizedScoreLabel';
     return <>
       <label>{t(label)} / {maximum}
         <input className="input mono" type="number" min="0" max={maximum} step="0.01"
-          disabled={disabled} value={draft.total} onChange={event => onChange({ ...draft, total: event.target.value })} />
+          disabled={disabled} data-review-issue={result.payload ? undefined : 'total'}
+          value={draft.total} onChange={event => onChange({ ...draft, total: event.target.value })} />
       </label>
       {!!draft.total && !result.payload && <span role="alert">{t(grading?.mode ? 'authoring.subjective.invalidScore' : 'review.rubricItemOutOfRange')}</span>}
-      {scaled}
+      {showSummary && <ScaledScore result={result} points={points} />}
     </>;
   }
 
@@ -65,7 +66,7 @@ export function ReviewScoreFields({ grading, kind, points, disabled, draft, resu
         {item.grading_notes_md && <SafeMarkdown content={item.grading_notes_md} />}
         <label>{index + 1}. {item.label} / {item.max_points}
           <input type="number" className="input mono" min="0" step="0.01" max={item.max_points ?? undefined}
-            aria-invalid={issue === 'invalid'} disabled={disabled} value={entry?.score ?? ''}
+            data-review-issue={issue} aria-invalid={issue === 'invalid'} disabled={disabled} value={entry?.score ?? ''}
             placeholder={t('review.ungraded')} onChange={event => update({ score: event.target.value, levelId: undefined })} />
         </label>
         {issue === 'invalid' && <span role="alert">{t('authoring.subjective.invalidScore')}</span>}
@@ -87,11 +88,26 @@ export function ReviewScoreFields({ grading, kind, points, disabled, draft, resu
           placeholder={t('review.rubricItemCommentPlaceholder')} onChange={event => update({ comment: event.target.value })} />
       </section>;
     })}
-    <strong>{t('review.rubricSumLabel')}: {sum} / {maximum}</strong>
-    {issues.size > 0 && <button type="button" className="btn btn-sm" disabled={disabled} onClick={() => {
-      const index = grading.rubric?.findIndex(item => issues.has(item.id));
-      if (index != null) root.current?.querySelectorAll<HTMLInputElement>('input[type=number]')[index]?.focus();
-    }}>{t('review.locateItem')} ({issues.size})</button>}
-    {scaled}
+    {summary}
   </div>;
+}
+
+function ScaledScore({ result, points }: Pick<Props, 'result' | 'points'>) {
+  const { t } = useLocale();
+  if (result.rate == null || points == null) return null;
+  return <output>{t('review.scaled')}: {Number((result.rate * points).toFixed(2))} / {points}</output>;
+}
+
+export function ReviewScoreSummary({ result, grading, points, disabled, locate }:
+  Pick<Props, 'result' | 'grading' | 'points' | 'disabled'> & { locate: () => void }) {
+  const { t } = useLocale();
+  const { sum, maximum, issues, payload } = result;
+  const partial = issues.size > 0 && issues.size < (grading?.rubric?.length ?? 0);
+  return <>
+    <strong>{t('report.scoreLabel')}: {payload || partial ? `${sum} / ${maximum}` : t('review.ungraded')}</strong>
+    {!payload && <button type="button" className="btn btn-sm" disabled={disabled} onClick={locate}>
+      {t('review.locateItem')} ({issues.size || 1})
+    </button>}
+    <ScaledScore result={result} points={points} />
+  </>;
 }

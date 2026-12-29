@@ -6,6 +6,7 @@ import { MarkdownEditorWidget } from '../widgets/MarkdownEditorWidget';
 import { AnswerFileSummary } from './AnswerFileSettings';
 import { SafeMarkdown } from '../widgets/SafeMarkdown';
 import { PublicRubric } from '../widgets/PublicRubric';
+import { PaneSeparator } from '../widgets/PaneSeparator';
 import { SubjectiveEditor, type SubjectiveEditorProps } from './SubjectiveEditor';
 import { SubjectiveChecks } from './SubjectiveChecks';
 
@@ -26,7 +27,6 @@ export function SubjectiveWorkbench({ visible, ...editor }: Props) {
   const [full, setFull] = useState(false);
   const [target, setTarget] = useState<{ issue: SubjectiveIssue }>();
   const [trial, setTrial] = useState<string>();
-  const resize = (value: number) => setWidth(Math.max(25, Math.min(75, value)));
   return (
     <div className="subjective-workspace" data-full={full} data-layout={layout}
       onKeyDown={event => { if (event.key === 'Escape') setFull(false); }}>
@@ -47,19 +47,7 @@ export function SubjectiveWorkbench({ visible, ...editor }: Props) {
       }} />
       <div className="subjective-split" style={{ '--editor-width': `${width}%` } as CSSProperties}>
         <SubjectiveEditor {...editor} target={target} />
-        <div role="separator" tabIndex={0} aria-orientation="vertical" aria-label={t('authoring.subjective.resize')}
-          aria-valuenow={width} aria-valuemin={25} aria-valuemax={75}
-          onPointerDown={event => event.currentTarget.setPointerCapture(event.pointerId)}
-          onPointerMove={event => {
-            if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
-            const { left, width } = event.currentTarget.parentElement!.getBoundingClientRect();
-            resize(Math.round((event.clientX - left) * 100 / width));
-          }}
-          onKeyDown={event => {
-            if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-            event.preventDefault();
-            resize(width + (event.key === 'ArrowLeft' ? -2 : 2));
-          }} />
+        <PaneSeparator label={t('authoring.subjective.resize')} width={width} onChange={setWidth} />
         <section className="card subjective-pane" aria-label={t('authoring.subjective.preview')}>
           <div className="subjective-scroll">
             <h2>{editor.title}</h2>
