@@ -1,4 +1,6 @@
+import type { ReactNode } from 'react';
 import type { AttachmentUploadContext } from '../../api/submissions';
+import { useLocale } from '../../contexts/LocaleContext';
 import type {
   AnswerAttachment,
   ShortAnswerPublicConfig,
@@ -8,18 +10,24 @@ import { resolvePathValue } from '../../utils/format';
 import type { SchemaValidationError } from '../../utils/jsonSchemaValidator';
 import { AttachmentUploaderWidget } from './AttachmentUploaderWidget';
 import { CodeEditorWidget } from './CodeEditorWidget';
+import { hasInlineFillBlanks } from './FillBlankInlineStem';
 import { FormWidget } from './FormWidget';
 import { MarkdownEditorWidget } from './MarkdownEditorWidget';
+import { SafeMarkdown } from './SafeMarkdown';
 
 export interface AnswerInputRendererProps {
   uiSchema?: UISchema;
   answerPayloadSchema?: Record<string, unknown>;
   publicProblemConfig?: Record<string, unknown>;
   statementMd?: string;
+  showStatement?: boolean;
+  embedded?: boolean;
+  preview?: boolean;
   value: Record<string, unknown>;
   attachments: AnswerAttachment[];
   onChange: (next: Record<string, unknown>) => void;
-  onAttachmentsChange: (next: AnswerAttachment[]) => void;
+  onAttachmentsChange?: (next: AnswerAttachment[]) => void;
+  onClear?: () => void;
   errors?: SchemaValidationError[];
   readOnly?: boolean;
   uploadContext?: AttachmentUploadContext;
@@ -44,6 +52,36 @@ export function extractAllowedLanguages(
   return [];
 }
 
+/** Shared host chrome for native inputs, sandbox slots and the single-question workbench. */
+export function AnswerSurface({
+  statementMd,
+  onClear,
+  children,
+}: {
+  statementMd?: string;
+  onClear?: () => void;
+  children: ReactNode;
+}) {
+  const { t } = useLocale();
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', minWidth: 0 }}>
+      {statementMd?.trim() && <SafeMarkdown content={statementMd} />}
+      {children}
+      {onClear && (
+        <button
+          type="button"
+          className="btn btn-xs"
+          style={{ alignSelf: 'flex-end' }}
+          data-testid="clear-answer"
+          onClick={onClear}
+        >
+          {t('answerControl.clear')}
+        </button>
+      )}
+    </div>
+  );
+}
+
 /**
  * Declaratively renders the built-in answer widget specified by `manifest.ui_schema.answer_input`.
  * Also used when a sandboxed answer slot times out or fails.
@@ -53,10 +91,14 @@ export function AnswerInputRenderer({
   answerPayloadSchema,
   publicProblemConfig,
   statementMd,
+  showStatement = false,
+  embedded = false,
+  preview = false,
   value,
   attachments,
   onChange,
   onAttachmentsChange,
+  onClear,
   errors,
   readOnly = false,
   uploadContext,
@@ -69,6 +111,11 @@ export function AnswerInputRenderer({
     inputSpec?.attachments_widget === 'attachment_uploader' &&
     shortCfg?.allow_attachments !== false;
 
+  const inline = showStatement && widget === 'form' &&
+    (inputSpec?.layout === 'objective_item' || inputSpec?.layout === 'item_cards') &&
+    hasInlineFillBlanks(publicProblemConfig, statementMd);
+
+  let control: ReactNode;
   if (widget === 'code_editor') {
     const langField = inputSpec?.language_field || 'language';
     const codeField = inputSpec?.code_field || 'source_code';
@@ -79,72 +126,55 @@ export function AnswerInputRenderer({
         : allowedLanguages[0] || '';
     const currentCode = typeof value[codeField] === 'string' ? (value[codeField] as string) : '';
 
-    return (
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-        <CodeEditorWidget
-          language={currentLang}
-          code={currentCode}
-          allowedLanguages={allowedLanguages}
-          languageField={langField}
-          codeField={codeField}
-          errors={errors}
-          readOnly={readOnly}
-          onLanguageChange={(nextLang) => onChange({ ...value, [langField]: nextLang })}
-          onCodeChange={(nextCode) =>
-            onChange({ ...value, [langField]: currentLang, [codeField]: nextCode })
-          }
-        />
-        {showAttachments && (
-          <AttachmentUploaderWidget
-            attachments={attachments}
-            onChange={onAttachmentsChange}
-            uploadContext={uploadContext}
-            maxAttachments={shortCfg?.max_attachments ?? 5}
-            readOnly={readOnly}
-          />
-        )}
-      </div>
+    control = (
+      <CodeEditorWidget
+        language={currentLang}
+        code={currentCode}
+        allowedLanguages={allowedLanguages}
+        languageField={langField}
+        codeField={codeField}
+        errors={errors}
+        readOnly={readOnly}
+        onLanguageChange={(nextLang) => onChange({ ...value, [langField]: nextLang })}
+        onCodeChange={(nextCode) =>
+          onChange({ ...value, [langField]: currentLang, [codeField]: nextCode })
+        }
+      />
     );
-  }
-
-  if (widget === 'markdown_editor') {
-    const textVal = typeof value.text === 'string' ? value.text : '';
-    return (
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-        <MarkdownEditorWidget
-          value={textVal}
-          fieldName="text"
-          minWords={shortCfg?.min_words}
-          maxWords={shortCfg?.max_words}
-          errors={errors}
-          readOnly={readOnly}
-          onChange={(nextText) => onChange({ ...value, text: nextText })}
-        />
-        {showAttachments && (
-          <AttachmentUploaderWidget
-            attachments={attachments}
-            onChange={onAttachmentsChange}
-            uploadContext={uploadContext}
-            maxAttachments={shortCfg?.max_attachments ?? 5}
-            readOnly={readOnly}
-          />
-        )}
-      </div>
+  } else if (widget === 'markdown_editor') {
+    control = (
+      <MarkdownEditorWidget
+        value={typeof value.text === 'string' ? value.text : ''}
+        fieldName="text"
+        minWords={shortCfg?.min_words}
+        maxWords={shortCfg?.max_words}
+        errors={errors}
+        readOnly={readOnly}
+        onChange={(nextText) => onChange({ ...value, text: nextText })}
+      />
     );
-  }
-
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+  } else {
+    control = (
       <FormWidget
         schema={answerPayloadSchema}
         publicConfig={publicProblemConfig}
         statementMd={statementMd}
         layout={inputSpec?.layout}
+        embedded={embedded}
         value={value}
         onChange={onChange}
         errors={errors}
         readOnly={readOnly}
       />
+    );
+  }
+
+  return (
+    <AnswerSurface
+      statementMd={showStatement && !inline ? statementMd : undefined}
+      onClear={readOnly || embedded ? undefined : onClear}
+    >
+      {control}
       {showAttachments && (
         <AttachmentUploaderWidget
           attachments={attachments}
@@ -152,8 +182,9 @@ export function AnswerInputRenderer({
           uploadContext={uploadContext}
           maxAttachments={shortCfg?.max_attachments ?? 5}
           readOnly={readOnly}
+          preview={preview}
         />
       )}
-    </div>
+    </AnswerSurface>
   );
 }

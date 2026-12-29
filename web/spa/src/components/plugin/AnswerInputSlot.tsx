@@ -1,22 +1,14 @@
-import { useMemo } from 'react';
-import type { AttachmentUploadContext } from '../../api/submissions';
-import type { AnswerAttachment, PluginUIDescriptor } from '../../types/api';
-import type { SchemaValidationError } from '../../utils/jsonSchemaValidator';
-import { AnswerInputRenderer } from '../widgets/AnswerInputRenderer';
+import { useMemo, useState } from 'react';
+import { useLocale } from '../../contexts/LocaleContext';
+import type { PluginUIDescriptor } from '../../types/api';
+import { AnswerInputRenderer, AnswerSurface, type AnswerInputRendererProps } from '../widgets/AnswerInputRenderer';
 import { applyAnswerSlotChange } from './answerSlotChange';
 import { PluginSlotFrame } from './PluginSlotFrame';
 
-export interface AnswerInputSlotProps {
+export interface AnswerInputSlotProps extends Omit<AnswerInputRendererProps, 'uiSchema' | 'answerPayloadSchema'> {
   descriptor: PluginUIDescriptor | null;
-  publicProblemConfig?: Record<string, unknown>;
-  statementMd?: string;
-  value: Record<string, unknown>;
-  attachments: AnswerAttachment[];
-  onChange: (next: Record<string, unknown>) => void;
-  onAttachmentsChange: (next: AnswerAttachment[]) => void;
-  errors?: SchemaValidationError[];
-  readOnly?: boolean;
-  uploadContext?: AttachmentUploadContext;
+  /** Advance on an external reset, even if the host answer was already empty. */
+  resetKey?: number;
 }
 
 /**
@@ -25,8 +17,13 @@ export interface AnswerInputSlotProps {
  */
 export function AnswerInputSlot({
   descriptor,
+  resetKey = 0,
   publicProblemConfig,
   statementMd,
+  showStatement = false,
+  embedded = false,
+  preview = false,
+  onClear,
   value,
   attachments,
   onChange,
@@ -35,14 +32,20 @@ export function AnswerInputSlot({
   readOnly = false,
   uploadContext,
 }: AnswerInputSlotProps) {
+  const { t } = useLocale();
   const answerSlotSpec = descriptor?.ui_slots?.answer_input;
+  const [clearCount, setClearCount] = useState(0);
 
   const fallbackRenderer = (
     <AnswerInputRenderer
       uiSchema={descriptor?.ui_schema}
       answerPayloadSchema={descriptor?.answer_payload_schema}
       publicProblemConfig={publicProblemConfig}
-      statementMd={statementMd}
+      statementMd={answerSlotSpec && showStatement ? undefined : statementMd}
+      showStatement={showStatement && !answerSlotSpec}
+      onClear={answerSlotSpec ? undefined : onClear}
+      embedded={embedded}
+      preview={preview}
       value={value}
       attachments={attachments}
       onChange={onChange}
@@ -67,18 +70,34 @@ export function AnswerInputSlot({
     return fallbackRenderer;
   }
 
+  const uploadDisabledReason = preview
+    ? t('answerControl.previewUploadsDisabled')
+    : !onAttachmentsChange ? t('answerControl.uploadsDisabled') : undefined;
+
   return (
-    <PluginSlotFrame
-      slot="answer_input"
-      pluginId={descriptor.plugin_id}
-      resolvedVersion={descriptor.resolved_version}
-      slotSpec={answerSlotSpec}
-      assetsBaseUrl={descriptor.assets_base_url}
-      mode={readOnly ? 'readonly' : 'edit'}
-      payload={slotPayload}
-      uploadContext={uploadContext}
-      onChange={(nextVal) => applyAnswerSlotChange(nextVal, onChange, onAttachmentsChange)}
-      fallback={fallbackRenderer}
-    />
+    <AnswerSurface
+      statementMd={showStatement ? statementMd : undefined}
+      onClear={readOnly || embedded || !onClear ? undefined : () => {
+        setClearCount((n) => n + 1);
+        onClear();
+      }}
+    >
+      <PluginSlotFrame
+        slot="answer_input"
+        resetKey={`${resetKey}:${clearCount}`}
+        pluginId={descriptor.plugin_id}
+        resolvedVersion={descriptor.resolved_version}
+        slotSpec={answerSlotSpec}
+        assetsBaseUrl={descriptor.assets_base_url}
+        mode={readOnly ? 'readonly' : 'edit'}
+        payload={slotPayload}
+        uploadContext={uploadContext}
+        uploadDisabledReason={uploadDisabledReason}
+        onChange={readOnly ? undefined : (nextVal) =>
+          applyAnswerSlotChange(nextVal, onChange, preview ? undefined : onAttachmentsChange)
+        }
+        fallback={fallbackRenderer}
+      />
+    </AnswerSurface>
   );
 }

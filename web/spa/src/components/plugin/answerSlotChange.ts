@@ -7,7 +7,7 @@ import type { AnswerAttachment } from '../../types/api';
 export function applyAnswerSlotChange(
   rawValue: unknown,
   onAnswerChange: (next: Record<string, unknown>) => void,
-  onAttachmentsChange: (next: AnswerAttachment[]) => void,
+  onAttachmentsChange?: (next: AnswerAttachment[]) => void,
 ): void {
   if (!rawValue || typeof rawValue !== 'object' || Array.isArray(rawValue)) {
     return;
@@ -21,7 +21,7 @@ export function applyAnswerSlotChange(
   ) {
     onAnswerChange(obj.content as Record<string, unknown>);
     if (Array.isArray(obj.attachments)) {
-      onAttachmentsChange(obj.attachments as AnswerAttachment[]);
+      onAttachmentsChange?.(obj.attachments as AnswerAttachment[]);
     }
     return;
   }

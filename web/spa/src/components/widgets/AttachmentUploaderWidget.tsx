@@ -6,7 +6,8 @@ import { formatBytes } from '../../utils/format';
 
 export interface AttachmentUploaderWidgetProps {
   attachments: AnswerAttachment[];
-  onChange: (next: AnswerAttachment[]) => void;
+  onChange?: (next: AnswerAttachment[]) => void;
+  preview?: boolean;
   uploadContext?: AttachmentUploadContext;
   maxAttachments?: number;
   maxFileBytes?: number;
@@ -52,14 +53,19 @@ export function AttachmentUploaderWidget({
   maxFileBytes = DEFAULT_MAX_FILE_BYTES,
   accept,
   readOnly = false,
+  preview = false,
 }: AttachmentUploaderWidgetProps) {
   const { t } = useLocale();
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const disabledReason = preview
+    ? t('answerControl.previewUploadsDisabled')
+    : !onChange ? t('answerControl.uploadsDisabled') : undefined;
+
   async function handleFiles(files: FileList | null) {
-    if (!files || files.length === 0 || readOnly) {
+    if (!files || files.length === 0 || readOnly || preview || !onChange) {
       return;
     }
     setError(null);
@@ -106,7 +112,7 @@ export function AttachmentUploaderWidget({
   }
 
   function handleRemove(index: number) {
-    if (readOnly) return;
+    if (readOnly || preview || !onChange) return;
     const next = attachments.filter((_, i) => i !== index);
     onChange(next);
   }
@@ -136,7 +142,7 @@ export function AttachmentUploaderWidget({
         <div>
           <strong style={{ fontSize: '14px' }}>{t('widgets.attachmentsTitle')}</strong>
           <div style={{ fontSize: '12px', color: 'var(--text-soft)' }}>
-            {t('widgets.attachmentLimitHint', {
+            {disabledReason ?? t('widgets.attachmentLimitHint', {
               max: maxAttachments,
               size: formatBytes(maxFileBytes),
             })}
@@ -151,13 +157,14 @@ export function AttachmentUploaderWidget({
               multiple
               accept={accept}
               data-testid="attachment-file-input"
+              disabled={Boolean(disabledReason) || uploading}
               style={{ display: 'none' }}
               onChange={(e) => void handleFiles(e.target.files)}
             />
             <button
               type="button"
               className="btn btn-sm"
-              disabled={uploading || (maxAttachments > 0 && attachments.length >= maxAttachments)}
+              disabled={Boolean(disabledReason) || uploading || (maxAttachments > 0 && attachments.length >= maxAttachments)}
               onClick={() => inputRef.current?.click()}
             >
               {uploading ? t('widgets.uploading') : t('widgets.uploadButton')}
@@ -202,7 +209,7 @@ export function AttachmentUploaderWidget({
                   {att.sha256.slice(0, 12)}
                 </div>
               </div>
-              {!readOnly && (
+              {!readOnly && !disabledReason && (
                 <button
                   type="button"
                   className="btn btn-xs btn-danger"

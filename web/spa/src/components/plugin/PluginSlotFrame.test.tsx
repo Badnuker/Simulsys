@@ -1,5 +1,6 @@
-import { createPluginBridge, type PluginBridgeClient } from '@simulsys/plugin-bridge-sdk';
+import { DEFAULT_CHANGE_DEBOUNCE_MS, createPluginBridge, type PluginBridgeClient } from '@simulsys/plugin-bridge-sdk';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { submissionsApi } from '../../api/submissions';
 import { LocaleProvider } from '../../contexts/LocaleContext';
@@ -11,6 +12,7 @@ import {
   MAX_SESSION_ARTIFACT_BYTES,
   createArtifactProxy,
 } from './artifactProxy';
+import { AnswerInputSlot } from './AnswerInputSlot';
 import { PluginSlotFrame } from './PluginSlotFrame';
 import { GradeReportWidget } from '../widgets/GradeReportWidget';
 import { MAX_ATTACHMENT_UPLOAD_BYTES, createUploadProxy } from './uploadProxy';
@@ -387,6 +389,187 @@ describe('PluginSlotFrame sandbox, RESIZE clamping, 5s timeout fallback & dual-e
     expect(screen.getByTestId('basic-fallback')).toBeInTheDocument();
 
     pluginBridge.destroy();
+  });
+
+  it.each(['standalone', 'member', 'preview', 'revision'])(
+    'discards queued and debounced CHANGE on %s reset without losing subsequent edits', async (source) => {
+      const embedded = source === 'member' || source === 'preview';
+      const edits = vi.fn();
+      const attachments = vi.fn();
+      function Host() {
+        const [value, setValue] = useState<Record<string, unknown>>(embedded ? { text: 'Original' } : {});
+        const [resetKey, setResetKey] = useState(0);
+        return (
+          <>
+            {source !== 'standalone' && (
+              <button onClick={() => { setValue({}); setResetKey((n) => n + 1); }}>Reset</button>
+            )}
+            <AnswerInputSlot
+              descriptor={{
+                plugin_id: 'plugin.custom', requested_version: '1', resolved_version: '1',
+                display_name: 'Custom', execution_mode: 'single_shot',
+                answer_payload_schema: { type: 'object' },
+                ui_schema: { answer_input: { widget: 'markdown_editor' } },
+                ui_slots: { answer_input: { entry: 'answer-input/index.html' } },
+              }}
+              embedded={embedded}
+              preview={source === 'preview'}
+              resetKey={resetKey}
+              value={value}
+              onChange={(next) => { setValue(next); edits(next); }}
+              onClear={() => setValue({})}
+              attachments={[]}
+              onAttachmentsChange={attachments}
+            />
+          </>
+        );
+      }
+
+      const clients: PluginBridgeClient[] = [];
+      async function connect() {
+        const iframe = screen.getByTestId<HTMLIFrameElement>('plugin-slot-iframe-answer_input');
+        const windowTarget = createFakeIframeWindow();
+        const plugin = createPluginBridge({ windowTarget, applyTokensToDocument: false });
+        clients.push(plugin);
+        attachFakeContentWindow(iframe, windowTarget);
+        await act(async () => {
+          fireEvent.load(iframe);
+          await plugin.ready();
+        });
+        return { iframe, plugin };
+      }
+
+      render(wrapProviders(<Host />));
+      const reset = source === 'standalone' ? screen.getByTestId('clear-answer') : screen.getByRole('button', { name: 'Reset' });
+      try {
+        const before = await connect();
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        // Post one CHANGE to the port, then leave the next one buffered in the plugin.
+        // Clear in the same task, before either can reach the host.
+        before.plugin.emitChange({ content: { text: 'Queued' }, attachments: [{ name: 'stale' }] });
+        vi.advanceTimersByTime(DEFAULT_CHANGE_DEBOUNCE_MS);
+        before.plugin.emitChange({ content: { text: 'Buffered' }, attachments: [{ name: 'stale' }] });
+        fireEvent.click(reset);
+        vi.advanceTimersByTime(DEFAULT_CHANGE_DEBOUNCE_MS);
+        vi.useRealTimers();
+
+        const { plugin } = before.iframe.isConnected ? before : await connect();
+        for (const text of ['Fresh', 'Fresh again']) {
+          plugin.emitChange({ text });
+          plugin.flushChange();
+          await waitFor(() => expect(edits).toHaveBeenCalledWith({ text }));
+        }
+        expect(edits).toHaveBeenCalledTimes(2);
+        expect(attachments).not.toHaveBeenCalled();
+
+        fireEvent.click(screen.getByTestId('plugin-slot-switch-basic-answer_input'));
+        const native = screen.getByTestId('markdown-editor-textarea');
+        expect(native).toHaveValue('Fresh again');
+        fireEvent.click(reset);
+        expect(native).toBeVisible();
+        expect(native).toHaveValue('');
+      } finally {
+        for (const plugin of clients) plugin.destroy();
+      }
+    },
+  );
+
+  it('blocks both sandbox upload RPCs in preview, but accepts answer edits and never imports attachment refs', async () => {
+    const upload = vi.spyOn(submissionsApi, 'uploadAttachment').mockRejectedValue(new Error('Unexpected upload'));
+    const picker = vi.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(function (this: HTMLInputElement) {
+      this.dispatchEvent(new Event('cancel'));
+    });
+    const onChange = vi.fn();
+    const onAttachmentsChange = vi.fn();
+    const fakeWin = createFakeIframeWindow();
+    render(
+      wrapProviders(
+        <AnswerInputSlot
+          descriptor={{
+            plugin_id: 'plugin.reference_slots',
+            requested_version: '1.0.0',
+            resolved_version: '1.0.0',
+            display_name: 'Reference',
+            execution_mode: 'single_shot',
+            answer_payload_schema: { type: 'object' },
+            ui_slots: { answer_input: { entry: 'answer-input/index.html' } },
+          }}
+          preview
+          showStatement
+          statementMd="Write **a proof**."
+          value={{}}
+          attachments={[]}
+          onChange={onChange}
+          onAttachmentsChange={onAttachmentsChange}
+        />,
+      ),
+    );
+    const iframe = screen.getByTestId<HTMLIFrameElement>('plugin-slot-iframe-answer_input');
+    const plugin = createPluginBridge({ windowTarget: fakeWin, applyTokensToDocument: false, changeDebounceMs: 0 });
+    attachFakeContentWindow(iframe, fakeWin);
+    try {
+      await act(async () => {
+        fireEvent.load(iframe);
+        await plugin.ready();
+      });
+      expect((await plugin.ready()).mode).toBe('edit');
+      expect(screen.getByText('a proof')).toBeVisible();
+      expect(screen.getByRole('note')).toHaveTextContent(/不能上传附件|uploads are disabled/);
+      await expect(plugin.pickAndUploadFile()).rejects.toMatchObject({ code: 'UPLOAD_DISABLED' });
+      await expect(plugin.uploadBlob({ name: 'answer.txt', buffer: new ArrayBuffer(4) }))
+        .rejects.toMatchObject({ code: 'UPLOAD_DISABLED' });
+      expect(picker).not.toHaveBeenCalled();
+      expect(upload).not.toHaveBeenCalled();
+      plugin.emitChange({ content: { answer_text: 'My proof' }, attachments: [{ name: 'untrusted' }] });
+      await waitFor(() => expect(onChange).toHaveBeenCalledWith({ answer_text: 'My proof' }));
+      expect(onAttachmentsChange).not.toHaveBeenCalled();
+    } finally {
+      plugin.destroy();
+    }
+  });
+
+  it('keeps a single stem and an editable native fallback with uploads blocked after a preview timeout', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const upload = vi.spyOn(submissionsApi, 'uploadAttachment').mockRejectedValue(new Error('Unexpected upload'));
+    const onChange = vi.fn();
+    render(
+      wrapProviders(
+        <AnswerInputSlot
+          descriptor={{
+            plugin_id: 'plugin.reference_slots',
+            requested_version: '1.0.0',
+            resolved_version: '1.0.0',
+            display_name: 'Reference',
+            execution_mode: 'single_shot',
+            answer_payload_schema: { type: 'object' },
+            ui_schema: { answer_input: { widget: 'markdown_editor', attachments_widget: 'attachment_uploader' } },
+            ui_slots: { answer_input: { entry: 'answer-input/index.html' } },
+          }}
+          preview
+          showStatement
+          statementMd="Explain the result."
+          value={{ text: 'Start here' }}
+          attachments={[]}
+          onChange={onChange}
+          onAttachmentsChange={vi.fn()}
+        />,
+      ),
+    );
+    const iframe = screen.getByTestId<HTMLIFrameElement>('plugin-slot-iframe-answer_input');
+    attachFakeContentWindow(iframe, createFakeIframeWindow());
+    fireEvent.load(iframe);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(screen.getByText('Explain the result.')).toBeVisible();
+    const text = screen.getByTestId('markdown-editor-textarea');
+    expect(text).toHaveValue('Start here');
+    fireEvent.change(text, { target: { value: 'Done' } });
+    expect(onChange).toHaveBeenCalledWith({ text: 'Done' });
+    const input = screen.getByTestId('attachment-file-input');
+    expect(input).toBeDisabled();
+    fireEvent.change(input, { target: { files: [new File(['x'], 'note.txt')] } });
+    expect(upload).not.toHaveBeenCalled();
   });
 
   it('triggers 5s fake-timer timeout circuit-breaker and degrades deterministically to fallback with retry', async () => {

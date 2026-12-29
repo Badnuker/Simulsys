@@ -20,6 +20,12 @@ export const enUS: TranslationDictionary = {
     inactive: 'Disabled',
     none: 'None',
   },
+  answerControl: {
+    clear: 'Clear answer',
+    partial: 'Partially answered ({answered}/{total})',
+    previewUploadsDisabled: 'Attachment uploads are disabled in preview.',
+    uploadsDisabled: 'Attachment uploads are unavailable here.',
+  },
   theme: {
     light: 'Light',
     dark: 'Dark',

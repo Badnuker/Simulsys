@@ -13,6 +13,8 @@ export const MAX_ATTACHMENT_UPLOAD_BYTES = 50 * 1024 * 1024;
 export interface UploadProxyOptions {
   /** Current slot mode; uploads are blocked in readonly/review modes. */
   getMode: () => PluginSlotMode;
+  /** Live host policy, independent of whether editing answer text is allowed. */
+  getDisabledReason?: () => string | undefined;
   /** Routes uploads to free-practice or assessment-item endpoint. */
   getUploadContext: () => AttachmentUploadContext | undefined;
   /** Optional file picker override for deterministic testing. */
@@ -90,6 +92,10 @@ export function createUploadProxy(options: UploadProxyOptions): UploadProxy {
   const pickFile = options.pickFileFn ?? openBrowserFilePicker;
 
   function assertEditable(): void {
+    const disabledReason = options.getDisabledReason?.();
+    if (disabledReason) {
+      throw new BridgeError('UPLOAD_DISABLED', disabledReason);
+    }
     if (options.getMode() !== 'edit') {
       throw new BridgeError('READONLY_MODE', 'Attachment upload is disabled in readonly/review mode');
     }
@@ -131,6 +137,8 @@ export function createUploadProxy(options: UploadProxyOptions): UploadProxy {
   async function pickAndUploadFile(req: PickAndUploadFileRequestMessage): Promise<AttachmentRef> {
     assertEditable();
     const file = await pickFile(req.accept);
+    // The host may have entered preview or read-only mode while the picker was open.
+    assertEditable();
     if (!file) {
       throw new BridgeError('USER_CANCELLED', 'File selection was cancelled');
     }

@@ -18,6 +18,12 @@ export const zhCN = {
     inactive: '已停用',
     none: '无',
   },
+  answerControl: {
+    clear: '清空作答',
+    partial: '部分作答（{answered}/{total}）',
+    previewUploadsDisabled: '试做时不能上传附件。',
+    uploadsDisabled: '当前不能上传附件。',
+  },
   theme: {
     light: '亮色',
     dark: '暗色',

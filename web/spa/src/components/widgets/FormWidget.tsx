@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { useLocale } from '../../contexts/LocaleContext';
 import type { ObjectiveKind, ObjectivePublicConfig } from '../../types/api';
 import type { SchemaValidationError } from '../../utils/jsonSchemaValidator';
@@ -18,6 +18,7 @@ export interface FormWidgetProps {
   publicConfig?: Record<string, unknown>;
   statementMd?: string;
   layout?: string;
+  embedded?: boolean;
   value: Record<string, unknown>;
   onChange: (next: Record<string, unknown>) => void;
   errors?: SchemaValidationError[];
@@ -35,12 +36,14 @@ export function FormWidget({
   publicConfig,
   statementMd,
   layout,
+  embedded = false,
   value,
   onChange,
   errors,
   readOnly = false,
 }: FormWidgetProps) {
   const { t } = useLocale();
+  const formId = useId();
   const [newKey, setNewKey] = useState('');
   const [newVal, setNewVal] = useState('');
 
@@ -52,6 +55,7 @@ export function FormWidget({
       <ObjectiveSingleItemCard
         config={publicConfig}
         statementMd={statementMd}
+        embedded={embedded}
         value={value}
         errors={errors}
         readOnly={readOnly}
@@ -159,7 +163,8 @@ export function FormWidget({
       data-testid="widget-form-schema"
       style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}
     >
-      {propEntries.map(([fieldName, propSchema]) => {
+      {propEntries.map(([fieldName, propSchema], index) => {
+        const fieldId = `${formId}-field-${index}`;
         const label =
           typeof propSchema.title === 'string' && propSchema.title.trim()
             ? propSchema.title
@@ -203,11 +208,11 @@ export function FormWidget({
           const options = propSchema.enum.map(String);
           return (
             <div key={fieldName}>
-              <label style={{ display: 'block', fontWeight: 600, marginBottom: '6px' }}>
+              <div id={fieldId} style={{ fontWeight: 600, marginBottom: '6px' }}>
                 {label}
                 {required.has(fieldName) ? ' *' : ''}
-              </label>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+              </div>
+              <div role="group" aria-labelledby={fieldId} style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
                 {options.map((opt) => (
                   <label
                     key={opt}
@@ -228,7 +233,7 @@ export function FormWidget({
                   >
                     <input
                       type="radio"
-                      name={`form-${fieldName}`}
+                      name={fieldId}
                       value={opt}
                       checked={fieldValue === opt}
                       disabled={readOnly}
@@ -264,11 +269,11 @@ export function FormWidget({
           const selected = new Set(Array.isArray(fieldValue) ? fieldValue.map(String) : []);
           return (
             <div key={fieldName}>
-              <label style={{ display: 'block', fontWeight: 600, marginBottom: '6px' }}>
+              <div id={fieldId} style={{ fontWeight: 600, marginBottom: '6px' }}>
                 {label}
                 {required.has(fieldName) ? ' *' : ''}
-              </label>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+              </div>
+              <div role="group" aria-labelledby={fieldId} style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
                 {options.map((opt) => (
                   <label
                     key={opt}
@@ -346,14 +351,14 @@ export function FormWidget({
           return (
             <div key={fieldName}>
               <label
-                htmlFor={`field-${fieldName}`}
+                htmlFor={fieldId}
                 style={{ display: 'block', fontWeight: 600, marginBottom: '6px' }}
               >
                 {label}
                 {required.has(fieldName) ? ' *' : ''}
               </label>
               <input
-                id={`field-${fieldName}`}
+                id={fieldId}
                 type="number"
                 step={fieldType === 'integer' ? 1 : 'any'}
                 className="input mono"
@@ -385,14 +390,14 @@ export function FormWidget({
         return (
           <div key={fieldName}>
             <label
-              htmlFor={`field-${fieldName}`}
+              htmlFor={fieldId}
               style={{ display: 'block', fontWeight: 600, marginBottom: '6px' }}
             >
               {label}
               {required.has(fieldName) ? ' *' : ''}
             </label>
             <input
-              id={`field-${fieldName}`}
+              id={fieldId}
               type="text"
               className="input"
               value={typeof fieldValue === 'string' ? fieldValue : ''}
@@ -426,24 +431,24 @@ function optionLetter(index: number): string {
 function ObjectiveSingleItemCard({
   config,
   statementMd,
+  embedded,
   value,
   errors,
   readOnly,
   onChange,
 }: {
-  config: ObjectivePublicConfig & { kind: ObjectiveKind };
+  config: Record<string, unknown> & ObjectivePublicConfig & { kind: ObjectiveKind };
   statementMd?: string;
+  embedded: boolean;
   value: Record<string, unknown>;
   errors?: SchemaValidationError[];
   readOnly: boolean;
   onChange: (next: Record<string, unknown>) => void;
 }) {
   const { t } = useLocale();
-  const progress = computeObjectiveAnswerProgress(
-    config as unknown as Record<string, unknown>,
-    value,
-  );
-  const isAnswered = progress.total > 0 && progress.answered === progress.total;
+  const questionId = useId();
+  const progress = embedded ? null : computeObjectiveAnswerProgress(config, value);
+  const isAnswered = progress && progress.total > 0 && progress.answered === progress.total;
   const firstError = errors?.[0]?.message ?? null;
 
   const kindLabel =
@@ -477,77 +482,46 @@ function ObjectiveSingleItemCard({
 
   return (
     <div
-      id="objective-item-answer"
       data-testid="widget-objective-item"
-      className="card"
-      style={{
-        borderColor: firstError
-          ? 'var(--err-border)'
-          : isAnswered
-            ? 'var(--ok-border)'
-            : 'var(--border)',
+      className={embedded ? undefined : 'card'}
+      style={embedded ? undefined : {
+        borderColor: firstError ? 'var(--err-border)' : isAnswered ? 'var(--ok-border)' : 'var(--border)',
       }}
     >
-      <div className="card-head" style={{ padding: '10px 14px' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-          <span className="badge badge-accent">{kindLabel}</span>
-          {typeof config.points === 'number' && (
-            <span className="badge mono">
-              {config.points} {t('problems.pointsUnit')}
-            </span>
-          )}
-          {partialModeHint && <span className="badge">{partialModeHint}</span>}
-        </div>
-        <span className={`badge ${isAnswered ? 'badge-ok' : ''}`}>
-          {isAnswered ? t('problems.answered') : t('problems.unanswered')}
-        </span>
-      </div>
-
-      <div className="card-pad" style={{ padding: '14px 16px' }}>
-        {config.kind === 'single_choice' && Array.isArray(config.options) && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-            {config.options.map((opt, idx) => {
-              const checked = selectedSingle === opt.option_id;
-              return (
-                <label
-                  key={opt.option_id}
-                  data-testid={`objective-option-${opt.option_id}`}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'flex-start',
-                    gap: '10px',
-                    padding: '10px 12px',
-                    borderRadius: 'var(--radius-sm)',
-                    border: checked ? '1px solid var(--accent)' : '1px solid var(--border)',
-                    background: checked ? 'var(--accent-soft)' : 'var(--surface-subtle)',
-                    cursor: readOnly ? 'default' : 'pointer',
-                  }}
-                >
-                  <input
-                    type="radio"
-                    name="objective-single-choice"
-                    value={opt.option_id}
-                    checked={checked}
-                    disabled={readOnly}
-                    style={{ marginTop: '3px' }}
-                    onChange={() => onChange({ selected_option_id: opt.option_id })}
-                  />
-                  <span className="badge mono" style={{ flexShrink: 0 }}>
-                    {optionLetter(idx)}
-                  </span>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <SafeMarkdown content={opt.content_md} />
-                  </div>
-                </label>
-              );
-            })}
+      {progress && (
+        <div className="card-head" style={{ padding: '10px 14px', flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            <span className="badge badge-accent">{kindLabel}</span>
+            {typeof config.points === 'number' && (
+              <span className="badge mono">
+                {config.points} {t('problems.pointsUnit')}
+              </span>
+            )}
+            {partialModeHint && <span className="badge">{partialModeHint}</span>}
           </div>
-        )}
+          <span
+            className={`badge ${isAnswered ? 'badge-ok' : progress.answered > 0 ? 'badge-warn' : ''}`}
+            data-testid="objective-answer-progress"
+            role="status"
+          >
+            {isAnswered
+              ? t('problems.answered')
+              : progress.answered > 0
+                ? t('answerControl.partial', { answered: progress.answered, total: progress.total })
+                : t('problems.unanswered')}
+          </span>
+        </div>
+      )}
 
-        {config.kind === 'multi_choice' && Array.isArray(config.options) && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+      <div className={embedded ? undefined : 'card-pad'} style={embedded ? undefined : { padding: '14px 16px' }}>
+        {embedded && partialModeHint && (
+          <span className="badge" style={{ marginBottom: '8px' }}>{partialModeHint}</span>
+        )}
+        {(config.kind === 'single_choice' || config.kind === 'multi_choice') && Array.isArray(config.options) && (
+          <div className="objective-options">
             {config.options.map((opt, idx) => {
-              const checked = selectedMulti.includes(opt.option_id);
+              const single = config.kind === 'single_choice';
+              const checked = single ? selectedSingle === opt.option_id : selectedMulti.includes(opt.option_id);
               return (
                 <label
                   key={opt.option_id}
@@ -564,12 +538,17 @@ function ObjectiveSingleItemCard({
                   }}
                 >
                   <input
-                    type="checkbox"
+                    type={single ? 'radio' : 'checkbox'}
+                    name={single ? questionId : undefined}
                     value={opt.option_id}
                     checked={checked}
                     disabled={readOnly}
                     style={{ marginTop: '3px' }}
                     onChange={() => {
+                      if (single) {
+                        onChange({ selected_option_id: opt.option_id });
+                        return;
+                      }
                       const next = checked
                         ? selectedMulti.filter((x) => x !== opt.option_id)
                         : [...selectedMulti, opt.option_id];
@@ -614,7 +593,7 @@ function ObjectiveSingleItemCard({
                 >
                   <input
                     type="radio"
-                    name="objective-true-false"
+                    name={questionId}
                     checked={checked}
                     disabled={readOnly}
                     onChange={() => onChange({ boolean_answer: choice.val })}
@@ -635,10 +614,7 @@ function ObjectiveSingleItemCard({
             onChange(Object.keys(nextBlanks).length > 0 ? { blank_answers: nextBlanks } : {});
           };
 
-          const inlineActive = hasInlineFillBlanks(
-            config as unknown as Record<string, unknown>,
-            statementMd,
-          );
+          const inlineActive = hasInlineFillBlanks(config, statementMd);
           const fallbackBlanks = inlineActive
             ? getUnreferencedBlanks(config, statementMd)
             : config.blanks;
@@ -659,6 +635,7 @@ function ObjectiveSingleItemCard({
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px' }}>
                   {fallbackBlanks.map((blank) => {
                     const idx = config.blanks!.findIndex((b) => b.blank_id === blank.blank_id);
+                    const inputId = `${questionId}-blank-${idx}`;
                     const blankVal =
                       typeof blankAnswers[blank.blank_id] === 'string'
                         ? blankAnswers[blank.blank_id]
@@ -668,7 +645,6 @@ function ObjectiveSingleItemCard({
                     return (
                       <div
                         key={blank.blank_id}
-                        id={`objective-blank-${blank.blank_id}`}
                         data-testid={`objective-blank-${blank.blank_id}`}
                         style={{
                           flex: '1 1 220px',
@@ -679,7 +655,7 @@ function ObjectiveSingleItemCard({
                         }}
                       >
                         <label
-                          htmlFor={`input-blank-${blank.blank_id}`}
+                          htmlFor={inputId}
                           style={{
                             display: 'flex',
                             alignItems: 'center',
@@ -701,7 +677,7 @@ function ObjectiveSingleItemCard({
                           )}
                         </label>
                         <input
-                          id={`input-blank-${blank.blank_id}`}
+                          id={inputId}
                           type="text"
                           className="input"
                           aria-label={labelText}

@@ -7,7 +7,7 @@ import {
   type PluginSlotType,
   type ReportViewerMode,
 } from '@simulsys/plugin-bridge-sdk';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { AttachmentUploadContext } from '../../api/submissions';
 import { useLocale } from '../../contexts/LocaleContext';
 import { useTheme } from '../../contexts/ThemeContext';
@@ -25,12 +25,16 @@ export interface PluginSlotFrameProps {
   mode: PluginSlotMode;
   reportMode?: ReportViewerMode;
   payload: unknown;
+  /** Recreate the sandbox on explicit resets, not on ordinary context updates. */
+  resetKey?: string | number;
   /** Submission ID for host-proxied readArtifact calls (report_viewer). */
   submissionId?: string | null;
   /** Redacted GradeReport.artifacts[] allowlist for host-proxied readArtifact calls. */
   artifacts?: readonly ArtifactRefReport[];
   /** Practice vs assessment-item upload routing context (answer_input). */
   uploadContext?: AttachmentUploadContext;
+  /** A host-imposed upload restriction does not make other plugin fields read-only. */
+  uploadDisabledReason?: string;
   /** Called when the plugin emits CHANGE. */
   onChange?: (value: unknown, clientErrors?: ClientValidationError[]) => void;
   /** Notifies parent when the slot enters or exits fallback state. */
@@ -74,9 +78,11 @@ export function PluginSlotFrame({
   mode,
   reportMode,
   payload,
+  resetKey = 0,
   submissionId,
   artifacts = [],
   uploadContext,
+  uploadDisabledReason,
   onChange,
   onFallbackChange,
   fallback,
@@ -89,7 +95,6 @@ export function PluginSlotFrame({
   const [status, setStatus] = useState<SlotStatus>('connecting');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [heightPx, setHeightPx] = useState<number>(slot === 'report_viewer' ? 180 : 320);
-  const [reloadSeq, setReloadSeq] = useState<number>(0);
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const bridgeRef = useRef<HostBridgeController | null>(null);
@@ -102,6 +107,8 @@ export function PluginSlotFrame({
 
   const latestUploadContextRef = useRef(uploadContext);
   latestUploadContextRef.current = uploadContext;
+  const latestUploadDisabledReasonRef = useRef(uploadDisabledReason);
+  latestUploadDisabledReasonRef.current = uploadDisabledReason;
 
   const latestOnChangeRef = useRef(onChange);
   latestOnChangeRef.current = onChange;
@@ -132,6 +139,7 @@ export function PluginSlotFrame({
     [pluginId, resolvedVersion, slotSpec.entry, assetsBaseUrl],
   );
 
+  const iframeKey = `${entryUrl}#${resetKey}`;
   const isFallback = status === 'fallback_user' || status === 'fallback_error';
 
   useEffect(() => {
@@ -144,20 +152,16 @@ export function PluginSlotFrame({
     setErrorMessage(null);
   }, [entryUrl]);
 
-  // Clean up any active bridge when entering fallback or unmounting.
-  useEffect(() => {
-    if (isFallback && bridgeRef.current) {
-      bridgeRef.current.destroy();
-      bridgeRef.current = null;
-    }
-  }, [isFallback]);
-
-  useEffect(() => {
+  // Disconnect during the same commit that removes the iframe. A queued CHANGE
+  // from its port must not reach the new answer before passive effects run.
+  useLayoutEffect(() => {
+    if (isFallback) return;
+    setStatus('connecting');
     return () => {
       bridgeRef.current?.destroy();
       bridgeRef.current = null;
     };
-  }, []);
+  }, [iframeKey, isFallback]);
 
   // Push live context updates (theme, tokens, locale, mode, payload) without reloading iframe.
   useEffect(() => {
@@ -208,6 +212,7 @@ export function PluginSlotFrame({
 
     const uploadProxy = createUploadProxy({
       getMode: () => latestModeRef.current,
+      getDisabledReason: () => latestUploadDisabledReasonRef.current,
       getUploadContext: () => latestUploadContextRef.current,
       pickFileFn,
     });
@@ -274,7 +279,6 @@ export function PluginSlotFrame({
     bridgeRef.current = null;
     setErrorMessage(null);
     setStatus('connecting');
-    setReloadSeq((n) => n + 1);
   }
 
   const slotTitle =
@@ -375,8 +379,14 @@ export function PluginSlotFrame({
         </button>
       </div>
 
+      {uploadDisabledReason && (
+        <div role="note" style={{ padding: '8px 12px', fontSize: '13px', color: 'var(--text-muted)' }}>
+          {uploadDisabledReason}
+        </div>
+      )}
+
       <iframe
-        key={`${entryUrl}#${reloadSeq}`}
+        key={iframeKey}
         ref={iframeRef}
         title={`${slotTitle} (${pluginId}@${resolvedVersion})`}
         src={entryUrl}
