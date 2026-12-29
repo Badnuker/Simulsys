@@ -19,6 +19,7 @@ import (
 	"simulsys/internal/panel/blobstore"
 	"simulsys/internal/panel/rbac"
 	"simulsys/internal/panel/store"
+	"simulsys/internal/shared/builtinmanifests"
 	"simulsys/internal/shared/clock"
 	"simulsys/internal/shared/jsonschema"
 	"simulsys/internal/shared/semver"
@@ -402,6 +403,9 @@ func (s *PluginService) List(ctx context.Context, actor *auth.Principal, onlyEna
 	}
 	out := make([]PluginView, 0, len(items))
 	for _, it := range items {
+		if onlyEnabled && !builtinmanifests.AvailableForAuthoring(it.PluginID) {
+			continue
+		}
 		out = append(out, toPluginView(it))
 	}
 	return out, nil

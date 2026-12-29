@@ -3,7 +3,7 @@ import type { PluginListItem, PluginManifestPayload, ProblemSummary } from '../t
 import { isCodingPlugin } from './codingAuthoring';
 
 export type PluginTone = 'ok' | 'accent' | 'warn' | 'purple';
-export type PluginIconKind = 'objective' | 'coding' | 'short_answer' | 'extension';
+export type PluginIconKind = 'objective' | 'coding' | 'subjective' | 'extension';
 
 export interface PluginPresentation {
   pluginId: string;
@@ -33,14 +33,14 @@ export function isObjectivePlugin(pluginId: string | undefined): boolean {
   return pluginId === 'builtin.objective';
 }
 
-export function isShortAnswerPlugin(pluginId: string | undefined): boolean {
-  return pluginId === 'builtin.short_answer';
+export function isSubjectivePlugin(pluginId: string | undefined): boolean {
+  return pluginId === 'builtin.subjective';
 }
 
 function pluginSortRank(pluginId: string): number {
   if (isObjectivePlugin(pluginId)) return 0;
   if (isCodingPlugin(pluginId)) return 1;
-  if (isShortAnswerPlugin(pluginId)) return 2;
+  if (isSubjectivePlugin(pluginId)) return 2;
   return 10;
 }
 
@@ -71,14 +71,14 @@ export function resolvePluginPresentation(
       isThirdParty: false,
     };
   }
-  if (isShortAnswerPlugin(pluginId)) {
+  if (isSubjectivePlugin(pluginId)) {
     return {
       pluginId,
-      label: t('authoring.typeShortAnswer'),
-      description: t('authoring.typeShortAnswerDesc'),
+      label: t('authoring.typeSubjective'),
+      description: t('authoring.typeSubjectiveDesc'),
       tone: 'warn',
       badgeClass: 'badge badge-warn',
-      iconKind: 'short_answer',
+      iconKind: 'subjective',
       isThirdParty: false,
     };
   }

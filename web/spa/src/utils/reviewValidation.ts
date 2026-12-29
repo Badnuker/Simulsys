@@ -1,4 +1,4 @@
-import type { AssessmentRole, GlobalRole, ReviewScoreItem, ShortAnswerRubricItem } from '../types/api';
+import type { AssessmentRole, GlobalRole, ReviewScoreItem, SubjectiveRubricItem } from '../types/api';
 
 export interface RubricValidationResult {
   valid: boolean;
@@ -17,7 +17,7 @@ const TOLERANCE = 1e-6;
  * normalized sum (sum / maxTotal) matches the Review Record's `normalized_score`.
  */
 export function validateRubricConsistency(
-  rubric: ShortAnswerRubricItem[],
+  rubric: SubjectiveRubricItem[],
   items: ReviewScoreItem[],
   normalizedScore: number,
 ): RubricValidationResult {

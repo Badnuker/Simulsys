@@ -14,7 +14,7 @@ import { answerReadinessIssue, objectiveIssue } from '../../utils/answerReadines
 import { descriptorKey } from '../../utils/groupSolving';
 import { objectiveAnswerIdentity, readObjectiveConfig } from '../../utils/objectiveAuthoring';
 import { isObjectivePublicConfig } from '../../utils/objectiveProgress';
-import { isObjectivePlugin, isShortAnswerPlugin } from '../../utils/pluginPresentation';
+import { isObjectivePlugin, isSubjectivePlugin } from '../../utils/pluginPresentation';
 import { projectStudentVisible } from '../../utils/studentVisibility';
 
 export interface EditableMember extends GroupDraftMemberView {
@@ -209,7 +209,7 @@ export function useGroupPreview(
       const raw = inline ? m.source_draft_config : objective ? revision?.problem_config : undefined;
       const saved = typeof m.source_statement_md === 'string' ? m.source_public_config : undefined;
       let config = inline ? undefined : revision?.public_problem_config ?? saved;
-      if (inline && raw && isShortAnswerPlugin(m.source_plugin_id)) {
+      if (inline && raw && isSubjectivePlugin(m.source_plugin_id)) {
         const manifest = plugins.find((pl) => pl.plugin_id === m.source_plugin_id && pl.version === m.source_plugin_version)?.manifest;
         config = projectStudentVisible(manifest?.problem_config_schema, raw).projected;
       }

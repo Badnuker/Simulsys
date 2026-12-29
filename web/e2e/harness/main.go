@@ -2,7 +2,7 @@
 // Playwright Chromium E2E tests:
 //   - Isolated PostgreSQL 16+ database (created on startup, dropped on exit)
 //   - Real simulsys-panel serving the real embedded offline SPA (internal/panel/webui/dist/)
-//   - Bootstrapped plugins: builtin.objective, builtin.short_answer, plugin.oi_coding
+//   - Bootstrapped plugins: builtin.objective, builtin.subjective, plugin.oi_coding
 //     (with web/report-viewer), plugin.reference_slots (with web/{problem-editor,answer-input,report-viewer} + add.wasm),
 //     and plugin.reference_timeout (deterministic 5s handshake timeout test slot)
 //   - In-process fakegojudge supporting standard C++/Python, interactive dual-process
@@ -47,7 +47,7 @@ import (
 	panelconfig "simulsys/internal/panel/config"
 	"simulsys/internal/panel/webui"
 	"simulsys/internal/plugins/objective"
-	"simulsys/internal/plugins/shortanswer"
+	"simulsys/internal/plugins/subjective"
 	"simulsys/internal/shared/gradereport"
 	"simulsys/internal/testkit/fakegojudge"
 	"simulsys/plugins/oi_coding"
@@ -203,14 +203,14 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	// 7. Start real simulsys-node with builtins + reference slots + external plugin.oi_coding.
 	enabledPlugins := []string{
 		"builtin.objective",
-		"builtin.short_answer",
+		"builtin.subjective",
 		oi_coding.PluginID,
 		"plugin.reference_slots",
 		"plugin.reference_timeout",
 	}
 	reg := pluginhost.NewRegistry(enabledPlugins)
 	reg.RegisterAvailable(objective.New())
-	reg.RegisterAvailable(shortanswer.New())
+	reg.RegisterAvailable(subjective.New())
 	reg.RegisterAvailable(newReferenceSlotsPlugin("plugin.reference_slots", refManifestBytes))
 	reg.RegisterAvailable(newReferenceSlotsPlugin("plugin.reference_timeout", timeoutManifestBytes))
 
@@ -516,11 +516,13 @@ func newReferenceSlotsPlugin(id string, manifestJSON []byte) *referenceSlotsPlug
 	return &referenceSlotsPlugin{id: id, manifestJSON: manifestJSON}
 }
 
-func (p *referenceSlotsPlugin) PluginID() string           { return p.id }
-func (p *referenceSlotsPlugin) Version() string            { return "1.0.0" }
-func (p *referenceSlotsPlugin) PluginAPIVersion() string   { return "v1" }
-func (p *referenceSlotsPlugin) ExecutionMode() string      { return "single_shot" }
-func (p *referenceSlotsPlugin) BaseCapabilities() []string { return []string{"plugin:" + p.id + "@^1.0"} }
+func (p *referenceSlotsPlugin) PluginID() string         { return p.id }
+func (p *referenceSlotsPlugin) Version() string          { return "1.0.0" }
+func (p *referenceSlotsPlugin) PluginAPIVersion() string { return "v1" }
+func (p *referenceSlotsPlugin) ExecutionMode() string    { return "single_shot" }
+func (p *referenceSlotsPlugin) BaseCapabilities() []string {
+	return []string{"plugin:" + p.id + "@^1.0"}
+}
 
 func (p *referenceSlotsPlugin) GetManifest(context.Context, *simulsysv1.GetManifestRequest) (*simulsysv1.GetManifestResponse, error) {
 	return &simulsysv1.GetManifestResponse{ManifestJson: p.manifestJSON}, nil

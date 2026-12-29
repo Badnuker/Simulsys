@@ -82,7 +82,7 @@ const MEMBER_EVALS: MemberEvaluationView[] = [
     child_problem_id: 'p-sa',
     child_problem_revision_id: 'r-sa',
     title: 'Essay Part',
-    plugin_id: 'builtin.short_answer',
+    plugin_id: 'builtin.subjective',
     plugin_version: '1.0.0',
     evaluation_id: 'ev-m-sa',
     eval_seq: 1,
@@ -255,7 +255,7 @@ describe('Problem Group Review Workbench & Per-Member Report Actions', () => {
             child_revision_no: 1,
             title: 'Essay Part',
             statement_md: 'Explain clearly',
-            plugin_id: 'builtin.short_answer',
+            plugin_id: 'builtin.subjective',
             plugin_version: '1.0.0',
             problem_config: {
               reference_solution: 'Key derivation steps',

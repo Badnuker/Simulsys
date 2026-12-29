@@ -152,13 +152,13 @@ api_post_json() {
 }
 
 PLUGINS_JSON="$(api_get "/api/v1/plugins")"
-for pid in builtin.objective builtin.short_answer plugin.oi_coding; do
+for pid in builtin.objective builtin.subjective plugin.oi_coding; do
   if ! printf '%s' "$PLUGINS_JSON" | jq -e --arg id "$pid" '.plugins[] | select(.plugin_id == $id and .enabled == true)' >/dev/null; then
     echo "Expected plugin ${pid} to be registered and enabled; got: ${PLUGINS_JSON}" >&2
     exit 1
   fi
 done
-echo "    OK: builtin.objective, builtin.short_answer, plugin.oi_coding registered & enabled"
+echo "    OK: builtin.objective, builtin.subjective, plugin.oi_coding registered & enabled"
 
 NODES_OK=0
 for _ in $(seq 1 30); do

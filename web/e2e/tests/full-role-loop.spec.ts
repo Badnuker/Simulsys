@@ -59,7 +59,8 @@ async function createProblemViaAuthoringUI(
   } else if (opts.pluginKey.startsWith('builtin.objective@')) {
     await page.getByRole('button', { name: /^(客观题|Objective Questions)/ }).click();
   } else {
-    await page.getByRole('button', { name: /^(主观简答题|Short Answer Questions)/ }).click();
+    await expect(page.getByRole('button', { name: /^(主观简答题|Short Answer)/ })).toHaveCount(0);
+    await page.getByRole('button', { name: /^(主观题|Subjective Problems)/ }).click();
   }
 
   const createResp = await createRespPromise;
@@ -348,7 +349,7 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
     await logoutViaUI(page);
 
     // -------------------------------------------------------------------------
-    // 2. Instructor authors & publishes Objective, Short Answer, and OI Interactive problems
+    // 2. Instructor authors & publishes Objective, Subjective Problem, and OI Interactive problems
     // -------------------------------------------------------------------------
     await loginViaUI(page, stack.baseUrl, 'instructor1', 'InstPass123!');
 
@@ -385,11 +386,11 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
     await confirmPublishViaUI(page);
     expect((await pubObjPromise).status()).toBe(201);
     await expect(page.getByRole('button', { name: /版本历史 \(1\)|Revisions \(1\)/ })).toBeVisible();
-    // 2b. Short Answer Problem (split + Rubric + attachments)
-    const shortAnswerProblemId = await createProblemViaAuthoringUI(page, stack, {
-      title: 'E2E Short Answer Essay',
-      pluginKey: 'builtin.short_answer@1.0.0',
-      statement: '# Short Answer\n\nExplain why opaque origins prevent cookie theft.',
+    // 2b. Subjective Problem (split + Rubric + attachments)
+    const subjectiveProblemId = await createProblemViaAuthoringUI(page, stack, {
+      title: 'E2E Essay',
+      pluginKey: 'builtin.subjective@1.0.0',
+      statement: '# Subjective Problem\n\nExplain why opaque origins prevent cookie theft.',
       config: {
         min_words: 3,
         max_words: 500,
@@ -402,12 +403,19 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
         ],
       },
     });
-    const pubShortPromise = page.waitForResponse(
-      (r) => r.url().includes(`/api/v1/problems/${shortAnswerProblemId}/publish`) && r.request().method() === 'POST',
+    const pubSubjectivePromise = page.waitForResponse(
+      (r) => r.url().includes(`/api/v1/problems/${subjectiveProblemId}/publish`) && r.request().method() === 'POST',
     );
     await confirmPublishViaUI(page);
-    expect((await pubShortPromise).status()).toBe(201);
+    expect((await pubSubjectivePromise).status()).toBe(201);
     await expect(page.getByRole('button', { name: /版本历史 \(1\)|Revisions \(1\)/ })).toBeVisible();
+    await page.goto(`${stack.baseUrl}/authoring/problems`, { waitUntil: 'domcontentloaded' });
+    const subjectiveTab = page.getByTestId('authoring-type-tab-builtin.subjective');
+    await expect(subjectiveTab).toContainText(/主观题|Subjective Problems/);
+    await subjectiveTab.click();
+    await expect(page.getByTestId(`problem-code-cell-${subjectiveProblemId}`)).toContainText(/主观题|Subjective Problems/);
+    await expect(page.getByTestId(`problem-code-cell-${objectiveProblemId}`)).toHaveCount(0);
+
     // 2c. OI Interactive Coding Problem: first verify ValidateProblem diagnostic, then upload dataset & publish
     const oiProblemId = await createProblemViaAuthoringUI(page, stack, {
       title: 'E2E OI Interactive Guess',
@@ -491,7 +499,7 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
       waitUntil: 'domcontentloaded',
     });
     await page.getByRole('button', { name: /题目与策略|Manage Items/ }).click();
-    for (const [idx, pid] of [shortAnswerProblemId, objectiveProblemId, oiProblemId].entries()) {
+    for (const [idx, pid] of [subjectiveProblemId, objectiveProblemId, oiProblemId].entries()) {
       const manageCard = page.locator('.card.card-pad').filter({ hasText: /problem_id/ });
       await manageCard.locator('select').first().selectOption(pid);
       await manageCard.locator('input[type="number"]').nth(1).fill(String(idx + 1));
@@ -518,7 +526,7 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
     // -------------------------------------------------------------------------
     await loginViaUI(page, stack.baseUrl, 'student1', 'StudPass123!');
 
-    // 3a. Assessment Attempt + Topbar Countdown + Short Answer submission inside Assessment (for Grader)
+    // 3a. Assessment Attempt + Topbar Countdown + Subjective Problem submission inside Assessment (for Grader)
     await page.goto(`${stack.baseUrl}/assessments/${assessmentId}`, { waitUntil: 'domcontentloaded' });
     const firstEssay = page.getByTestId('markdown-editor-textarea');
     await firstEssay.fill('Before starting the assessment');
@@ -528,7 +536,7 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
     await page.reload({ waitUntil: 'domcontentloaded' });
     await expect(firstEssay).toHaveValue('Before starting the assessment');
 
-    // Submit Short Answer (first item in Assessment) with Markdown + real attachment upload
+    // Submit Subjective Problem (first item in Assessment) with Markdown + real attachment upload
     await expect(page.getByTestId('markdown-editor-textarea')).toBeVisible();
     await page
       .getByTestId('markdown-editor-textarea')
@@ -547,7 +555,7 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
     const assSubResp = await assSubRespPromise;
     expect(assSubResp.status()).toBe(201);
     const assSubData = (await assSubResp.json()) as { submission: { id: string } };
-    const assessmentShortAnswerSubId = assSubData.submission.id;
+    const assessmentSubjectiveSubId = assSubData.submission.id;
 
     await expect(page.getByTestId('report-status-value')).toContainText(
       /AwaitingReview|待人工评阅|待评阅/,
@@ -584,15 +592,15 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
     await expect(page.getByTestId('subpage-submissions')).toBeVisible();
     await expect(page.getByTestId('subpage-submissions').locator('tbody tr')).toHaveCount(1);
 
-    // 3c. Short Answer Problem in unified 3-subpages (split layout)
-    await page.goto(`${stack.baseUrl}/problems/${shortAnswerProblemId}`, {
+    // 3c. Subjective Problem in unified 3-subpages (split layout)
+    await page.goto(`${stack.baseUrl}/problems/${subjectiveProblemId}`, {
       waitUntil: 'domcontentloaded',
     });
     await expect(page.getByTestId('solve-layout-split')).toBeVisible();
     const essay = page.getByTestId('markdown-editor-textarea');
     await essay.fill('Draft essay');
     const response = 'Sandboxed iframes without allow-same-origin receive an opaque null origin.';
-    await reopenPractice(page, shortAnswerProblemId, async () => {
+    await reopenPractice(page, subjectiveProblemId, async () => {
       await expect(essay).toHaveValue('Draft essay');
       await essay.fill(response);
     });
@@ -683,8 +691,8 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
     await page.goto(`${stack.baseUrl}/review`, { waitUntil: 'domcontentloaded' });
     await expect(page.getByTestId('review-workbench-3col')).toBeVisible();
 
-    // Select student1's Short Answer submission in the review queue.
-    await reviewQueueEntry(page, assessmentShortAnswerSubId).click();
+    // Select student1's Subjective Problem submission in the review queue.
+    await reviewQueueEntry(page, assessmentSubjectiveSubId).click();
 
     await page.getByLabel('rubric-score-correctness').fill('50');
     await page.getByLabel('rubric-score-clarity').fill('35');
@@ -701,13 +709,13 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
     // Log back in as student1 and verify public review is visible while internal_note NEVER leaks.
     await loginViaUI(page, stack.baseUrl, 'student1', 'StudPass123!');
     const evalsResp = await page.request.get(
-      `${stack.baseUrl}/api/v1/submissions/${assessmentShortAnswerSubId}/evaluations`,
+      `${stack.baseUrl}/api/v1/submissions/${assessmentSubjectiveSubId}/evaluations`,
     );
     expect(evalsResp.status()).toBe(200);
     const evalsJson = (await evalsResp.json()) as { evaluations: Array<{ id: string }> };
-    const shortEvalId = evalsJson.evaluations[0].id;
+    const subjectiveEvalId = evalsJson.evaluations[0].id;
 
-    const evalDetailResp = await page.request.get(`${stack.baseUrl}/api/v1/evaluations/${shortEvalId}`);
+    const evalDetailResp = await page.request.get(`${stack.baseUrl}/api/v1/evaluations/${subjectiveEvalId}`);
     expect(evalDetailResp.status()).toBe(200);
     const evalDetailRaw = await evalDetailResp.text();
     expect(evalDetailRaw).toContain('"verdict":"Graded"');
@@ -716,10 +724,13 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
 
     // Staff-only raw review history endpoint MUST reject student access (403 Forbidden).
     const reviewsResp = await page.request.get(
-      `${stack.baseUrl}/api/v1/evaluations/${shortEvalId}/reviews`,
+      `${stack.baseUrl}/api/v1/evaluations/${subjectiveEvalId}/reviews`,
     );
     expect(reviewsResp.status()).toBe(403);
     await page.goto(`${stack.baseUrl}/assessments/${assessmentId}`, { waitUntil: 'domcontentloaded' });
+    await page.getByTestId('subtab-submissions').click();
+    await page.getByRole('button', { name: /查看报告|View Report/ }).click();
+    await expect(page.getByTestId('report-score-value')).toContainText('85%');
     await expect(page.locator('body')).not.toContainText('SECRET_GRADER_NOTE_DO_NOT_LEAK');
     await logoutViaUI(page);
 

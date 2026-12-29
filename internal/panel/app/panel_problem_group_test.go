@@ -36,7 +36,7 @@ func sampleValidObjectiveSingleConfig() map[string]any {
 	}
 }
 
-func sampleValidShortAnswerConfig() map[string]any {
+func sampleValidSubjectiveConfig() map[string]any {
 	return map[string]any{
 		"min_words":          1,
 		"max_words":          500,
@@ -101,12 +101,12 @@ func TestPanel_ProblemGroup_Lifecycle_Sequence_Immutability_AndDiscard(t *testin
 	h := testkit.NewPanelHarness(t)
 	h.StartJudgeNode(t, func(cfg *nodeconfig.NodeConfig) {
 		cfg.NodeName = "pg-lifecycle-node"
-		cfg.EnabledPlugins = []string{"builtin.objective", "builtin.short_answer"}
+		cfg.EnabledPlugins = []string{"builtin.objective", "builtin.subjective"}
 	})
 	admin := h.Login(t, h.AdminUsername, h.AdminPassword)
 
-	// Register builtin.objective and builtin.short_answer.
-	for _, rawManifest := range [][]byte{builtinmanifests.ObjectiveJSON(), builtinmanifests.ShortAnswerJSON()} {
+	// Register builtin.objective and builtin.subjective.
+	for _, rawManifest := range [][]byte{builtinmanifests.ObjectiveJSON(), builtinmanifests.SubjectiveJSON()} {
 		var m any
 		_ = json.Unmarshal(rawManifest, &m)
 		r := admin.DoJSON(t, http.MethodPost, "/api/v1/admin/plugins", map[string]any{"manifest": m})
@@ -118,7 +118,7 @@ func TestPanel_ProblemGroup_Lifecycle_Sequence_Immutability_AndDiscard(t *testin
 
 	// Publish two atomic problems -> P1000 and P1001.
 	objID, objRevID, objSlug := createAndPublishAtomicProblem(t, admin, "Obj Q1", "public", "builtin.objective", sampleValidObjectiveSingleConfig())
-	saID, saRevID, saSlug := createAndPublishAtomicProblem(t, admin, "SA Q2", "public", "builtin.short_answer", sampleValidShortAnswerConfig())
+	saID, saRevID, saSlug := createAndPublishAtomicProblem(t, admin, "SA Q2", "public", "builtin.subjective", sampleValidSubjectiveConfig())
 	if objSlug != "P1000" || saSlug != "P1001" {
 		t.Fatalf("expected atomic codes P1000/P1001, got %q/%q", objSlug, saSlug)
 	}

@@ -48,7 +48,7 @@ export function PluginTypeIcon({
     );
   }
 
-  if (kind === 'short_answer') {
+  if (kind === 'subjective') {
     return (
       <svg
         width={size}

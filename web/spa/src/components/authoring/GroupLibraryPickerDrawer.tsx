@@ -70,7 +70,7 @@ export function GroupLibraryPickerDrawer({
     const qType = getQuestionTypeFromPluginId(pluginId);
     if (qType === 'oi_coding') return t('authoring.typeOiCoding');
     if (qType === 'objective') return t('authoring.typeObjective');
-    if (qType === 'short_answer') return t('authoring.typeShortAnswer');
+    if (qType === 'subjective') return t('authoring.typeSubjective');
     const found = plugins.find((pl) => pl.plugin_id === pluginId);
     return found?.manifest?.display_name || pluginId;
   }

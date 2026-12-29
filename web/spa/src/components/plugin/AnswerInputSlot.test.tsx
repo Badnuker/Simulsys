@@ -150,7 +150,7 @@ describe('AnswerInputSlot', () => {
     expect(second.getByLabelText('M')).toBeChecked();
   });
 
-  it.each([true, false])('prevents attachment uploads without disabling the short answer (preview: %s)', async (preview) => {
+  it.each([true, false])('prevents attachment uploads without disabling the response editor (preview: %s)', async (preview) => {
     const user = userEvent.setup();
     const upload = vi.spyOn(submissionsApi, 'uploadAttachment').mockRejectedValue(new Error('Unexpected upload'));
     const onAttachmentsChange = vi.fn();
@@ -158,7 +158,7 @@ describe('AnswerInputSlot', () => {
       <Question
         descriptor={{
           ...objective,
-          plugin_id: 'builtin.short_answer',
+          plugin_id: 'builtin.subjective',
           ui_schema: { answer_input: { widget: 'markdown_editor', attachments_widget: 'attachment_uploader' } },
         }}
         statementMd="Explain your reasoning."
@@ -174,11 +174,11 @@ describe('AnswerInputSlot', () => {
     expect(upload).not.toHaveBeenCalled();
     expect(onAttachmentsChange).not.toHaveBeenCalled();
     const text = screen.getByTestId('markdown-editor-textarea');
-    await user.type(text, 'A short answer');
-    expect(screen.getByTestId('markdown-editor-preview')).toHaveTextContent('A short answer');
+    await user.type(text, 'My response');
+    expect(screen.getByTestId('markdown-editor-preview')).toHaveTextContent('My response');
     await user.click(screen.getByTestId('clear-answer'));
     expect(text).toHaveValue('');
-    expect(screen.getByTestId('markdown-editor-preview')).not.toHaveTextContent('A short answer');
+    expect(screen.getByTestId('markdown-editor-preview')).not.toHaveTextContent('My response');
   });
 
   it('clears code and restores the default language without writing the reset back as an edit', async () => {

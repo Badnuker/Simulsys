@@ -115,7 +115,7 @@ curl -s -X POST http://127.0.0.1:2077/api/v1/admin/nodes/enrollment-tokens \
 | `--control-tls-key` | `SIMULSYS_CONTROL_TLS_KEY_FILE` | — | 控制面 TLS 服务端私钥 PEM 路径 |
 | `--control-tls-client-ca` | `SIMULSYS_CONTROL_TLS_CLIENT_CA_FILE` | — | 可选 mTLS 客户端 CA PEM 路径 |
 | `--bootstrap-enrollment-token` | `SIMULSYS_BOOTSTRAP_ENROLLMENT_TOKEN` | — | 首启一次性节点引导令牌（须以 `sim_enroll_` 开头） |
-| `--bootstrap-plugins-dir` | `SIMULSYS_BOOTSTRAP_PLUGINS_DIR` | — | 首启幂等插件引导目录：配置后在获取单活锁并完成迁移后自动注册内置 `builtin.objective`、`builtin.short_answer`，并扫描 `<plugin_id>/<version>/{manifest.json, web/}` 导入未注册插件及静态资产（硬性忽略 `runtime.json`） |
+| `--bootstrap-plugins-dir` | `SIMULSYS_BOOTSTRAP_PLUGINS_DIR` | — | 首启幂等插件引导目录：配置后在获取单活锁并完成迁移后自动注册内置 `builtin.objective`、`builtin.subjective`，并扫描 `<plugin_id>/<version>/{manifest.json, web/}` 导入未注册插件及静态资产（硬性忽略 `runtime.json`） |
 | — | `SIMULSYS_BOOTSTRAP_ADMIN_USERNAME` / `SIMULSYS_BOOTSTRAP_ADMIN_EMAIL` / `SIMULSYS_BOOTSTRAP_ADMIN_DISPLAY_NAME` / `SIMULSYS_BOOTSTRAP_ADMIN_PASSWORD` | — | 首启自动创建管理员（同时设置用户名与密码时生效） |
 | — | `PUBLIC_BASE_URL` | — | 对外访问基址（优先用于 `/plugin-assets/` 沙箱 HTML 入口 CSP 的版本前缀 Origin 构造；未设置时经 `TRUSTED_PROXIES` 校验后的请求推导） |
 | — | `INTERNAL_DATA_BASE_URL` | — | 可选的节点内部数据面基址（例如 Docker Compose 中设为 `http://panel:2077`），配置后优先下发给测评节点以避免 Hairpin NAT；未设置时由 `--http-addr` 自动推导 |
@@ -143,7 +143,7 @@ curl -s -X POST http://127.0.0.1:2077/api/v1/admin/nodes/enrollment-tokens \
 | `--enrollment-token` | `SIMULSYS_ENROLLMENT_TOKEN` | — | 首次注册用一次性引导令牌 |
 | `--credential-file` | `SIMULSYS_NODE_CREDENTIAL_FILE` | `<work-dir>/node_credential.json` | 持久化节点凭证文件路径 |
 | — | `SIMULSYS_NODE_ID` / `SIMULSYS_NODE_CREDENTIAL` | — | 可选：直接通过环境变量注入既有节点身份与凭证 |
-| `--enabled-plugins` | `SIMULSYS_ENABLED_PLUGINS` | — | 显式启用的内置插件列表，逗号分隔（如 `builtin.objective,builtin.short_answer`） |
+| `--enabled-plugins` | `SIMULSYS_ENABLED_PLUGINS` | — | 显式启用的内置插件列表，逗号分隔（如 `builtin.objective,builtin.subjective`） |
 | `--capabilities` | `SIMULSYS_NODE_CAPABILITIES` | — | 节点声明的额外能力标签（逗号分隔）；与自动探测到的 `lang:*` 及插件能力合并，不会被探测结果覆盖或移除 |
 | — | `SIMULSYS_GO_JUDGE_ADDR` | — | Tier 1 `criyle/go-judge` 边车 gRPC 地址（如 `127.0.0.1:5051`）；设置后节点启用 `RunProcess`/`RunProcessGroup` 沙箱执行、周期探活并上报 `sandbox:precision_sandbox`（仅环境变量） |
 | — | `SIMULSYS_HOST_SERVICE_ADDR` | Linux：`<work-dir>/host.sock`（UDS）；Windows：`127.0.0.1:0` | 节点本机 HostService（插件调用沙箱的 gRPC 入口）监听地址，支持 `unix:///path` 或 `tcp://host:port`（仅环境变量） |

@@ -279,13 +279,13 @@ test.describe('Problem Group, 4-Kind Objective, Assessment Shuffling & Security 
     await grpWb.getByTestId('group-save-btn').click();
     expect((await savePickedPromise).status()).toBe(200);
 
-    // 3b. Inline create a group_private Short Answer member and edit it inline
+    // 3b. Inline create a group_private Subjective Problem member and edit it inline
     const inlineSaPromise = page.waitForResponse(
       (r) =>
         r.url().includes(`/api/v1/problems/${groupId}/group/inline-members`) &&
         r.request().method() === 'POST',
     );
-    await grpWb.getByTestId('create-inline-btn-builtin.short_answer').click();
+    await grpWb.getByTestId('create-inline-btn-builtin.subjective').click();
     const inlineSaRes = await inlineSaPromise;
     expect(inlineSaRes.status()).toBe(201);
     const inlineSaJson = (await inlineSaRes.json()) as {
@@ -723,7 +723,7 @@ test.describe('Problem Group, 4-Kind Objective, Assessment Shuffling & Security 
     const groupSubId = grpSubJson.submission.id;
     const groupEvalId = grpSubJson.evaluation.id;
 
-    // Wait for progressive evaluation to settle into AwaitingReview (fast objective/OI/reference_slots done, short_answer awaiting manual review)
+    // Wait for progressive evaluation to settle into AwaitingReview (fast objective/OI/reference_slots done, subjective awaiting manual review)
     await expect(page.getByTestId('subpage-report')).toBeVisible();
     await expect(page.getByTestId('report-status-value')).toContainText(
       /AwaitingReview|待人工评阅|待评阅/,
@@ -738,7 +738,7 @@ test.describe('Problem Group, 4-Kind Objective, Assessment Shuffling & Security 
     await logoutViaUI(page);
 
     // -------------------------------------------------------------------------
-    // 6. Grader reviews the Short Answer member of Student 1's Problem Group submission
+    // 6. Grader reviews the Subjective Problem member of Student 1's Problem Group submission
     // -------------------------------------------------------------------------
     await loginViaUI(page, stack.baseUrl, 'grader_pg', 'GradPass123!');
     await page.goto(`${stack.baseUrl}/review`, { waitUntil: 'domcontentloaded' });

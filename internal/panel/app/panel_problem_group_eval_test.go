@@ -134,7 +134,7 @@ func TestPanel_ProblemGroup_PureObjective_WeightedScore_Unanswered_AndVisibility
 	h := testkit.NewPanelHarness(t)
 	h.StartJudgeNode(t, func(cfg *nodeconfig.NodeConfig) {
 		cfg.NodeName = "pg-eval-obj-node"
-		cfg.EnabledPlugins = []string{"builtin.objective", "builtin.short_answer"}
+		cfg.EnabledPlugins = []string{"builtin.objective", "builtin.subjective"}
 	})
 	admin := h.Login(t, h.AdminUsername, h.AdminPassword)
 	registerPGPluginManifest(t, admin, builtinmanifests.ObjectiveJSON())
@@ -392,7 +392,7 @@ func TestPanel_ProblemGroup_PureObjective_WeightedScore_Unanswered_AndVisibility
 	}
 }
 
-func TestPanel_ProblemGroup_Heterogeneous_Objective_OICoding_AndShortAnswer_ProgressiveSSE(t *testing.T) {
+func TestPanel_ProblemGroup_Heterogeneous_Objective_OICoding_AndSubjective_ProgressiveSSE(t *testing.T) {
 	h := testkit.NewPanelHarness(t)
 	pluginsDir := t.TempDir()
 	installOICodingPluginPackage(t, pluginsDir)
@@ -407,7 +407,7 @@ func TestPanel_ProblemGroup_Heterogeneous_Objective_OICoding_AndShortAnswer_Prog
 
 	h.StartJudgeNode(t, func(cfg *nodeconfig.NodeConfig) {
 		cfg.NodeName = "pg-hetero-node"
-		cfg.EnabledPlugins = []string{"builtin.objective", "builtin.short_answer", oi_coding.PluginID}
+		cfg.EnabledPlugins = []string{"builtin.objective", "builtin.subjective", oi_coding.PluginID}
 		cfg.PluginsDir = pluginsDir
 		cfg.GoJudgeAddr = gj.Addr()
 		cfg.DataDir = filepath.Join(h.StorageDir, "datasets")
@@ -423,7 +423,7 @@ func TestPanel_ProblemGroup_Heterogeneous_Objective_OICoding_AndShortAnswer_Prog
 
 	admin := h.Login(t, h.AdminUsername, h.AdminPassword)
 	registerPGPluginManifest(t, admin, builtinmanifests.ObjectiveJSON())
-	registerPGPluginManifest(t, admin, builtinmanifests.ShortAnswerJSON())
+	registerPGPluginManifest(t, admin, builtinmanifests.SubjectiveJSON())
 	registerOICodingManifest(t, admin)
 
 	// Wait until node advertises plugin.oi_coding + lang:cpp.
@@ -448,9 +448,9 @@ func TestPanel_ProblemGroup_Heterogeneous_Objective_OICoding_AndShortAnswer_Prog
 		return false
 	})
 
-	// 1. Publish atomic Objective (30 pts), Short Answer (60 pts), and OI Coding (70 pts).
+	// 1. Publish atomic Objective (30 pts), Subjective Problem (60 pts), and OI Coding (70 pts).
 	objID, objRev, _ := createAndPublishAtomicProblem(t, admin, "Hetero Objective", "public", "builtin.objective", sampleValidObjectiveSingleConfig())
-	saID, saRev, _ := createAndPublishAtomicProblem(t, admin, "Hetero Short Answer", "public", "builtin.short_answer", sampleValidShortAnswerConfig())
+	saID, saRev, _ := createAndPublishAtomicProblem(t, admin, "Hetero Subjective Problem", "public", "builtin.subjective", sampleValidSubjectiveConfig())
 
 	var oiCreated struct {
 		Problem struct {
@@ -567,7 +567,7 @@ func TestPanel_ProblemGroup_Heterogeneous_Objective_OICoding_AndShortAnswer_Prog
 		t.Fatalf("expected both members Completed, got %+v", finalOI.MemberEvaluations)
 	}
 
-	// 3. Heterogeneous Group B: Objective (40 pts) + Short Answer (60 pts) => parent reaches AwaitingReview with 0.40 progressive score!
+	// 3. Heterogeneous Group B: Objective (40 pts) + Subjective Problem (60 pts) => parent reaches AwaitingReview with 0.40 progressive score!
 	groupSA, _ := createAndPublishProblemGroup(t, admin, "Quiz: Objective + Essay", "Read and answer.", "public", []map[string]any{
 		{"member_id": "m_obj", "source_problem_id": objID, "pinned_source_revision_id": objRev, "points": 40},
 		{"member_id": "m_sa", "source_problem_id": saID, "pinned_source_revision_id": saRev, "points": 60},
@@ -579,7 +579,7 @@ func TestPanel_ProblemGroup_Heterogeneous_Objective_OICoding_AndShortAnswer_Prog
 			"schema_version": "1",
 			"content": map[string]any{
 				"m_obj": map[string]any{"selected_option_id": "opt_a"},
-				"m_sa":  map[string]any{"text": "My detailed short answer response."},
+				"m_sa":  map[string]any{"text": "My detailed response."},
 			},
 		},
 	}), http.StatusCreated, &subSA)
@@ -589,7 +589,7 @@ func TestPanel_ProblemGroup_Heterogeneous_Objective_OICoding_AndShortAnswer_Prog
 		t.Fatalf("expected nil verdict while AwaitingReview, got %v", *evSA.Verdict)
 	}
 	if evSA.EffectiveNormalizedScore == nil || math.Abs(*evSA.EffectiveNormalizedScore-0.40) > 1e-6 {
-		t.Fatalf("expected progressive score 0.40 while short_answer awaits review, got %v", evSA.EffectiveNormalizedScore)
+		t.Fatalf("expected progressive score 0.40 while subjective awaits review, got %v", evSA.EffectiveNormalizedScore)
 	}
 	if len(evSA.MemberEvaluations) != 2 {
 		t.Fatalf("expected 2 member evaluations, got %d", len(evSA.MemberEvaluations))

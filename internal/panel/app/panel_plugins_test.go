@@ -272,13 +272,13 @@ func TestPanel_PluginManifestLifecycle_DualSideExplicitEnable_AndRBAC(t *testing
 		caps:    []string{"plugin:builtin.objective@^1.0"},
 	})
 	reg.RegisterAvailable(&stubCompiledPlugin{
-		id:      "builtin.short_answer",
+		id:      "builtin.subjective",
 		version: "1.0.0",
 		mode:    "single_shot",
-		caps:    []string{"plugin:builtin.short_answer@^1.0"},
+		caps:    []string{"plugin:builtin.subjective@^1.0"},
 	})
 
-	// Start second Judge Node enabling ONLY builtin.objective (NOT builtin.short_answer).
+	// Start second Judge Node enabling ONLY builtin.objective (NOT builtin.subjective).
 	h.StartJudgeNode(t, func(cfg *nodeconfig.NodeConfig) {
 		cfg.NodeName = "node-explicit-enable"
 		cfg.EnabledPlugins = []string{"builtin.objective"}
@@ -305,8 +305,8 @@ func TestPanel_PluginManifestLifecycle_DualSideExplicitEnable_AndRBAC(t *testing
 		if !slices.Contains(summary.Capabilities, "plugin:builtin.objective@^1.0") {
 			t.Errorf("expected capability plugin:builtin.objective@^1.0, got %+v", summary.Capabilities)
 		}
-		if slices.Contains(summary.Capabilities, "plugin:builtin.short_answer@^1.0") {
-			t.Errorf("compiled-but-disabled builtin.short_answer MUST NOT be advertised in capabilities: %+v", summary.Capabilities)
+		if slices.Contains(summary.Capabilities, "plugin:builtin.subjective@^1.0") {
+			t.Errorf("compiled-but-disabled builtin.subjective MUST NOT be advertised in capabilities: %+v", summary.Capabilities)
 		}
 		return true
 	})

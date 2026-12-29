@@ -136,7 +136,7 @@ func TestPanel_RejudgeUsesFrozenRevision(t *testing.T) {
 	problem, revision := e.publishObjective(t, e.inst2, "public", validObjectiveDraftConfig("4"))
 	var sub service.CreateSubmissionResult
 	responseJSON(t, e.stuA.DoJSON(t, http.MethodPost, "/api/v1/problems/"+problem+"/submissions", assessmentAnswer("4")), http.StatusCreated, &sub)
-	waitShort(t, e.stuA, sub, "Completed")
+	waitForEvaluationStatus(t, e.stuA, sub, "Completed")
 	responseJSON(t, e.inst2.DoJSON(t, http.MethodPatch, "/api/v1/problems/"+problem, map[string]any{
 		"draft_config": validObjectiveDraftConfig("5"),
 	}), http.StatusOK, nil)
@@ -179,7 +179,7 @@ func TestPanel_RejudgeUsesFrozenRevision(t *testing.T) {
 	// the assessment result when no compatible node can execute it.
 	_, path, item := lateRejudgeAssessment(t, e, problem)
 	assessed := submitAssessment(t, e.stuA, item, "5")
-	waitShort(t, e.inst1, assessed, "Completed")
+	waitForEvaluationStatus(t, e.inst1, assessed, "Completed")
 	score, points := 1.0, 30.0
 	rejudgeScore(t, e.inst1, path, assessed, points, &score)
 	responseJSON(t, e.admin.DoJSON(t, http.MethodPost, "/api/v1/admin/nodes/"+node.NodeID().String()+"/drain", map[string]bool{"draining": true}), http.StatusOK, nil)
@@ -190,7 +190,7 @@ func TestPanel_RejudgeUsesFrozenRevision(t *testing.T) {
 	})
 	assertActiveRejudge(t, e.inst1, assessed, assessed.Evaluation.ID, "Completed", true, false, &score, &points)
 	e.h.Clock.Advance(unmatchableWait)
-	result := waitShort(t, e.inst1, service.CreateSubmissionResult{Evaluation: unmatched}, "Failed")
+	result := waitForEvaluationStatus(t, e.inst1, service.CreateSubmissionResult{Evaluation: unmatched}, "Failed")
 	if result.Verdict == nil || *result.Verdict != "SystemError" {
 		t.Fatalf("unmatchable rejudge did not fail with SystemError: %+v", result)
 	}
@@ -198,15 +198,15 @@ func TestPanel_RejudgeUsesFrozenRevision(t *testing.T) {
 	rejudgeScore(t, e.inst1, path, assessed, points, &score)
 }
 
-func TestPanel_RejudgeShortAnswerForceAndCancelAwaiting(t *testing.T) {
+func TestPanel_RejudgeSubjectiveForceAndCancelAwaiting(t *testing.T) {
 	e := newAssessEnv(t, false)
-	registerShortAnswer(t, e)
-	e.h.StartJudgeNode(t, func(cfg *nodeconfig.NodeConfig) { cfg.EnabledPlugins = []string{"builtin.short_answer"} })
-	problem := createShortProblem(t, e, shortConfig)
+	registerSubjective(t, e)
+	e.h.StartJudgeNode(t, func(cfg *nodeconfig.NodeConfig) { cfg.EnabledPlugins = []string{"builtin.subjective"} })
+	problem := createSubjectiveProblem(t, e, subjectiveConfig)
 	e.publish(t, e.inst2, problem)
 	assessment, path, item := lateRejudgeAssessment(t, e, problem)
-	sub := submitShort(t, e.stuA, item, "two words")
-	waitShort(t, e.inst1, sub, "AwaitingReview")
+	sub := submitSubjective(t, e.stuA, item, "two words")
+	waitForEvaluationStatus(t, e.inst1, sub, "AwaitingReview")
 	reviewsPath := evalRoute + sub.Evaluation.ID.String() + "/reviews"
 	record := postReview(t, e.inst1, reviewsPath, json.RawMessage(`{
 		"kind":"initial_review","normalized_score":0.5,"waive_late_penalty":true,
@@ -219,7 +219,7 @@ func TestPanel_RejudgeShortAnswerForceAndCancelAwaiting(t *testing.T) {
 	request := "/api/v1/submissions/" + sub.Submission.ID.String() + "/rejudge"
 	responseJSON(t, e.inst1.DoJSON(t, http.MethodPost, request, nil), http.StatusConflict, nil)
 	redo := rejudgeSubmission(t, e.inst1, sub.Submission.ID, map[string]any{"force_override_reviewed": true, "reason": "  redo preflight  "})
-	awaiting := waitShort(t, e.inst1, service.CreateSubmissionResult{Evaluation: redo}, "AwaitingReview")
+	awaiting := waitForEvaluationStatus(t, e.inst1, service.CreateSubmissionResult{Evaluation: redo}, "AwaitingReview")
 	if awaiting.Verdict != nil || awaiting.Report == nil || len(awaiting.Report.ScoreItems) != 2 {
 		t.Fatalf("forced preflight did not produce fresh unreviewed Rubric: %+v", awaiting)
 	}

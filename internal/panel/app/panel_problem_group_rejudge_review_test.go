@@ -18,7 +18,7 @@ func TestPanel_ProblemGroup_SingleMemberRejudge_DoesNotRerunOtherMembers(t *test
 	h := testkit.NewPanelHarness(t)
 	h.StartJudgeNode(t, func(cfg *nodeconfig.NodeConfig) {
 		cfg.NodeName = "pg-rejudge-node"
-		cfg.EnabledPlugins = []string{"builtin.objective", "builtin.short_answer"}
+		cfg.EnabledPlugins = []string{"builtin.objective", "builtin.subjective"}
 	})
 	admin := h.Login(t, h.AdminUsername, h.AdminPassword)
 	registerPGPluginManifest(t, admin, builtinmanifests.ObjectiveJSON())
@@ -145,10 +145,10 @@ func TestPanel_ProblemGroup_SingleMemberRejudge_DoesNotRerunOtherMembers(t *test
 
 func TestPanel_ProblemGroup_MemberReview_Gradebook_Concurrency_AndProtection(t *testing.T) {
 	e := newAssessEnv(t, false)
-	registerShortAnswer(t, e)
+	registerSubjective(t, e)
 	e.h.StartJudgeNode(t, func(cfg *nodeconfig.NodeConfig) {
 		cfg.NodeName = "pg-review-node"
-		cfg.EnabledPlugins = []string{"builtin.objective", "builtin.short_answer"}
+		cfg.EnabledPlugins = []string{"builtin.objective", "builtin.subjective"}
 	})
 
 	objCfg := map[string]any{
@@ -161,10 +161,10 @@ func TestPanel_ProblemGroup_MemberReview_Gradebook_Concurrency_AndProtection(t *
 		"answer_key": "opt_a",
 	}
 	pObj, rObj, _ := createAndPublishAtomicProblem(t, e.inst1, "PG Rev Obj", "private", "builtin.objective", objCfg)
-	pSA := createShortProblem(t, e, shortConfig)
+	pSA := createSubjectiveProblem(t, e, subjectiveConfig)
 	rSA := e.publish(t, e.inst2, pSA)
 	// Make pSA public so inst1 can reference it in a group.
-	pSA2, rSA2, _ := createAndPublishAtomicProblem(t, e.inst1, "PG Rev SA", "private", "builtin.short_answer", map[string]any{
+	pSA2, rSA2, _ := createAndPublishAtomicProblem(t, e.inst1, "PG Rev SA", "private", "builtin.subjective", map[string]any{
 		"reference_solution": "Expected proof outline",
 		"rubric": []map[string]any{
 			{"id": "a", "label": "Clarity", "max_points": 4},
@@ -221,7 +221,7 @@ func TestPanel_ProblemGroup_MemberReview_Gradebook_Concurrency_AndProtection(t *
 		t.Fatalf("grader did not receive member problem_config/reference_solution: %+v", staffItemRev.Revision.GroupMembers)
 	}
 
-	// Student A submits group: m_obj correct (1.0 * 40 = 40), m_sa short answer (AwaitingReview).
+	// Student A submits group: m_obj correct (1.0 * 40 = 40), m_sa subjective response (AwaitingReview).
 	var subA service.CreateSubmissionResult
 	responseJSON(t, e.stuA.DoJSON(t, http.MethodPost, itemPath+"/submissions", map[string]any{
 		"answer_payload": map[string]any{

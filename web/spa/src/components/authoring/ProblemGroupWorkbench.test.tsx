@@ -209,7 +209,7 @@ describe('ProblemGroupWorkbench & Library Integration', () => {
       plugin_id: id, requested_version: version, resolved_version: version, display_name: id,
       execution_mode: 'single_shot', answer_payload_schema: { type: 'object' },
       ui_schema: {
-        answer_input: id === 'builtin.short_answer'
+        answer_input: id === 'builtin.subjective'
           ? { widget: 'markdown_editor', attachments_widget: 'attachment_uploader' }
           : { widget: 'form', layout: 'objective_item' }
       },
@@ -360,8 +360,8 @@ describe('ProblemGroupWorkbench & Library Integration', () => {
 
   it('scores only authorized objective items at assigned points, including false, proportional credit and partial blanks', async () => {
     const user = userEvent.setup();
-    const shortAnswer = {
-      ...MOCK_PLUGINS[0], plugin_id: 'builtin.short_answer',
+    const subjective = {
+      ...MOCK_PLUGINS[0], plugin_id: 'builtin.subjective',
       manifest: {
         problem_config_schema: {
           properties: {
@@ -392,14 +392,14 @@ describe('ProblemGroupWorkbench & Library Integration', () => {
         ],
       }, { source_statement_md: 'Two blanks: {{left}} and {{right}}.' }),
       inline('essay', { min_words: 5, max_words: 25, allow_attachments: true, reference_solution: 'Private notes' }, {
-        source_plugin_id: 'builtin.short_answer', points: 20,
+        source_plugin_id: 'builtin.subjective', points: 20,
       }),
       inline('locked', { ...publicConfig, answer_key: false, explanation_md: 'Unrelated draft' }, {
         source_visibility_scope: 'library', source_public_config: publicConfig, points: 20,
         pinned_source_revision_id: 'pinned', latest_source_revision_id: 'newer', pinned_revision_no: 2,
         source_statement_md: 'Pinned stem', pinned_revision_title: 'Pinned title',
       }),
-    ], [...MOCK_PLUGINS, shortAnswer]));
+    ], [...MOCK_PLUGINS, subjective]));
     const quick = screen.getByTestId('preview-member-fill');
     expect(quick.querySelectorAll('.fb-static-slot')).toHaveLength(2);
     expect(quick).not.toHaveTextContent('{{left}}');

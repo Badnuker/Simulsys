@@ -1,4 +1,4 @@
-package shortanswer_test
+package subjective_test
 
 import (
 	"context"
@@ -7,14 +7,14 @@ import (
 	"testing"
 
 	v1 "simulsys/gen/proto/simulsys/v1"
-	"simulsys/internal/plugins/shortanswer"
+	"simulsys/internal/plugins/subjective"
 	"simulsys/internal/shared/gradereport"
 )
 
 const frozenConfig = `{"min_words":2,"max_words":3,"allow_attachments":true,"max_attachments":1,"rubric":[{"id":"a","label":"Accuracy","max_points":4},{"id":"b","label":"Reasoning","max_points":6}]}`
 
-func TestShortAnswerValidateProblem(t *testing.T) {
-	p := shortanswer.New()
+func TestSubjectiveValidateProblem(t *testing.T) {
+	p := subjective.New()
 	for _, tt := range []struct {
 		name, config string
 		valid        bool
@@ -43,8 +43,8 @@ func TestShortAnswerValidateProblem(t *testing.T) {
 	}
 }
 
-func TestShortAnswerEvaluateSingleShot(t *testing.T) {
-	p := shortanswer.New()
+func TestSubjectiveEvaluateSingleShot(t *testing.T) {
+	p := subjective.New()
 	ref := `{"name":"diagram.pdf","sha256":"` + strings.Repeat("a", 64) + `","size_bytes":9,"kind":"blob"}`
 	for _, tt := range []struct {
 		name, config, content, attachments, failedCheck string

@@ -35,14 +35,14 @@ mkdir storage/bootstrap
 ./simulsys-panel --database-url 'postgres://simulsys:simulsys@127.0.0.1:5432/simulsys?sslmode=disable' --http-addr 127.0.0.1:2077 --control-addr 127.0.0.1:2078 --local-insecure-transport --bootstrap-plugins-dir ./storage/bootstrap --bootstrap-enrollment-token sim_enroll_local_demo_6c6a918fe2aa4729
 ```
 
-`--bootstrap-plugins-dir` 指向一个已有的空目录时，面板会注册内置客观题和简答题清单，不会导入外置插件。保持面板运行。明文连接仅用于本机调试，跨主机请[配置 TLS](deployment.md#3-传输安全与-tls-配置)。
+`--bootstrap-plugins-dir` 指向一个已有的空目录时，面板会注册内置客观题和主观题清单，不会导入外置插件。保持面板运行。明文连接仅用于本机调试，跨主机请[配置 TLS](deployment.md#3-传输安全与-tls-配置)。
 
 ## 3. 接入测评节点
 
 在第二个终端执行：
 
 ```sh
-./simulsys-node --panel-addr 127.0.0.1:2078 --work-dir ./node-work --data-dir ./storage/datasets --staging-dir ./storage/staging --node-name local-node --enrollment-token sim_enroll_local_demo_6c6a918fe2aa4729 --enabled-plugins builtin.objective,builtin.short_answer --local-insecure-transport
+./simulsys-node --panel-addr 127.0.0.1:2078 --work-dir ./node-work --data-dir ./storage/datasets --staging-dir ./storage/staging --node-name local-node --enrollment-token sim_enroll_local_demo_6c6a918fe2aa4729 --enabled-plugins builtin.objective,builtin.subjective --local-insecure-transport
 ```
 
 首次启动请在 15 分钟内接入节点。注册成功后，节点凭证保存在 `node-work/node_credential.json`，重启时可省略 `--enrollment-token`。如令牌失效，请[签发新令牌](deployment.md#42-后续扩容新节点)。

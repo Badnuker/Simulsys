@@ -161,20 +161,20 @@ func TestActiveManifests_HaveExpectedUISchemaAndSlots(t *testing.T) {
 		}
 	})
 
-	t.Run("builtin.short_answer@1.0.0", func(t *testing.T) {
-		parsed, _, err := service.ParseAndValidateManifest(builtinmanifests.ShortAnswerJSON())
+	t.Run("builtin.subjective@1.0.0", func(t *testing.T) {
+		parsed, _, err := service.ParseAndValidateManifest(builtinmanifests.SubjectiveJSON())
 		if err != nil {
-			t.Fatalf("ParseAndValidateManifest(short_answer): %v", err)
+			t.Fatalf("ParseAndValidateManifest(subjective): %v", err)
 		}
 		var ui map[string]map[string]any
 		if err := json.Unmarshal(parsed.UISchema, &ui); err != nil {
 			t.Fatalf("unmarshal ui_schema: %v", err)
 		}
 		if ui["answer_input"]["widget"] != "markdown_editor" || ui["answer_input"]["workspace_layout"] != "split" || ui["answer_input"]["attachments_widget"] != "attachment_uploader" {
-			t.Fatalf("unexpected short_answer answer_input ui_schema: %+v", ui["answer_input"])
+			t.Fatalf("unexpected subjective answer_input ui_schema: %+v", ui["answer_input"])
 		}
 		if ui["problem_editor"]["widget"] != "form" || ui["report_viewer"]["widget"] != "grade_report" {
-			t.Fatalf("unexpected short_answer ui_schema: %+v", ui)
+			t.Fatalf("unexpected subjective ui_schema: %+v", ui)
 		}
 	})
 

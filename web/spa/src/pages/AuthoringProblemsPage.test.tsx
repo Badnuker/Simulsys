@@ -56,7 +56,7 @@ describe('AuthoringProblemsPage', () => {
       title: 'Explain QuickSort',
       statement_md: '# QuickSort Essay',
       visibility: 'public',
-      plugin_id: 'builtin.short_answer',
+      plugin_id: 'builtin.subjective',
       plugin_version: '1.0.0',
       latest_revision: null,
       is_maintainer: true,
@@ -92,7 +92,7 @@ describe('AuthoringProblemsPage', () => {
     },
     {
       id: 'plg-3',
-      plugin_id: 'builtin.short_answer',
+      plugin_id: 'builtin.subjective',
       version: '1.0.0',
       major_version: 1,
       plugin_api_version: 'v1',
@@ -343,7 +343,7 @@ describe('AuthoringProblemsPage', () => {
   it.each([
     [/OI \/ 交互编程题/i, 'plugin.oi_coding'],
     [/客观题/i, 'builtin.objective'],
-    [/主观简答题/i, 'builtin.short_answer'],
+    [/主观题/i, 'builtin.subjective'],
   ])('quick-creates %s with its registered plugin', async (option, pluginId) => {
     let createdPayload: unknown = null;
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
@@ -402,7 +402,7 @@ describe('AuthoringProblemsPage', () => {
     expect(screen.getByRole('heading', { level: 2, name: '新建题目' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /OI \/ 交互编程题/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /客观题/i })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /主观简答题/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /主观题/i })).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: option }));
 

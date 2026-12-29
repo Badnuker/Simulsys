@@ -22,12 +22,12 @@ func postReview(t *testing.T, actor *testkit.CookieClient, path string, input an
 	return out.Review
 }
 
-func TestShortAnswerReview_ConcurrentObjectiveOverrides(t *testing.T) {
+func TestSubjectiveReview_ConcurrentObjectiveOverrides(t *testing.T) {
 	e := newAssessEnv(t, true)
 	p, _ := e.publishObjective(t, e.inst2, "public", validObjectiveDraftConfig("4"))
 	var sub service.CreateSubmissionResult
 	responseJSON(t, e.stuA.DoJSON(t, http.MethodPost, "/api/v1/problems/"+p+"/submissions", assessmentAnswer("4")), http.StatusCreated, &sub)
-	original := waitShort(t, e.stuA, sub, "Completed")
+	original := waitForEvaluationStatus(t, e.stuA, sub, "Completed")
 	evalPath := "/api/v1/evaluations/" + sub.Evaluation.ID.String()
 	path := evalPath + "/reviews"
 	responseJSON(t, e.inst2.DoJSON(t, http.MethodPost, path, json.RawMessage(`{"kind":"initial_review","normalized_score":0.5}`)), http.StatusConflict, nil)
@@ -87,11 +87,11 @@ func TestShortAnswerReview_ConcurrentObjectiveOverrides(t *testing.T) {
 	}
 }
 
-func TestShortAnswerReview_SelfReviewAndAwaitingCancellation(t *testing.T) {
+func TestSubjectiveReview_SelfReviewAndAwaitingCancellation(t *testing.T) {
 	e := newAssessEnv(t, false)
-	registerShortAnswer(t, e)
-	e.h.StartJudgeNode(t, func(cfg *nodeconfig.NodeConfig) { cfg.EnabledPlugins = []string{"builtin.short_answer"} })
-	p := createShortProblem(t, e, shortConfig)
+	registerSubjective(t, e)
+	e.h.StartJudgeNode(t, func(cfg *nodeconfig.NodeConfig) { cfg.EnabledPlugins = []string{"builtin.subjective"} })
+	p := createSubjectiveProblem(t, e, subjectiveConfig)
 	e.publish(t, e.inst2, p)
 	aid := e.createAssessment(t, e.inst1, nil)
 	path := "/api/v1/assessments/" + aid
@@ -103,13 +103,13 @@ func TestShortAnswerReview_SelfReviewAndAwaitingCancellation(t *testing.T) {
 	grant("grader")
 	startAssessment(t, e.stuTA, path)
 	startAssessment(t, e.stuA, path)
-	own := submitShort(t, e.stuTA, item, "two words")
-	waitShort(t, e.inst1, own, "AwaitingReview")
+	own := submitSubjective(t, e.stuTA, item, "two words")
+	waitForEvaluationStatus(t, e.inst1, own, "AwaitingReview")
 	reviews := "/api/v1/evaluations/" + own.Evaluation.ID.String() + "/reviews"
 	initial := json.RawMessage(`{"kind":"initial_review","normalized_score":0.5,"internal_note":"staff only"}`)
 	responseJSON(t, e.stuTA.DoJSON(t, http.MethodPost, reviews, initial), http.StatusForbidden, nil)
-	other := submitShort(t, e.stuA, item, "two words")
-	waitShort(t, e.inst1, other, "AwaitingReview")
+	other := submitSubjective(t, e.stuA, item, "two words")
+	waitForEvaluationStatus(t, e.inst1, other, "AwaitingReview")
 	otherEval := "/api/v1/evaluations/" + other.Evaluation.ID.String()
 	for _, bad := range []*testkit.CookieClient{e.stuTA, e.stuA, e.inst2} {
 		responseJSON(t, bad.DoJSON(t, http.MethodPost, otherEval+"/cancel", nil), http.StatusForbidden, nil)
@@ -117,7 +117,7 @@ func TestShortAnswerReview_SelfReviewAndAwaitingCancellation(t *testing.T) {
 	responseJSON(t, e.inst1.DoJSON(t, http.MethodPost, otherEval+"/cancel", nil), http.StatusOK, nil)
 	responseJSON(t, e.inst1.DoJSON(t, http.MethodPost, otherEval+"/cancel", nil), http.StatusConflict, nil)
 	responseJSON(t, e.inst1.DoJSON(t, http.MethodPost, otherEval+"/reviews", initial), http.StatusConflict, nil)
-	waitShort(t, e.inst1, other, "Canceled")
+	waitForEvaluationStatus(t, e.inst1, other, "Canceled")
 	canceled := getAssessmentSubmission(t, e.stuA, other.Submission.ID.String())
 	if canceled.ActiveEvaluationID == nil || *canceled.ActiveEvaluationID != other.Evaluation.ID || canceled.EffectiveStatus != "Canceled" || canceled.EffectiveNormalizedScore != nil || canceled.HasReviewRecord {
 		t.Fatalf("cancel corrupted the active Submission: %+v", canceled)
@@ -141,8 +141,8 @@ func TestShortAnswerReview_SelfReviewAndAwaitingCancellation(t *testing.T) {
 		t.Fatalf("new complete Rubric did not replace draft: %+v", view.Report)
 	}
 
-	practice := submitShort(t, e.admin, "/api/v1/problems/"+p, "two words")
-	waitShort(t, e.admin, practice, "AwaitingReview")
+	practice := submitSubjective(t, e.admin, "/api/v1/problems/"+p, "two words")
+	waitForEvaluationStatus(t, e.admin, practice, "AwaitingReview")
 	admin := postReview(t, e.admin, "/api/v1/evaluations/"+practice.Evaluation.ID.String()+"/reviews", initial)
 	if !admin.SelfReview {
 		t.Fatalf("admin self-review not marked: %+v", admin)

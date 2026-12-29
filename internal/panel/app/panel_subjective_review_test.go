@@ -15,15 +15,15 @@ import (
 	"simulsys/internal/panel/httpapi"
 	"simulsys/internal/panel/service"
 	"simulsys/internal/panel/store"
-	"simulsys/internal/plugins/shortanswer"
+	"simulsys/internal/plugins/subjective"
 	"simulsys/internal/testkit"
 )
 
-const shortConfig = `{"min_words":2,"max_words":3,"allow_attachments":true,"max_attachments":1,"rubric":[{"id":"a","label":"Accuracy","max_points":4},{"id":"b","label":"Reasoning","max_points":6}],"reference_solution":"staff answer","grading_notes":"staff guidance"}`
+const subjectiveConfig = `{"min_words":2,"max_words":3,"allow_attachments":true,"max_attachments":1,"rubric":[{"id":"a","label":"Accuracy","max_points":4},{"id":"b","label":"Reasoning","max_points":6}],"reference_solution":"staff answer","grading_notes":"staff guidance"}`
 
-func registerShortAnswer(t *testing.T, e *assessEnv) {
+func registerSubjective(t *testing.T, e *assessEnv) {
 	t.Helper()
-	manifest, err := shortanswer.New().GetManifest(context.Background(), &v1.GetManifestRequest{})
+	manifest, err := subjective.New().GetManifest(context.Background(), &v1.GetManifestRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,11 +32,11 @@ func registerShortAnswer(t *testing.T, e *assessEnv) {
 	}), http.StatusCreated, nil)
 }
 
-func shortAnswer(text string, attachments ...map[string]any) map[string]any {
+func subjectiveAnswer(text string, attachments ...map[string]any) map[string]any {
 	return map[string]any{"answer_payload": map[string]any{"schema_version": "1.0", "content": map[string]any{"text": text}, "attachments": attachments}}
 }
 
-func createShortProblem(t *testing.T, e *assessEnv, config string) string {
+func createSubjectiveProblem(t *testing.T, e *assessEnv, config string) string {
 	t.Helper()
 	var out struct {
 		Problem struct {
@@ -44,7 +44,7 @@ func createShortProblem(t *testing.T, e *assessEnv, config string) string {
 		} `json:"problem"`
 	}
 	responseJSON(t, e.inst2.DoJSON(t, http.MethodPost, "/api/v1/problems", map[string]any{
-		"title": "Explain your reasoning", "visibility": "public", "plugin_id": "builtin.short_answer", "plugin_version": "1.0.0", "draft_config": json.RawMessage(config),
+		"title": "Explain your reasoning", "visibility": "public", "plugin_id": "builtin.subjective", "plugin_version": "1.0.0", "draft_config": json.RawMessage(config),
 	}), http.StatusCreated, &out)
 	return out.Problem.ID
 }
@@ -59,14 +59,14 @@ func responseJSON(t *testing.T, resp *http.Response, status int, out any) {
 	decodeBody(t, resp, out)
 }
 
-func submitShort(t *testing.T, user *testkit.CookieClient, path, text string, attachments ...map[string]any) service.CreateSubmissionResult {
+func submitSubjective(t *testing.T, user *testkit.CookieClient, path, text string, attachments ...map[string]any) service.CreateSubmissionResult {
 	t.Helper()
 	var result service.CreateSubmissionResult
-	responseJSON(t, user.DoJSON(t, http.MethodPost, path+"/submissions", shortAnswer(text, attachments...)), http.StatusCreated, &result)
+	responseJSON(t, user.DoJSON(t, http.MethodPost, path+"/submissions", subjectiveAnswer(text, attachments...)), http.StatusCreated, &result)
 	return result
 }
 
-func waitShort(t *testing.T, user *testkit.CookieClient, result service.CreateSubmissionResult, want string) service.EvaluationView {
+func waitForEvaluationStatus(t *testing.T, user *testkit.CookieClient, result service.CreateSubmissionResult, want string) service.EvaluationView {
 	t.Helper()
 	path := "/api/v1/evaluations/" + result.Evaluation.ID.String()
 	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); {
@@ -85,7 +85,7 @@ func waitShort(t *testing.T, user *testkit.CookieClient, result service.CreateSu
 	return service.EvaluationView{}
 }
 
-func uploadShortAttachment(t *testing.T, e *assessEnv, user *testkit.CookieClient, path, text string) map[string]any {
+func uploadSubjectiveAttachment(t *testing.T, e *assessEnv, user *testkit.CookieClient, path, text string) map[string]any {
 	t.Helper()
 	var result struct {
 		SHA  string `json:"sha256"`
@@ -95,19 +95,19 @@ func uploadShortAttachment(t *testing.T, e *assessEnv, user *testkit.CookieClien
 	return map[string]any{"name": "notes.txt", "sha256": result.SHA, "size_bytes": result.Size, "kind": "blob"}
 }
 
-func TestShortAnswerReview_RealNodePreflightAndInitialReview(t *testing.T) {
+func TestSubjectiveReview_RealNodePreflightAndInitialReview(t *testing.T) {
 	e := newAssessEnv(t, false)
-	registerShortAnswer(t, e)
+	registerSubjective(t, e)
 	e.h.StartJudgeNode(t, func(cfg *nodeconfig.NodeConfig) {
-		cfg.EnabledPlugins = []string{"builtin.short_answer", "builtin.objective"}
+		cfg.EnabledPlugins = []string{"builtin.subjective", "builtin.objective"}
 		cfg.PoolCapacity.LightweightSlots = 1
 	})
-	invalid := createShortProblem(t, e, strings.Replace(shortConfig, `"min_words":2`, `"min_words":4`, 1))
+	invalid := createSubjectiveProblem(t, e, strings.Replace(subjectiveConfig, `"min_words":2`, `"min_words":4`, 1))
 	badPublish := e.inst2.DoJSON(t, http.MethodPost, "/api/v1/problems/"+invalid+"/publish", nil)
 	if code := decodeErrCode(t, badPublish); badPublish.StatusCode != http.StatusBadRequest || code != httpapi.CodeProblemConfigInvalid {
-		t.Fatalf("Judge Node accepted invalid short-answer bounds: %d %s", badPublish.StatusCode, code)
+		t.Fatalf("Judge Node accepted invalid subjective problem bounds: %d %s", badPublish.StatusCode, code)
 	}
-	p := createShortProblem(t, e, shortConfig)
+	p := createSubjectiveProblem(t, e, subjectiveConfig)
 	rev := e.publish(t, e.inst2, p)
 	end := e.h.Clock.Now().Add(time.Minute)
 	aid := e.createAssessment(t, e.inst1, map[string]any{
@@ -135,19 +135,19 @@ func TestShortAnswerReview_RealNodePreflightAndInitialReview(t *testing.T) {
 	}
 	startAssessment(t, e.stuA, path)
 
-	asset := uploadShortAttachment(t, e, e.stuA, strings.Replace(item, "/api/v1/", "/data/v1/", 1)+"/uploads/attachments", "student A attachment")
-	other := uploadShortAttachment(t, e, e.stuB, "/data/v1/uploads/attachments", "other student's attachment")
-	if got := assessmentStatus(t, e.stuA, http.MethodPost, item+"/submissions", shortAnswer("two words", other)); got != http.StatusBadRequest {
+	asset := uploadSubjectiveAttachment(t, e, e.stuA, strings.Replace(item, "/api/v1/", "/data/v1/", 1)+"/uploads/attachments", "student A attachment")
+	other := uploadSubjectiveAttachment(t, e, e.stuB, "/data/v1/uploads/attachments", "other student's attachment")
+	if got := assessmentStatus(t, e.stuA, http.MethodPost, item+"/submissions", subjectiveAnswer("two words", other)); got != http.StatusBadRequest {
 		t.Fatalf("foreign attachment: %d", got)
 	}
 	badSize := map[string]any{"name": asset["name"], "sha256": asset["sha256"], "size_bytes": 1}
-	if got := assessmentStatus(t, e.stuA, http.MethodPost, item+"/submissions", shortAnswer("two words", badSize)); got != http.StatusBadRequest {
+	if got := assessmentStatus(t, e.stuA, http.MethodPost, item+"/submissions", subjectiveAnswer("two words", badSize)); got != http.StatusBadRequest {
 		t.Fatalf("wrong attachment size: %d", got)
 	}
 	responseJSON(t, doRawDataReq(t, http.MethodPost, e.h.BaseURL()+"/data/v1/uploads/attachments", []byte("a"), map[string]string{httpapi.CSRFHeaderName: e.stuA.CSRFToken, "X-Content-Length": "52428801"}, []*http.Cookie{e.stuA.SessionCookie, e.stuA.CSRFCookie}), http.StatusRequestEntityTooLarge, nil)
 	e.h.Clock.Advance(time.Minute + time.Second)
-	valid := submitShort(t, e.stuA, item, "two words", asset)
-	waiting := waitShort(t, e.inst1, valid, "AwaitingReview")
+	valid := submitSubjective(t, e.stuA, item, "two words", asset)
+	waiting := waitForEvaluationStatus(t, e.inst1, valid, "AwaitingReview")
 	if waiting.Verdict != nil || waiting.AutoNormalizedScore != nil || waiting.Report == nil || len(waiting.Report.ScoreItems) != 2 || waiting.Report.ScoreItems[0].Score != nil || waiting.Report.ScoreItems[0].MaxScore != 4 {
 		t.Fatalf("awaiting review did not preserve ungraded preflight: %+v report=%+v", waiting, waiting.Report)
 	}
@@ -159,7 +159,7 @@ func TestShortAnswerReview_RealNodePreflightAndInitialReview(t *testing.T) {
 		text, check string
 		attachments []map[string]any
 	}{{"short", "word_count", nil}, {"two words", "attachments", []map[string]any{asset, asset}}} {
-		failed := waitShort(t, e.inst1, submitShort(t, e.stuA, item, scenario.text, scenario.attachments...), "Completed")
+		failed := waitForEvaluationStatus(t, e.inst1, submitSubjective(t, e.stuA, item, scenario.text, scenario.attachments...), "Completed")
 		if failed.Verdict == nil || *failed.Verdict != "WrongAnswer" || failed.EffectiveNormalizedScore == nil || *failed.EffectiveNormalizedScore != 0 || failed.Report == nil {
 			t.Fatalf("failed preflight: %+v", failed)
 		}
@@ -179,7 +179,7 @@ func TestShortAnswerReview_RealNodePreflightAndInitialReview(t *testing.T) {
 	reviewPath := "/api/v1/evaluations/" + valid.Evaluation.ID.String() + "/reviews"
 	initial := json.RawMessage(`{"kind":"initial_review","normalized_score":0.5,"score_item_scores":[{"score_item_id":"b","score":2,"max_score":6},{"score_item_id":"a","score":3,"max_score":4,"comment":"clear reasoning"}],"internal_note":"never reveal this note"}`)
 	// Publishing a changed Rubric must not affect review of an existing Submission.
-	responseJSON(t, e.inst2.DoJSON(t, http.MethodPatch, "/api/v1/problems/"+p, map[string]any{"draft_config": json.RawMessage(strings.Replace(shortConfig, `"max_points":4`, `"max_points":5`, 1))}), http.StatusOK, nil)
+	responseJSON(t, e.inst2.DoJSON(t, http.MethodPatch, "/api/v1/problems/"+p, map[string]any{"draft_config": json.RawMessage(strings.Replace(subjectiveConfig, `"max_points":4`, `"max_points":5`, 1))}), http.StatusOK, nil)
 	e.publish(t, e.inst2, p)
 	if valid.Submission.ProblemRevisionID.String() != rev {
 		t.Fatalf("submission revision = %s want %s", valid.Submission.ProblemRevisionID, rev)
@@ -275,8 +275,8 @@ func TestShortAnswerReview_RealNodePreflightAndInitialReview(t *testing.T) {
 	}
 
 	// Visibility operates on effective rather than automatic results.
-	limited := submitShort(t, e.stuA, scoreOnly, "two words")
-	waitShort(t, e.inst1, limited, "AwaitingReview")
+	limited := submitSubjective(t, e.stuA, scoreOnly, "two words")
+	waitForEvaluationStatus(t, e.inst1, limited, "AwaitingReview")
 	limitedPath := "/api/v1/evaluations/" + limited.Evaluation.ID.String() + "/reviews"
 	responseJSON(t, e.stuTA.DoJSON(t, http.MethodPost, limitedPath, initial), http.StatusCreated, nil)
 	limitedView := read(e.stuA, limited.Evaluation.ID.String())
@@ -284,8 +284,8 @@ func TestShortAnswerReview_RealNodePreflightAndInitialReview(t *testing.T) {
 		t.Fatalf("score-only effective report leaked or omitted feedback: %+v", limitedView.Report)
 	}
 
-	condensed := submitShort(t, e.stuA, caseSummary, "two words")
-	waitShort(t, e.inst1, condensed, "AwaitingReview")
+	condensed := submitSubjective(t, e.stuA, caseSummary, "two words")
+	waitForEvaluationStatus(t, e.inst1, condensed, "AwaitingReview")
 	condensedPath := "/api/v1/evaluations/" + condensed.Evaluation.ID.String() + "/reviews"
 	responseJSON(t, e.stuTA.DoJSON(t, http.MethodPost, condensedPath, initial), http.StatusCreated, nil)
 	responseJSON(t, e.inst1.DoJSON(t, http.MethodPost, condensedPath, override), http.StatusCreated, &created)

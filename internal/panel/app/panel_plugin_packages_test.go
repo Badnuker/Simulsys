@@ -787,6 +787,32 @@ func TestPanel_PluginAssets_MIME_CORS_ImmutableCache_CSP_AndTraversalProtection(
 	}
 }
 
+func TestPanel_RetiredBuiltinCannotAuthorProblems(t *testing.T) {
+	h := testkit.NewPanelHarness(t, testkit.WithConfigMutator(func(cfg *config.PanelConfig) {
+		cfg.BootstrapPluginsDir = t.TempDir()
+	}))
+	admin := h.Login(t, h.AdminUsername, h.AdminPassword)
+	// Model an enabled manifest left in a development database, without a migration.
+	const retired = "builtin.short_answer"
+	responseJSON(t, admin.DoJSON(t, http.MethodPost, "/api/v1/admin/plugins", map[string]json.RawMessage{
+		"manifest": demoPackageManifestJSON(t, retired, "1.0.0", nil),
+	}), http.StatusCreated, nil)
+	var catalog struct {
+		Plugins []struct {
+			PluginID string `json:"plugin_id"`
+		} `json:"plugins"`
+	}
+	responseJSON(t, admin.DoJSON(t, http.MethodGet, "/api/v1/plugins?enabled=true", nil), http.StatusOK, &catalog)
+	for _, plugin := range catalog.Plugins {
+		if plugin.PluginID == retired {
+			t.Error("retired plugin is still selectable for new problems")
+		}
+	}
+	responseJSON(t, admin.DoJSON(t, http.MethodPost, "/api/v1/problems", map[string]any{
+		"title": "Essay", "plugin_id": retired, "plugin_version": "1.0.0",
+	}), http.StatusBadRequest, nil)
+}
+
 func TestPanel_BootstrapPluginsDir_IdempotentBuiltinsAndAssets(t *testing.T) {
 	bootDir := t.TempDir()
 	writePkg := func(pluginID, version, htmlContent string) {
@@ -825,13 +851,18 @@ func TestPanel_BootstrapPluginsDir_IdempotentBuiltinsAndAssets(t *testing.T) {
 	}))
 	admin := h.Login(t, h.AdminUsername, h.AdminPassword)
 
-	// 1. Builtins (builtin.objective, builtin.short_answer) AND directory plugin.boot_demo@1.0.0 are registered & enabled.
+	// The retired identity must not be available to authors, even by direct request.
+	responseJSON(t, admin.DoJSON(t, http.MethodPost, "/api/v1/problems", map[string]any{
+		"title": "Essay", "plugin_id": "builtin.short_answer", "plugin_version": "1.0.0",
+	}), http.StatusBadRequest, nil)
+
+	// 1. Builtins and directory plugin.boot_demo@1.0.0 are registered & enabled.
 	for _, tc := range []struct {
 		id         string
 		wantWidget string
 	}{
 		{"builtin.objective", "form"},
-		{"builtin.short_answer", "markdown_editor"},
+		{"builtin.subjective", "markdown_editor"},
 		{"plugin.boot_demo", "form"},
 	} {
 		resp := admin.DoJSON(t, http.MethodGet, "/api/v1/plugins/"+tc.id+"/ui-descriptor?version=1.0.0", nil)

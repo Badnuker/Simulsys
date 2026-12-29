@@ -1641,6 +1641,9 @@ func (s *ProblemService) requireEnabledPlugin(ctx context.Context, pluginID, plu
 	if pluginID == "" || pluginVersion == "" {
 		return store.Plugin{}, PluginManifest{}, fmt.Errorf("%w: plugin_id and plugin_version are required", ErrInvalidInput)
 	}
+	if !builtinmanifests.AvailableForAuthoring(pluginID) {
+		return store.Plugin{}, PluginManifest{}, fmt.Errorf("%w: unknown built-in plugin %s", ErrInvalidInput, pluginID)
+	}
 	rec, manifest, err := s.pluginSvc.GetByIDVersion(ctx, pluginID, pluginVersion)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {

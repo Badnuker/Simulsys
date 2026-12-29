@@ -3,7 +3,7 @@ import type { AttachmentUploadContext } from '../../api/submissions';
 import { useLocale } from '../../contexts/LocaleContext';
 import type {
   AnswerAttachment,
-  ShortAnswerPublicConfig,
+  SubjectivePublicConfig,
   UISchema,
 } from '../../types/api';
 import { resolvePathValue } from '../../utils/format';
@@ -106,10 +106,10 @@ export function AnswerInputRenderer({
   const inputSpec = uiSchema?.answer_input;
   const widget = inputSpec?.widget || 'form';
 
-  const shortCfg = publicProblemConfig as ShortAnswerPublicConfig | undefined;
+  const subjectiveConfig = publicProblemConfig as SubjectivePublicConfig | undefined;
   const showAttachments =
     inputSpec?.attachments_widget === 'attachment_uploader' &&
-    shortCfg?.allow_attachments !== false;
+    subjectiveConfig?.allow_attachments !== false;
 
   const inline = showStatement && widget === 'form' &&
     (inputSpec?.layout === 'objective_item' || inputSpec?.layout === 'item_cards') &&
@@ -146,8 +146,8 @@ export function AnswerInputRenderer({
       <MarkdownEditorWidget
         value={typeof value.text === 'string' ? value.text : ''}
         fieldName="text"
-        minWords={shortCfg?.min_words}
-        maxWords={shortCfg?.max_words}
+        minWords={subjectiveConfig?.min_words}
+        maxWords={subjectiveConfig?.max_words}
         errors={errors}
         readOnly={readOnly}
         onChange={(nextText) => onChange({ ...value, text: nextText })}
@@ -180,7 +180,7 @@ export function AnswerInputRenderer({
           attachments={attachments}
           onChange={onAttachmentsChange}
           uploadContext={uploadContext}
-          maxAttachments={shortCfg?.max_attachments ?? 5}
+          maxAttachments={subjectiveConfig?.max_attachments ?? 5}
           readOnly={readOnly}
           preview={preview}
         />

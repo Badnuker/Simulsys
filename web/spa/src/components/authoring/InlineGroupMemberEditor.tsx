@@ -305,7 +305,7 @@ export function InlineGroupMemberEditor({
         </>
       )}
 
-      {qType === 'short_answer' && (
+      {qType === 'subjective' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
           <textarea
             className="input"

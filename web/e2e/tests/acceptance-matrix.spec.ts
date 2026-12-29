@@ -588,7 +588,7 @@ test.describe('Network condition matrix', () => {
         title: `Network late history ${suffix}`,
         statement_md: 'Explain why the late history must not overwrite an edit.',
         visibility: 'public',
-        plugin_id: 'builtin.short_answer',
+        plugin_id: 'builtin.subjective',
         plugin_version: '1.0.0',
         draft_config: { min_words: 1, max_words: 500, allow_attachments: false },
       });

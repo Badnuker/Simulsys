@@ -90,7 +90,7 @@ export function isCodingPlugin(pluginId: string | undefined): boolean {
   return pluginId === 'plugin.oi_coding';
 }
 
-export type AuthoringQuestionType = 'oi_coding' | 'objective' | 'short_answer';
+export type AuthoringQuestionType = 'oi_coding' | 'objective' | 'subjective';
 
 export interface AuthoringQuestionTypeOption {
   id: AuthoringQuestionType;
@@ -113,17 +113,17 @@ export const AUTHORING_QUESTION_TYPE_OPTIONS: readonly AuthoringQuestionTypeOpti
     descKey: 'authoring.typeObjectiveDesc',
   },
   {
-    id: 'short_answer',
-    pluginId: 'builtin.short_answer',
-    labelKey: 'authoring.typeShortAnswer',
-    descKey: 'authoring.typeShortAnswerDesc',
+    id: 'subjective',
+    pluginId: 'builtin.subjective',
+    labelKey: 'authoring.typeSubjective',
+    descKey: 'authoring.typeSubjectiveDesc',
   },
 ];
 
 export function getQuestionTypeFromPluginId(pluginId: string | undefined): AuthoringQuestionType | 'other' {
   if (pluginId === 'plugin.oi_coding') return 'oi_coding';
   if (pluginId === 'builtin.objective') return 'objective';
-  if (pluginId === 'builtin.short_answer') return 'short_answer';
+  if (pluginId === 'builtin.subjective') return 'subjective';
   return 'other';
 }
 

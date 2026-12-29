@@ -14,10 +14,10 @@ import (
 
 func TestProblemDatasetSummary_AccessControlAndZeroDownloadAudit(t *testing.T) {
 	e := newAssessEnv(t, false)
-	registerShortAnswer(t, e)
+	registerSubjective(t, e)
 	e.h.StartJudgeNode(t, func(cfg *nodeconfig.NodeConfig) {
 		cfg.NodeName = "dataset-summary-node"
-		cfg.EnabledPlugins = []string{"builtin.short_answer"}
+		cfg.EnabledPlugins = []string{"builtin.subjective"}
 	})
 
 	// inst2 creates a public problem, uploads a 2-file dataset, and publishes Revision 1.
@@ -30,9 +30,9 @@ func TestProblemDatasetSummary_AccessControlAndZeroDownloadAudit(t *testing.T) {
 		"title":          "Dataset Summary Test Problem",
 		"statement_md":   "# Test",
 		"visibility":     "public",
-		"plugin_id":      "builtin.short_answer",
+		"plugin_id":      "builtin.subjective",
 		"plugin_version": "1.0.0",
-		"draft_config":   json.RawMessage(shortConfig),
+		"draft_config":   json.RawMessage(subjectiveConfig),
 	})
 	responseJSON(t, resp, http.StatusCreated, &created)
 	probID := created.Problem.ID

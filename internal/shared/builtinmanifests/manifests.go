@@ -1,6 +1,19 @@
 package builtinmanifests
 
-const objectiveID = "builtin.objective"
+import "strings"
+
+const (
+	objectiveID          = "builtin.objective"
+	SubjectiveID         = "builtin.subjective"
+	SubjectiveCapability = "plugin:" + SubjectiveID + "@^1.0"
+)
+
+// AvailableForAuthoring excludes built-ins no longer shipped with the node,
+// even when an enabled registration remains in a development database.
+// External plugin availability is determined by registration alone.
+func AvailableForAuthoring(pluginID string) bool {
+	return pluginID == objectiveID || pluginID == SubjectiveID || !strings.HasPrefix(pluginID, "builtin.")
+}
 
 // RequiresStatement describes a host field outside problem_config_schema. This applies
 // to already installed manifests too, regardless of their optional UI metadata.
@@ -15,16 +28,16 @@ func ObjectiveJSON() []byte {
 	return []byte(objectiveManifestJSON)
 }
 
-// ShortAnswerJSON returns the canonical immutable Plugin Manifest JSON for builtin.short_answer@1.0.0.
-func ShortAnswerJSON() []byte {
-	return []byte(shortAnswerManifestJSON)
+// SubjectiveJSON returns the canonical immutable Plugin Manifest JSON for builtin.subjective@1.0.0.
+func SubjectiveJSON() []byte {
+	return []byte(subjectiveManifestJSON)
 }
 
 // All returns all built-in declarative manifests shipped with Simulsys.
 func All() [][]byte {
 	return [][]byte{
 		ObjectiveJSON(),
-		ShortAnswerJSON(),
+		SubjectiveJSON(),
 	}
 }
 
@@ -178,13 +191,13 @@ const objectiveManifestJSON = `{
   }
 }`
 
-const shortAnswerManifestJSON = `{
-  "plugin_id": "builtin.short_answer",
+const subjectiveManifestJSON = `{
+  "plugin_id": "` + SubjectiveID + `",
   "version": "1.0.0",
   "plugin_api_version": "v1",
   "execution_mode": "single_shot",
-  "display_name": "Short Answer",
-  "base_capabilities": ["plugin:builtin.short_answer@^1.0"],
+  "display_name": "Subjective Problem",
+  "base_capabilities": ["` + SubjectiveCapability + `"],
   "problem_config_schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "type": "object",

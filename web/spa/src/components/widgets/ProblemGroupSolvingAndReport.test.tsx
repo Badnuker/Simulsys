@@ -362,7 +362,7 @@ describe('ProblemGroupGradeReport via GradeReportWidget', () => {
           child_problem_id: 'p_sa',
           child_problem_revision_id: 'r_sa',
           title: 'Essay Q3',
-          plugin_id: 'builtin.short_answer',
+          plugin_id: 'builtin.subjective',
           plugin_version: '1.0.0',
           evaluation_id: 'eval-m3',
           status: 'AwaitingReview',

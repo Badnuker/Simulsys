@@ -182,7 +182,7 @@ describe('ReviewWorkbenchPage (Rubric sum, waive_late_penalty visibility, self-r
             problem_revision_id: 'rev-1',
             assessment_id: 'a-1',
             assessment_item_id: 'item-1',
-            answer_payload: { schema_version: '1', content: { text: 'My short answer' }, attachments: [] },
+            answer_payload: { schema_version: '1', content: { text: 'My essay' }, attachments: [] },
             is_late: true,
             late_penalty_ratio: 0.2,
             active_evaluation_id: 'ev-1',
@@ -218,7 +218,7 @@ describe('ReviewWorkbenchPage (Rubric sum, waive_late_penalty visibility, self-r
             revision_no: 1,
             title: 'Essay Q1',
             statement_md: 'Explain CAP theorem.',
-            plugin_id: 'builtin.short_answer',
+            plugin_id: 'builtin.subjective',
             plugin_version: '1.0.0',
             problem_config: {
               reference_solution: 'Reference answer text',
@@ -383,19 +383,19 @@ describe('AssessmentDetailPage countdown expiry auto-switches to readonly', () =
             revision_no: 1,
             title: 'Q1',
             statement_md: 'Write an answer.',
-            plugin_id: 'builtin.short_answer',
+            plugin_id: 'builtin.subjective',
             plugin_version: '1.0.0',
             public_problem_config: { allow_attachments: false },
             created_at: '2026-06-01T08:00:00Z',
           },
         });
       }
-      if (url.startsWith('/api/v1/plugins/builtin.short_answer/ui-descriptor')) {
+      if (url.startsWith('/api/v1/plugins/builtin.subjective/ui-descriptor')) {
         return jsonResp({
-          plugin_id: 'builtin.short_answer',
+          plugin_id: 'builtin.subjective',
           requested_version: '1.0.0',
           resolved_version: '1.0.0',
-          display_name: 'Short Answer',
+          display_name: 'Subjective Problem',
           execution_mode: 'single_shot',
           answer_payload_schema: {
             type: 'object',

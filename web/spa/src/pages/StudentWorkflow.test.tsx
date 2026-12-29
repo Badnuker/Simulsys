@@ -33,7 +33,7 @@ const choiceDescriptor: PluginUIDescriptor = {
 };
 
 function essayDetail(revisionId: string) {
-  const plugin = { plugin_id: 'builtin.short_answer', plugin_version: '1.0.0' };
+  const plugin = { plugin_id: 'builtin.subjective', plugin_version: '1.0.0' };
   const title = `Essay ${revisionId}`;
   return {
     problem: {
@@ -96,7 +96,7 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
           problem: {
             id: 'quiz', title: 'Draft title', statement_md: 'Draft stem', is_maintainer: true,
             ui_descriptors: [phase === 'wrong-plugin' ? { ...choiceDescriptor, requested_version: '2.0.0' } : choiceDescriptor],
-            plugin_id: 'builtin.short_answer', latest_revision_id: 'r1',
+            plugin_id: 'builtin.subjective', latest_revision_id: 'r1',
             latest_revision: {
               id: 'r1', problem_id: 'quiz', revision_no: 1, title: '', statement_md: '',
               plugin_id: 'builtin.objective', plugin_version: '1.0.0',
@@ -239,7 +239,7 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
             id: 'set', title: 'Not the published title', statement_md: 'Not the published passage',
             latest_revision_id: 'set-r1', is_maintainer: true,
             ui_descriptors: [{
-              plugin_id: 'builtin.short_answer', requested_version: '1.0.0', resolved_version: '1.0.0',
+              plugin_id: 'builtin.subjective', requested_version: '1.0.0', resolved_version: '1.0.0',
               answer_payload_schema: { type: 'object', properties: { text: { type: 'string' } } },
               ui_schema: { answer_input: { widget: 'markdown_editor', attachments_widget: 'attachment_uploader' } },
             }, ...(phase === 'offline' ? [] : [choiceDescriptor])],
@@ -249,7 +249,7 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
               group_members: [
                 {
                   member_id: 'text', child_problem_revision_id: 'short-r1', title: 'Explanation', ordinal: 1, points: 5,
-                  statement_md: 'Explain the reasoning.', plugin_id: 'builtin.short_answer', plugin_version: '1.0.0',
+                  statement_md: 'Explain the reasoning.', plugin_id: 'builtin.subjective', plugin_version: '1.0.0',
                   public_problem_config: { allow_attachments: true, max_attachments: 2 }
                 },
                 {
@@ -581,13 +581,13 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
     expect(postSpy).not.toHaveBeenCalled();
   });
 
-  it('renders builtin.short_answer in split layout with Markdown editor and attachment uploader', async () => {
+  it('renders builtin.subjective in split layout with Markdown editor and attachment uploader', async () => {
     const prob: ProblemSummary = {
       id: 'prob-sa',
       title: 'Essay Question',
       statement_md: 'Explain CAP theorem.',
       visibility: 'public',
-      plugin_id: 'builtin.short_answer',
+      plugin_id: 'builtin.subjective',
       plugin_version: '1.0.0',
       latest_revision_id: 'rev-sa',
       latest_revision: {
@@ -596,7 +596,7 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
         revision_no: 1,
         title: 'Essay Question',
         statement_md: 'Explain CAP theorem.',
-        plugin_id: 'builtin.short_answer',
+        plugin_id: 'builtin.subjective',
         plugin_version: '1.0.0',
         public_problem_config: {
           min_words: 10,
@@ -611,10 +611,10 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
     };
 
     const desc: PluginUIDescriptor = {
-      plugin_id: 'builtin.short_answer',
+      plugin_id: 'builtin.subjective',
       requested_version: '1.0.0',
       resolved_version: '1.0.0',
-      display_name: 'Short Answer',
+      display_name: 'Subjective Problem',
       execution_mode: 'single_shot',
       answer_payload_schema: {
         $schema: 'https://json-schema.org/draft/2020-12/schema',

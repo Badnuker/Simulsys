@@ -1,4 +1,4 @@
-package shortanswer
+package subjective
 
 import (
 	"context"
@@ -16,7 +16,7 @@ import (
 	"simulsys/internal/shared/gradereport"
 )
 
-// Plugin implements Tier 0 short-answer preflight using the ProblemPluginService contract.
+// Plugin implements Tier 0 subjective problem preflight using the ProblemPluginService contract.
 type Plugin struct {
 	v1.UnimplementedProblemPluginServiceServer
 }
@@ -24,14 +24,14 @@ type Plugin struct {
 var _ pluginhost.BuiltinPlugin = (*Plugin)(nil)
 
 func New() *Plugin                         { return &Plugin{} }
-func (*Plugin) PluginID() string           { return "builtin.short_answer" }
+func (*Plugin) PluginID() string           { return builtinmanifests.SubjectiveID }
 func (*Plugin) Version() string            { return "1.0.0" }
 func (*Plugin) PluginAPIVersion() string   { return "v1" }
 func (*Plugin) ExecutionMode() string      { return "single_shot" }
-func (*Plugin) BaseCapabilities() []string { return []string{"plugin:builtin.short_answer@^1.0"} }
+func (*Plugin) BaseCapabilities() []string { return []string{builtinmanifests.SubjectiveCapability} }
 
 func (*Plugin) GetManifest(context.Context, *v1.GetManifestRequest) (*v1.GetManifestResponse, error) {
-	return &v1.GetManifestResponse{ManifestJson: builtinmanifests.ShortAnswerJSON()}, nil
+	return &v1.GetManifestResponse{ManifestJson: builtinmanifests.SubjectiveJSON()}, nil
 }
 
 type problemConfig struct {
@@ -48,11 +48,11 @@ type problemConfig struct {
 
 func validateConfig(raw []byte) (*problemConfig, *v1.ValidationDiagnostic) {
 	diagnostic := func(path, message string) (*problemConfig, *v1.ValidationDiagnostic) {
-		return nil, &v1.ValidationDiagnostic{Path: path, Code: "INVALID_SHORT_ANSWER_CONFIG", Message: message, Severity: "error"}
+		return nil, &v1.ValidationDiagnostic{Path: path, Code: "INVALID_SUBJECTIVE_CONFIG", Message: message, Severity: "error"}
 	}
 	var cfg *problemConfig
 	if err := json.Unmarshal(raw, &cfg); err != nil || cfg == nil {
-		return diagnostic("", "Short-answer configuration must be a valid object.")
+		return diagnostic("", "Subjective problem configuration must be a valid object.")
 	}
 	if cfg.MinWords < 0 {
 		return diagnostic("/min_words", "min_words must be non-negative.")
@@ -148,9 +148,9 @@ func (*Plugin) EvaluateSingleShot(ctx context.Context, req *v1.EvaluateSingleSho
 		mode = v1.CompletionMode_COMPLETION_MODE_COMPLETED
 		zero := 0.0
 		report.Verdict, report.NormalizedScore = &verdict, &zero
-		report.Summary = "Short-answer preflight failed."
+		report.Summary = "Subjective problem preflight failed."
 	} else {
-		report.Summary = "Short-answer preflight passed."
+		report.Summary = "Subjective problem preflight passed."
 		if len(cfg.Rubric) > 0 {
 			report.ScoreItems = make([]gradereport.ScoreItemReport, len(cfg.Rubric))
 			for i, item := range cfg.Rubric {

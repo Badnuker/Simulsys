@@ -16,7 +16,7 @@ import (
 
 func registerBuiltinGroupPlugins(t *testing.T, admin *testkit.CookieClient) {
 	t.Helper()
-	for _, rawManifest := range [][]byte{builtinmanifests.ObjectiveJSON(), builtinmanifests.ShortAnswerJSON()} {
+	for _, rawManifest := range [][]byte{builtinmanifests.ObjectiveJSON(), builtinmanifests.SubjectiveJSON()} {
 		var m any
 		_ = json.Unmarshal(rawManifest, &m)
 		r := admin.DoJSON(t, http.MethodPost, "/api/v1/admin/plugins", map[string]any{"manifest": m})
@@ -31,7 +31,7 @@ func TestPanel_ProblemGroup_InlineAuthoring_AtomicPublish_Rollback_AndIsolation(
 	h := testkit.NewPanelHarness(t)
 	h.StartJudgeNode(t, func(cfg *nodeconfig.NodeConfig) {
 		cfg.NodeName = "pg-inline-node"
-		cfg.EnabledPlugins = []string{"builtin.objective", "builtin.short_answer"}
+		cfg.EnabledPlugins = []string{"builtin.objective", "builtin.subjective"}
 	})
 	admin := h.Login(t, h.AdminUsername, h.AdminPassword)
 	registerBuiltinGroupPlugins(t, admin)
@@ -79,7 +79,7 @@ func TestPanel_ProblemGroup_InlineAuthoring_AtomicPublish_Rollback_AndIsolation(
 	for _, pl := range pluginsBody.Plugins {
 		inlineSupport[pl.PluginID] = pl.SupportsInlineGroupAuthoring
 	}
-	if !inlineSupport["builtin.objective"] || !inlineSupport["builtin.short_answer"] || inlineSupport["plugin.verilog_sim"] {
+	if !inlineSupport["builtin.objective"] || !inlineSupport["builtin.subjective"] || inlineSupport["plugin.verilog_sim"] {
 		t.Fatalf("unexpected supports_inline_group_authoring map: %+v", inlineSupport)
 	}
 
@@ -319,7 +319,7 @@ func TestPanel_ProblemGroup_Promote_And_UpstreamSync_OptimisticLock(t *testing.T
 	h := testkit.NewPanelHarness(t)
 	h.StartJudgeNode(t, func(cfg *nodeconfig.NodeConfig) {
 		cfg.NodeName = "pg-promote-sync-node"
-		cfg.EnabledPlugins = []string{"builtin.objective", "builtin.short_answer"}
+		cfg.EnabledPlugins = []string{"builtin.objective", "builtin.subjective"}
 	})
 	admin := h.Login(t, h.AdminUsername, h.AdminPassword)
 	registerBuiltinGroupPlugins(t, admin)
@@ -420,7 +420,7 @@ func TestPanel_ProblemGroup_Promote_And_UpstreamSync_OptimisticLock(t *testing.T
 	}
 
 	// Also append a second library problem so we can test single vs bulk sync.
-	lib2ID, _, _ := createAndPublishAtomicProblem(t, admin, "Lib Q2 v1", "public", "builtin.short_answer", sampleValidShortAnswerConfig())
+	lib2ID, _, _ := createAndPublishAtomicProblem(t, admin, "Lib Q2 v1", "public", "builtin.subjective", sampleValidSubjectiveConfig())
 	appendResp := admin.DoJSON(t, http.MethodPost, "/api/v1/problems/"+groupCreated.Problem.ID+"/group/members", map[string]any{
 		"expected_draft_version": promoteBody.Problem.DraftVersion,
 		"members": []map[string]any{

@@ -19,11 +19,11 @@ func TestPluginManifest_SupportsInlineGroupAuthoring(t *testing.T) {
 	}
 
 	var saManifest PluginManifest
-	if err := json.Unmarshal(builtinmanifests.ShortAnswerJSON(), &saManifest); err != nil {
-		t.Fatalf("unmarshal builtin.short_answer: %v", err)
+	if err := json.Unmarshal(builtinmanifests.SubjectiveJSON(), &saManifest); err != nil {
+		t.Fatalf("unmarshal builtin.subjective: %v", err)
 	}
 	if !saManifest.SupportsInlineGroupAuthoring() {
-		t.Fatalf("expected builtin.short_answer to support inline group authoring")
+		t.Fatalf("expected builtin.subjective to support inline group authoring")
 	}
 
 	cases := []struct {

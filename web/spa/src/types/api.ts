@@ -512,18 +512,18 @@ export interface ObjectiveReportMeta {
   feedback_revealed?: boolean;
 }
 
-export interface ShortAnswerRubricItem {
+export interface SubjectiveRubricItem {
   id: string;
   label: string;
   max_points: number;
 }
 
-export interface ShortAnswerPublicConfig {
+export interface SubjectivePublicConfig {
   min_words?: number;
   max_words?: number;
   allow_attachments?: boolean;
   max_attachments?: number;
-  rubric?: ShortAnswerRubricItem[];
+  rubric?: SubjectiveRubricItem[];
 }
 
 export interface OICodingPublicConfig {

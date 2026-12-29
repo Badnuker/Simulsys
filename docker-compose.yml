@@ -127,7 +127,7 @@ services:
       SIMULSYS_NODE_DATA_DIR: /var/lib/simulsys/storage/datasets
       SIMULSYS_NODE_STAGING_DIR: /var/lib/simulsys/storage/staging
       SIMULSYS_PLUGINS_DIR: /opt/simulsys/plugins
-      SIMULSYS_ENABLED_PLUGINS: builtin.objective,builtin.short_answer,plugin.oi_coding
+      SIMULSYS_ENABLED_PLUGINS: builtin.objective,builtin.subjective,plugin.oi_coding
       SIMULSYS_GO_JUDGE_ADDR: go-judge:5051
       SIMULSYS_NODE_CAPABILITIES: lang:c,lang:cpp,lang:python3
       SIMULSYS_ENROLLMENT_TOKEN: ${SIMULSYS_BOOTSTRAP_ENROLLMENT_TOKEN:-sim_enroll_change_me_bootstrap_token_0001}

@@ -21,7 +21,7 @@ func TestPanel_ProblemSolveView_FrozenProjectionAndAccess(t *testing.T) {
 	admin := h.Login(t, h.AdminUsername, h.AdminPassword)
 	registerBuiltinGroupPlugins(t, admin)
 	h.StartJudgeNode(t, func(cfg *nodeconfig.NodeConfig) {
-		cfg.EnabledPlugins = []string{"builtin.objective", "builtin.short_answer"}
+		cfg.EnabledPlugins = []string{"builtin.objective", "builtin.subjective"}
 	})
 	createPGTestUser(t, admin, "solve_author", "instructor", "AuthorPass123!")
 	createPGTestUser(t, admin, "solve_student", "student", "StudentPass123!")
@@ -32,7 +32,7 @@ func TestPanel_ProblemSolveView_FrozenProjectionAndAccess(t *testing.T) {
 	choiceID, choiceRev, _ := createAndPublishAtomicProblem(t, author, "Choice", "private", "builtin.objective", sampleValidObjectiveSingleConfig())
 	// A non-objective member may still publish without a statement.
 	created := scheduleJSON(t, author.DoJSON(t, http.MethodPost, "/api/v1/problems", map[string]any{
-		"title": "Essay", "plugin_id": "builtin.short_answer", "plugin_version": "1.0.0", "draft_config": sampleValidShortAnswerConfig(),
+		"title": "Essay", "plugin_id": "builtin.subjective", "plugin_version": "1.0.0", "draft_config": sampleValidSubjectiveConfig(),
 	}), http.StatusCreated)
 	essayID := created["problem"].(map[string]any)["id"].(string)
 	published := scheduleJSON(t, author.DoJSON(t, http.MethodPost, problems+essayID+"/publish", nil), http.StatusCreated)
@@ -89,7 +89,7 @@ func TestPanel_ProblemSolveView_FrozenProjectionAndAccess(t *testing.T) {
 			if len(descriptors) != 2 {
 				t.Fatalf("expected one descriptor for each pinned type, got %d", len(descriptors))
 			}
-			for i, plugin := range []string{"builtin.objective", "builtin.short_answer"} {
+			for i, plugin := range []string{"builtin.objective", "builtin.subjective"} {
 				meta := descriptors[i].(map[string]any)
 				if meta["plugin_id"] != plugin || meta["requested_version"] != "1.0.0" || meta["answer_payload_schema"] == nil || meta["problem_config_schema"] != nil {
 					t.Fatalf("invalid published UI metadata for %s: %v", plugin, meta)

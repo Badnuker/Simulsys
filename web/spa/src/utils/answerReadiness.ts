@@ -1,7 +1,7 @@
 import type { PluginUIDescriptor } from '../types/api';
 import { isCodingPlugin } from './codingAuthoring';
 import { isObjectivePublicConfig } from './objectiveProgress';
-import { isObjectivePlugin, isShortAnswerPlugin } from './pluginPresentation';
+import { isObjectivePlugin, isSubjectivePlugin } from './pluginPresentation';
 import { markdownBlankIds } from './safeMarkdown';
 
 type AnswerIssue = 'missingConfig' | 'missingKind' | 'invalidOptions' | 'invalidBlanks';
@@ -50,7 +50,7 @@ export function answerReadinessIssue(
 ): AnswerIssue | null {
   if (!descriptor || descriptor.plugin_id !== pluginId || typeof statementMd !== 'string') return 'missingConfig';
   const input = descriptor.ui_schema?.answer_input;
-  if (isShortAnswerPlugin(pluginId)) return input?.widget === 'markdown_editor' && config ? null : 'missingConfig';
+  if (isSubjectivePlugin(pluginId)) return input?.widget === 'markdown_editor' && config ? null : 'missingConfig';
   if (isCodingPlugin(pluginId)) {
     return input?.widget === 'code_editor' && Array.isArray(config?.allowed_languages) &&
       config.allowed_languages.some((lang) => typeof lang === 'string' && lang.trim()) ? null : 'missingConfig';

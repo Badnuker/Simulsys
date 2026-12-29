@@ -31,7 +31,7 @@ flowchart LR
 
     subgraph Node["Judge Node (simulsys-node，可横向扩展)"]
         AGENT["控制流客户端、Artifact 管理器与三级容量池"]
-        BUILTIN["内置插件 (builtin.objective / builtin.short_answer)"]
+        BUILTIN["内置插件 (builtin.objective / builtin.subjective)"]
         EXT["ExternalSupervisor & 外置插件 (plugin.oi_coding / Python 等)"]
         BROKER["Host Sandbox Broker (HostService gRPC)"]
         OPS_N["运维探针 (127.0.0.1:2080)"]
@@ -151,7 +151,7 @@ stateDiagram-v2
 │   │   └── runner/                # 任务执行器、生命周期治理、实时进度上报与输出不变量校验
 │   ├── plugins/
 │   │   ├── objective/             # 内置客观题插件（builtin.objective）
-│   │   └── shortanswer/           # 内置主观简答题插件（builtin.short_answer）
+│   │   └── subjective/            # 内置主观题插件（builtin.subjective）
 │   ├── shared/                    # 共享基础设施（Clock、StagedDAG 契约、UUIDv7、JSON Schema、GradeReport、SemVer、脱敏、日志、运维鉴权）
 │   ├── archguard/                 # 自动化架构边界与机械约束守卫测试
 │   └── testkit/                   # 集成测试隔离库、Panel/Node 脚手架、假 go-judge 边车与外置测试插件

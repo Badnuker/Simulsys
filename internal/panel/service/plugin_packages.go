@@ -660,7 +660,7 @@ func selectUIDescriptor(reqVer semver.Version, candidates []store.Plugin) (Plugi
 	}, nil
 }
 
-// BootstrapFromDir idempotently registers built-in declarative manifests (builtin.objective, builtin.short_answer)
+// BootstrapFromDir idempotently registers built-in declarative manifests (builtin.objective, builtin.subjective)
 // and scans dir/<plugin_id>/<version>/{manifest.json, web/} to import any unregistered Plugin Packages and static assets.
 // The Panel never executes plugin code: runtime.json and non-web/ files are hard-ignored.
 // Already-registered (plugin_id, version) pairs are silently skipped with zero errors.
@@ -719,7 +719,7 @@ func (s *PluginService) BootstrapFromDir(ctx context.Context, dir string) error 
 		}
 	}
 
-	// 2. Idempotently register built-in declarative manifests (builtin.objective, builtin.short_answer).
+	// 2. Idempotently register built-in declarative manifests (builtin.objective, builtin.subjective).
 	for _, rawManifest := range builtinmanifests.All() {
 		manifest, ver, err := ParseAndValidateManifest(rawManifest)
 		if err != nil {

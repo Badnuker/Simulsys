@@ -17,7 +17,7 @@ import type {
   ReviewKind,
   ReviewRecord,
   ReviewScoreItem,
-  ShortAnswerRubricItem,
+  SubjectiveRubricItem,
   SubmissionView,
 } from '../types/api';
 import { formatBytes, formatDateTime, formatNormalizedScore, shortId, verdictBadgeClass } from '../utils/format';
@@ -45,7 +45,7 @@ export function ReviewWorkbenchPage() {
   const [selectedMemberId, setSelectedMemberId] = useState<string>('');
   const [reviewHistory, setReviewHistory] = useState<ReviewRecord[]>([]);
   const [referenceSolution, setReferenceSolution] = useState<string | null>(null);
-  const [rubric, setRubric] = useState<ShortAnswerRubricItem[]>([]);
+  const [rubric, setRubric] = useState<SubjectiveRubricItem[]>([]);
 
   // Host-owned Review Record form state
   const [kind, setKind] = useState<ReviewKind>('initial_review');
@@ -192,7 +192,7 @@ export function ReviewWorkbenchPage() {
               : null,
           );
           const parsedRubric = Array.isArray(memberCfg.rubric)
-            ? (memberCfg.rubric as ShortAnswerRubricItem[])
+            ? (memberCfg.rubric as SubjectiveRubricItem[])
             : [];
           setRubric(parsedRubric);
           const initScores: Record<string, { score: string; comment: string }> = {};
@@ -219,7 +219,7 @@ export function ReviewWorkbenchPage() {
             typeof cfg.reference_solution === 'string' ? cfg.reference_solution : null,
           );
           const parsedRubric = Array.isArray(cfg.rubric)
-            ? (cfg.rubric as ShortAnswerRubricItem[])
+            ? (cfg.rubric as SubjectiveRubricItem[])
             : [];
           setRubric(parsedRubric);
 
@@ -281,7 +281,7 @@ export function ReviewWorkbenchPage() {
       typeof memberCfg.reference_solution === 'string' ? memberCfg.reference_solution : null,
     );
     const parsedRubric = Array.isArray(memberCfg.rubric)
-      ? (memberCfg.rubric as ShortAnswerRubricItem[])
+      ? (memberCfg.rubric as SubjectiveRubricItem[])
       : [];
     setRubric(parsedRubric);
     const initScores: Record<string, { score: string; comment: string }> = {};

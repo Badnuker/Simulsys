@@ -13,7 +13,7 @@ import type {
   EvaluationView,
   OICodingPublicConfig,
   ObjectivePublicConfig,
-  ShortAnswerPublicConfig,
+  SubjectivePublicConfig,
   SubmissionView,
   User,
 } from '../types/api';
@@ -719,7 +719,7 @@ function InlineSheetSolveView({ workspace, latestSubmission, liveEvaluation, onS
 function PublicConstraintsPanel({ publicConfig }: { publicConfig: Record<string, unknown> }) {
   const { t } = useLocale();
   const oi = publicConfig as OICodingPublicConfig;
-  const sa = publicConfig as ShortAnswerPublicConfig;
+  const subjective = publicConfig as SubjectivePublicConfig;
 
   const chips: Array<{ label: string; value: string }> = [];
   if (oi.judge_mode) chips.push({ label: t('problems.judgeMode'), value: oi.judge_mode });
@@ -736,25 +736,25 @@ function PublicConstraintsPanel({ publicConfig }: { publicConfig: Record<string,
         : oi.io_mode;
     chips.push({ label: t('problems.ioMode'), value: ioDetail });
   }
-  if (typeof sa.min_words === 'number' || typeof sa.max_words === 'number') {
+  if (typeof subjective.min_words === 'number' || typeof subjective.max_words === 'number') {
     chips.push({
       label: t('problems.wordLimit'),
-      value: `${sa.min_words ?? 0} – ${sa.max_words ?? '∞'}`,
+      value: `${subjective.min_words ?? 0} – ${subjective.max_words ?? '∞'}`,
     });
   }
-  if (typeof sa.allow_attachments === 'boolean') {
+  if (typeof subjective.allow_attachments === 'boolean') {
     chips.push({
       label: t('problems.attachmentsAllowed'),
-      value: sa.allow_attachments
-        ? sa.max_attachments
-          ? `${t('common.active')} (<= ${sa.max_attachments})`
+      value: subjective.allow_attachments
+        ? subjective.max_attachments
+          ? `${t('common.active')} (<= ${subjective.max_attachments})`
           : t('common.active')
         : t('common.none'),
     });
   }
 
   const hasSubtasks = Array.isArray(oi.subtasks) && oi.subtasks.length > 0;
-  const hasRubric = Array.isArray(sa.rubric) && sa.rubric.length > 0;
+  const hasRubric = Array.isArray(subjective.rubric) && subjective.rubric.length > 0;
 
   if (chips.length === 0 && !hasSubtasks && !hasRubric) {
     return null;
@@ -801,13 +801,13 @@ function PublicConstraintsPanel({ publicConfig }: { publicConfig: Record<string,
         </div>
       )}
 
-      {hasRubric && sa.rubric && (
+      {hasRubric && subjective.rubric && (
         <div>
           <div style={{ fontSize: '12.5px', fontWeight: 600, color: 'var(--text-muted)', marginBottom: '4px' }}>
             {t('problems.rubricTitle')}
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-            {sa.rubric.map((r) => (
+            {subjective.rubric.map((r) => (
               <div
                 key={r.id}
                 style={{
