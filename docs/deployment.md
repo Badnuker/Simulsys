@@ -93,12 +93,16 @@ curl -s -X POST http://127.0.0.1:2077/api/v1/admin/nodes/enrollment-tokens \
 
 | 子命令 | 用途 |
 | :--- | :--- |
-| *（无子命令）* | 启动管理面板服务（默认启动时自动执行数据库迁移） |
-| `migrate` | 仅执行内嵌数据库前向迁移并退出（配合 `--skip-auto-migrate` 用于受控发布流程） |
+| *（无子命令）* | 启动管理面板服务，默认初始化空库或校验已有库 |
+| `migrate` | 初始化空库或校验已有库后退出，不升级旧开发库 |
 | `bootstrap-admin` | 幂等创建首个管理员账号（支持 `--database-url`、`--username`、`--email`、`--display-name`、`--password`；若库中已存在管理员则无副作用跳过） |
 | `rebuild-datasets` | 根据 PostgreSQL 记录与 `storage/blobs/` 重建 `storage/datasets/` 只读数据集目录 |
 
-新数据库通过单个内嵌基线迁移初始化；此后仍使用前向迁移。基线之前已应用旧迁移的数据库不能直接升级：迁移版本对应的名称不匹配属于预期错误（当前迁移器比较名称，不计算校验和；其他工具报告校验和不匹配亦可能源于此基线变更）。需要保留的数据应先备份，再由管理员有意重建开发数据库并使用新基线初始化；没有自动数据迁移，也不会自动重置或删除数据库。不要通过修改 `schema_migrations` 绕过不匹配检查。
+#### 开发数据库基线
+
+Simulsys 尚未发行，只支持可重建的开发和测试数据。面板、`migrate` 和 `bootstrap-admin` 使用内嵌的 `0001_baseline.sql` 初始化专用空库。重复启动会核对登记的版本、文件名、SQL 内容指纹（统一换行符）和当前模式的结构指纹，不会重新执行建表或重置已有数据。即使文件名不变，修改基线也会改变指纹。
+
+看到 `database baseline mismatch` 时，先确认连接的是预期的数据库。旧库缺少指纹、曾应用其他迁移，或表列、约束、索引等定义发生漂移时，程序停止，不会自动清库或转换历史数据。请停止旧面板，手动创建独立空库，将 `DATABASE_URL` 指向新库，执行 `simulsys-panel migrate` 并重新初始化管理员和节点。不要改写 `schema_migrations` 绕过校验。`--skip-auto-migrate` 只跳过初始化，不能绕过已有库的校验。
 
 ### 5.2 `simulsys-panel` 启动参数与环境变量
 
@@ -112,7 +116,7 @@ curl -s -X POST http://127.0.0.1:2077/api/v1/admin/nodes/enrollment-tokens \
 | `--max-submission-attachments` | — | `5` | 单份作答允许的独立附件数量上限（正整数），不含正文图片 |
 | `--max-submission-attachment-bytes` | — | `52428800` | 单个作答附件或正文图片的字节上限。设为 `5242880` 并重启面板可收紧为 5 MiB，不改变已提交的文件 |
 | `--max-submission-total-bytes` | — | `52428800` | 单份作答全部附件和正文图片的合计字节上限 |
-| `--skip-auto-migrate` | `SIMULSYS_SKIP_AUTO_MIGRATE` | `false` | 跳过启动时自动数据库迁移 |
+| `--skip-auto-migrate` | `SIMULSYS_SKIP_AUTO_MIGRATE` | `false` | 跳过空库初始化，仍检查已有库的基线 |
 | `--local-insecure-transport` | `SIMULSYS_LOCAL_INSECURE_TRANSPORT` | `false` | 仅允许在回环/UDS/受控私网使用明文 gRPC |
 | `--control-tls-cert` | `SIMULSYS_CONTROL_TLS_CERT_FILE` | — | 控制面 TLS 服务端证书 PEM 路径 |
 | `--control-tls-key` | `SIMULSYS_CONTROL_TLS_KEY_FILE` | — | 控制面 TLS 服务端私钥 PEM 路径 |
@@ -240,7 +244,7 @@ Simulsys 的**最小灾备真源**非常简单，只需定期备份以下三项�
 2. **`storage/blobs/` 目录**；
 3. **环境变量/配置文件与 TLS 证书密钥**。
 
-恢复时只需还原数据库与 `storage/blobs/`，然后执行一条命令即可重建 `storage/datasets/` 目录：
+恢复时请使用与备份基线一致的面板版本，备份不能用于跨基线升级。还原数据库与 `storage/blobs/` 后，执行以下命令重建 `storage/datasets/` 目录：
 
 ```bash
 ./simulsys-panel rebuild-datasets \

@@ -1,4 +1,12 @@
--- Initial Panel schema.
+-- Unreleased Panel schema. Edit this baseline directly; initialize a fresh database after changes.
+CREATE TABLE schema_migrations (
+    version     INT PRIMARY KEY,
+    name        TEXT NOT NULL,
+    sql_sha256  TEXT NOT NULL,
+    schema_hash BYTEA NOT NULL,
+    applied_at  TIMESTAMPTZ NOT NULL
+);
+
 -- Core identity, revocable HumanSession, and system settings tables (UUIDv7 primary keys).
 
 CREATE TABLE users (
@@ -98,9 +106,9 @@ CREATE TABLE blob_objects (
 CREATE INDEX idx_blob_objects_status_created ON blob_objects (status, created_at);
 
 CREATE TABLE blob_references (
-    id          UUID PRIMARY KEY,
-    blob_sha256 TEXT NOT NULL CHECK (blob_sha256 ~ '^[0-9a-f]{64}$'),
-    owner_type  TEXT NOT NULL CHECK (owner_type IN (
+    id           UUID PRIMARY KEY,
+    blob_sha256  TEXT NOT NULL CHECK (blob_sha256 ~ '^[0-9a-f]{64}$'),
+    owner_type   TEXT NOT NULL CHECK (owner_type IN (
         'dataset_manifest',
         'draft_dataset',
         'draft_image',
@@ -113,13 +121,13 @@ CREATE TABLE blob_references (
         'lease_upload',
         'plugin_asset'
     )),
-    owner_id    TEXT NOT NULL,
+    owner_id     TEXT NOT NULL,
     upload_scope TEXT NOT NULL DEFAULT '',
-    upload_name TEXT NOT NULL DEFAULT '',
-    visibility  TEXT NOT NULL DEFAULT 'hidden' CHECK (visibility IN ('public', 'hidden', 'after_close')),
-    expires_at  TIMESTAMPTZ,
-    pruned_at   TIMESTAMPTZ,
-    created_at  TIMESTAMPTZ NOT NULL
+    upload_name  TEXT NOT NULL DEFAULT '',
+    visibility   TEXT NOT NULL DEFAULT 'hidden' CHECK (visibility IN ('public', 'hidden', 'after_close')),
+    expires_at   TIMESTAMPTZ,
+    pruned_at    TIMESTAMPTZ,
+    created_at   TIMESTAMPTZ NOT NULL
 );
 
 CREATE INDEX idx_blob_references_blob_sha256 ON blob_references (blob_sha256);
@@ -282,7 +290,7 @@ CREATE TABLE submissions (
     late_waived                BOOLEAN NOT NULL DEFAULT FALSE,
     created_at                 TIMESTAMPTZ NOT NULL,
     submission_order           BIGINT GENERATED ALWAYS AS IDENTITY,
-    CHECK (effective_verdict IS DISTINCT FROM 'SelfCheck' OR (
+    CONSTRAINT submissions_self_check CHECK (effective_verdict IS DISTINCT FROM 'SelfCheck' OR (
         -- An automatic sibling in a mixed group may have a score override.
         assessment_id IS NULL AND effective_status = 'Completed'
         AND effective_normalized_score IS NULL AND effective_points IS NULL
@@ -324,7 +332,7 @@ CREATE TABLE evaluations (
     auto_normalized_score      DOUBLE PRECISION CHECK (auto_normalized_score IS NULL OR (auto_normalized_score >= 0 AND auto_normalized_score <= 1)),
     effective_normalized_score DOUBLE PRECISION CHECK (effective_normalized_score IS NULL OR (effective_normalized_score >= 0 AND effective_normalized_score <= 1)),
     latest_review_id           UUID,
-    CHECK (verdict IS DISTINCT FROM 'SelfCheck' OR (
+    CONSTRAINT evaluations_self_check CHECK (verdict IS DISTINCT FROM 'SelfCheck' OR (
         status = 'Completed' AND latest_review_id IS NULL
         AND auto_normalized_score IS NULL AND effective_normalized_score IS NULL
     )),

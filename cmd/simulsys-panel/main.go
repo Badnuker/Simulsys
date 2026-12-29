@@ -66,7 +66,7 @@ func runServe(ctx context.Context, args []string, onStarted func(opsAddr string)
 	fs.IntVar(&quotas.MaxSubmissionAttachments, "max-submission-attachments", quotas.MaxSubmissionAttachments, "Maximum number of answer attachments (excluding inline images)")
 	fs.Int64Var(&quotas.MaxSubmissionAttachment, "max-submission-attachment-bytes", quotas.MaxSubmissionAttachment, "Maximum bytes per answer attachment or inline image")
 	fs.Int64Var(&quotas.MaxSubmissionTotal, "max-submission-total-bytes", quotas.MaxSubmissionTotal, "Maximum total bytes of answer attachments and inline images")
-	fs.BoolVar(&cfg.SkipAutoMigrate, "skip-auto-migrate", cfg.SkipAutoMigrate, "Skip automatic embedded migrations at startup")
+	fs.BoolVar(&cfg.SkipAutoMigrate, "skip-auto-migrate", cfg.SkipAutoMigrate, "Skip database initialization; still check the existing baseline")
 	fs.BoolVar(&cfg.LocalInsecureTransport, "local-insecure-transport", cfg.LocalInsecureTransport, "Allow plaintext control-plane gRPC ONLY on loopback/UDS/private network")
 	fs.StringVar(&cfg.ControlTLSCertFile, "control-tls-cert", cfg.ControlTLSCertFile, "Control-plane gRPC TLS certificate PEM file")
 	fs.StringVar(&cfg.ControlTLSKeyFile, "control-tls-key", cfg.ControlTLSKeyFile, "Control-plane gRPC TLS private key PEM file")
@@ -192,6 +192,9 @@ func runRebuildDatasets(ctx context.Context, args []string) error {
 	}
 	defer pool.Close()
 
+	if err := migrations.VerifyExisting(ctx, pool); err != nil {
+		return fmt.Errorf("rebuild-datasets: %w", err)
+	}
 	lfs, err := blobstore.NewLocalFS(cfg.StorageDir)
 	if err != nil {
 		return fmt.Errorf("rebuild-datasets init localfs: %w", err)

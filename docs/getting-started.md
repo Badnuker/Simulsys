@@ -13,7 +13,7 @@ docker run -d --name simulsys-demo-db -e POSTGRES_USER=simulsys -e POSTGRES_PASS
 docker exec simulsys-demo-db pg_isready -U simulsys -d simulsys
 ```
 
-等数据库显示 `accepting connections`。如果使用已有数据库，请替换下文两处 `--database-url`。示例账号、密码和注册令牌只用于本机临时环境。
+等数据库显示 `accepting connections`。如果使用已有数据库，请确认它是空库或已按[当前开发基线](deployment.md#开发数据库基线)初始化，再替换下文两处 `--database-url`。示例账号、密码和注册令牌只用于本机临时环境。
 
 ```sh
 pnpm install --frozen-lockfile

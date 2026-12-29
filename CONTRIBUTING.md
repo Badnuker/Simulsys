@@ -17,6 +17,14 @@ docker run -d --name simulsys-pg16 -e POSTGRES_USER=simulsys -e POSTGRES_PASSWOR
 docker exec simulsys-pg16 pg_isready -U simulsys -d simulsys_test
 ```
 
+## 数据库结构
+
+未发行的个人开发阶段只维护 [0001_baseline.sql](internal/panel/migrations/0001_baseline.sql)。直接在表、索引和约束定义上修改最终结构，不新增增量迁移，不转换旧数据或保留旧结构读写路径。保留内嵌执行器；`internal/archguard` 检查迁移目录只包含这份 SQL，不锁定文件内容。
+
+结构变更用空库验证初始化、再次启动和不匹配拒绝，见 [面板数据库测试](internal/panel/app/panel_migrations_test.go) 和[部署说明](docs/deployment.md#开发数据库基线)。可重建开发库不等于可改写业务历史：已冻结题目版本、已交作答、评测报告和追加的评阅记录仍须保持不可变。
+
+首次需要跨版本持续保留真实用户数据时，须先作出明确的冻结决策，再切换为严格前向迁移，同时调整自动检查。合并到主干本身不触发冻结。
+
 ## 运行检查
 
 在仓库根目录运行与改动相关的检查。Go 竞态检测需要启用 cgo 并安装 C 编译器。

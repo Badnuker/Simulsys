@@ -136,7 +136,7 @@ stateDiagram-v2
 │   │   ├── evaluation/            # Evaluation 终态判定、结果汇总与评阅保护切换逻辑
 │   │   ├── httpapi/               # REST HTTP 路由、统一错误映射、中间件与运维探针
 │   │   ├── metrics/               # Panel 独立 Prometheus Registry 与低基数可观测性采集器
-│   │   ├── migrations/            # go:embed 前向 SQL 数据库迁移
+│   │   ├── migrations/            # go:embed 单一可变数据库基线与执行器
 │   │   ├── rbac/                  # 全局角色、资源协作策略、PAT 作用域矩阵与可见性裁剪
 │   │   ├── scheduler/             # 公平优先级队列、staged_dag 引擎、租约账本、诊断与重启对账
 │   │   ├── service/               # 领域业务服务（插件、题库、活动、提交、评阅、重测）

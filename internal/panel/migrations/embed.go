@@ -2,7 +2,9 @@ package migrations
 
 import (
 	"context"
+	"crypto/sha256"
 	"embed"
+	"errors"
 	"fmt"
 	"io/fs"
 	"sort"
@@ -10,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"simulsys/internal/panel/store"
@@ -19,7 +22,7 @@ import (
 //go:embed *.sql
 var sqlFiles embed.FS
 
-// Migration represents a single embedded forward-only SQL migration.
+// Migration represents an embedded SQL file, starting with the development baseline.
 type Migration struct {
 	Version int
 	Name    string
@@ -69,64 +72,117 @@ func List() ([]Migration, error) {
 	return list, nil
 }
 
-// Run executes all unapplied forward-only migrations idempotently using the provided pool.
-// Callers must hold either PanelSingleActiveLockKey or MigrationLockKey.
+// Ignore checkout-specific line endings, but never stamp an old database with new SQL.
+func (m Migration) checksum() string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(strings.ReplaceAll(m.SQL, "\r\n", "\n"))))
+}
+
+// Fingerprint definitions, not object IDs, data or sequence positions. This also
+// detects out-of-band DDL when the recorded SQL still matches the binary.
+const schemaHash = `(
+	SELECT sha256(convert_to(string_agg(definition, E'\n' ORDER BY definition COLLATE "C"), 'UTF8'))
+	FROM (
+		SELECT json_build_array('column', c.relname, a.attnum, a.attname,
+			format_type(a.atttypid, a.atttypmod), a.attnotnull, a.attidentity,
+			pg_get_expr(d.adbin, d.adrelid))::text AS definition
+		FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid
+		LEFT JOIN pg_attrdef d ON d.adrelid = c.oid AND d.adnum = a.attnum
+		WHERE c.relnamespace = current_schema()::regnamespace AND c.relkind IN ('r', 'p')
+			AND a.attnum > 0 AND NOT a.attisdropped
+		UNION ALL
+		SELECT json_build_array('constraint', conrelid::regclass::text, conname, pg_get_constraintdef(oid))::text
+		FROM pg_constraint WHERE connamespace = current_schema()::regnamespace
+		UNION ALL
+		SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema()
+		UNION ALL
+		SELECT json_build_array('sequence', sequencename, start_value, min_value, max_value, increment_by, cycle)::text
+		FROM pg_sequences WHERE schemaname = current_schema()
+	) definitions
+)`
+
+func mismatch(reason string) error {
+	return fmt.Errorf("database baseline mismatch (%s); rebuild the development database manually using the current baseline", reason)
+}
+
+// pending validates the entire applied prefix before running any DDL. A fresh
+// database gets its ledger atomically with the rest of the first SQL file.
+func pending(ctx context.Context, pool *pgxpool.Pool) ([]Migration, error) {
+	all, err := List()
+	if err != nil {
+		return nil, err
+	}
+	var ledger, populated bool
+	err = pool.QueryRow(ctx, `SELECT to_regclass('schema_migrations') IS NOT NULL,
+		EXISTS (SELECT FROM pg_class WHERE relnamespace = current_schema()::regnamespace AND relkind IN ('r', 'p', 'S'))`).Scan(&ledger, &populated)
+	if err != nil {
+		return nil, fmt.Errorf("inspect database baseline: %w", err)
+	}
+	if !ledger {
+		if populated {
+			return nil, mismatch("missing migration history")
+		}
+		return all, nil
+	}
+
+	rows, err := pool.Query(ctx, `SELECT version, name, sql_sha256, schema_hash = `+schemaHash+` FROM schema_migrations ORDER BY version`)
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "42703" {
+			return nil, mismatch("missing baseline fingerprint")
+		}
+		return nil, fmt.Errorf("query schema_migrations: %w", err)
+	}
+	defer rows.Close()
+	var applied int
+	var schemaMatches bool
+	for rows.Next() {
+		var version int
+		var name, checksum string
+		if err := rows.Scan(&version, &name, &checksum, &schemaMatches); err != nil {
+			return nil, fmt.Errorf("scan schema_migrations: %w", err)
+		}
+		if applied >= len(all) || version != all[applied].Version || name != all[applied].Name || checksum != all[applied].checksum() {
+			return nil, mismatch(fmt.Sprintf("unexpected or changed migration %d: %s", version, name))
+		}
+		applied++
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate schema_migrations: %w", err)
+	}
+	// Only the most recently applied file describes the live schema.
+	if !schemaMatches {
+		return nil, mismatch("missing or changed schema")
+	}
+	return all[applied:], nil
+}
+
+// VerifyExisting checks an existing database without initializing an empty one.
+func VerifyExisting(ctx context.Context, pool *pgxpool.Pool) error {
+	_, err := pending(ctx, pool)
+	return err
+}
+
+// Run executes unapplied SQL files in order. Callers must hold either
+// PanelSingleActiveLockKey or MigrationLockKey.
 func Run(ctx context.Context, pool *pgxpool.Pool, clk clock.Clock) (int, error) {
 	if clk == nil {
 		clk = clock.NewReal()
 	}
-
-	const createSchemaMigrations = `
-		CREATE TABLE IF NOT EXISTS schema_migrations (
-			version    INT PRIMARY KEY,
-			name       TEXT NOT NULL,
-			applied_at TIMESTAMPTZ NOT NULL
-		);`
-	if _, err := pool.Exec(ctx, createSchemaMigrations); err != nil {
-		return 0, fmt.Errorf("ensure schema_migrations table: %w", err)
-	}
-
-	all, err := List()
+	remaining, err := pending(ctx, pool)
 	if err != nil {
 		return 0, err
 	}
-
-	applied := make(map[int]string)
-	rows, err := pool.Query(ctx, "SELECT version, name FROM schema_migrations")
-	if err != nil {
-		return 0, fmt.Errorf("query applied migrations: %w", err)
-	}
-	for rows.Next() {
-		var ver int
-		var name string
-		if err := rows.Scan(&ver, &name); err != nil {
-			rows.Close()
-			return 0, fmt.Errorf("scan schema_migrations: %w", err)
-		}
-		applied[ver] = name
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return 0, fmt.Errorf("iterate schema_migrations: %w", err)
-	}
-
 	appliedCount := 0
-	for _, m := range all {
-		if existingName, ok := applied[m.Version]; ok {
-			if existingName != m.Name {
-				return appliedCount, fmt.Errorf("migration version %d mismatch: db has %q, binary has %q", m.Version, existingName, m.Name)
-			}
-			continue
-		}
-
+	for _, m := range remaining {
 		err := store.WithTx(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, m.SQL); err != nil {
 				return fmt.Errorf("apply migration %s: %w", m.Name, err)
 			}
 			if _, err := tx.Exec(
 				ctx,
-				"INSERT INTO schema_migrations (version, name, applied_at) VALUES ($1, $2, $3)",
-				m.Version, m.Name, clk.Now(),
+				`INSERT INTO schema_migrations (version, name, sql_sha256, schema_hash, applied_at)
+				 VALUES ($1, $2, $3, `+schemaHash+`, $4)`,
+				m.Version, m.Name, m.checksum(), clk.Now(),
 			); err != nil {
 				return fmt.Errorf("record migration %s: %w", m.Name, err)
 			}

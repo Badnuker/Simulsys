@@ -357,12 +357,15 @@ func (p *Panel) Start(ctx context.Context) error {
 	p.pool = pool
 	p.advisoryLock = lock
 
-	// 3. Auto-run embedded forward-only SQL migrations unless explicitly skipped.
-	if !p.cfg.SkipAutoMigrate {
-		if _, err := migrations.Run(ctx, pool, p.clk); err != nil {
-			cleanupOnError()
-			return fmt.Errorf("auto-migrate failed: %w", err)
-		}
+	// 3. Skipping initialization never bypasses the existing database check.
+	if p.cfg.SkipAutoMigrate {
+		err = migrations.VerifyExisting(ctx, pool)
+	} else {
+		_, err = migrations.Run(ctx, pool, p.clk)
+	}
+	if err != nil {
+		cleanupOnError()
+		return fmt.Errorf("database initialization: %w", err)
 	}
 
 	// 4. Initialize LocalFS BlobStore, audit, PAT, auth, and user-admin services + idempotent first-Admin bootstrap.

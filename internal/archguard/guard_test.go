@@ -25,6 +25,19 @@ func repoRoot(t *testing.T) string {
 	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", ".."))
 }
 
+// Unreleased databases are rebuilt, not upgraded. Revisit this guard when
+// the project explicitly commits to preserving user data across releases.
+func TestPanelSingleMutableBaseline(t *testing.T) {
+	dir := filepath.Join(repoRoot(t), "internal", "panel", "migrations")
+	files, err := filepath.Glob(filepath.Join(dir, "*.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 1 || filepath.Base(files[0]) != "0001_baseline.sql" {
+		t.Fatalf("edit 0001_baseline.sql directly during development; expected only that SQL file in %s, found %v", dir, files)
+	}
+}
+
 // The Panel must not depend on plugin implementations or the plugin SDK, even transitively.
 func TestPanelNeverImportsPlugins(t *testing.T) {
 	root := repoRoot(t)

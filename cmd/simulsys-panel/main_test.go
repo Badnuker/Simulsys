@@ -87,7 +87,7 @@ func TestCLI_Migrate_BootstrapAdmin_SkipAutoMigrate_AndGracefulStop(t *testing.T
 		t.Fatalf("expected nil error on graceful shutdown, got: %v", err)
 	}
 
-	// 2. `simulsys-panel migrate` runs forward migrations idempotently.
+	// 2. `simulsys-panel migrate` initializes the development baseline idempotently.
 	if err := run(ctx, []string{"migrate", "--database-url", tdb.DSN}); err != nil {
 		t.Fatalf("migrate #1 failed: %v", err)
 	}
