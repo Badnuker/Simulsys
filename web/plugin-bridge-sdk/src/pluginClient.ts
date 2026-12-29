@@ -62,7 +62,7 @@ function applyDocumentTheme(
 }
 
 function toTransferableArrayBuffer(input: ArrayBuffer | Uint8Array): ArrayBuffer {
-  if (input instanceof ArrayBuffer) {
+  if (!ArrayBuffer.isView(input)) {
     return input;
   }
   if (input.byteOffset === 0 && input.byteLength === input.buffer.byteLength) {
@@ -174,11 +174,11 @@ export class PluginBridgeClient {
   /** Automatically observes a DOM element's height and reports RESIZE to the host. */
   observeResize(element?: Element | null): () => void {
     if (typeof ResizeObserver === 'undefined' || typeof document === 'undefined') {
-      return () => {};
+      return () => { };
     }
     const target = element ?? document.body ?? document.documentElement;
     if (!target) {
-      return () => {};
+      return () => { };
     }
     this.resizeObserver?.disconnect();
     const report = () => {

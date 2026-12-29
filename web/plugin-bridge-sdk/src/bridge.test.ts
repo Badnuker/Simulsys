@@ -107,6 +107,15 @@ describe('@simulsys/plugin-bridge-sdk protocol codecs & height clamping', () => 
     ).toBe(true);
   });
 
+  it('rejects views and objects impersonating transferred buffers in both directions', () => {
+    for (const buffer of [new Uint8Array(4), { [Symbol.toStringTag]: 'ArrayBuffer', byteLength: 4 }]) {
+      expect(isPluginToHostMessage({ type: 'UPLOAD_BLOB', request_id: 'a', name: 'note', buffer })).toBe(false);
+      expect(isHostToPluginMessage({
+        type: 'READ_ARTIFACT_RESULT', request_id: 'b', ok: true, total_bytes: 4, offset: 0, buffer,
+      })).toBe(false);
+    }
+  });
+
   it('clamps slot height strictly to [80, 4000]', () => {
     expect(MIN_SLOT_HEIGHT_PX).toBe(80);
     expect(MAX_SLOT_HEIGHT_PX).toBe(4000);

@@ -208,6 +208,19 @@ function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0;
 }
 
+// A MessagePort may deliver buffers from a different realm. Check the intrinsic
+// brand without copying bytes or trusting a caller-supplied Symbol.toStringTag.
+const getBufferLength = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength')!.get!;
+function isArrayBuffer(value: unknown): value is ArrayBuffer {
+  if (!isRecord(value)) return false;
+  try {
+    getBufferLength.call(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Clamps a plugin-reported iframe height strictly to [80, 4000] pixels. */
 export function clampSlotHeight(height: number): number {
   if (!Number.isFinite(height)) {
@@ -264,7 +277,7 @@ export function isHostToPluginMessage(value: unknown): value is HostToPluginMess
         return (
           typeof value.total_bytes === 'number' &&
           typeof value.offset === 'number' &&
-          value.buffer instanceof ArrayBuffer
+          isArrayBuffer(value.buffer)
         );
       }
       return typeof value.code === 'string' && typeof value.message === 'string';
@@ -327,7 +340,7 @@ export function isPluginToHostMessage(value: unknown): value is PluginToHostMess
         isNonEmptyString(value.request_id) &&
         isNonEmptyString(value.name) &&
         (value.media_type === undefined || typeof value.media_type === 'string') &&
-        value.buffer instanceof ArrayBuffer
+        isArrayBuffer(value.buffer)
       );
     default:
       return false;
