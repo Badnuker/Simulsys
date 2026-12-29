@@ -8,6 +8,7 @@ import {
   type StackInfo,
 } from '../support/stack';
 import type { Page } from '@playwright/test';
+import { createNetworkGate } from '../support/network-gate';
 import { gzipSync } from 'node:zlib';
 import { readFile } from 'node:fs/promises';
 
@@ -21,12 +22,8 @@ async function reopenPractice(page: Page, problemId: string, edit: () => Promise
   await (await catalog).finished();
   await expect(enter).toBeVisible();
   const detail = `**/api/v1/problems/${problemId}?view=solve`;
-  const gate = Promise.withResolvers<void>();
-  await page.route(detail, async (route) => {
-    await gate.promise;
-    await route.continue();
-  }, { times: 1 });
-  const refresh = page.waitForRequest(detail);
+  const gate = await createNetworkGate(page, detail, { times: 1 });
+  const refresh = gate.waitForRequest(0);
   try {
     await enter.click();
     await refresh;
@@ -34,7 +31,8 @@ async function reopenPractice(page: Page, problemId: string, edit: () => Promise
     await edit();
     await expect(page.getByTestId('submit-answer-button')).toBeDisabled();
   } finally {
-    gate.resolve();
+    await gate.releaseAll();
+    await gate.dispose();
   }
   await expect(page.getByTestId('submit-answer-button')).toBeEnabled();
 }

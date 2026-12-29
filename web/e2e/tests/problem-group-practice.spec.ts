@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import type { Locator, Page, Route } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
+import { createNetworkGate } from '../support/network-gate';
 import { expect, loginViaUI, logoutViaUI, test, type StackInfo } from '../support/stack';
 
 const sharedMaterial = 'Use the map and your knowledge of prime numbers.';
@@ -114,15 +115,10 @@ test('Reopening a group does not wait for an old route, catalog refresh or submi
   const enter = row.locator('a.btn-primary');
   const back = page.locator('aside nav a[href="/problems"]');
   await expect(enter).toBeVisible();
-  const gate = Promise.withResolvers<void>();
-  const loading = page.waitForRequest(`${url}?view=solve`);
-  const hold = async (route: Route) => {
-    await gate.promise;
-    await route.continue();
-  };
-  await page.route(/\/api\/v1\/problems(\?.*)?$/, hold);
-  await page.route(/\/api\/v1\/submissions\?/, hold);
-  await page.route(`${url}?view=solve`, hold, { times: 1 });
+  const detailGate = await createNetworkGate(page, `${url}?view=solve`, { times: 1 });
+  const listingGate = await createNetworkGate(page, (target) =>
+    target.pathname === '/api/v1/problems' || target.pathname === '/api/v1/submissions');
+  const loading = detailGate.waitForRequest(0);
   try {
     await enter.click();
     await loading;
@@ -138,7 +134,10 @@ test('Reopening a group does not wait for an old route, catalog refresh or submi
       if (i !== 2) await back.click();
     }
   } finally {
-    gate.resolve();
+    await detailGate.releaseAll();
+    await listingGate.releaseAll();
+    await detailGate.dispose();
+    await listingGate.dispose();
   }
   await expect(page.getByTestId('group-submit-btn')).toBeEnabled();
   await expect(controls(page.getByTestId('group-solver-pure-objective')).atlantic).toBeChecked();
@@ -161,19 +160,17 @@ test('A replacement publication never restores the old paper or its selections',
   expect((await page.request.post(`${url}/publish`, { headers })).status()).toBe(201);
   await page.locator('aside nav a[href="/problems"]').click();
   await expect(row).toContainText('rev-2');
-  const refresh = page.waitForRequest(`${url}?view=solve`);
-  const gate = Promise.withResolvers<void>();
-  await page.route(`${url}?view=solve`, async (r) => {
-    await gate.promise;
-    await r.continue();
-  }, { times: 1 });
+  const detail = `${url}?view=solve`;
+  const gate = await createNetworkGate(page, detail, { times: 1 });
+  const refresh = gate.waitForRequest(0);
   try {
     await enter.click();
     await refresh;
     await expect(page.getByText(sharedMaterial, { exact: true })).toHaveCount(0);
     await expect(sheet).toHaveCount(0);
   } finally {
-    gate.resolve();
+    await gate.releaseAll();
+    await gate.dispose();
   }
   await expect(sheet.getByTestId('group-shared-material')).toContainText('Updated map');
   await expect(controls(sheet).atlantic).not.toBeChecked();

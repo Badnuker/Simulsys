@@ -8,6 +8,7 @@ import {
   type StackInfo,
 } from '../support/stack';
 import type { Page, Request } from '@playwright/test';
+import { createNetworkGate } from '../support/network-gate';
 
 async function getCsrfToken(page: Page, baseUrl: string): Promise<string> {
   const cookies = await page.context().cookies(baseUrl);
@@ -227,13 +228,14 @@ test.describe('Problem Group, 4-Kind Objective, Assessment Shuffling & Security 
       `${stack.baseUrl}/api/v1/problems/${oiProbId}/publish`,
       { headers: { 'X-CSRF-Token': instCsrf } },
     );
-    for (let attempt = 0; attempt < 70 && oiPubResp.status() === 503; attempt++) {
-      await page.waitForTimeout(500);
+    await expect.poll(async () => {
+      if (oiPubResp.status() !== 503) return oiPubResp.status();
       oiPubResp = await page.request.post(
         `${stack.baseUrl}/api/v1/problems/${oiProbId}/publish`,
         { headers: { 'X-CSRF-Token': instCsrf } },
       );
-    }
+      return oiPubResp.status();
+    }, { timeout: 60_000, intervals: [100, 250, 500, 1000] }).toBe(201);
     expect(oiPubResp.status(), await oiPubResp.text()).toBe(201);
 
     // -------------------------------------------------------------------------
@@ -608,9 +610,11 @@ test.describe('Problem Group, 4-Kind Objective, Assessment Shuffling & Security 
 
     // A descriptor outage on reload must block submission, not expose schema fields or
     // prevent working on other members. Retry must preserve both answers and shuffle order.
-    const objectiveUI = (url: URL) => url.pathname === '/api/v1/plugins/builtin.objective/ui-descriptor';
-    await page.route(objectiveUI, (route) => route.abort());
-    await page.reload({ waitUntil: 'domcontentloaded' });
+    const outage = await createNetworkGate(page,
+      (url) => url.pathname === '/api/v1/plugins/builtin.objective/ui-descriptor');
+    const reloading = page.reload({ waitUntil: 'domcontentloaded' });
+    await outage.abort(0);
+    await reloading;
     const mixed = page.getByTestId('group-solver-heterogeneous');
     const retry = mixed.getByTestId(`retry-member-${singleChoiceMemberId}`);
     await expect(retry).toBeVisible();
@@ -620,7 +624,7 @@ test.describe('Problem Group, 4-Kind Objective, Assessment Shuffling & Security 
       .getByTestId('markdown-editor-textarea');
     const explanation = 'Deterministic shuffling uses the attempt ID as a seed so reloads stay stable.';
     await essay.fill(explanation);
-    await page.unroute(objectiveUI);
+    await outage.dispose();
     await retry.click();
     await expect(mixed.getByTestId('group-submit-btn')).toBeEnabled();
     await expect(essay).toHaveValue(explanation);
