@@ -63,6 +63,7 @@ async function load(tab: Props['tab'], id: string): Promise<Dataset> {
 export function AssessmentManagement(props: Props) {
   const { t } = useLocale();
   const [data, setData] = useState<Dataset>();
+  const [batch, setBatch] = useState<RejudgeBatchView>();
   const [failed, setFailed] = useState(false);
   const [reload, setReload] = useState(0);
   const { tab, assessment: { id }, onRevoked } = props;
@@ -76,12 +77,16 @@ export function AssessmentManagement(props: Props) {
     });
     return () => { active = false; };
   }, [id, tab, reload, onRevoked]);
-  const retry = () => setReload(n => n + 1);
+  const retry = () => {
+    // A new first page invalidates all appended pages and any outstanding cursor reads.
+    setData(undefined);
+    setReload(n => n + 1);
+  };
   if (failed) return <PersistentError message={t('common.unknownError')} onRetry={retry} />;
   if (!data) return <div className="card card-pad">{t('common.loading')}</div>;
   if ('problems' in data) return <Items {...props} problems={data.problems} />;
   if ('members' in data) return <Members {...props} members={data.members} />;
-  return <Gradebook {...props} {...data} reload={retry} />;
+  return <Gradebook {...props} {...data} batch={batch} setBatch={setBatch} reload={retry} />;
 }
 
 function Items(props: Props & { problems: ProblemSummary[] }) {
@@ -276,14 +281,16 @@ function Members(props: Props & { members: AssessmentMember[] }) {
   </section>;
 }
 
-function Gradebook(props: Props & { scores: AssessmentItemScore[]; submissions: SubmissionView[]; after?: string | null; reload: () => void }) {
+function Gradebook(props: Props & {
+  scores: AssessmentItemScore[]; submissions: SubmissionView[]; after?: string | null; reload: () => void;
+  batch?: RejudgeBatchView; setBatch: (batch: RejudgeBatchView) => void;
+}) {
   const { t } = useLocale();
   const { user } = useAuth();
-  const { assessment, scores, submissions, openReport, reload } = props;
+  const { assessment, scores, submissions, openReport, reload, batch, setBatch } = props;
   const { run, busy, error, reset } = useAction(props);
   const [rebuild, setRebuild] = useState(false);
   const [target, setTarget] = useState<string>();
-  const [batch, setBatch] = useState<RejudgeBatchView>();
   const [force, setForce] = useState(false);
   const [reason, setReason] = useState('');
   const [invalid, setInvalid] = useState(false);

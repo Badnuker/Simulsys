@@ -250,6 +250,35 @@ it('a student manager stages item changes, can cancel discard and retry the exac
   await waitFor(() => expect(open).toHaveFocus());
 });
 
+it('refreshes paged submissions with a fresh cursor after rejudging a later row', async () => {
+  let rejudged = false;
+  openApp(['/authoring/assessments/alpha'], url => {
+    const row = { user_id: 'author', assessment_item_id: 'q', active_evaluation_id: 'run', effective_status: 'Completed' };
+    switch (url.pathname) {
+      case '/api/v1/assessments/collaboration': return response({ manage: true, review: true });
+      case '/api/v1/assessments/alpha': return response({ assessment, my_roles: ['manager'], items: [] });
+      case '/api/v1/problems': return response({ problems: [] });
+      case '/api/v1/assessments/alpha/gradebook': return response({ scores: [] });
+      case '/api/v1/assessments/alpha/submissions': {
+        const after = url.searchParams.get('after');
+        if (!after) return response({ submissions: [{ ...row, id: 'first' }], next_cursor: rejudged ? 'new' : 'old' });
+        return response({ submissions: [{ ...row, id: 'later', rejudge_in_progress: after === 'new' }] });
+      }
+      case '/api/v1/submissions/later/rejudge':
+        rejudged = true;
+        return response({ evaluation: { id: 'new-run' } });
+    }
+  }, true);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: '成绩册与重测' }));
+  const more = () => screen.findByRole('button', { name: '加载更多' });
+  await user.click(await more());
+  await user.click(within(await screen.findByRole('row', { name: /later/ })).getByRole('button', { name: '单条重测' }));
+  await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: '单条重测' }));
+  await user.click(await more());
+  expect(await screen.findByRole('row', { name: /later/ })).toHaveTextContent('重测中');
+});
+
 it('drops the open management workspace when the server revokes access between tabs', async () => {
   openApp(['/authoring/assessments/alpha'], url => {
     switch (url.pathname) {
