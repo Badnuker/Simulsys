@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LocaleProvider } from '../../contexts/LocaleContext';
 import { ThemeProvider } from '../../contexts/ThemeContext';
 import type { PluginListItem, ProblemAuthoringDetail } from '../../types/api';
+import { deferredResponse } from '../../test/deferred-response';
 import { ProblemGroupWorkbench } from './ProblemGroupWorkbench';
 import { useGroupPreview, type EditableMember } from './useGroupPreview';
 
@@ -158,10 +159,9 @@ describe('Problem Group student and grading previews', () => {
   });
 
   it('uses only the server solve projection and never substitutes an older deferred library revision', async () => {
-    let finish!: (response: Response) => void;
-    const delayed = new Promise<Response>((resolve) => { finish = resolve; });
+    const delayed = deferredResponse();
     servePreview((path) => {
-      if (path === '/api/v1/problems/source-slot/revisions/older?view=solve') return delayed;
+      if (path === '/api/v1/problems/source-slot/revisions/older?view=solve') return delayed.response;
       if (path === '/api/v1/problems/source-slot/revisions/newer?view=solve') {
         return slotRevision('newer', { prompt: { text: 'New prompt' } });
       }
@@ -174,7 +174,7 @@ describe('Problem Group student and grading previews', () => {
     expect(view.result.current.questions[0].public_problem_config).toBeUndefined();
     view.rerender(librarySlot('newer'));
     await waitFor(() => expect(view.result.current.questions[0].public_problem_config).toEqual({ prompt: { text: 'New prompt' } }));
-    await act(async () => { finish(slotRevision('older', { prompt: { text: 'Old prompt' } })); });
+    await act(async () => { delayed.resolve(slotRevision('older', { prompt: { text: 'Old prompt' } })); });
     await waitFor(() => expect(view.result.current.loading).toBe(false));
     expect(view.result.current.questions.map((q) => q.public_problem_config)).toEqual([
       { prompt: { text: 'New prompt' } }, { prompt: { text: 'Old prompt' } },
@@ -194,9 +194,8 @@ describe('Problem Group student and grading previews', () => {
 
   it('does not use an unrelated draft to grade a deferred, then unauthorized objective revision', async () => {
     const user = userEvent.setup();
-    let finish!: (response: Response) => void;
-    const delayed = new Promise<Response>((resolve) => { finish = resolve; });
-    servePreview(() => delayed);
+    const delayed = deferredResponse();
+    servePreview(() => delayed.response);
     renderGroup([
       member('local', { kind: 'true_false', answer_key: true }),
       member('pinned', { kind: 'true_false', answer_key: true, explanation_md: 'Unrelated key' }, {
@@ -208,7 +207,7 @@ describe('Problem Group student and grading previews', () => {
     for (const choice of await screen.findAllByTestId('objective-tf-true')) await user.click(choice);
     await user.click(screen.getByTestId('group-try-grade'));
     expect(screen.queryByTestId('group-try-score')).not.toBeInTheDocument();
-    await act(async () => { finish(new Response(null, { status: 403 })); });
+    await act(async () => { delayed.resolve(new Response(null, { status: 403 })); });
     expect(await screen.findByTestId('group-try-score')).toHaveTextContent('1 / 1');
     expect(screen.getByTestId('group-try-skipped')).toHaveTextContent(/1.*2 points/);
     expect(screen.getByTestId('group-member-card-pinned')).toHaveTextContent(/Could not load the answer key/);

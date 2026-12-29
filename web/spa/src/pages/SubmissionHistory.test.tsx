@@ -4,6 +4,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LocaleProvider } from '../contexts/LocaleContext';
 import { ThemeProvider } from '../contexts/ThemeContext';
+import { deferredResponse } from '../test/deferred-response';
 import type { EvaluationView, SubmissionView } from '../types/api';
 import { ProblemDetailPage } from './ProblemDetailPage';
 import { SubmissionsPage } from './SubmissionsPage';
@@ -107,10 +108,9 @@ describe('Historical submission reports', () => {
   });
 
   it('shows an off-page submission and its publication while the latest practice request is still pending', async () => {
-    const { readable, writable } = new TransformStream<Uint8Array>();
-    const pending = new Response(readable, { headers: { 'Content-Type': 'application/json' } });
+    const pending = deferredResponse();
     openPage('/problems/quiz?tab=report&submissionId=previous', (url) => {
-      if (url === '/api/v1/problems/quiz?view=solve') return pending;
+      if (url === '/api/v1/problems/quiz?view=solve') return pending.response;
       if (url.startsWith('/api/v1/submissions?')) return json({ submissions: [
         { ...submission, id: 'newer', active_evaluation_id: 'other', problem_revision_id: 'second' },
       ] });
@@ -125,9 +125,7 @@ describe('Historical submission reports', () => {
       expect(await screen.findByText('Accepted on rejudge')).toBeInTheDocument();
       expect(await screen.findByRole('heading', { name: 'Submitted publication' })).toBeInTheDocument();
     } finally {
-      const writer = writable.getWriter();
-      await writer.write(new TextEncoder().encode(JSON.stringify({ problem: currentProblem })));
-      await writer.close();
+      pending.json({ problem: currentProblem });
     }
     await screen.findByRole('button', { name: 'Back to Solve' });
     expect(screen.getByText('rev-1')).toBeInTheDocument();

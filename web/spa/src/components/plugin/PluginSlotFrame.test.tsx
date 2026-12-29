@@ -7,6 +7,7 @@ import { LocaleProvider } from '../../contexts/LocaleContext';
 import { ThemeProvider } from '../../contexts/ThemeContext';
 import type { ArtifactRefReport } from '../../types/api';
 import { validateAgainstJsonSchema } from '../../utils/jsonSchemaValidator';
+import { deferredResponse } from '../../test/deferred-response';
 import {
   MAX_ARTIFACT_CHUNK_BYTES,
   MAX_SESSION_ARTIFACT_BYTES,
@@ -148,13 +149,12 @@ describe('createArtifactProxy 3-layer quotas and allowlist security', () => {
   });
 
   it('enforces max 4 concurrent requests per slot instance', async () => {
-    const resolvers: Array<() => void> = [];
-    const fetchMock = vi.fn(
-      () =>
-        new Promise<Response>((resolve) => {
-          resolvers.push(() => resolve(new Response(new Uint8Array(4), { status: 206 })));
-        }),
-    );
+    const held: Array<ReturnType<typeof deferredResponse>> = [];
+    const fetchMock = vi.fn(() => {
+      const pending = deferredResponse();
+      held.push(pending);
+      return pending.response;
+    });
 
     const proxy = createArtifactProxy({
       submissionId: 'sub-42',
@@ -182,7 +182,7 @@ describe('createArtifactProxy 3-layer quotas and allowlist security', () => {
       }),
     ).rejects.toMatchObject({ code: 'CONCURRENCY_LIMIT_EXCEEDED' });
 
-    for (const done of resolvers) done();
+    for (const pending of held) pending.resolve(new Response(new Uint8Array(4), { status: 206 }));
     await Promise.all(inflight);
     expect(proxy.getStats().inFlight).toBe(0);
   });

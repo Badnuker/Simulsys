@@ -12,6 +12,7 @@ import type { AssessmentRole, GlobalRole } from '../types/api';
 import { canWaiveLatePenalty, validateRubricConsistency } from '../utils/reviewValidation';
 import { projectStudentVisible } from '../utils/studentVisibility';
 import { AssessmentDetailPage } from './AssessmentDetailPage';
+import { deferredResponse } from '../test/deferred-response';
 import { ReviewWorkbenchPage } from './ReviewWorkbenchPage';
 
 function jsonResp(body: unknown, status = 200) {
@@ -451,8 +452,7 @@ describe('AssessmentDetailPage countdown expiry auto-switches to readonly', () =
     const user = userEvent.setup();
     let attemptId = 'attempt-one';
     let holdRetry = false;
-    let release!: (value: Response) => void;
-    const delayed = new Promise<Response>((resolve) => { release = resolve; });
+    const delayed = deferredResponse();
     const firstRevision = {
       id: 'r1', problem_id: 'p1', title: 'First item', statement_md: 'Old item stem',
       plugin_id: 'builtin.objective', plugin_version: '1.0.0',
@@ -481,7 +481,7 @@ describe('AssessmentDetailPage countdown expiry auto-switches to readonly', () =
         my_attempt: { id: attemptId, user_id: 'u-stu', assessment_id: 'exam', effective_deadline: '2099-01-01T00:00:00Z' },
       });
       if (url === '/api/v1/assessments/exam/items/one/revision') {
-        return holdRetry ? delayed : jsonResp({ revision: firstRevision });
+        return holdRetry ? delayed.response : jsonResp({ revision: firstRevision });
       }
       if (url === '/api/v1/assessments/exam/items/two/revision') return jsonResp({ revision: groupRevision });
       if (url.startsWith('/api/v1/plugins/builtin.objective/')) return jsonResp({
@@ -520,7 +520,7 @@ describe('AssessmentDetailPage countdown expiry auto-switches to readonly', () =
     await user.click(screen.getByTestId('flag-member-tf'));
     await user.click(screen.getByTestId('clear-member-tf'));
     await act(async () => {
-      release(jsonResp({ revision: { ...firstRevision, public_problem_config: { kind: 'true_false', points: 5 } } }));
+      delayed.resolve(jsonResp({ revision: { ...firstRevision, public_problem_config: { kind: 'true_false', points: 5 } } }));
     });
     expect(screen.getByText('Five is even.')).toBeInTheDocument();
     expect(screen.getByTestId('group-answer-sheet-progress')).toHaveTextContent('0 / 1');

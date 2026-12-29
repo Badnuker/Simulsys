@@ -10,6 +10,7 @@ import { AuthoringProblemsPage } from '../../pages/AuthoringProblemsPage';
 import { ProblemsPage } from '../../pages/ProblemsPage';
 import type { GroupDraftMemberView, PluginListItem, PluginUIDescriptor, ProblemAuthoringDetail, ProblemSummary } from '../../types/api';
 import { ProblemGroupWorkbench } from './ProblemGroupWorkbench';
+import { deferred } from '../../test/deferred-response';
 import { useGroupPreview } from './useGroupPreview';
 
 vi.mock('../../api/authoring', () => ({
@@ -466,9 +467,9 @@ describe('ProblemGroupWorkbench & Library Integration', () => {
       ...MOCK_LIBRARY_PROBLEMS[0], id: 'source-one', title: 'Title one', statement_md: 'Submitted stem',
       draft_config: choiceConfig, draft_version: 7,
     };
-    let complete!: () => void;
+    const pendingSave = deferred<{ problem: typeof saved }>();
     vi.mocked(authoringApi.updateDraft)
-      .mockReturnValueOnce(new Promise((resolve) => { complete = () => resolve({ problem: saved }); }))
+      .mockReturnValueOnce(pendingSave.promise)
       .mockResolvedValueOnce({ problem: {
         ...saved, statement_md: 'Newer stem', draft_config: { ...choiceConfig, answer_key: 'beta' }, draft_version: 8,
       } });
@@ -494,7 +495,7 @@ describe('ProblemGroupWorkbench & Library Integration', () => {
     expect(screen.getByTestId('inline-editor-save-one')).toBeDisabled();
     expect(authoringApi.updateDraft).toHaveBeenCalledTimes(1);
 
-    complete();
+    pendingSave.resolve({ problem: saved });
     await waitFor(() => expect(screen.getByTestId('inline-editor-save-one')).toBeEnabled());
     expect(within(screen.getByTestId('group-member-card-1')).getByTestId('inline-editor-stem-one')).toHaveValue('Newer stem');
     expect(screen.getByTestId('preview-member-one')).toHaveTextContent('Newer stem');

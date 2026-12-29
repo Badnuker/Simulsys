@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { deferredResponse } from '../test/deferred-response';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LocaleProvider } from '../contexts/LocaleContext';
@@ -141,9 +142,7 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
 
   it('cancels stale reads and restores only untouched answers if history arrives while editing', async () => {
     const user = userEvent.setup();
-    const { readable, writable } = new TransformStream<Uint8Array>();
-    const history = new Response(readable, { headers: { 'Content-Type': 'application/json' } });
-    const pending: AbortSignal[] = [];
+    const pending: Array<ReturnType<typeof deferredResponse>> = [];
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = String(input);
       if (url === '/api/v1/problems/set?view=solve') return jsonResp({
@@ -158,29 +157,30 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
         }
       });
       if (url.startsWith('/api/v1/submissions?')) {
-        pending.push(init!.signal!);
-        return history.clone();
+        const held = deferredResponse({ signal: init?.signal ?? undefined });
+        pending.push(held);
+        return held.response;
       }
       return jsonResp({}, 404);
     });
     const original = renderProblemDetail('/problems/set');
     await screen.findByTestId('group-member-card-first');
     original.unmount();
-    expect(pending[0].aborted).toBe(true);
+    await pending[0].waitForCancellation();
+    expect(pending[0].cancelled).toBe(true);
     renderProblemDetail('/problems/set');
     const first = within(await screen.findByTestId('group-member-card-first'));
     const second = within(screen.getByTestId('group-member-card-second'));
     await user.click(first.getByRole('radio', { name: /Alpha/ }));
     await user.click(screen.getByTestId('flag-member-second'));
     expect(screen.getByTestId('group-submit-btn')).toBeDisabled();
-    const writer = writable.getWriter();
-    await writer.write(new TextEncoder().encode(JSON.stringify({
+    await waitFor(() => expect(pending).toHaveLength(2));
+    pending[1].json({
       submissions: [{
         id: 's', user_id: 'u1', problem_id: 'set', problem_revision_id: 'r1',
         answer_payload: { content: { first: { selected_option_id: 'b' }, second: { selected_option_id: 'b' } } },
       }]
-    })));
-    await writer.close();
+    });
     await waitFor(() => expect(second.getByRole('radio', { name: /Beta/ })).toBeChecked());
     expect(first.getByRole('radio', { name: /Alpha/ })).toBeChecked();
     expect(screen.getByTestId('flag-member-second')).toHaveAttribute('aria-pressed', 'true');
@@ -686,17 +686,15 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
   it('keeps a late upload from the cached revision out of the replacement submission', async () => {
     const user = userEvent.setup();
     let revalidate = false;
-    let publish!: (response: Response) => void;
-    let upload!: (response: Response) => void;
-    const current = new Promise<Response>((resolve) => { publish = resolve; });
-    const uploaded = new Promise<Response>((resolve) => { upload = resolve; });
+    const current = deferredResponse();
+    const uploaded = deferredResponse();
     const submitted = vi.fn();
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = String(input);
       if (url === '/api/v1/problems?view=solve') return jsonResp({ problems: [essayDetail('r1').problem] });
-      if (url === '/api/v1/problems/essay?view=solve') return revalidate ? current : jsonResp(essayDetail('r1'));
+      if (url === '/api/v1/problems/essay?view=solve') return revalidate ? current.response : jsonResp(essayDetail('r1'));
       if (url.startsWith('/api/v1/submissions?')) return jsonResp({ submissions: [] });
-      if (url === '/data/v1/uploads/attachments') return uploaded;
+      if (url === '/data/v1/uploads/attachments') return uploaded.response;
       if (url === '/api/v1/problems/essay/submissions') {
         submitted(JSON.parse(String(init?.body)));
         return jsonResp({ error: { message: 'Rejected' } }, 409);
@@ -714,9 +712,9 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
     const input = await screen.findByTestId('attachment-file-input');
     await user.upload(input, new File(['old'], 'old.txt'));
     expect(input).toBeDisabled();
-    publish(jsonResp(essayDetail('r2')));
+    current.resolve(jsonResp(essayDetail('r2')));
     await screen.findByRole('heading', { name: 'Essay r2' });
-    await act(async () => { upload(jsonResp({ sha256: 'a'.repeat(64), size_bytes: 3 })); });
+    await act(async () => { uploaded.resolve(jsonResp({ sha256: 'a'.repeat(64), size_bytes: 3 })); });
     expect(screen.queryByTestId('uploaded-attachment-0')).toBeNull();
     await user.type(screen.getByTestId('markdown-editor-textarea'), 'New response');
     await user.click(screen.getByTestId('submit-answer-button'));
