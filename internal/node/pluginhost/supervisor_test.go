@@ -163,7 +163,7 @@ func TestSupervisor_Handshake_TamperRejection_CrashBackoff_CircuitBreaker_Logs_A
 	// Verify ONLY ext.good is active; ext.tampered was rejected & killed; ext.disabled never started.
 	infos := reg.EnabledPluginInfos()
 	if len(infos) != 1 || infos[0].GetPluginId() != "ext.good" || infos[0].GetVersion() != "1.0.0" {
-		t.Fatalf("expected only ext.good@1.0.0 active, got %+v", infos)
+		t.Fatalf("expected only ext.good@1.0.0 active, got %+v; supervisor logs:\n%s", infos, logBuf.String())
 	}
 	if _, err := os.Stat(unenabledMarker); !os.IsNotExist(err) {
 		t.Fatal("unenabled plugin MUST never have been started")

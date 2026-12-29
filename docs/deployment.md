@@ -191,6 +191,10 @@ curl -s -X POST http://127.0.0.1:2077/api/v1/admin/nodes/enrollment-tokens \
 
 两个二进制统一通过 Go `log/slog` 将结构化日志输出至标准输出（`stdout`），可通过 `SIMULSYS_LOG_LEVEL`（`debug`/`info`/`warn`/`error`，默认 `info`）与 `SIMULSYS_LOG_FORMAT`（`json` 默认 | `text`）配置，可直接由 `systemd` / `journald` 或容器日志驱动采集轮转。
 
+#### 外置插件启动失败
+
+在测评节点结构化日志中查看 `startup_stage`、`elapsed_ms`、`exit_reason` 和可用时的 `exit_code`，区分进程启动、清单握手、传输验证、清单比对和健康探测。分享诊断时只提供必要的脱敏字段，不附完整日志或凭证。
+
 ### 6.3 优雅停机与重启恢复
 
 - **重启 `simulsys-panel`**：收到 `SIGINT` / `SIGTERM` 后优雅关闭监听并释放单活锁。重新启动后，面板自动开启 30 秒对账宽限窗，与重连上来的测评节点核对并续接在途任务；若窗口结束前未被认领，则按重试策略自动重新排队（重试耗尽则标记失败）。

@@ -31,6 +31,78 @@ const (
 // ErrManifestMismatch indicates the live process returned a manifest that disagrees with disk manifest.json.
 var ErrManifestMismatch = errors.New("external plugin GetManifest mismatch against disk manifest.json")
 
+const (
+	startupStageLaunch          = "launch"
+	startupStageManifest        = "handshake_manifest"
+	startupStageVerifyTransport = "verify_transport"
+	startupStageVerifyManifest  = "verify_manifest"
+	startupStageHealth          = "handshake_health"
+
+	startupReasonLaunchFailed          = "launch_failed"
+	startupReasonStartupTimeout        = "startup_timeout"
+	startupReasonProcessExited         = "process_exited"
+	startupReasonManifestMismatch      = "manifest_mismatch"
+	startupReasonTransportVerifyFailed = "transport_verify_failed"
+	startupReasonStartupCanceled       = "startup_canceled"
+)
+
+// startupFailure carries only finite, non-sensitive diagnostics for supervisor logs.
+type startupFailure struct {
+	stage       string
+	reason      string
+	elapsed     time.Duration
+	exitCode    int
+	hasExitCode bool
+	cause       error
+}
+
+func (f *startupFailure) Error() string {
+	return fmt.Sprintf("external plugin startup failed (stage=%s reason=%s)", f.stage, f.reason)
+}
+
+func (f *startupFailure) Unwrap() error { return f.cause }
+
+func startupFailureLogAttrs(err error) []any {
+	var sf *startupFailure
+	if !errors.As(err, &sf) {
+		return []any{
+			slog.String("startup_stage", "unknown"),
+			slog.Int64("elapsed_ms", 0),
+			slog.String("exit_reason", "startup_failed"),
+		}
+	}
+	elapsedMS := sf.elapsed.Milliseconds()
+	if elapsedMS < 0 {
+		elapsedMS = 0
+	}
+	attrs := []any{
+		slog.String("startup_stage", sf.stage),
+		slog.Int64("elapsed_ms", elapsedMS),
+		slog.String("exit_reason", sf.reason),
+	}
+	if sf.hasExitCode {
+		attrs = append(attrs, slog.Int("exit_code", sf.exitCode))
+	}
+	return attrs
+}
+
+type exitCodeError interface {
+	ExitCode() int
+}
+
+func processExitCode(err error) (int, bool) {
+	if err == nil {
+		return 0, true
+	}
+	var coder exitCodeError
+	if errors.As(err, &coder) {
+		if code := coder.ExitCode(); code >= 0 {
+			return code, true
+		}
+	}
+	return 0, false
+}
+
 // ExternalStartConfig configures discovery and supervision of out-of-process Problem Plugins.
 type ExternalStartConfig struct {
 	PluginsDir          string
@@ -104,14 +176,8 @@ func (r *Registry) StartExternalPlugins(ctx context.Context, cfg ExternalStartCo
 	}
 
 	for _, pkg := range disc.Selected {
-		if _, err := r.StartSupervisedPackage(ctx, pkg, cfg); err != nil {
-			logger.Error("external plugin failed startup verification and will not be advertised",
-				"plugin_id", pkg.Manifest.PluginID,
-				"version", pkg.Manifest.Version,
-				"err", err,
-			)
-			continue
-		}
+		// Each failed startup is logged independently; keep advertising healthy plugins.
+		_, _ = r.StartSupervisedPackage(ctx, pkg, cfg)
 	}
 	return nil
 }
@@ -124,9 +190,16 @@ func (r *Registry) StartSupervisedPackage(ctx context.Context, pkg PluginPackage
 	logger := r.logger
 	r.mu.RUnlock()
 
+	start := time.Now()
 	sup, err := newExternalSupervisor(pkg, r, clk, logger, cfg)
 	if err != nil {
-		return nil, err
+		failure := newStartupFailure(startupStageLaunch, startupReasonLaunchFailed, start, err, 0, false)
+		if logger == nil {
+			logger = slog.Default()
+		}
+		logger.With("plugin_id", pkg.Manifest.PluginID, "version", pkg.Manifest.Version).
+			Error("external plugin launcher initialization failed", startupFailureLogAttrs(failure)...)
+		return nil, failure
 	}
 	if err := sup.Start(ctx); err != nil {
 		return nil, err
@@ -212,6 +285,8 @@ func newExternalSupervisor(
 func (s *ExternalSupervisor) Start(ctx context.Context) error {
 	lp, err := s.spawnAndVerify(ctx)
 	if err != nil {
+		s.logger.Error("external plugin failed startup verification and will not be advertised",
+			s.startupLogAttrs(err)...)
 		s.closeLauncher()
 		if errors.Is(err, ErrManifestMismatch) {
 			s.mu.Lock()
@@ -230,6 +305,14 @@ func (s *ExternalSupervisor) Start(ctx context.Context) error {
 	s.loopWG.Add(1)
 	go s.superviseLoop(lp)
 	return nil
+}
+
+func (s *ExternalSupervisor) startupLogAttrs(err error) []any {
+	attrs := []any{
+		slog.String("plugin_id", s.pkg.Manifest.PluginID),
+		slog.String("version", s.pkg.Manifest.Version),
+	}
+	return append(attrs, startupFailureLogAttrs(err)...)
 }
 
 func (s *ExternalSupervisor) notifyCircuitOpen() {
@@ -415,10 +498,16 @@ func (s *ExternalSupervisor) superviseLoop(initial *liveProcess) {
 		if cur.procCtx.Err() != nil || cur.proc.hasExited() {
 			return
 		}
+		probeReason := "health_rpc_error"
+		if err == nil {
+			probeReason = "health_not_serving"
+		} else if status.Code(err) == codes.DeadlineExceeded || errors.Is(err, context.DeadlineExceeded) {
+			probeReason = "health_rpc_timeout"
+		}
 		s.logger.Warn("external plugin health probe failed",
 			"plugin_id", s.pkg.Manifest.PluginID,
 			"version", s.pkg.Manifest.Version,
-			"err", err,
+			"reason", probeReason,
 		)
 		s.reg.RecordInfraFailure(s.pkg.Manifest.PluginID, s.pkg.Manifest.Version, "HEALTH_CHECK_FAILED")
 		syncCooldownTimer()
@@ -460,11 +549,15 @@ func (s *ExternalSupervisor) superviseLoop(initial *liveProcess) {
 			s.mu.Unlock()
 			cur = nil
 
-			s.logger.Warn("external plugin process exited unexpectedly",
-				"plugin_id", s.pkg.Manifest.PluginID,
-				"version", s.pkg.Manifest.Version,
-				"err", exitErr,
-			)
+			exitAttrs := []any{
+				slog.String("plugin_id", s.pkg.Manifest.PluginID),
+				slog.String("version", s.pkg.Manifest.Version),
+				slog.String("exit_reason", startupReasonProcessExited),
+			}
+			if code, ok := processExitCode(exitErr); ok {
+				exitAttrs = append(exitAttrs, slog.Int("exit_code", code))
+			}
+			s.logger.Warn("external plugin process exited unexpectedly", exitAttrs...)
 
 		case <-s.circuitOpenedCh:
 			syncCooldownTimer()
@@ -478,10 +571,7 @@ func (s *ExternalSupervisor) superviseLoop(initial *liveProcess) {
 			if err != nil {
 				if errors.Is(err, ErrManifestMismatch) {
 					s.logger.Error("quarantining external plugin after manifest mismatch on restart",
-						"plugin_id", s.pkg.Manifest.PluginID,
-						"version", s.pkg.Manifest.Version,
-						"err", err,
-					)
+						s.startupLogAttrs(err)...)
 					s.mu.Lock()
 					s.quarantined = true
 					s.mu.Unlock()
@@ -492,10 +582,7 @@ func (s *ExternalSupervisor) superviseLoop(initial *liveProcess) {
 					return
 				}
 				s.logger.Warn("external plugin restart attempt failed",
-					"plugin_id", s.pkg.Manifest.PluginID,
-					"version", s.pkg.Manifest.Version,
-					"err", err,
-				)
+					s.startupLogAttrs(err)...)
 				s.reg.RecordInfraFailure(s.pkg.Manifest.PluginID, s.pkg.Manifest.Version, "PLUGIN_START_FAILED")
 				syncCooldownTimer()
 				scheduleRestart()
@@ -528,6 +615,7 @@ func (s *ExternalSupervisor) superviseLoop(initial *liveProcess) {
 }
 
 func (s *ExternalSupervisor) spawnAndVerify(ctx context.Context) (*liveProcess, error) {
+	startedAt := time.Now()
 	genID := s.genSeq.Add(1)
 	launched, err := s.launcher.Launch(ctx, LaunchSpec{
 		GenID:           genID,
@@ -540,10 +628,14 @@ func (s *ExternalSupervisor) spawnAndVerify(ctx context.Context) (*liveProcess, 
 		LogRefillPerSec: s.logRefillPerSec,
 	})
 	if err != nil {
-		return nil, err
+		reason := startupReasonLaunchFailed
+		if ctx.Err() != nil {
+			reason = startupReasonStartupCanceled
+		}
+		return nil, newStartupFailure(startupStageLaunch, reason, startedAt, err, 0, false)
 	}
 
-	abortBoot := func(cause error, exited bool) (*liveProcess, error) {
+	abortBoot := func(stage, reason string, cause error, exitCode int, hasExitCode bool, exited bool) (*liveProcess, error) {
 		if !exited {
 			launched.forceKill()
 			if launched.WaitDone != nil {
@@ -551,7 +643,15 @@ func (s *ExternalSupervisor) spawnAndVerify(ctx context.Context) (*liveProcess, 
 			}
 		}
 		launched.cleanup()
-		return nil, cause
+		return nil, newStartupFailure(stage, reason, startedAt, cause, exitCode, hasExitCode)
+	}
+	abortProcessExit := func(stage string, exitErr error) (*liveProcess, error) {
+		code, hasCode := processExitCode(exitErr)
+		cause := fmt.Errorf("plugin exited during startup handshake: %v", exitErr)
+		return abortBoot(stage, startupReasonProcessExited, cause, code, hasCode, true)
+	}
+	abortCanceled := func(stage string) (*liveProcess, error) {
+		return abortBoot(stage, startupReasonStartupCanceled, ctx.Err(), 0, false, false)
 	}
 
 	// Handshake uses real wall clock bounded by startup_timeout_ms so frozen FakeClock never stalls boot.
@@ -559,21 +659,24 @@ func (s *ExternalSupervisor) spawnAndVerify(ctx context.Context) (*liveProcess, 
 	deadline := time.Now().Add(startupTimeout)
 
 	var lastErr error
+	stage := startupStageManifest
 	for {
 		if ctx.Err() != nil {
-			return abortBoot(ctx.Err(), false)
+			return abortCanceled(stage)
 		}
 		select {
 		case exitErr := <-launched.WaitDone:
-			return abortBoot(fmt.Errorf("plugin exited during startup handshake: %v", exitErr), true)
+			return abortProcessExit(stage, exitErr)
 		default:
 		}
 
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
-			return abortBoot(fmt.Errorf("startup handshake timed out after %v: %v", startupTimeout, lastErr), false)
+			cause := fmt.Errorf("startup handshake timed out after %v: %v", startupTimeout, lastErr)
+			return abortBoot(stage, startupReasonStartupTimeout, cause, 0, false, false)
 		}
 
+		stage = startupStageManifest
 		callTimeout := min(remaining, 1*time.Second)
 		callCtx, cancelCall := context.WithTimeout(ctx, callTimeout)
 		mResp, mErr := launched.PluginClient.GetManifest(callCtx, &simulsysv1.GetManifestRequest{})
@@ -583,26 +686,29 @@ func (s *ExternalSupervisor) spawnAndVerify(ctx context.Context) (*liveProcess, 
 			lastErr = mErr
 			select {
 			case <-ctx.Done():
-				return abortBoot(ctx.Err(), false)
+				return abortCanceled(stage)
 			case exitErr := <-launched.WaitDone:
-				return abortBoot(fmt.Errorf("plugin exited during startup handshake: %v", exitErr), true)
+				return abortProcessExit(stage, exitErr)
 			case <-time.After(25 * time.Millisecond):
 			}
 			continue
 		}
 
 		if launched.VerifyConn != nil {
+			stage = startupStageVerifyTransport
 			if permErr := launched.VerifyConn(); permErr != nil {
-				return abortBoot(permErr, false)
+				return abortBoot(stage, startupReasonTransportVerifyFailed, permErr, 0, false, false)
 			}
 		}
 
 		// Strictly verify GetManifest() against disk manifest.json!
+		stage = startupStageVerifyManifest
 		if verifyErr := verifyLiveManifest(s.pkg.Manifest, mResp.GetManifestJson()); verifyErr != nil {
-			return abortBoot(verifyErr, false)
+			return abortBoot(stage, startupReasonManifestMismatch, verifyErr, 0, false, false)
 		}
 
 		// Verify Health reports SERVING.
+		stage = startupStageHealth
 		hCtx, cancelH := context.WithTimeout(ctx, min(time.Until(deadline), 1*time.Second))
 		hResp, hErr := launched.HealthClient.Check(hCtx, &grpc_health_v1.HealthCheckRequest{Service: ""})
 		cancelH()
@@ -610,9 +716,9 @@ func (s *ExternalSupervisor) spawnAndVerify(ctx context.Context) (*liveProcess, 
 			lastErr = fmt.Errorf("health not serving yet: err=%v status=%v", hErr, hResp.GetStatus())
 			select {
 			case <-ctx.Done():
-				return abortBoot(ctx.Err(), false)
+				return abortCanceled(stage)
 			case exitErr := <-launched.WaitDone:
-				return abortBoot(fmt.Errorf("plugin exited during startup handshake: %v", exitErr), true)
+				return abortProcessExit(stage, exitErr)
 			case <-time.After(25 * time.Millisecond):
 			}
 			continue
@@ -626,6 +732,21 @@ func (s *ExternalSupervisor) spawnAndVerify(ctx context.Context) (*liveProcess, 
 			procCtx:    procCtx,
 			procCancel: procCancel,
 		}, nil
+	}
+}
+
+func newStartupFailure(stage, reason string, startedAt time.Time, cause error, exitCode int, hasExitCode bool) *startupFailure {
+	elapsed := time.Since(startedAt)
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	return &startupFailure{
+		stage:       stage,
+		reason:      reason,
+		elapsed:     elapsed,
+		exitCode:    exitCode,
+		hasExitCode: hasExitCode,
+		cause:       cause,
 	}
 }
 
