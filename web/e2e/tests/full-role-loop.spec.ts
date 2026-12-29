@@ -4,6 +4,7 @@ import {
   loginViaUI,
   logoutViaUI,
   reviewQueueEntry,
+  startTimedAttempt,
   test,
   type StackInfo,
 } from '../support/stack';
@@ -560,8 +561,7 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
     await page.goto(`${stack.baseUrl}/assessments/${assessmentId}`, { waitUntil: 'domcontentloaded' });
     const firstEssay = page.getByTestId('markdown-editor-textarea');
     await firstEssay.fill('Before starting the assessment');
-    await page.getByTestId('start-attempt-btn').click();
-    await expect(page.getByTestId('topbar-countdown-slot')).toHaveClass(/countdown-active/);
+    await startTimedAttempt(page);
     await expect(firstEssay).toHaveValue('Before starting the assessment');
     await page.reload({ waitUntil: 'domcontentloaded' });
     await expect(firstEssay).toHaveValue('Before starting the assessment');

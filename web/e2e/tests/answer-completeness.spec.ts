@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Page } from '@playwright/test';
-import { expect, loginViaUI, reviewQueueEntry, test, type StackInfo } from '../support/stack';
+import { expect, loginViaUI, reviewQueueEntry, startTimedAttempt, test, type StackInfo } from '../support/stack';
 import { createNetworkGate } from '../support/network-gate';
 
 const template = '## 起因\n\n## 结论';
@@ -17,9 +17,11 @@ async function teacherSession(page: Page, stack: StackInfo) {
   }
   const username = `words_${randomUUID().slice(0, 8)}`;
   const password = 'CountWords123!';
-  await post('admin/users/import', { users: [{
-    username, password, display_name: username, global_role: 'student', email: `${username}@simulsys.local`,
-  }] });
+  await post('admin/users/import', {
+    users: [{
+      username, password, display_name: username, global_role: 'student', email: `${username}@simulsys.local`,
+    }]
+  });
   return { post, username, password };
 }
 
@@ -89,10 +91,12 @@ for (const history of ['delayed', 'failed']) {
     const { problem } = await teacher.post('problems', {
       title: 'Portfolio', statement_md: 'Explain the experiment.', visibility: 'public', problem_kind: 'group',
     });
-    await teacher.post(`problems/${problem.id}/group/inline-members`, { items: [
-      { ...essay, member_id: 'edit', points: 5 },
-      { ...essay, member_id: 'retain', points: 5, draft_config: { ...essay.draft_config, answer_mode: 'mixed' } },
-    ] });
+    await teacher.post(`problems/${problem.id}/group/inline-members`, {
+      items: [
+        { ...essay, member_id: 'edit', points: 5 },
+        { ...essay, member_id: 'retain', points: 5, draft_config: { ...essay.draft_config, answer_mode: 'mixed' } },
+      ]
+    });
     await teacher.post(`problems/${problem.id}/publish`, {});
     const assessmentId = await examFor(teacher, [problem.id, problem.id]);
     const student = await browser.newPage();
@@ -101,14 +105,14 @@ for (const history of ['delayed', 'failed']) {
       await loginViaUI(student, stack.baseUrl, teacher.username, teacher.password);
       await student.clock.install();
       await student.goto(`${stack.baseUrl}/assessments/${assessmentId}`);
-      await student.getByTestId('start-attempt-btn').click();
-      await expect(student.getByTestId('topbar-countdown-slot')).toBeVisible();
+      await startTimedAttempt(student);
       await answers.first().fill('original five word answer here');
       await answers.last().fill('retain these five words please');
       const file = student.getByTestId('attachment-file-input');
       await expect(file).toBeEnabled();
       await file.setInputFiles({ name: 'proof.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.7') });
       await expect(student.getByTestId('uploaded-attachment-0')).toContainText('proof.pdf');
+      await expect(answers.last()).toHaveValue('retain these five words please');
       await student.getByTestId('group-submit-btn').click();
       await expect(student.getByTestId('subpage-report')).toBeVisible();
 
@@ -159,8 +163,7 @@ test('manual hand-in confirms gaps; expiry submits active and switched drafts wi
     await loginViaUI(student, stack.baseUrl, teacher.username, teacher.password);
     await student.clock.install();
     await student.goto(`${stack.baseUrl}/assessments/${assessmentId}`);
-    await student.getByTestId('start-attempt-btn').click();
-    await expect(student.getByTestId('topbar-countdown-slot')).toBeVisible();
+    await startTimedAttempt(student);
     const answer = student.getByTestId('markdown-editor-textarea');
     const submit = student.getByTestId('assessment-submit-btn');
     await expect(answer).toHaveValue(template);
@@ -215,7 +218,7 @@ test('mixed hand-in confirms short text and missing attachments together', async
   try {
     await loginViaUI(student, stack.baseUrl, teacher.username, teacher.password);
     await student.goto(`${stack.baseUrl}/assessments/${assessmentId}`);
-    await student.getByTestId('start-attempt-btn').click();
+    await startTimedAttempt(student);
     const answer = student.getByTestId('markdown-editor-textarea');
     await expect(answer).toHaveValue(template);
     await answer.fill(`${template}\nTCP`);
@@ -265,8 +268,7 @@ test('group flags leave completeness intact; practice locates issues and exams k
     await groupSubmit.click();
     expect((await practice).status()).toBe(201);
     await student.goto(`${stack.baseUrl}/assessments/${assessmentId}`);
-    await student.getByTestId('start-attempt-btn').click();
-    await expect(student.getByTestId('topbar-countdown-slot')).toBeVisible();
+    await startTimedAttempt(student);
     await answers.nth(1).fill('TCP');
     await answers.nth(2).fill('计算机网络');
     await groupSubmit.click();

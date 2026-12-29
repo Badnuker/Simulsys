@@ -184,6 +184,12 @@ export const test = base.extend<object, { stack: StackInfo }>({
 
 export { expect } from '@playwright/test';
 
+export async function startTimedAttempt(page: Page) {
+  await page.getByTestId('start-attempt-btn').click();
+  // The slot is visible before the attempt starts, while the pre-start editors are still mounted.
+  await test.expect(page.getByTestId('topbar-countdown-slot')).toHaveClass(/countdown-active/);
+}
+
 export async function loginViaUI(
   page: Page,
   baseUrl: string,

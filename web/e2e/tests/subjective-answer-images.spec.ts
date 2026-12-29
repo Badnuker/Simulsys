@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Page } from '@playwright/test';
-import { expect, loginViaUI, reviewQueueEntry, test } from '../support/stack';
+import { expect, loginViaUI, reviewQueueEntry, startTimedAttempt, test } from '../support/stack';
 import { createNetworkGate } from '../support/network-gate';
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
@@ -30,8 +30,10 @@ test('group files stay with each member across clears, switching, review and sel
     { member_id: 'essay', settings: { answer_mode: 'online', min_words: 2 } },
     { member_id: 'pdf', settings: { answer_mode: 'file', allowed_extensions: ['.pdf'], max_attachments: 1 } },
     { member_id: 'photos', settings: { answer_mode: 'file', allowed_extensions: ['.png'], max_attachments: 3 } },
-  ].map(({ member_id, settings }) => ({ member_id, title: member_id, statement_md: `Submit ${member_id}.`, points: 10,
-    plugin_id: 'builtin.subjective', plugin_version: '1.0.0', draft_config: { ...settings, manual_grading: { mode: 'holistic', max_points: 10 } } }));
+  ].map(({ member_id, settings }) => ({
+    member_id, title: member_id, statement_md: `Submit ${member_id}.`, points: 10,
+    plugin_id: 'builtin.subjective', plugin_version: '1.0.0', draft_config: { ...settings, manual_grading: { mode: 'holistic', max_points: 10 } }
+  }));
   await create(`problems/${problem.id}/group/inline-members`, { items });
   await create(`problems/${problem.id}/publish`, {});
   const { assessment } = await create('assessments', {
@@ -189,8 +191,7 @@ test('inline images leave the required PDF slot free and survive hand-in, review
     await loginViaUI(exam, stack.baseUrl, username, password);
     await exam.clock.install();
     await exam.goto(stack.baseUrl + '/assessments/' + assessment.id);
-    await exam.getByTestId('start-attempt-btn').click();
-    await expect(exam.getByTestId('topbar-countdown-slot')).toBeVisible();
+    await startTimedAttempt(exam);
     const text = exam.getByTestId('markdown-editor-textarea');
     const preview = exam.getByTestId('markdown-editor-preview');
     const gate = await createNetworkGate(exam, url => url.pathname.endsWith('/uploads/attachments'), { times: 1 });
@@ -259,10 +260,12 @@ test('image-only practice restores the draft, clears, self-checks and never fetc
   const external: string[] = [];
   await page.route('https://example.org/**', route => { external.push(route.request().url()); return route.abort(); });
   async function open(config: object) {
-    const created = await page.request.post(stack.baseUrl + '/api/v1/problems', { headers, data: {
-      title: 'Draw a figure', statement_md: 'Draw a figure', visibility: 'public', plugin_id: 'builtin.subjective', plugin_version: '1.0.0',
-      draft_config: { answer_mode: 'online', manual_grading: { mode: 'holistic', max_points: 10 }, ...config },
-    } });
+    const created = await page.request.post(stack.baseUrl + '/api/v1/problems', {
+      headers, data: {
+        title: 'Draw a figure', statement_md: 'Draw a figure', visibility: 'public', plugin_id: 'builtin.subjective', plugin_version: '1.0.0',
+        draft_config: { answer_mode: 'online', manual_grading: { mode: 'holistic', max_points: 10 }, ...config },
+      }
+    });
     expect(created.status()).toBe(201);
     const { problem } = await created.json();
     const published = await page.request.post(stack.baseUrl + '/api/v1/problems/' + problem.id + '/publish', { headers });

@@ -6,6 +6,7 @@ import {
   loginViaUI,
   logoutViaUI,
   reviewQueueEntry,
+  startTimedAttempt,
   test,
   type StackInfo,
 } from '../support/stack';
@@ -645,8 +646,10 @@ test('lab report: author, rehearse, grade and revisit the same mixed group in pr
     const teacher = await signIn(instructor);
     const library = '/authoring/problems';
     const experiment = unique('Resistor');
-    const attachment = { name: 'readings.png', mimeType: 'image/png', buffer: Buffer.from(
-      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64') };
+    const attachment = {
+      name: 'readings.png', mimeType: 'image/png', buffer: Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
+    };
     async function publish(button: string) {
       await teacher.getByTestId(button).click();
       const sent = teacher.waitForResponse(r => r.url().endsWith('/publish') && r.request().method() === 'POST');
@@ -795,7 +798,7 @@ test('lab report: author, rehearse, grade and revisit the same mixed group in pr
     const privateContent = /教师专用|private\.gif|内部评分备注|本地试答/;
     async function submit(formal: boolean) {
       await learner.goto(formal ? assessmentURL : groupURL);
-      if (formal) await learner.getByTestId('start-attempt-btn').click();
+      if (formal) await startTimedAttempt(learner);
       const member = learner.getByTestId('group-member-section-' + lab.member_id);
       await expect(member.getByRole('listitem').filter({ hasText: '实验结果' })).toHaveText('实验结果');
       await expect(member.getByRole('img', { name: 'circuit.gif' })).toHaveJSProperty('naturalWidth', 1);
@@ -1143,7 +1146,7 @@ test('subjective authoring: holistic marks scale from five to twenty-five withou
     contexts.push(learner.context);
     const exam = learner.page;
     await exam.goto(`/assessments/${assessmentId}`);
-    await exam.getByTestId('start-attempt-btn').click();
+    await startTimedAttempt(exam);
     await exam.getByTestId('markdown-editor-textarea').fill('Green light is reflected.');
     await expect(exam.getByTestId('attachment-file-input')).toHaveCount(0);
     await expect(exam.locator('body')).not.toContainText(/Chlorophyll|Private criterion/);

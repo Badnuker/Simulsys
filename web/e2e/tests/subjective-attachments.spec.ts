@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { expect, loginViaUI, reviewQueueEntry, test } from '../support/stack';
+import { expect, loginViaUI, reviewQueueEntry, startTimedAttempt, test } from '../support/stack';
 import { createNetworkGate } from '../support/network-gate';
 
 test('subjective attachments: preserve inactive settings, submit a file and download it in review', async ({ page, browser, stack }) => {
@@ -71,7 +71,7 @@ test('subjective attachments: preserve inactive settings, submit a file and down
     await loginViaUI(exam, stack.baseUrl, student, password);
     await exam.clock.install();
     await exam.goto(stack.baseUrl + '/assessments/' + assessment.id);
-    await exam.getByTestId('start-attempt-btn').click();
+    await startTimedAttempt(exam);
     const uploader = exam.getByTestId('widget-attachment-uploader');
     await expect(uploader).toContainText('.dwg');
     await expect(uploader).not.toContainText('.docx');
@@ -137,12 +137,16 @@ test('mixed practice: incomplete answers stay editable and the submitted files a
   await loginViaUI(page, stack.baseUrl, stack.adminUser, stack.adminPass);
   const csrf = (await page.context().cookies()).find(c => c.name === 'simulsys_csrf')!;
   const headers = { 'X-CSRF-Token': csrf.value };
-  const created = await page.request.post(stack.baseUrl + '/api/v1/problems', { headers, data: {
-    title: 'Draw two triangles', statement_md: 'Upload your diagrams and explain their differences.',
-    visibility: 'public', plugin_id: 'builtin.subjective', plugin_version: '1.0.0',
-    draft_config: { answer_mode: 'mixed', mixed_requirement: 'both', max_attachments: 2,
-      manual_grading: { mode: 'holistic', max_points: 10 } },
-  } });
+  const created = await page.request.post(stack.baseUrl + '/api/v1/problems', {
+    headers, data: {
+      title: 'Draw two triangles', statement_md: 'Upload your diagrams and explain their differences.',
+      visibility: 'public', plugin_id: 'builtin.subjective', plugin_version: '1.0.0',
+      draft_config: {
+        answer_mode: 'mixed', mixed_requirement: 'both', max_attachments: 2,
+        manual_grading: { mode: 'holistic', max_points: 10 }
+      },
+    }
+  });
   expect(created.status()).toBe(201);
   const { problem } = await created.json();
   const published = await page.request.post(stack.baseUrl + '/api/v1/problems/' + problem.id + '/publish', { headers });
