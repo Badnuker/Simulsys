@@ -10,8 +10,9 @@ import { ProblemDetailPage } from './ProblemDetailPage';
 import { SubmissionsPage } from './SubmissionsPage';
 import { ProblemsPage } from './ProblemsPage';
 
+const student = { id: 'u1', global_role: 'student' };
 vi.mock('../contexts/AuthContext', () => ({
-  useOptionalAuth: () => ({ user: { id: 'u1', global_role: 'student' } }),
+  useOptionalAuth: () => ({ user: student }),
 }));
 
 function jsonResp(data: unknown, status = 200) {
@@ -69,6 +70,7 @@ function renderProblemDetail(initialEntry: string) {
 describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    student.id = 'u1';
     window.localStorage.clear();
   });
 
@@ -487,8 +489,7 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
     );
   });
 
-  it('renders plugin.oi_coding in split layout and blocks empty source_code via client JSON Schema validation', async () => {
-    const user = userEvent.setup();
+  function serveCodingProblem() {
     const prob: ProblemSummary = {
       id: 'prob-oi',
       title: 'A + B Problem',
@@ -556,6 +557,61 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
       return jsonResp({}, 404);
     });
 
+    return postSpy;
+  }
+
+  it('lets a student resize and reset the statement without losing their coding answer', async () => {
+    const user = userEvent.setup();
+    serveCodingProblem();
+    renderProblemDetail('/problems/prob-oi');
+    const handle = await screen.findByRole('separator', { name: /题面宽度/ });
+    const initial = Number(handle.getAttribute('aria-valuenow'));
+    const source = screen.getByRole('textbox');
+    expect(source).toHaveAccessibleName('源代码');
+    const language = screen.getByRole('combobox', { name: '编程语言' });
+    await user.selectOptions(language, 'python3');
+    handle.focus();
+    await user.keyboard('{ArrowRight}');
+    expect(Number(handle.getAttribute('aria-valuenow'))).toBeGreaterThan(initial);
+    await user.keyboard('{Home}');
+    expect(handle.getAttribute('aria-valuenow')).toBe(handle.getAttribute('aria-valuemin'));
+    await user.keyboard('{End}');
+    expect(handle.getAttribute('aria-valuenow')).toBe(handle.getAttribute('aria-valuemax'));
+    expect(handle).toHaveFocus();
+    await user.click(screen.getByRole('button', { name: '重置分栏' }));
+    expect(handle).toHaveAttribute('aria-valuenow', String(initial));
+    expect(language).toHaveValue('python3');
+    await user.keyboard('{Tab}');
+    expect(handle).toHaveFocus();
+  });
+
+  it('remembers split and code wrapping for this student only on a shared desktop', async () => {
+    const user = userEvent.setup();
+    serveCodingProblem();
+    const session = renderProblemDetail('/problems/prob-oi');
+    const handle = await screen.findByRole('separator', { name: /题面宽度/ });
+    const original = handle.getAttribute('aria-valuenow');
+    handle.focus();
+    await user.keyboard('{ArrowLeft}');
+    const adjusted = handle.getAttribute('aria-valuenow');
+    expect(adjusted).not.toBe(original);
+    await user.click(screen.getByRole('checkbox', { name: '自动换行' }));
+    session.unmount();
+
+    student.id = 'u2';
+    const other = renderProblemDetail('/problems/prob-oi');
+    expect((await screen.findByRole('separator', { name: /题面宽度/ })).getAttribute('aria-valuenow')).toBe(original);
+    expect(screen.getByRole('checkbox', { name: '自动换行' })).not.toBeChecked();
+    other.unmount();
+
+    student.id = 'u1';
+    renderProblemDetail('/problems/prob-oi');
+    expect((await screen.findByRole('separator', { name: /题面宽度/ })).getAttribute('aria-valuenow')).toBe(adjusted);
+    expect(screen.getByRole('checkbox', { name: '自动换行' })).toBeChecked();
+  });
+  it('renders plugin.oi_coding in split layout and blocks empty source_code via client JSON Schema validation', async () => {
+    const user = userEvent.setup();
+    const postSpy = serveCodingProblem();
     window.localStorage.setItem('simulsys.answer_draft.v1:problem:prob-oi:rev:rev-oi:user:u1',
       JSON.stringify({ language: 'cpp', source_code: 'int main() {}' }));
     const editor = renderProblemDetail('/problems/prob-oi');

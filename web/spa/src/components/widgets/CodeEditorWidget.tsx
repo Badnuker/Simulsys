@@ -7,9 +7,10 @@ import { Compartment, EditorState, Transaction, type Extension } from '@codemirr
 import { oneDark } from '@codemirror/theme-one-dark';
 import { EditorView } from '@codemirror/view';
 import { basicSetup } from 'codemirror';
-import { useEffect, useId, useRef } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useLocale } from '../../contexts/LocaleContext';
 import { useTheme } from '../../contexts/ThemeContext';
+import { useSolvePreference } from '../../hooks/useSolvePreference';
 import type { SchemaValidationError } from '../../utils/jsonSchemaValidator';
 
 export interface CodeEditorWidgetProps {
@@ -61,6 +62,10 @@ export function CodeEditorWidget({
   const { t } = useLocale();
   const { theme } = useTheme();
   const languageId = useId();
+  const sourceLabel = useId();
+  const [wrap, setWrap] = useSolvePreference('wrapCode');
+  const wrapping = wrap === 'true';
+  const [wrapCompartment] = useState(() => new Compartment());
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const onCodeChangeRef = useRef(onCodeChange);
@@ -90,6 +95,8 @@ export function CodeEditorWidget({
       doc: code,
       extensions: [
         basicSetup,
+        EditorView.contentAttributes.of({ 'aria-labelledby': sourceLabel }),
+        wrapCompartment.of(wrapping ? EditorView.lineWrapping : []),
         langCompartmentRef.current.of(resolveCodeMirrorLanguageExtension(language)),
         themeCompartmentRef.current.of(theme === 'dark' ? oneDark : []),
         readOnlyCompartmentRef.current.of([
@@ -113,6 +120,10 @@ export function CodeEditorWidget({
     // Mount once; incremental updates flow through Compartment.reconfigure & doc sync below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    viewRef.current?.dispatch({ effects: wrapCompartment.reconfigure(wrapping ? EditorView.lineWrapping : []) });
+  }, [wrapCompartment, wrapping]);
 
   // Reconfigure syntax highlighting when language changes.
   useEffect(() => {
@@ -165,6 +176,7 @@ export function CodeEditorWidget({
 
   return (
     <div
+      className="code-editor"
       data-testid="widget-code-editor"
       data-language={language}
       data-readonly={readOnly ? 'true' : 'false'}
@@ -203,6 +215,10 @@ export function CodeEditorWidget({
           </select>
         </div>
 
+        <label className="code-wrap">
+          <input type="checkbox" checked={wrapping} onChange={event => setWrap(event.target.checked ? 'true' : null)} />
+          {t('solveSplit.wrap')}
+        </label>
         <span className="badge mono">
           {t('widgets.codeChars')}: {code.length}
         </span>
@@ -214,12 +230,8 @@ export function CodeEditorWidget({
         </div>
       )}
 
-      <div
-        ref={hostRef}
-        className="cm-host-wrap"
-        data-testid="codemirror-container"
-        aria-label={codeField}
-      />
+      <span className="sr-only" id={sourceLabel}>{t('solveSplit.source')}</span>
+      <div ref={hostRef} className="cm-host-wrap" data-testid="codemirror-container" />
 
       {codeError && (
         <div style={{ fontSize: '13px', color: 'var(--err)' }} data-testid="code-editor-code-error">

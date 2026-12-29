@@ -128,6 +128,8 @@ Simulsys 将题目拆分为**可编辑草稿（`Problem`）**与**不可变版�
 
 ### 3.3 编程题与交互题（`plugin.oi_coding`，外置插件）
 
+在自由练习和测评中，可拖动题面与作答区之间的分隔条，或按 Tab 聚焦分隔条后用左右方向键调整宽度。Home 和 End 分别调到最窄和最宽；双击分隔条或点「重置分栏」可恢复默认布局。空间不足时两栏改为上下排列，收起侧边栏可腾出更多宽度。代码编辑器的「自动换行」只改变显示，不会改写提交内容。分栏比例和自动换行设置按账号保存在当前浏览器中。
+
 `plugin.oi_coding` 是以独立进程运行的官方外置 `Problem Plugin`，采用 `staged_dag` 多阶段并行评测模型，需配合测评节点的 Tier 1 `criyle/go-judge` 沙箱边车（`SIMULSYS_GO_JUDGE_ADDR`）使用。部署时需编译 `cmd/simulsys-plugin-oi-coding`，并在节点 `--plugins-dir` 下按 `<plugins-dir>/plugin.oi_coding/1.0.0/` 放置 `manifest.json`、`runtime.json` 及 `runtime.json` 指向的可执行文件（插件清单与运行配置模板位于 `plugins/oi_coding/`）：
 
 - **评测模式与 I/O**：

@@ -5,6 +5,7 @@ import { AnswerInputSlot } from '../components/plugin/AnswerInputSlot';
 import { GradeReportWidget } from '../components/widgets/GradeReportWidget';
 import { ProblemGroupSolver } from '../components/widgets/ProblemGroupSolver';
 import { SafeMarkdown } from '../components/widgets/SafeMarkdown';
+import { SolveSplit } from '../components/widgets/SolveSplit';
 import { SelfCheckComparison } from '../components/widgets/SelfCheckComparison';
 import { AnswerAttachments } from '../components/widgets/AnswerAttachments';
 import { SubmittedAnswer } from '../components/widgets/AnswerMarkdown';
@@ -190,7 +191,7 @@ function ProblemDetail({ problemId, user }: { problemId: string; user: User | nu
   }
 
   return (
-    <div data-testid="problem-detail-page" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+    <div className="solve-page" data-testid="problem-detail-page" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
       {/* Problem Header Bar */}
       <div
         style={{
@@ -514,43 +515,28 @@ function SplitSolveView({ workspace, latestSubmission, liveEvaluation, onSubmit,
     liveEvaluation?.effective_normalized_score ?? latestSubmission?.effective_normalized_score;
 
   return (
-    <div className="va-grid-2" data-testid="solve-layout-split">
-      {/* Left Pane: Statement + Public Constraints */}
-      <div className="card va-pane-locked">
-        <div className="card-head">
-          <div>
-            <strong>{revision.title}</strong>
-            {descriptor?.execution_mode && (
-              <div className="mono" style={{ fontSize: '12px', color: 'var(--text-soft)' }}>
-                {descriptor.execution_mode}
-              </div>
-            )}
-          </div>
-        </div>
-        <div className="va-pane-body">
-          <SafeMarkdown content={revision.statement_md} />
-          <PublicConstraintsPanel publicConfig={revision.public_problem_config ?? {}} />
-        </div>
-      </div>
-
-      {/* Right Pane: Answer Editor + Sticky Footer */}
-      <div className="card va-pane-locked">
-        <div className="card-head">
-          <strong>{t('problems.answerAreaTitle')}</strong>
-          <button type="button" className="btn btn-xs" onClick={onOpenReport}>
-            {t('problems.viewLatestReport')}
-          </button>
-        </div>
-        <div className="va-pane-body">
-          <ValidationErrorBanner errors={validationErrors} />
-          {submitError && (
-            <div className="alert alert-err" style={{ marginBottom: '12px' }}>
-              {submitError}
+    <SolveSplit
+      heading={
+        <div>
+          <strong>{revision.title}</strong>
+          {descriptor?.execution_mode && (
+            <div className="mono" style={{ fontSize: '12px', color: 'var(--text-soft)' }}>
+              {descriptor.execution_mode}
             </div>
           )}
-          <AnswerInputSlot {...answerProps} />
         </div>
-        <div className="va-pane-foot">
+      }
+      statement={<>
+        <SafeMarkdown content={revision.statement_md} />
+        <PublicConstraintsPanel publicConfig={revision.public_problem_config ?? {}} />
+      </>}
+      actions={
+        <button type="button" className="btn btn-xs" onClick={onOpenReport}>
+          {t('problems.viewLatestReport')}
+        </button>
+      }
+      footer={
+        <>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
             <span style={{ fontSize: '13px', color: 'var(--text-muted)' }}>
               {t('problems.latestResult')}:
@@ -579,9 +565,13 @@ function SplitSolveView({ workspace, latestSubmission, liveEvaluation, onSubmit,
           >
             {submitting ? t('problems.submitting') : t('problems.submitAnswer')}
           </button>
-        </div>
-      </div>
-    </div>
+        </>
+      }
+    >
+      <ValidationErrorBanner errors={validationErrors} />
+      {submitError && <div className="alert alert-err">{submitError}</div>}
+      <AnswerInputSlot {...answerProps} />
+    </SolveSplit>
   );
 }
 

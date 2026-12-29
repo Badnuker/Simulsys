@@ -488,6 +488,51 @@ test.describe('Objective practice matrix', () => {
   }
 });
 
+async function adjustCodingWorkspace(page: Page, problemId: string) {
+  await page.setViewportSize({ width: 1440, height: 1050 });
+  await page.goto('/problems/' + problemId, { waitUntil: 'domcontentloaded' });
+  const editor = page.getByTestId('codemirror-container');
+  const input = editor.getByRole('textbox');
+  const separator = page.getByRole('separator', { name: /题面宽度|Statement width/ });
+  await input.fill('int main() { return 42; }');
+  await expect(page.getByTestId('submit-answer-button')).toBeInViewport({ ratio: 1 });
+  await expect.poll(async () => (await editor.boundingBox())!.height).toBeGreaterThan(500);
+  const before = (await editor.boundingBox())!.width;
+  const grip = (await separator.boundingBox())!;
+  await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(grip.x + 100, grip.y + grip.height / 2, { steps: 4 });
+  await page.mouse.up();
+  await expect.poll(async () => (await editor.boundingBox())!.width).toBeLessThan(before - 60);
+  await expect(input).toBeFocused();
+  const saved = (await separator.getAttribute('aria-valuenow'))!;
+  await test.info().attach('coding-practice', { body: await page.screenshot(), contentType: 'image/png' });
+
+  await page.getByRole('button', { name: '展开侧边栏' }).click();
+  await input.focus();
+  await page.setViewportSize({ width: 1120, height: 700 });
+  await expect(separator).toBeHidden();
+  await expect(input).toBeFocused();
+  await expect(input).toContainText('return 42;');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(1120);
+  await page.getByRole('button', { name: '收起侧边栏' }).click();
+  await expect(separator).toBeVisible();
+  await page.getByTestId('theme-toggle').click();
+  await page.getByTestId('locale-toggle').click();
+  await page.setViewportSize({ width: 1440, height: 720 });
+  await expect(separator).toHaveAttribute('aria-valuenow', saved);
+  await expect(page.getByTestId('submit-answer-button')).toBeInViewport({ ratio: 1 });
+  await expect(input).toContainText('return 42;');
+  await page.getByRole('checkbox', { name: 'Wrap lines' }).check();
+  const line = '// ' + 'abcdefghij'.repeat(30);
+  await input.fill(line);
+  await expect.poll(async () => (await input.boundingBox())!.width).toBeLessThanOrEqual((await editor.boundingBox())!.width);
+  await input.fill('int main() { return 42; }\n' + '// comment\n'.repeat(90));
+  await expect(page.getByTestId('submit-answer-button')).toBeInViewport({ ratio: 1 });
+  await expect(input).toBeFocused();
+  return saved;
+}
+
 test.describe('Assessment entry type matrix', () => {
   for (const kind of ['code', 'plugin'] as const) {
     test(`${kind}: student starts an attempt, submits inside the assessment, and sees the report`, async ({ browser, stack }) => {
@@ -539,6 +584,7 @@ test.describe('Assessment entry type matrix', () => {
         await publishProblem(admin, problemId);
         const assessmentId = await createAssessment(admin, `Assessment ${kind} ${suffix}`);
         await addAssessmentItem(admin, assessmentId, problemId);
+        const savedWidth = kind === 'code' ? await adjustCodingWorkspace(student.page, problemId) : null;
 
         await student.page.goto(`${stack.baseUrl}/assessments/${assessmentId}`, {
           waitUntil: 'domcontentloaded',
@@ -550,20 +596,32 @@ test.describe('Assessment entry type matrix', () => {
         expect((await startResponse).status()).toBe(201);
         await expect(student.page.getByTestId('solve-layout-split')).toBeVisible();
 
+        const separator = student.page.getByRole('separator', { name: /题面宽度|Statement width/ });
         if (kind === 'code') {
+          await expect(separator).toHaveAttribute('aria-valuenow', savedWidth!);
+          await expect(student.page.getByRole('checkbox', { name: 'Wrap lines' })).toBeChecked();
           await student.page.getByTestId('code-editor-language-select').selectOption('cpp');
           const editor = student.page.getByTestId('codemirror-container').locator('.cm-content');
           await editor.click();
           await editor.fill('int main() { return 0; }');
+          await separator.press('Home');
+          const min = await separator.getAttribute('aria-valuemin');
+          await expect(separator).toHaveAttribute('aria-valuenow', min!);
+          await expect(editor).toContainText('return 0;');
+          await expect(student.page.getByTestId('assessment-submit-btn')).toBeInViewport({ ratio: 1 });
+          await test.info().attach('coding-assessment', { body: await student.page.screenshot(), contentType: 'image/png' });
         } else {
           const frame = student.page.frameLocator('[data-testid="plugin-slot-iframe-answer_input"]');
           await frame.getByTestId('ref-answer-textarea').fill('Answered inside the assessment.');
+          await separator.press('ArrowLeft');
+          await expect(frame.getByTestId('ref-answer-textarea')).toHaveValue('Answered inside the assessment.');
           // Wait for the debounced sandbox change to reach the host before submitting.
           await expect.poll(() => student.page.evaluate(() =>
             Object.values(localStorage).some((value) => value.includes('Answered inside the assessment.')),
           )).toBe(true);
         }
 
+        await expect(student.page.getByTestId('topbar-countdown-slot')).toBeVisible();
         await expect(student.page.getByTestId('assessment-submit-btn')).toBeEnabled();
         await student.page.getByTestId('assessment-submit-btn').click();
         await expect(student.page.getByTestId('subpage-report')).toBeVisible();

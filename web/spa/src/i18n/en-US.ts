@@ -329,6 +329,12 @@ export const enUS: TranslationDictionary = {
     missingOnline: 'Enter an online answer before submitting.',
     empty: 'Enter an answer or attach a file.',
   },
+  solveSplit: {
+    resize: 'Statement width (drag or use the left and right arrow keys, double-click to reset)',
+    reset: 'Reset split',
+    wrap: 'Wrap lines',
+    source: 'Source code',
+  },
   widgets: {
     languageLabel: 'Language',
     codeChars: 'Chars',

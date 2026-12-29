@@ -1,0 +1,56 @@
+/* Let headers, banners and assessment navigation take their actual height. */
+.va-main:has(.solve-split, .va-grid-sheet),
+.va-content:has(.solve-split, .va-grid-sheet) {
+  display: flex;
+  flex-direction: column;
+}
+.va-content:has(.solve-split, .va-grid-sheet), .solve-page, .solve-flow { flex: 1; }
+.solve-split, .solve-page .va-grid-sheet {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  flex: 1 0 330px;
+  min-height: 330px;
+}
+.solve-page :is(.solve-split, .va-grid-sheet) > .va-pane-locked {
+  height: auto;
+  min-height: 0;
+  min-width: 0;
+}
+.solve-split .card-head { padding: 10px 16px; min-height: 50px; overflow-wrap: anywhere; }
+.solve-split > [role='separator'] {
+  display: grid;
+  place-items: center;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+  border-radius: var(--radius-sm);
+}
+.solve-split > [role='separator']::before {
+  content: '';
+  width: 4px;
+  height: 48px;
+  border-radius: 4px;
+  background: var(--border-strong);
+}
+.solve-split > [role='separator']:is(:hover, :focus-visible, :active)::before { background: var(--accent); }
+.solve-page .va-pane-foot { padding: 10px 14px; }
+.solve-page .va-pane-foot .btn-primary { margin-inline-start: auto; }
+.solve-answer > .va-pane-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+}
+.solve-answer .answer-surface, .solve-answer .code-editor { flex: 1 0 auto; }
+.solve-answer .cm-host-wrap { flex: 1 0 120px; min-height: 120px; }
+.solve-answer .cm-host-wrap .cm-editor { height: 100%; min-height: 0; max-height: none; }
+.code-wrap { display: flex; align-items: center; gap: 6px; color: var(--text-muted); font-size: 13px; cursor: pointer; }
+.code-wrap input { accent-color: var(--accent); }
+
+@container workspace (width < 928px) {
+  .solve-split, .solve-page .va-grid-sheet { flex: none; grid-template-rows: auto; }
+  .solve-split { display: flex; flex-direction: column; gap: 14px; }
+  .solve-split > [role='separator'], .solve-reset { display: none; }
+  .solve-answer .cm-host-wrap { flex-basis: max(280px, 50dvh); }
+  .solve-page .va-pane-foot { position: sticky; bottom: 0; z-index: 2; }
+}

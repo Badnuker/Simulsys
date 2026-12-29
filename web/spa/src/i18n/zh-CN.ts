@@ -322,6 +322,12 @@ export const zhCN = {
     missingOnline: '请完成在线作答后提交。',
     empty: '请填写答案或上传附件。',
   },
+  solveSplit: {
+    resize: '调整题面宽度（拖动或按左右方向键，双击重置）',
+    reset: '重置分栏',
+    wrap: '自动换行',
+    source: '源代码',
+  },
   widgets: {
     languageLabel: '编程语言',
     codeChars: '字符数',

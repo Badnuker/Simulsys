@@ -8,6 +8,7 @@ import { AnswerAttachments } from '../components/widgets/AnswerAttachments';
 import { SubmittedAnswer } from '../components/widgets/AnswerMarkdown';
 import { ProblemGroupSolver } from '../components/widgets/ProblemGroupSolver';
 import { SafeMarkdown } from '../components/widgets/SafeMarkdown';
+import { SolveSplit } from '../components/widgets/SolveSplit';
 import { assessmentImageSource, ProblemImageSource } from '../contexts/ProblemImages';
 import { useAuth } from '../contexts/AuthContext';
 import { useCountdown } from '../contexts/CountdownContext';
@@ -400,7 +401,7 @@ export function AssessmentDetailPage() {
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+    <div className="solve-page" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
       {/* Header & Tabs */}
       <div
         className="card card-pad"
@@ -520,7 +521,7 @@ export function AssessmentDetailPage() {
 
       {/* Tab 1: Solve */}
       {tab === 'solve' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+        <div className="solve-flow" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
           {items.length === 0 ? (
             <div className="card card-pad" style={{ color: 'var(--text-soft)' }}>
               {t('assessments.itemsEmpty')}
@@ -675,7 +676,7 @@ export function AssessmentDetailPage() {
                                 ))}
                               </div>
                             </div>
-                            <div className="va-pane-footer">
+                            <div className="va-pane-foot">
                               <span className="mono" style={{ fontSize: '12.5px', color: 'var(--text-soft)' }}>
                                 {myAttempt
                                   ? `${t('assessments.attemptStarted')}: ${formatDateTime(myAttempt.effective_deadline, locale)}`
@@ -694,26 +695,15 @@ export function AssessmentDetailPage() {
                           </aside>
                         </div>
                       ) : (
-                        <div className="va-grid-2" data-testid="solve-layout-split">
-                          <section className="card va-pane-locked">
-                            <div className="card-head">
-                              <strong>{itemRevision.title}</strong>
-                              <span className="badge mono">{itemRevision.plugin_id}</span>
-                            </div>
-                            <div className="va-pane-body">
-                              <SafeMarkdown content={itemRevision.statement_md} />
-                            </div>
-                          </section>
-
-                          <section className="card va-pane-locked">
-                            <div className="card-head">
-                              <strong>{t('problems.answerAreaTitle')}</strong>
-                              {isReadOnly && <span className="badge badge-err mono">readonly</span>}
-                            </div>
-                            <div className="va-pane-body">
-                              <AnswerInputSlot {...answerProps} />
-                            </div>
-                            <div className="va-pane-footer">
+                        <SolveSplit
+                          heading={<>
+                            <strong>{itemRevision.title}</strong>
+                            <span className="badge mono">{itemRevision.plugin_id}</span>
+                          </>}
+                          statement={<SafeMarkdown content={itemRevision.statement_md} />}
+                          actions={isReadOnly && <span className="badge badge-err mono">readonly</span>}
+                          footer={
+                            <>
                               <span className="mono" style={{ fontSize: '12.5px', color: 'var(--text-soft)' }}>
                                 {myAttempt
                                   ? `${t('assessments.attemptStarted')}: ${formatDateTime(myAttempt.effective_deadline, locale)}`
@@ -728,9 +718,11 @@ export function AssessmentDetailPage() {
                               >
                                 {submitting ? t('problems.submitting') : t('problems.submitAnswer')}
                               </button>
-                            </div>
-                          </section>
-                        </div>
+                            </>
+                          }
+                        >
+                          <AnswerInputSlot {...answerProps} />
+                        </SolveSplit>
                       )}
                       </ProblemImageSource.Provider>
                     )}
