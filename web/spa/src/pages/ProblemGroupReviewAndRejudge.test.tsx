@@ -80,6 +80,10 @@ const MEMBER_EVALS: MemberEvaluationView[] = [
     ordinal: 2,
     points: 60,
     child_problem_id: 'p-sa',
+    manual_grading: {
+      mode: 'analytic',
+      rubric: [{ id: 'a', label: 'Clarity', max_points: 4 }, { id: 'b', label: 'Correctness', max_points: 6 }],
+    },
     child_problem_revision_id: 'r-sa',
     title: 'Essay Part',
     plugin_id: 'builtin.subjective',
@@ -299,11 +303,9 @@ describe('Problem Group Review Workbench & Per-Member Report Actions', () => {
     expect(screen.getByText('Key derivation steps')).toBeTruthy();
 
     // Enter Rubric scores 3/4 + 4/6 = 7/10 = 0.7
-    fireEvent.change(screen.getByLabelText('rubric-score-a'), { target: { value: '3' } });
-    fireEvent.change(screen.getByLabelText('rubric-score-b'), { target: { value: '4' } });
-    fireEvent.change(screen.getByTestId('review-normalized-score-input'), {
-      target: { value: '0.7' },
-    });
+    fireEvent.change(screen.getByRole('spinbutton', { name: /Clarity/ }), { target: { value: '3' } });
+    fireEvent.change(screen.getByRole('spinbutton', { name: /Correctness/ }), { target: { value: '4' } });
+    expect(screen.getByText(/42 \/ 60/)).toBeVisible();
 
     fireEvent.click(screen.getByTestId('submit-review-btn'));
 
@@ -382,9 +384,9 @@ describe('Problem Group Review Workbench & Per-Member Report Actions', () => {
 
     fireEvent.click(screen.getByTestId('review-member-btn-m_sa'));
     expect(screen.getByTestId('member-manual-review-modal')).toBeTruthy();
-    fireEvent.change(screen.getByTestId('member-review-score-input'), {
-      target: { value: '0.85' },
-    });
+    fireEvent.change(screen.getByRole('spinbutton', { name: /Clarity/ }), { target: { value: '2.5' } });
+    expect(screen.getByTestId('member-review-submit-btn')).toBeDisabled();
+    fireEvent.change(screen.getByRole('spinbutton', { name: /Correctness/ }), { target: { value: '6' } });
     fireEvent.click(screen.getByTestId('member-review-submit-btn'));
 
     await waitFor(() => {
@@ -393,6 +395,10 @@ describe('Problem Group Review Workbench & Per-Member Report Actions', () => {
         expected_review_seq: 0,
         kind: 'initial_review',
         normalized_score: 0.85,
+        score_item_scores: [
+          { score_item_id: 'a', score: 2.5, max_score: 4, comment: '' },
+          { score_item_id: 'b', score: 6, max_score: 6, comment: '' },
+        ],
         comment: '',
         internal_note: '',
         waive_late_penalty: false,

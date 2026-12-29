@@ -524,10 +524,12 @@ export interface ObjectiveReportMeta {
 export interface SubjectiveRubricItem {
   id: string;
   label: string;
-  max_points: number;
+  max_points: number | null;
+  grading_notes_md?: string;
 }
 
 export interface SubjectivePublicConfig {
+  manual_grading?: { rubric?: Array<{ label: string; max_points?: number | null }> };
   min_words?: number;
   max_words?: number;
   answer_mode: 'online' | 'mixed';
@@ -538,6 +540,7 @@ export interface ManualGrading {
   mode?: 'holistic' | 'analytic';
   max_points?: number | null;
   rubric?: SubjectiveRubricItem[];
+  rubric_visibility?: 'hidden' | 'names' | 'points';
   reference_answer_md?: string;
   grading_notes_md?: string;
 }

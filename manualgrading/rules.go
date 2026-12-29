@@ -18,9 +18,10 @@ type Rules struct {
 }
 
 type Item struct {
-	ID        string  `json:"id"`
-	Label     string  `json:"label"`
-	MaxPoints float64 `json:"max_points"`
+	ID             string  `json:"id"`
+	Label          string  `json:"label"`
+	MaxPoints      float64 `json:"max_points"`
+	GradingNotesMD string  `json:"grading_notes_md,omitempty"`
 }
 
 // Active keeps inactive draft settings out of validation, grading and reports.

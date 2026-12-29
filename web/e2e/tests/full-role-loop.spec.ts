@@ -104,7 +104,7 @@ async function createProblemViaAuthoringUI(
     expect(configured.status()).toBe(200);
     await page.reload();
     await page.getByRole('tab', { name: /答案与评分|Answers and grading/ }).click();
-    await expect(workbench).toContainText('Correctness');
+    await expect(workbench.getByRole('textbox', { name: /评分项名称|Item name/ }).first()).toHaveValue('Correctness');
   }
   return body.problem.id;
 }
@@ -407,9 +407,10 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
         auto_title: false,
         manual_grading: {
           mode: 'analytic',
+          rubric_visibility: 'names',
           reference_answer_md: 'Opaque origin equals null so cookies and parent DOM are inaccessible.',
           rubric: [
-            { id: 'correctness', label: 'Correctness', max_points: 60 },
+            { id: 'correctness', label: 'Correctness', max_points: 60, grading_notes_md: 'Private **origin** criterion' },
             { id: 'clarity', label: 'Clarity', max_points: 40 },
           ],
         },
@@ -549,6 +550,8 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
     await expect(firstEssay).toHaveValue('Before starting the assessment');
 
     // Submit Subjective Problem (first item in Assessment) with Markdown + real attachment upload
+    await expect(page.getByRole('listitem').filter({ hasText: 'Correctness' })).toHaveText('Correctness');
+    await expect(page.locator('body')).not.toContainText('Private origin criterion');
     await expect(page.getByTestId('markdown-editor-textarea')).toBeVisible();
     await page
       .getByTestId('markdown-editor-textarea')
@@ -609,6 +612,7 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
       waitUntil: 'domcontentloaded',
     });
     await expect(page.getByTestId('solve-layout-split')).toBeVisible();
+    await expect(page.getByRole('listitem').filter({ hasText: 'Clarity' })).toHaveText('Clarity');
     const essay = page.getByTestId('markdown-editor-textarea');
     await essay.fill('Draft essay');
     const response = 'Sandboxed iframes without allow-same-origin receive an opaque null origin.';
@@ -713,9 +717,11 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
     // Select student1's Subjective Problem submission in the review queue.
     await reviewQueueEntry(page, assessmentSubjectiveSubId).click();
 
-    await page.getByLabel('rubric-score-correctness').fill('50');
-    await page.getByLabel('rubric-score-clarity').fill('35');
-    await page.getByTestId('review-normalized-score-input').fill('0.85');
+    await expect(page.getByText(/Private/).filter({ hasText: 'criterion' })).toBeVisible();
+    await page.getByRole('spinbutton', { name: /Correctness/ }).fill('50');
+    await expect(page.getByTestId('submit-review-btn')).toBeDisabled();
+    await page.getByRole('spinbutton', { name: /Clarity/ }).fill('35');
+    await page.getByRole('textbox', { name: /Clarity/ }).fill('Good examples.');
 
     const reviewTextareas = page.getByTestId('review-workbench-3col').locator('textarea');
     await reviewTextareas.nth(0).fill('Clear explanation of opaque origin isolation.');
@@ -750,6 +756,9 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
     await page.getByTestId('subtab-submissions').click();
     await page.getByRole('button', { name: /查看报告|View Report/ }).click();
     await expect(page.getByTestId('report-score-value')).toContainText('85%');
+    await expect(page.getByTestId('report-score-items')).toContainText('Good examples.');
+    await expect(page.getByTestId('subpage-report')).toContainText('Clear explanation of opaque origin isolation.');
+    await expect(page.locator('body')).not.toContainText('Private origin criterion');
     await expect(page.locator('body')).not.toContainText('SECRET_GRADER_NOTE_DO_NOT_LEAK');
     await logoutViaUI(page);
 

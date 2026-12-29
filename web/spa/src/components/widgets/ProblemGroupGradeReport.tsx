@@ -13,7 +13,9 @@ import {
   verdictBadgeClass,
 } from '../../utils/format';
 import { descriptorKey } from '../../utils/groupSolving';
-import { validPoints } from '../../utils/subjectiveAuthoring';
+import { reviewScore, startReviewScore } from '../../utils/reviewValidation';
+import { ReviewScoreFields } from './ReviewScoreFields';
+import { SafeMarkdown } from './SafeMarkdown';
 import { ReviewFeedback } from './ReviewFeedback';
 import { PluginSlotFrame } from '../plugin/PluginSlotFrame';
 import { extractObjectiveReportMeta, ObjectiveGradeCard } from './ObjectiveGradeCard';
@@ -69,10 +71,9 @@ export function ProblemGroupGradeReport({
   // Built-in inline modal state for per-member manual review / score override
   const [reviewingMember, setReviewingMember] = useState<MemberEvaluationView | null>(null);
   const [reviewKind, setReviewKind] = useState<ReviewKind>('score_override');
-  const [reviewScoreText, setReviewScoreText] = useState('1');
+  const [scoreDraft, setScoreDraft] = useState(() => startReviewScore());
   const grading = reviewingMember?.manual_grading;
-  const holistic = grading?.mode === 'holistic';
-  const maximum = holistic ? grading.max_points : 1;
+  const result = useMemo(() => reviewScore(grading, reviewKind, scoreDraft), [grading, reviewKind, scoreDraft]);
   const [reviewComment, setReviewComment] = useState('');
   const [reviewInternalNote, setReviewInternalNote] = useState('');
   const [reviewSubmitting, setReviewSubmitting] = useState(false);
@@ -105,22 +106,13 @@ export function ProblemGroupGradeReport({
     }
     setReviewingMember(member);
     setReviewKind(member.status === 'AwaitingReview' ? 'initial_review' : 'score_override');
-    const rules = member.manual_grading;
-    const earned = member.effective_normalized_score;
-    setReviewScoreText(rules?.mode === 'holistic'
-      ? earned != null && rules.max_points ? String(Math.round(earned * rules.max_points * 100) / 100) : ''
-      : earned != null ? String(earned) : '1');
+    setScoreDraft(startReviewScore(member.manual_grading, member.effective_normalized_score));
     setReviewComment('');
     setReviewInternalNote('');
   }
 
   async function handleSubmitMemberReview() {
-    if (!reviewingMember || reviewSubmitting) return;
-    const score = Number(reviewScoreText);
-    if (!reviewScoreText || !Number.isFinite(score) || maximum == null || score < 0 || score > maximum || holistic && !validPoints(score)) {
-      setActionError(t(holistic ? 'authoring.subjective.invalidScore' : 'review.rubricItemOutOfRange'));
-      return;
-    }
+    if (!reviewingMember || reviewSubmitting || !result.payload) return;
     setReviewSubmitting(true);
     setActionError(null);
     setActionNotice(null);
@@ -129,7 +121,7 @@ export function ProblemGroupGradeReport({
         member_id: reviewingMember.member_id,
         expected_review_seq: reviewingMember.next_review_seq ?? 0,
         kind: reviewKind,
-        ...(holistic ? { score } : { normalized_score: score }),
+        ...result.payload,
         comment: reviewComment,
         internal_note: reviewInternalNote,
         waive_late_penalty: false,
@@ -374,7 +366,7 @@ export function ProblemGroupGradeReport({
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
                       {m.report.score_items.map((si) => (
                         <span key={si.id} className="badge mono">
-                          {si.label || si.id}: {si.score}/{si.max_score}
+                          {si.label || si.id}: {si.score ?? '–'}/{si.max_score} {si.comment}
                         </span>
                       ))}
                     </div>
@@ -405,7 +397,7 @@ export function ProblemGroupGradeReport({
         >
           <div
             className="card card-pad"
-            style={{ width: '100%', maxWidth: '460px', display: 'flex', flexDirection: 'column', gap: '12px' }}
+            style={{ width: '100%', maxWidth: '460px', maxHeight: '90vh', overflow: 'auto', display: 'flex', flexDirection: 'column', gap: '12px' }}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <strong>{t('groupReport.memberReviewModalTitle')}</strong>
@@ -414,34 +406,11 @@ export function ProblemGroupGradeReport({
             <div style={{ fontSize: '13px', color: 'var(--text-soft)' }}>
               {reviewingMember.title} ({reviewingMember.points} {t('problems.pointsUnit')})
             </div>
-            <label>
-              <div style={{ fontSize: '12.5px', fontWeight: 600, marginBottom: '4px' }}>
-                {t('review.kindLabel')}
-              </div>
-              <select
-                className="input"
-                value={reviewKind}
-                onChange={(e) => setReviewKind(e.target.value as ReviewKind)}
-              >
-                <option value="initial_review">{t('review.kindInitial')}</option>
-                <option value="score_override">{t('review.kindOverride')}</option>
-              </select>
-            </label>
-            <label>
-              <div style={{ fontSize: '12.5px', fontWeight: 600, marginBottom: '4px' }}>
-                {holistic ? t('authoring.subjective.score') : t('review.normalizedScoreLabel')} (0 – {maximum})
-              </div>
-              <input
-                type="number"
-                step="0.01"
-                min="0"
-                max={maximum ?? undefined}
-                data-testid="member-review-score-input"
-                className="input mono"
-                value={reviewScoreText}
-                onChange={(e) => setReviewScoreText(e.target.value)}
-              />
-            </label>
+            <strong>{t(reviewKind === 'initial_review' ? 'review.kindInitial' : 'review.kindOverride')}</strong>
+            {grading?.reference_answer_md && <SafeMarkdown content={grading.reference_answer_md} />}
+            {grading?.grading_notes_md && <SafeMarkdown content={grading.grading_notes_md} />}
+            <ReviewScoreFields grading={grading} kind={reviewKind} points={reviewingMember.points}
+              draft={scoreDraft} onChange={setScoreDraft} result={result} />
             <label>
               <div style={{ fontSize: '12.5px', fontWeight: 600, marginBottom: '4px' }}>
                 {t('review.commentLabel')}
@@ -478,7 +447,7 @@ export function ProblemGroupGradeReport({
                 type="button"
                 className="btn btn-sm btn-primary"
                 data-testid="member-review-submit-btn"
-                disabled={reviewSubmitting}
+                disabled={reviewSubmitting || !result.payload}
                 onClick={() => void handleSubmitMemberReview()}
               >
                 {reviewSubmitting ? t('review.submittingReview') : t('review.submitReview')}

@@ -28,6 +28,9 @@ test('free practice compares immutable answers on desktop and mobile without ass
     await open.check();
     await expect(teacher.getByText(/尚未填写参考答案|No reference answer yet/)).toBeVisible();
     const reference = teacher.getByRole('textbox', { name: /参考答案|Reference answer/ });
+    await teacher.getByRole('combobox', { name: /评分方式|Scoring mode/ }).selectOption('analytic');
+    await teacher.getByRole('textbox', { name: /评分项名称|Item name/ }).fill('Optical mechanism');
+    await teacher.getByRole('combobox', { name: /作答时公开|Show while answering/ }).selectOption('names');
     const publish = async () => {
       const published = teacher.waitForResponse(r => r.url().endsWith('/publish') && r.request().method() === 'POST');
       await teacher.getByTestId('publish-revision-btn').click();
@@ -68,6 +71,7 @@ test('free practice compares immutable answers on desktop and mobile without ass
     await expect(answer).toContainText('Light bends in water');
     expect((await solution.boundingBox())!.x).toBeGreaterThan((await answer.boundingBox())!.x);
     await page.getByText(/^(查看原题|Show original question)$/).click();
+    await expect(page.getByTestId('subpage-report').getByRole('listitem').filter({ hasText: 'Optical mechanism' })).toHaveText('Optical mechanism');
     await expect(page.getByText('Explain how rainbows form.', { exact: true }).last()).toBeVisible();
     await page.setViewportSize({ width: 390, height: 844 });
     expect((await solution.boundingBox())!.y).toBeGreaterThan((await answer.boundingBox())!.y);

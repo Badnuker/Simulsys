@@ -50,6 +50,9 @@ body:has(.subjective-workspace[data-full="true"], .subjective-markdown[data-expa
 .subjective-pane > [role="tablist"] { padding: 4px 8px 0; border-bottom: 1px solid var(--border); }
 .subjective-pane > [role="tablist"] .va-subtab { padding: 9px 8px; }
 .subjective-markdown { gap: 8px; }
+.rubric-editor, .rubric-item { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.rubric-item [draggable] { cursor: grab; }
+.rubric-points { width: 8rem; }
 .subjective-markdown textarea { resize: vertical; min-height: 7rem; line-height: 1.65; }
 .subjective-markdown[data-expanded="true"] textarea { flex: 1; }
 .subjective-split {

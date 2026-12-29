@@ -106,7 +106,7 @@ func TestSubjectiveReview_SelfReviewAndAwaitingCancellation(t *testing.T) {
 	own := submitSubjective(t, e.stuTA, item, "two words")
 	waitForEvaluationStatus(t, e.inst1, own, "AwaitingReview")
 	reviews := "/api/v1/evaluations/" + own.Evaluation.ID.String() + "/reviews"
-	initial := json.RawMessage(`{"kind":"initial_review","normalized_score":0.5,"internal_note":"staff only"}`)
+	initial := json.RawMessage(`{"kind":"initial_review","normalized_score":0.5,"score_item_scores":[{"score_item_id":"a","score":2,"max_score":4},{"score_item_id":"b","score":3,"max_score":6}],"internal_note":"staff only"}`)
 	responseJSON(t, e.stuTA.DoJSON(t, http.MethodPost, reviews, initial), http.StatusForbidden, nil)
 	other := submitSubjective(t, e.stuA, item, "two words")
 	waitForEvaluationStatus(t, e.inst1, other, "AwaitingReview")
@@ -132,12 +132,12 @@ func TestSubjectiveReview_SelfReviewAndAwaitingCancellation(t *testing.T) {
 	}
 	responseJSON(t, e.stuTA.DoJSON(t, http.MethodGet, reviews, nil), http.StatusForbidden, nil)
 	grant("manager")
-	self := postReview(t, e.stuTA, reviews, json.RawMessage(`{"kind":"score_override","normalized_score":0.6000000001,"score_item_scores":[{"score_item_id":"a","score":4,"max_score":4},{"score_item_id":"b","score":2,"max_score":6}],"waive_late_penalty":true}`))
+	self := postReview(t, e.stuTA, reviews, json.RawMessage(`{"kind":"score_override","normalized_score":0.6,"score_item_scores":[{"score_item_id":"a","score":4,"max_score":4},{"score_item_id":"b","score":2,"max_score":6}],"waive_late_penalty":true}`))
 	if !self.SelfReview || !self.WaiveLatePenalty {
 		t.Fatalf("manager self-review not durably marked: %+v", self)
 	}
 	view := getAssessmentEvaluation(t, e.stuTA.DoJSON(t, http.MethodGet, "/api/v1/evaluations/"+own.Evaluation.ID.String(), nil))
-	if view.Report == nil || view.Report.ScoreOverriddenBy != nil || view.Report.NormalizedScore == nil || *view.Report.NormalizedScore != 0.6000000001 || len(view.Report.ScoreItems) != 2 || view.Report.ScoreItems[0].Score == nil || *view.Report.ScoreItems[0].Score != 4 {
+	if view.Report == nil || view.Report.ScoreOverriddenBy != nil || view.Report.NormalizedScore == nil || *view.Report.NormalizedScore != 0.6 || len(view.Report.ScoreItems) != 2 || view.Report.ScoreItems[0].Score == nil || *view.Report.ScoreItems[0].Score != 4 {
 		t.Fatalf("new complete Rubric did not replace draft: %+v", view.Report)
 	}
 

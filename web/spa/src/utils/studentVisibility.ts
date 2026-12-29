@@ -29,12 +29,25 @@ function resolveRef(
   return { ...resolved, ...schema, $ref: undefined };
 }
 
-function visibleProperty(schema: Record<string, unknown>, data: Record<string, unknown>): boolean {
+function visibleProperty(schema: Record<string, unknown>, data: Record<string, unknown>, rootData: Record<string, unknown>): boolean {
   if (schema['x-student-visible'] !== true) return false;
   if (!('x-student-visible-when' in schema)) return true;
   const conditions = schema['x-student-visible-when'];
   return isPlainObject(conditions) && Object.keys(conditions).length > 0 &&
-    Object.entries(conditions).every(([key, mode]) => typeof mode === 'string' && data[key] === mode);
+    Object.entries(conditions).every(([key, mode]) => {
+      let actual = data[key];
+      if (key.startsWith('/')) {
+        actual = rootData;
+        for (const part of key.slice(1).split('/')) {
+          if (!isPlainObject(actual)) return false;
+          actual = actual[part.replace(/~1/g, '/').replace(/~0/g, '~')];
+        }
+      }
+      if (typeof actual !== 'string') return false;
+      return Array.isArray(mode)
+        ? mode.every(value => typeof value === 'string') && mode.includes(actual)
+        : mode === actual;
+    });
 }
 
 function collectProperties(
@@ -64,6 +77,7 @@ function collectProperties(
 
 function projectValue(
   root: Record<string, unknown>,
+  rootData: Record<string, unknown>,
   schema: Record<string, unknown>,
   data: unknown,
   path: string,
@@ -83,7 +97,7 @@ function projectValue(
     const itemsOut: unknown[] = [];
     for (const elem of data) {
       if (isPlainObject(elem)) {
-        itemsOut.push(projectObject(root, itemSchema, elem, `${path}[]`, stripped, depth + 1));
+        itemsOut.push(projectObject(root, rootData, itemSchema, elem, `${path}[]`, stripped, depth + 1));
       } else {
         itemsOut.push(elem);
       }
@@ -98,7 +112,7 @@ function projectValue(
     }
     return {
       keep: true,
-      value: projectObject(root, resolved, data, path, stripped, depth + 1),
+      value: projectObject(root, rootData, resolved, data, path, stripped, depth + 1),
     };
   }
 
@@ -107,6 +121,7 @@ function projectValue(
 
 function projectObject(
   root: Record<string, unknown>,
+  rootData: Record<string, unknown>,
   schema: Record<string, unknown>,
   data: Record<string, unknown>,
   prefix: string,
@@ -122,8 +137,8 @@ function projectObject(
     if (!rawPropSchema) {
       if (isPlainObject(schema.additionalProperties)) {
         const addResolved = resolveRef(root, schema.additionalProperties, depth + 1);
-        if (visibleProperty(addResolved, data)) {
-          const res = projectValue(root, addResolved, val, fieldPath, stripped, depth + 1);
+        if (visibleProperty(addResolved, data, rootData)) {
+          const res = projectValue(root, rootData, addResolved, val, fieldPath, stripped, depth + 1);
           if (res.keep) out[key] = res.value;
           continue;
         }
@@ -133,12 +148,12 @@ function projectObject(
     }
 
     const resolvedProp = resolveRef(root, rawPropSchema, depth + 1);
-    if (!visibleProperty(resolvedProp, data)) {
+    if (!visibleProperty(resolvedProp, data, rootData)) {
       stripped.add(fieldPath);
       continue;
     }
 
-    const res = projectValue(root, resolvedProp, val, fieldPath, stripped, depth + 1);
+    const res = projectValue(root, rootData, resolvedProp, val, fieldPath, stripped, depth + 1);
     if (res.keep) {
       out[key] = res.value;
     }
@@ -162,7 +177,7 @@ export function projectStudentVisible(
   }
   const stripped = new Set<string>();
   const resolvedRoot = resolveRef(schema, schema, 0);
-  const projected = projectObject(schema, resolvedRoot, data, '', stripped, 0);
+  const projected = projectObject(schema, data, resolvedRoot, data, '', stripped, 0);
   return {
     projected,
     strippedPaths: Array.from(stripped).sort(),

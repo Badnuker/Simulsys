@@ -167,7 +167,7 @@ func ProjectStudentVisible(schemaJSON, dataJSON []byte) ([]byte, error) {
 		return nil, fmt.Errorf("decode data JSON: %w", err)
 	}
 
-	p := &projector{root: rootMap}
+	p := &projector{root: rootMap, data: dataVal}
 	projected := p.projectRoot(rootMap, dataVal)
 	if projected == nil {
 		return []byte("{}"), nil
@@ -181,6 +181,7 @@ func ProjectStudentVisible(schemaJSON, dataJSON []byte) ([]byte, error) {
 
 type projector struct {
 	root map[string]any
+	data any
 }
 
 func (p *projector) projectRoot(schema map[string]any, data any) any {
@@ -200,9 +201,9 @@ func (p *projector) projectRoot(schema map[string]any, data any) any {
 	return map[string]any{}
 }
 
-// A field may additionally require a sibling mode. This can only narrow
-// visibility; malformed conditions or missing modes never reveal a value.
-func visibleProperty(schema, data map[string]any) bool {
+// Conditions require a sibling or an absolute data pointer to match a mode
+// or list of modes. Missing values and malformed conditions fail closed.
+func (p *projector) visibleProperty(schema, data map[string]any) bool {
 	if !hasStudentVisibleTrue(schema) {
 		return false
 	}
@@ -215,8 +216,27 @@ func visibleProperty(schema, data map[string]any) bool {
 		return false
 	}
 	for key, val := range conditions {
-		mode, ok := val.(string)
-		if !ok || data[key] != mode {
+		actual := data[key]
+		if strings.HasPrefix(key, "/") {
+			actual = lookupPointer(p.data, key[1:])
+		}
+		mode, ok := actual.(string)
+		if !ok {
+			return false
+		}
+		if modes, ok := val.([]any); ok {
+			matched := false
+			for _, allowed := range modes {
+				s, ok := allowed.(string)
+				if !ok {
+					return false
+				}
+				matched = matched || mode == s
+			}
+			if !matched {
+				return false
+			}
+		} else if mode != val {
 			return false
 		}
 	}
@@ -237,7 +257,7 @@ func (p *projector) projectObjectChildren(schema map[string]any, data map[string
 			// Check additionalProperties ONLY if it is a schema explicitly annotated x-student-visible: true.
 			if addSchema, ok := schema["additionalProperties"].(map[string]any); ok {
 				addResolved := p.resolve(addSchema, depth+1)
-				if addResolved != nil && visibleProperty(addResolved, data) {
+				if addResolved != nil && p.visibleProperty(addResolved, data) {
 					if projectedVal, keep := p.projectValue(addResolved, val, depth+1); keep {
 						out[key] = projectedVal
 					}
@@ -247,7 +267,7 @@ func (p *projector) projectObjectChildren(schema map[string]any, data map[string
 		}
 
 		resolvedProp := p.resolve(propSchema, depth+1)
-		if resolvedProp == nil || !visibleProperty(resolvedProp, data) {
+		if resolvedProp == nil || !p.visibleProperty(resolvedProp, data) {
 			continue
 		}
 		if projectedVal, keep := p.projectValue(resolvedProp, val, depth+1); keep {
@@ -362,7 +382,7 @@ func (p *projector) resolve(schema map[string]any, depth int) map[string]any {
 	if !ok || !strings.HasPrefix(refStr, "#/") {
 		return schema
 	}
-	target := p.lookupPointer(strings.TrimPrefix(refStr, "#/"))
+	target, _ := lookupPointer(p.root, strings.TrimPrefix(refStr, "#/")).(map[string]any)
 	if target == nil {
 		return schema
 	}
@@ -384,12 +404,11 @@ func (p *projector) resolve(schema map[string]any, depth int) map[string]any {
 	return merged
 }
 
-func (p *projector) lookupPointer(ptr string) map[string]any {
+func lookupPointer(cur any, ptr string) any {
 	if ptr == "" {
-		return p.root
+		return cur
 	}
 	parts := strings.Split(ptr, "/")
-	var cur any = p.root
 	for _, rawSeg := range parts {
 		seg := strings.ReplaceAll(strings.ReplaceAll(rawSeg, "~1", "/"), "~0", "~")
 		m, ok := cur.(map[string]any)
@@ -401,8 +420,7 @@ func (p *projector) lookupPointer(ptr string) map[string]any {
 			return nil
 		}
 	}
-	res, _ := cur.(map[string]any)
-	return res
+	return cur
 }
 
 func hasStudentVisibleTrue(schema map[string]any) bool {

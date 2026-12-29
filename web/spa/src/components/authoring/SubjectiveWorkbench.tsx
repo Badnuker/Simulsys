@@ -4,6 +4,7 @@ import type { SubjectivePublicConfig } from '../../types/api';
 import { answerModeLabels } from '../../utils/subjectiveAuthoring';
 import type { SubjectiveIssue } from '../../utils/subjectivePublish';
 import { SafeMarkdown } from '../widgets/SafeMarkdown';
+import { PublicRubric } from '../widgets/PublicRubric';
 import { SubjectiveEditor, type SubjectiveEditorProps } from './SubjectiveEditor';
 
 interface Props extends SubjectiveEditorProps {
@@ -47,7 +48,7 @@ export function SubjectiveWorkbench({ visible, ...editor }: Props) {
                 setTarget({ issue });
               }}>
               {issue.warning && `${t('authoring.subjective.warning')}: `}
-              {issue.label && `${t(issue.label)}: `}{t(issue.message)}
+              {issue.label && <>{t(issue.label)}{issue.itemNumber && ` ${issue.itemNumber}`}: </>}{t(issue.message)}
             </button>
           ))}
         </section>
@@ -71,6 +72,7 @@ export function SubjectiveWorkbench({ visible, ...editor }: Props) {
           <div className="subjective-scroll">
             <h2>{editor.title}</h2>
             <SafeMarkdown content={editor.statementMd} />
+            <PublicRubric config={visible} />
             {visible.answer_mode && <strong>{t(answerModeLabels[visible.answer_mode])}</strong>}
             {(visible.min_words != null || visible.max_words != null) &&
               <p>{t('problems.wordLimit')}: {visible.min_words ?? 0} – {visible.max_words ?? '∞'}</p>}

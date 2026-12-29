@@ -293,23 +293,22 @@ func reviewScore(rules manualgrading.Rules, input ReviewInput) (float64, []store
 	if input.Score != nil || input.NormalizedScore == nil || !scoreWithin(*input.NormalizedScore, 1) {
 		return 0, nil, fmt.Errorf("%w: normalized_score must be in [0, 1]", ErrInvalidInput)
 	}
-	if input.ScoreItemScores == nil {
+	if input.ScoreItemScores == nil && (rules.Mode != manualgrading.Analytic || input.Kind == store.ReviewKindOverride) {
 		return *input.NormalizedScore, nil, nil
 	}
-	detail, err := validateReviewRubric(rules.Rubric, input.ScoreItemScores, *input.NormalizedScore)
-	return *input.NormalizedScore, detail, err
+	return validateReviewRubric(rules.Rubric, input.ScoreItemScores, *input.NormalizedScore)
 }
 
 func scoreWithin(score, max float64) bool { return score >= 0 && score <= max }
 
-func validateReviewRubric(rubric []manualgrading.Item, given []ReviewScoreInput, normalized float64) ([]store.ReviewScoreItem, error) {
+func validateReviewRubric(rubric []manualgrading.Item, given []ReviewScoreInput, normalized float64) (float64, []store.ReviewScoreItem, error) {
 	if len(rubric) == 0 || len(given) != len(rubric) {
-		return nil, fmt.Errorf("%w: score_item_scores must cover the frozen Rubric exactly", ErrInvalidInput)
+		return 0, nil, fmt.Errorf("%w: score_item_scores must cover the frozen Rubric exactly", ErrInvalidInput)
 	}
 	byID := make(map[string]ReviewScoreInput, len(given))
 	for _, item := range given {
 		if _, dup := byID[item.ScoreItemID]; dup {
-			return nil, fmt.Errorf("%w: duplicate score_item_id %q", ErrInvalidInput, item.ScoreItemID)
+			return 0, nil, fmt.Errorf("%w: duplicate score_item_id %q", ErrInvalidInput, item.ScoreItemID)
 		}
 		byID[item.ScoreItemID] = item
 	}
@@ -317,19 +316,19 @@ func validateReviewRubric(rubric []manualgrading.Item, given []ReviewScoreInput,
 	var score, possible float64
 	for _, frozen := range rubric {
 		item, exists := byID[frozen.ID]
-		if !exists || frozen.MaxPoints <= 0 || item.MaxScore != frozen.MaxPoints || item.Score == nil || !scoreWithin(*item.Score, frozen.MaxPoints) {
-			return nil, fmt.Errorf("%w: invalid score or frozen max_score for Rubric item %q", ErrInvalidInput, frozen.ID)
+		if !exists || frozen.MaxPoints <= 0 || item.MaxScore != frozen.MaxPoints || item.Score == nil || !manualgrading.ValidPoints(*item.Score) || *item.Score > frozen.MaxPoints {
+			return 0, nil, fmt.Errorf("%w: invalid score or frozen max_score for Rubric item %q", ErrInvalidInput, frozen.ID)
 		}
 		delete(byID, frozen.ID)
 		detail = append(detail, store.ReviewScoreItem{ScoreItemID: frozen.ID, Score: *item.Score, MaxScore: frozen.MaxPoints, Comment: item.Comment})
-		score += *item.Score
-		possible += frozen.MaxPoints
+		score += math.Round(*item.Score * 100)
+		possible += math.Round(frozen.MaxPoints * 100)
 	}
-	const tolerance = 1e-9
-	if possible <= 0 || math.IsInf(possible, 0) || math.Abs(score/possible-normalized) > tolerance {
-		return nil, fmt.Errorf("%w: normalized_score does not match the frozen Rubric total", ErrInvalidInput)
+	rate := score / possible
+	if possible <= 0 || math.IsInf(possible, 0) || math.Abs(rate-normalized) > 1e-12 {
+		return 0, nil, fmt.Errorf("%w: normalized_score does not match the frozen Rubric total", ErrInvalidInput)
 	}
-	return detail, nil
+	return rate, detail, nil
 }
 
 func (s *SubmissionService) applyReviewReport(ctx context.Context, ev store.Evaluation, sub store.Submission, report *gradereport.GradeReport) error {

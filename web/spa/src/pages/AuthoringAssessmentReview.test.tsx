@@ -9,7 +9,7 @@ import { CountdownProvider } from '../contexts/CountdownContext';
 import { LocaleProvider } from '../contexts/LocaleContext';
 import { ThemeProvider } from '../contexts/ThemeContext';
 import type { AssessmentRole, GlobalRole } from '../types/api';
-import { canWaiveLatePenalty, validateRubricConsistency } from '../utils/reviewValidation';
+import { canWaiveLatePenalty } from '../utils/reviewValidation';
 import { projectStudentVisible } from '../utils/studentVisibility';
 import { AssessmentDetailPage } from './AssessmentDetailPage';
 import { deferredResponse } from '../test/deferred-response';
@@ -23,37 +23,6 @@ function jsonResp(body: unknown, status = 200) {
 }
 
 describe('Authoring validation and projection', () => {
-  it('validates Rubric score_item_scores sum against normalized_score', () => {
-    const rubric = [
-      { id: 'r1', label: 'Clarity', max_points: 10 },
-      { id: 'r2', label: 'Proof', max_points: 10 },
-    ];
-    const mismatched = validateRubricConsistency(
-      rubric,
-      [
-        { score_item_id: 'r1', score: 8, max_score: 10 },
-        { score_item_id: 'r2', score: 7, max_score: 10 },
-      ],
-      0.9,
-    );
-    expect(mismatched.valid).toBe(false);
-    expect(mismatched.mismatch).toBe(true);
-    expect(mismatched.sum).toBe(15);
-    expect(mismatched.maxTotal).toBe(20);
-    expect(mismatched.expectedNormalized).toBeCloseTo(0.75);
-
-    const matched = validateRubricConsistency(
-      rubric,
-      [
-        { score_item_id: 'r1', score: 8, max_score: 10 },
-        { score_item_id: 'r2', score: 7, max_score: 10 },
-      ],
-      0.75,
-    );
-    expect(matched.valid).toBe(true);
-    expect(matched.mismatch).toBe(false);
-  });
-
   it('enforces waive_late_penalty role boundary (Admin or Assessment Manager only)', () => {
     expect(canWaiveLatePenalty('admin', [])).toBe(true);
     expect(canWaiveLatePenalty('instructor', ['manager'])).toBe(true);
@@ -145,7 +114,7 @@ describe('ReviewWorkbenchPage (Rubric sum, waive_late_penalty visibility, self-r
       if (url === '/api/v1/assessments/a-1') {
         return jsonResp({
           assessment: { id: 'a-1', title: 'Midterm' },
-          items: [],
+          items: [{ id: 'item-1', max_points: 25 }],
           my_roles: opts.assessmentRoles,
           my_attempt: null,
         });
@@ -260,24 +229,19 @@ describe('ReviewWorkbenchPage (Rubric sum, waive_late_penalty visibility, self-r
       submissionUserId: 'u-stu',
     });
 
-    await waitFor(() => {
-      expect(screen.getByLabelText('rubric-score-r1')).toBeInTheDocument();
-    });
-
-    // Non-manager Assessment Grader MUST NOT see waive_late_penalty.
+    const first = await screen.findByRole('spinbutton', { name: /Clarity/ });
+    const second = screen.getByRole('spinbutton', { name: /Accuracy/ });
     expect(screen.queryByTestId('waive-late-penalty-control')).not.toBeInTheDocument();
-
-    // Change r1 from 10 to 5 (sum = 15/20 = 0.75) while normalized_score remains 1 -> mismatch blocks submit.
-    fireEvent.change(screen.getByLabelText('rubric-score-r1'), { target: { value: '5' } });
-    expect(screen.getByTestId('rubric-mismatch-error')).toBeInTheDocument();
+    expect(first).toHaveValue(null);
+    fireEvent.change(first, { target: { value: '5' } });
     expect(screen.getByTestId('submit-review-btn')).toBeDisabled();
-
-    // Update normalized_score to 0.75 -> mismatch clears and submit is enabled.
-    fireEvent.change(screen.getByTestId('review-normalized-score-input'), {
-      target: { value: '0.75' },
-    });
-    expect(screen.queryByTestId('rubric-mismatch-error')).not.toBeInTheDocument();
-    expect(screen.getByTestId('submit-review-btn')).not.toBeDisabled();
+    fireEvent.change(second, { target: { value: '0.001' } });
+    expect(screen.getByTestId('submit-review-btn')).toBeDisabled();
+    fireEvent.change(second, { target: { value: '0' } });
+    expect(screen.getByText(/6.25 \/ 25/)).toBeVisible();
+    expect(screen.getByTestId('submit-review-btn')).toBeEnabled();
+    fireEvent.change(first, { target: { value: '' } });
+    expect(screen.getByTestId('submit-review-btn')).toBeDisabled();
   });
 
   it('shows waive_late_penalty for Assessment Manager', async () => {

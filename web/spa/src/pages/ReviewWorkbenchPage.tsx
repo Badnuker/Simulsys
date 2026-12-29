@@ -8,6 +8,7 @@ import { SafeMarkdown } from '../components/widgets/SafeMarkdown';
 import { useAuth } from '../contexts/AuthContext';
 import { useLocale } from '../contexts/LocaleContext';
 import type {
+  AssessmentItem,
   AssessmentRole,
   AssessmentSummary,
   EvaluationView,
@@ -16,13 +17,13 @@ import type {
   PluginUIDescriptor,
   ReviewKind,
   ReviewRecord,
-  ReviewScoreItem,
   ManualGrading,
   SubmissionView,
 } from '../types/api';
 import { formatBytes, formatDateTime, formatNormalizedScore, shortId, verdictBadgeClass } from '../utils/format';
-import { canWaiveLatePenalty, validateRubricConsistency } from '../utils/reviewValidation';
-import { validPoints, type SubjectiveDraft } from '../utils/subjectiveAuthoring';
+import { canWaiveLatePenalty, reviewScore, startReviewScore } from '../utils/reviewValidation';
+import type { SubjectiveDraft } from '../utils/subjectiveAuthoring';
+import { ReviewScoreFields } from '../components/widgets/ReviewScoreFields';
 
 export function ReviewWorkbenchPage() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -47,14 +48,9 @@ export function ReviewWorkbenchPage() {
   const [reviewHistory, setReviewHistory] = useState<ReviewRecord[]>([]);
   const [grading, setGrading] = useState<ManualGrading>();
   const referenceAnswer = grading?.reference_answer_md;
-  const rubric = useMemo(() => grading?.mode === 'analytic' ? grading.rubric ?? [] : [], [grading]);
-  const holistic = grading?.mode === 'holistic';
-  const [scoreText, setScoreText] = useState('');
-
-  // Host-owned Review Record form state
+  const [items, setItems] = useState<AssessmentItem[]>([]);
   const [kind, setKind] = useState<ReviewKind>('initial_review');
-  const [rubricScores, setRubricScores] = useState<Record<string, { score: string; comment: string }>>({});
-  const [normalizedScoreText, setNormalizedScoreText] = useState('1.00');
+  const [scoreDraft, setScoreDraft] = useState(() => startReviewScore());
   const [comment, setComment] = useState('');
   const [internalNote, setInternalNote] = useState('');
   const [waiveLatePenalty, setWaiveLatePenalty] = useState(false);
@@ -109,6 +105,7 @@ export function ReviewWorkbenchPage() {
         }),
       ]);
       setMyRoles(detailRes.my_roles ?? []);
+      setItems(detailRes.items);
       const list = subsRes.submissions ?? [];
       setQueue(list);
       if (list.length > 0 && !list.some((s) => s.id === selectedSubId)) {
@@ -130,13 +127,7 @@ export function ReviewWorkbenchPage() {
   function selectGrading(config: SubjectiveDraft | undefined, score?: number | null) {
     const rules = config?.manual_grading;
     setGrading(rules);
-    setScoreText(rules?.mode === 'holistic' && rules.max_points && score != null
-      ? String(Math.round(score * rules.max_points * 100) / 100) : '');
-    const entries: Record<string, { score: string; comment: string }> = {};
-    if (rules?.mode === 'analytic') {
-      for (const item of rules.rubric ?? []) entries[item.id] = { score: String(item.max_points), comment: '' };
-    }
-    setRubricScores(entries);
+    setScoreDraft(startReviewScore(rules, score));
   }
 
   // The Assessment Item supplies the frozen revision, including private grading rules.
@@ -202,21 +193,11 @@ export function ReviewWorkbenchPage() {
           setKind(
             awaitingMember.status === 'AwaitingReview' ? 'initial_review' : 'score_override',
           );
-          setNormalizedScoreText(
-            awaitingMember.effective_normalized_score != null
-              ? awaitingMember.effective_normalized_score.toFixed(4).replace(/\.?0+$/, '')
-              : '1',
-          );
         } else {
           setSelectedMemberId('');
           setKind(ev?.status === 'AwaitingReview' ? 'initial_review' : 'score_override');
 
           selectGrading(itemRev?.problem_config, ev?.effective_normalized_score);
-          setNormalizedScoreText(
-            ev?.effective_normalized_score != null
-              ? ev.effective_normalized_score.toFixed(4).replace(/\.?0+$/, '')
-              : '1',
-          );
         }
         setComment('');
         setInternalNote('');
@@ -260,47 +241,15 @@ export function ReviewWorkbenchPage() {
     const memberDef = itemGroupMembers.find((gm) => gm.member_id === member.member_id);
     selectGrading(memberDef?.problem_config, member.effective_normalized_score);
     setKind(member.status === 'AwaitingReview' ? 'initial_review' : 'score_override');
-    setNormalizedScoreText(
-      member.effective_normalized_score != null
-        ? member.effective_normalized_score.toFixed(4).replace(/\.?0+$/, '')
-        : '1',
-    );
     setComment('');
     setInternalNote('');
   }
 
-  const builtScoreItems: ReviewScoreItem[] = useMemo(
-    () =>
-      rubric.map((r) => ({
-        score_item_id: r.id,
-        score: Number(rubricScores[r.id]?.score ?? ''),
-        max_score: r.max_points,
-        comment: rubricScores[r.id]?.comment || '',
-      })),
-    [rubric, rubricScores],
-  );
-
-  const parsedNormalizedScore = Number(normalizedScoreText);
-  const rubricValidation = useMemo(
-    () => validateRubricConsistency(rubric, builtScoreItems, parsedNormalizedScore),
-    [rubric, builtScoreItems, parsedNormalizedScore],
-  );
-
-  const score = Number(scoreText);
-  const scoreValid = holistic
-    ? scoreText !== '' && validPoints(score) && grading.max_points != null && score <= grading.max_points
-    : rubricValidation.valid;
-
-  function handleSyncNormalizedFromRubric() {
-    if (rubricValidation.expectedNormalized !== null) {
-      setNormalizedScoreText(
-        rubricValidation.expectedNormalized.toFixed(6).replace(/\.?0+$/, ''),
-      );
-    }
-  }
+  const points = selectedMemberEval?.points ?? items.find(item => item.id === selectedSub?.assessment_item_id)?.max_points;
+  const result = useMemo(() => reviewScore(grading, kind, scoreDraft), [grading, kind, scoreDraft]);
 
   async function handleSubmitReview() {
-    if (!selectedEval || isSelfSubmission || !scoreValid || submitting) return;
+    if (!selectedEval || isSelfSubmission || !result.payload || submitting) return;
     setSubmitting(true);
     setError(null);
     setNotice(null);
@@ -312,10 +261,7 @@ export function ReviewWorkbenchPage() {
             ? (selectedMemberEval.next_review_seq ?? 0)
             : undefined,
         kind,
-        ...(holistic ? { score } : {
-          normalized_score: parsedNormalizedScore,
-          score_item_scores: rubric.length > 0 ? builtScoreItems : undefined,
-        }),
+        ...result.payload,
         comment,
         internal_note: internalNote,
         waive_late_penalty: allowWaiveLate ? waiveLatePenalty : false,
@@ -327,14 +273,9 @@ export function ReviewWorkbenchPage() {
       ]);
       setSelectedEval(evRes.evaluation);
       setReviewHistory(revRes.reviews ?? []);
-      if (evRes.evaluation.member_evaluations && evRes.evaluation.member_evaluations.length > 0) {
-        const updatedMember = evRes.evaluation.member_evaluations.find(
-          (m) => m.member_id === selectedMemberId,
-        );
-        if (updatedMember) {
-          setKind(updatedMember.status === 'AwaitingReview' ? 'initial_review' : 'score_override');
-        }
-      }
+      const reviewed = evRes.evaluation.member_evaluations?.find(m => m.member_id === selectedMemberId) ?? evRes.evaluation;
+      setKind(reviewed.status === 'AwaitingReview' ? 'initial_review' : 'score_override');
+      setScoreDraft(startReviewScore(grading, reviewed.effective_normalized_score));
       await loadQueue();
     } catch (err) {
       setError(err instanceof Error ? err.message : t('common.unknownError'));
@@ -686,156 +627,9 @@ export function ReviewWorkbenchPage() {
                   </div>
                 )}
 
-                <label>
-                  <div style={{ fontSize: '12.5px', fontWeight: 600, marginBottom: '4px' }}>
-                    {t('review.kindLabel')}
-                  </div>
-                  <select
-                    className="input"
-                    value={kind}
-                    disabled={isSelfSubmission}
-                    onChange={(e) => setKind(e.target.value as ReviewKind)}
-                  >
-                    <option value="initial_review">{t('review.kindInitial')}</option>
-                    <option value="score_override">{t('review.kindOverride')}</option>
-                  </select>
-                </label>
-
-                {/* Rubric Item Scores */}
-                {rubric.length > 0 && (
-                  <div
-                    style={{
-                      border: '1px solid var(--border)',
-                      borderRadius: 'var(--radius-sm)',
-                      padding: '10px',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: '10px',
-                    }}
-                  >
-                    <div
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                      }}
-                    >
-                      <strong style={{ fontSize: '13.5px' }}>{t('review.rubricSectionTitle')}</strong>
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        disabled={isSelfSubmission}
-                        onClick={handleSyncNormalizedFromRubric}
-                      >
-                        {t('review.rubricSyncBtn')}
-                      </button>
-                    </div>
-
-                    {rubric.map((r) => {
-                      const entry = rubricScores[r.id] ?? { score: '', comment: '' };
-                      const itemErr = rubricValidation.itemErrors[r.id];
-                      return (
-                        <div
-                          key={r.id}
-                          style={{
-                            display: 'flex',
-                            flexDirection: 'column',
-                            gap: '4px',
-                            paddingBottom: '8px',
-                            borderBottom: '1px solid var(--border)',
-                          }}
-                        >
-                          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13px' }}>
-                            <span>
-                              <strong>{r.label}</strong> <code className="mono">({r.id})</code>
-                            </span>
-                            <span className="mono">max {r.max_points}</span>
-                          </div>
-                          <div style={{ display: 'flex', gap: '8px' }}>
-                            <input
-                              type="number"
-                              step="0.5"
-                              min="0"
-                              max={r.max_points}
-                              aria-label={`rubric-score-${r.id}`}
-                              className="input mono"
-                              style={{ width: '96px' }}
-                              disabled={isSelfSubmission}
-                              value={entry.score}
-                              onChange={(e) =>
-                                setRubricScores((prev) => ({
-                                  ...prev,
-                                  [r.id]: { ...entry, score: e.target.value },
-                                }))
-                              }
-                            />
-                            <input
-                              className="input"
-                              placeholder={t('review.rubricItemCommentPlaceholder')}
-                              disabled={isSelfSubmission}
-                              value={entry.comment}
-                              onChange={(e) =>
-                                setRubricScores((prev) => ({
-                                  ...prev,
-                                  [r.id]: { ...entry, comment: e.target.value },
-                                }))
-                              }
-                            />
-                          </div>
-                          {itemErr && (
-                            <div style={{ fontSize: '12px', color: 'var(--err)' }}>
-                              {t('review.rubricItemOutOfRange')}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-
-                    <div style={{ fontSize: '12.5px', color: 'var(--text-soft)' }}>
-                      {t('review.rubricSumLabel')}:{' '}
-                      <strong className="mono">
-                        {rubricValidation.sum} / {rubricValidation.maxTotal}
-                      </strong>
-                      {rubricValidation.expectedNormalized !== null && (
-                        <>
-                          {' '}
-                          · {t('review.rubricExpectedLabel')}:{' '}
-                          <strong className="mono">
-                            {rubricValidation.expectedNormalized.toFixed(4)}
-                          </strong>
-                        </>
-                      )}
-                    </div>
-
-                    {rubricValidation.mismatch && (
-                      <div className="alert alert-err" data-testid="rubric-mismatch-error" role="alert">
-                        {t('review.rubricMismatchError')}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {holistic ? <label>
-                  {t('authoring.subjective.score')} / {grading.max_points}
-                  <input className="input mono" type="number" min="0" max={grading.max_points ?? undefined} step="0.01"
-                    disabled={isSelfSubmission} value={scoreText} onChange={event => setScoreText(event.target.value)} />
-                  {!!scoreText && !scoreValid && <span role="alert">{t('authoring.subjective.invalidScore')}</span>}
-                </label> : <label>
-                  <div style={{ fontSize: '12.5px', fontWeight: 600, marginBottom: '4px' }}>
-                    {t('review.normalizedScoreLabel')} (0.0 – 1.0)
-                  </div>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    max="1"
-                    data-testid="review-normalized-score-input"
-                    className="input mono"
-                    disabled={isSelfSubmission}
-                    value={normalizedScoreText}
-                    onChange={(e) => setNormalizedScoreText(e.target.value)}
-                  />
-                </label>}
+                <strong>{t(kind === 'initial_review' ? 'review.kindInitial' : 'review.kindOverride')}</strong>
+                <ReviewScoreFields grading={grading} kind={kind} points={points} disabled={isSelfSubmission}
+                  draft={scoreDraft} onChange={setScoreDraft} result={result} />
 
                 <label>
                   <div style={{ fontSize: '12.5px', fontWeight: 600, marginBottom: '4px' }}>
@@ -930,10 +724,13 @@ export function ReviewWorkbenchPage() {
                             </strong>
                             <span className="mono">{formatNormalizedScore(rec.normalized_score)}</span>
                           </div>
+                          {rec.score_item_scores?.map(line => <div key={line.score_item_id}>
+                            {grading?.rubric?.find(item => item.id === line.score_item_id)?.label ?? line.score_item_id}: {line.score} / {line.max_score} {line.comment}
+                          </div>)}
                           {rec.comment && <div>{rec.comment}</div>}
                           {rec.internal_note && (
                             <div style={{ color: 'var(--text-soft)' }}>
-                              [internal] {rec.internal_note}
+                              {t('review.internalNoteLabel')}: {rec.internal_note}
                             </div>
                           )}
                         </div>
@@ -954,7 +751,7 @@ export function ReviewWorkbenchPage() {
                 !selectedSub ||
                 !selectedEval ||
                 isSelfSubmission ||
-                !scoreValid ||
+                !result.payload ||
                 submitting
               }
               onClick={() => void handleSubmitReview()}

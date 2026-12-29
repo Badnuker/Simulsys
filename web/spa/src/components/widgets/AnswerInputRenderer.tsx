@@ -13,6 +13,7 @@ import { CodeEditorWidget } from './CodeEditorWidget';
 import { hasInlineFillBlanks } from './FillBlankInlineStem';
 import { FormWidget } from './FormWidget';
 import { MarkdownEditorWidget } from './MarkdownEditorWidget';
+import { PublicRubric } from './PublicRubric';
 import { SafeMarkdown } from './SafeMarkdown';
 
 export interface AnswerInputRendererProps {
@@ -174,6 +175,7 @@ export function AnswerInputRenderer({
       statementMd={showStatement && !inline ? statementMd : undefined}
       onClear={readOnly || embedded ? undefined : onClear}
     >
+      {widget === 'markdown_editor' && <PublicRubric config={subjectiveConfig} />}
       {control}
       {showAttachments && (
         <AttachmentUploaderWidget

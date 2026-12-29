@@ -3,6 +3,7 @@ import { useLocale } from '../../contexts/LocaleContext';
 import type { GradeReport, SubmissionView } from '../../types/api';
 import { formatBytes } from '../../utils/format';
 import { SafeMarkdown } from './SafeMarkdown';
+import { PublicRubric } from './PublicRubric';
 
 export function SelfCheckComparison({ submission, report }: { submission: SubmissionView; report: GradeReport }) {
   const { t } = useLocale();
@@ -17,6 +18,7 @@ export function SelfCheckComparison({ submission, report }: { submission: Submis
       <details className="card card-pad">
         <summary>{t('selfCheck.question')}</summary>
         <SafeMarkdown content={paper.statement_md} />
+        <PublicRubric config={paper.public_problem_config} />
       </details>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 340px), 1fr))', gap: '16px', overflowWrap: 'anywhere' }}>
         <section aria-label={ownLabel} className="card card-pad">

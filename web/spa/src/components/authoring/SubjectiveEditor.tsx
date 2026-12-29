@@ -1,4 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { RubricEditor } from './RubricEditor';
 import { useLocale } from '../../contexts/LocaleContext';
 import type { ManualGrading } from '../../types/api';
 import { firstMarkdownTitle } from '../../utils/safeMarkdown';
@@ -121,22 +122,7 @@ export function SubjectiveEditor({
         )}
         {!config.show_reference_in_practice && hint('reference')}
         <p>{t('authoring.subjective.disclosure')}</p>
-        {!grading?.mode && <button type="button" className="btn" data-subjective-field="grading_mode"
-          onClick={() => setGrading({ mode: 'holistic' })}>{t('authoring.subjective.holistic')}</button>}
-        {hint('grading_mode')}
-        {grading?.mode === 'holistic' && <div className="subjective-row">
-          <strong>{t('authoring.subjective.holistic')}</strong>
-          <label>{t('authoring.subjective.maximum')}
-            <input className="input" type="number" min="0.01" step="0.01" value={grading.max_points ?? ''}
-              data-subjective-field="max_points" aria-invalid={error('max_points')} aria-describedby={`${id}-max_points`}
-              onChange={event => setGrading({ max_points: event.target.value ? event.target.valueAsNumber : null })} />
-          </label>
-        </div>}
-        {hint('max_points')}
-        {grading?.mode === 'analytic' && <section>
-          <strong>{t('authoring.subjective.analytic')}</strong>
-          {grading.rubric?.map(item => <p key={item.id}>{item.label}: {item.max_points}</p>)}
-        </section>}
+        <RubricEditor grading={grading} onChange={setGrading} issues={issues} />
         <MarkdownField compact label={t('authoring.subjective.notes')} value={grading?.grading_notes_md ?? ''}
           onChange={grading_notes_md => setGrading({ grading_notes_md })} />
       </div>

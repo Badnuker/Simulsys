@@ -63,7 +63,10 @@ func TestSelfCheck_OnlyAssessmentEntersReview(t *testing.T) {
 			t.Fatalf("practice changed: %+v", sub)
 		}
 	}
-	postReview(t, e.inst1, "/api/v1/evaluations/"+assessed.Evaluation.ID.String()+"/reviews", json.RawMessage(`{"kind":"initial_review","normalized_score":0.5}`))
+	postReview(t, e.inst1, "/api/v1/evaluations/"+assessed.Evaluation.ID.String()+"/reviews", json.RawMessage(`{
+		"kind":"initial_review","normalized_score":0.5,
+		"score_item_scores":[{"score_item_id":"a","score":2,"max_score":4},{"score_item_id":"b","score":3,"max_score":6}]
+	}`))
 	if graded := list("verdict=Graded"); len(graded) != 1 || graded[0].ID != assessed.Submission.ID || graded[0].EffectivePoints == nil || *graded[0].EffectivePoints != 15 {
 		t.Fatalf("wrong scored range: %+v", graded)
 	}

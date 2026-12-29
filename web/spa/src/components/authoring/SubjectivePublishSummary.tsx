@@ -1,4 +1,5 @@
 import { useLocale } from '../../contexts/LocaleContext';
+import { disclosureLabels, rubricMaximum } from '../../utils/rubric';
 import { answerModeLabels, type SubjectiveDraft } from '../../utils/subjectiveAuthoring';
 import type { SubjectiveIssue } from '../../utils/subjectivePublish';
 
@@ -12,7 +13,7 @@ export function SubjectivePublishSummary({ config, visibility, issues }: Props) 
   const { t } = useLocale();
   const grading = config.manual_grading;
   const maximum = grading?.mode === 'analytic'
-    ? (grading.rubric ?? []).reduce((total, item) => total + Math.round(item.max_points * 100), 0) / 100
+    ? rubricMaximum(grading.rubric ?? [])
     : grading?.max_points;
   return (
     <section>
@@ -24,6 +25,7 @@ export function SubjectivePublishSummary({ config, visibility, issues }: Props) 
         {config.answer_mode === 'mixed' && config.max_attachments != null &&
           <li>{t('problems.attachmentsAllowed')}: {config.max_attachments}</li>}
         <li>{t(grading?.mode === 'analytic' ? 'authoring.subjective.analytic' : 'authoring.subjective.holistic')} · {maximum} {t('problems.pointsUnit')}</li>
+        {grading?.mode === 'analytic' && <li>{t('authoring.subjective.visibility')}: {t(disclosureLabels[grading.rubric_visibility ?? 'hidden'])}</li>}
         <li>{t(grading?.reference_answer_md?.trim() ? 'authoring.subjective.hasReference' : 'authoring.subjective.noReference')}</li>
         <li>{t(config.show_reference_in_practice ? 'selfCheck.open' : 'authoring.subjective.practiceClosed')}</li>
       </ul>

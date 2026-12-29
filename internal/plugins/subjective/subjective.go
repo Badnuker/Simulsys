@@ -84,6 +84,9 @@ func validateConfig(raw []byte) (*problemConfig, *v1.ValidationDiagnostic) {
 			return diagnostic(fmt.Sprintf("/manual_grading/rubric/%d/id", i), "Rubric IDs must be non-empty and unique.")
 		}
 		seen[id] = struct{}{}
+		if strings.TrimSpace(item.Label) == "" {
+			return diagnostic(fmt.Sprintf("/manual_grading/rubric/%d/label", i), "Enter a score item name.")
+		}
 		total += item.MaxPoints
 		if item.MaxPoints <= 0 || !manualgrading.ValidPoints(item.MaxPoints) || math.IsInf(total, 0) {
 			return diagnostic(fmt.Sprintf("/manual_grading/rubric/%d/max_points", i), "Rubric points must be positive with up to two decimal places and their sum finite.")

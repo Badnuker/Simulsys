@@ -217,20 +217,24 @@ const subjectiveManifestJSON = `{
       "max_attachments": {"type":"integer", "x-student-visible":true, "x-student-visible-when":{"answer_mode":"mixed"}},
       "manual_grading": {
         "type":"object", "additionalProperties":false,
+        "x-student-visible":true,
+        "x-student-visible-when":{"/manual_grading/mode":"analytic","/manual_grading/rubric_visibility":["names","points"]},
         "required":["mode"],
         "properties": {
           "mode": {"enum":["holistic","analytic"]},
           "max_points": {"type":["number","null"]},
           "reference_answer_md": {"type":"string"},
           "grading_notes_md": {"type":"string"},
+          "rubric_visibility": {"enum":["hidden","names","points"]},
           "rubric": {
-            "type":"array",
+            "type":"array", "x-student-visible":true,
             "items": {
               "type":"object", "additionalProperties":false,
               "properties": {
                 "id": {"type":"string"},
-                "label": {"type":"string"},
-                "max_points": {"type":["number","null"]}
+                "label": {"type":"string", "x-student-visible":true},
+                "max_points": {"type":["number","null"], "x-student-visible":true, "x-student-visible-when":{"/manual_grading/rubric_visibility":"points"}},
+                "grading_notes_md": {"type":"string"}
               }
             }
           }
