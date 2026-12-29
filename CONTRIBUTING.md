@@ -102,6 +102,8 @@ if ($LASTEXITCODE -ne 0) { throw 'CI 未通过，停止发布' }
 
 新提交采用 [Conventional Commits](https://www.conventionalcommits.org/zh-hans/v1.0.0/)，本项目要求写明作用域。使用 `type(scope): English description`，例如 `fix(panel): preserve answers when history arrives late`。作用域为小写字母、数字和连字符，描述以英文字母开头，使用英文祈使句。正文前空一行。破坏性变更在冒号前加 `!`，或在页脚用 `BREAKING CHANGE:` 说明。
 
+钩子更新后重新运行 `pwsh -File scripts/install-hooks.ps1`。`pre-commit` 按暂存路径选择检查，重命名计入新旧路径。Go 格式检查读取暂存内容，其余检查读取工作树。每次保留架构检查和可用的 Buf lint；按需检查 Go 包及调用方、Web 工作区及其依赖和使用方、Python SDK。无法可靠缩小范围时回退到对应技术栈的完整检查，锁文件和共享配置变更触发完整 Web 检查。提交钩子不替代相关业务测试及完整交付门禁。
+
 - 新功能用 `feat`，缺陷用 `fix`，性能优化用 `perf`。其他类型：`refactor`、`test`、`build`、`ci`、`docs`、`style`、`chore`、`revert`、`license`。
 - 安装钩子后，`commit-msg` 用 Node.js 检查格式；如已有不同的同名钩子，安装会停止。CI 对 `f5b7eae` 之后的非合并提交执行同一检查。标题能否准确描述差异、是否应拆分，由审查者判断。
 

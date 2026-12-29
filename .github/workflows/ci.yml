@@ -166,6 +166,9 @@ jobs:
           node --test scripts/tests/summarize-test-logs.test.mjs scripts/tests/watch-ci.test.mjs
           pwsh -NoProfile -File scripts/diagnose-latency.test.ps1
 
+      - name: Verify staged checks in disposable repositories
+        run: node --test scripts/tests/check-staged.test.mjs
+
       - name: Check unused web source files
         run: pnpm run lint:unused
 
