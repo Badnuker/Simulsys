@@ -46,8 +46,8 @@ bridge.observeResize(app);
 
 function applyPayload(raw: unknown): void {
   const payload = (raw && typeof raw === 'object' ? raw : {}) as AnswerInputPayload;
-  if (payload.value && typeof payload.value.answer_text === 'string') {
-    answerText = payload.value.answer_text;
+  if (payload.value) {
+    answerText = typeof payload.value.answer_text === 'string' ? payload.value.answer_text : '';
   }
   if (Array.isArray(payload.attachments)) {
     attachments = [...payload.attachments];
