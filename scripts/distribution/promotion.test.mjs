@@ -105,6 +105,10 @@ test('publish before alpha; resume only unfinished aliases and never move them b
   const newer = 'v0.1.0-alpha.11';
   api.tags.push({ name: version, commit: { sha: commit } }, { name: previous, commit: { sha: other } });
   api.releases.push(release, { id: 2, tag_name: previous, target_commitish: other, draft: false, prerelease: true, published_at: '2026-01-01' });
+  // The original run may resume against its reserved inventory after a new main push.
+  api.main.object.sha = other;
+  await assert.rejects(decidePromotion(request, api), /main tip/);
+  assert.equal((await decidePromotion(input, api)).action, 'upload-assets');
   api.uploaded.push(...assets);
   api.registry.panel.alpha = api.registry.panel[previous] = digest('previous');
   assert.equal((await decidePromotion(input, api)).action, 'publish');

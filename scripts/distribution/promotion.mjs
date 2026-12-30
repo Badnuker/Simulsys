@@ -251,9 +251,13 @@ export async function decidePromotion({ version, commit, directory }, { env = pr
   await Promise.all(['ci', 'main'].map(workflow => requireSuccess(api, workflow, commit)));
   const state = await reservations(api, version, commit);
   const plan = candidate ? await nextAction(api, state, candidate, fetch) : { action: 'preflight' };
-  const main = await (await api.get('git/ref/heads/main')).json();
-  if (main.ref !== 'refs/heads/main' || main.object?.type !== 'commit' || main.object.sha !== commit) {
-    throw new Error('Remote main tip changed');
+  // Only the original promotion with a matching tag and pinned Release inventory
+  // can resume after main advances. Never relax the preflight or push gates.
+  if (!candidate || !state.tagged || !state.release) {
+    const main = await (await api.get('git/ref/heads/main')).json();
+    if (main.ref !== 'refs/heads/main' || main.object?.type !== 'commit' || main.object.sha !== commit) {
+      throw new Error('Remote main tip changed');
+    }
   }
   return { ...plan, version, commit, tagged: state.tagged, releaseId: state.release?.id ?? null };
 }
