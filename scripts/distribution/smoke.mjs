@@ -48,6 +48,15 @@ const failureSignals = [
   [/authentication failed|unauthenticated|unauthorized/i, 'authentication'],
   [/bootstrap.*fail|failed to bootstrap/i, 'bootstrap'],
   [/panic:|fatal:/i, 'fatal error'],
+  [/oci runtime|runc exec|exec failed|start exec|exec process|containerd/i, 'container runtime exec'],
+  [/namespace|setns/i, 'namespace'],
+  [/cgroup/i, 'cgroup'],
+  [/apparmor/i, 'AppArmor'],
+  [/not found|executable file/i, 'command not found'],
+  [/no response|rejecting connections/i, 'database unavailable'],
+  [/failed to connect|could not connect/i, 'connect failed'],
+  [/accepting connections/i, 'database accepting connections'],
+  [/no such process|process already finished/i, 'process unavailable'],
 ];
 
 function signals(text) {
@@ -69,7 +78,17 @@ export function runInstaller(cwd, env, exe, args, config, input) {
           '{{.State.Status}} {{.State.ExitCode}} {{if .State.Health}}{{.State.Health.Status}}{{end}}', id).stdout?.trim();
         if (!/^(postgres|panel|go-judge|judge-node|caddy(?:-web)?) (created|running|restarting|exited|dead|paused) \d+(?: (healthy|starting|unhealthy))?$/.test(status)) continue;
         const logs = inspect('logs', '--tail', '50', id);
-        details.push([status, signals(`${logs.stdout}\n${logs.stderr}`)].filter(Boolean).join(' '));
+        const summary = [status, signals(`${logs.stdout}\n${logs.stderr}`)];
+        if (status.endsWith(' unhealthy')) {
+          const history = inspect('inspect', '--format', '{{json .State.Health.Log}}', id);
+          const last = history.status === 0 ? JSON.parse(history.stdout)?.at(-1) : null;
+          if (Number.isInteger(last?.ExitCode)) summary.push(`probe=${last.ExitCode}`, signals(last.Output));
+          // Running the shell builtin separately distinguishes a service refusal
+          // from an engine unable to launch *any* container health command.
+          const shell = inspect('exec', id, '/bin/sh', '-c', ':');
+          summary.push(`exec=${shell.status ?? 'timeout'}`, signals(shell.stderr));
+        }
+        details.push(summary.filter(Boolean).join(' '));
       }
     }
   }
