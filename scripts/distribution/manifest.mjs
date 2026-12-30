@@ -55,9 +55,14 @@ function keys(value, expected, field) {
   `Expected ${field}: ${expected.join(', ')}`);
 }
 
+export function parseAlphaVersion(version) {
+  // Offline tags append -amd64 or -arm64 within Docker's 128-character limit.
+  if (typeof version !== 'string' || version.length > 122) return null;
+  return /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-alpha\.(0|[1-9]\d*)$/.exec(version);
+}
+
 function validateRelease({ version, commit, platforms, images }) {
-  check(typeof version === 'string' && /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-alpha\.(0|[1-9]\d*)$/.test(version)
-    && version.length <= 122, 'Expected an exact vX.Y.Z-alpha.N version');
+  check(parseAlphaVersion(version), 'Expected an exact vX.Y.Z-alpha.N version');
   check(typeof commit === 'string' && /^[a-f0-9]{40}$/.test(commit), 'Expected a full Git commit SHA');
   check(Array.isArray(platforms) && platforms.includes('linux/amd64') &&
     platforms.every((p) => ['linux/amd64', 'linux/arm64'].includes(p)) && new Set(platforms).size === platforms.length,

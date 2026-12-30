@@ -234,6 +234,13 @@ test('Git tags and drafts reserve version and commit in both directions', async 
   await assert.rejects(decidePromotion(request, api), /Duplicate/);
 });
 
+test('preflight leaves room for the architecture suffix in offline tags', async () => {
+  const prefix = 'v0.1.0-alpha.';
+  const longest = prefix.padEnd(122, '1');
+  assert.equal((await decidePromotion({ ...request, version: longest }, github())).action, 'preflight');
+  await assert.rejects(decidePromotion({ ...request, version: longest + '1' }, github()), /version/);
+});
+
 test('only a manual main dispatch for the tested tip can start a release', async () => {
   const api = github();
   assert.equal((await decidePromotion(request, api)).action, 'preflight');

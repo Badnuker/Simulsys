@@ -6,6 +6,7 @@ import { machine, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
+import { parseAlphaVersion } from './manifest.mjs';
 import { requireSandboxVerdicts } from './smoke.mjs';
 
 const targets = {
@@ -241,7 +242,7 @@ if (judge !== undefined || postgres !== undefined) {
   const passed = await probeSandbox(root, images);
   console.log(JSON.stringify({ platform, host, images, passed }, null, 2));
 } else {
-  if (!/^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-alpha\.(0|[1-9]\d*)$/.test(version) || !/^[a-f0-9]{40}$/.test(revision)) {
+  if (!parseAlphaVersion(version) || !/^[a-f0-9]{40}$/.test(revision)) {
     throw new Error('expected --version and --revision: Alpha version and full commit SHA');
   }
   if (!output || resolve(output).includes(',')) throw new Error('--output must name a new directory without commas');

@@ -3,8 +3,7 @@ import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-
-const alphaVersion = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-alpha\.(0|[1-9]\d*)$/;
+import { parseAlphaVersion } from './manifest.mjs';
 const fullCommit = /^[0-9a-f]{40}$/;
 
 function github(env, fetch) {
@@ -73,7 +72,7 @@ async function reservations(api, version, commit) {
   }
   for (const release of releases) {
     const { tag_name: name, target_commitish: target } = release;
-    if (!alphaVersion.test(name)) continue;
+    if (!parseAlphaVersion(name)) continue;
     if (byVersion.has(name)) throw new Error(`Duplicate Release for ${name}`);
     const tagged = commits.get(name);
     // GitHub may return a branch name as target_commitish; the peeled tag is authoritative.
@@ -166,8 +165,8 @@ function publishedVersions(state) {
     if (!release.draft) versions.push(name);
   }
   return versions.sort((a, b) => {
-    const left = alphaVersion.exec(a);
-    const right = alphaVersion.exec(b);
+    const left = parseAlphaVersion(a);
+    const right = parseAlphaVersion(b);
     for (let i = 1; i <= 4; i++) {
       if (left[i] !== right[i]) return BigInt(left[i]) > BigInt(right[i]) ? -1 : 1;
     }
@@ -242,7 +241,7 @@ async function nextAction(api, state, candidate, fetch) {
 }
 
 export async function decidePromotion({ version, commit, directory }, { env = process.env, fetch = globalThis.fetch } = {}) {
-  if (typeof version !== 'string' || version.length > 128 || !alphaVersion.test(version)) throw new Error('Invalid Alpha version');
+  if (!parseAlphaVersion(version)) throw new Error('Invalid Alpha version');
   if (typeof commit !== 'string' || !fullCommit.test(commit)) throw new Error('Require full lowercase commit SHA');
   if (env.GITHUB_EVENT_NAME !== 'workflow_dispatch' || env.GITHUB_REF !== 'refs/heads/main' || env.GITHUB_SHA !== commit) {
     throw new Error('Require manual dispatch on main for the requested commit');
