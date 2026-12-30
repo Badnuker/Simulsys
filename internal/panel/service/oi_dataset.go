@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"simulsys/internal/panel/blobstore"
+	"simulsys/internal/shared/dataset"
 	"simulsys/oicases"
 )
 
@@ -70,8 +71,8 @@ func validateOICaseBindings(config []byte, sources []int) error {
 
 // Read every source from the original manifest, never from the destination.
 // Consuming each source exactly once also catches duplicates, even on swaps.
-func remapOICases(original map[string]blobstore.DatasetManifestEntry, sources []int) (map[string]blobstore.DatasetManifestEntry, error) {
-	next := make(map[string]blobstore.DatasetManifestEntry, len(original))
+func remapOICases(original map[string]dataset.Entry, sources []int) (map[string]dataset.Entry, error) {
+	next := make(map[string]dataset.Entry, len(original))
 	for name, entry := range original {
 		if !strings.HasPrefix(name, "cases/") {
 			next[name] = entry
@@ -119,7 +120,7 @@ func validateOIResult(paths []string, sources []int) error {
 	return nil
 }
 
-func exportOIDescriptor(config []byte, manifest blobstore.DatasetManifest) ([]byte, error) {
+func exportOIDescriptor(config []byte, manifest dataset.Manifest) ([]byte, error) {
 	paths := make([]string, 0, len(manifest.Entries))
 	pairs := 0
 	for _, file := range manifest.Entries {

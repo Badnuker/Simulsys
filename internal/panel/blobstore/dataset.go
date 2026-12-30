@@ -18,35 +18,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"simulsys/internal/panel/store"
+	"simulsys/internal/shared/dataset"
 )
-
-// DatasetManifestEntry describes a single file in an immutable canonical Dataset Manifest.
-type DatasetManifestEntry struct {
-	Path   string `json:"path"`
-	SHA256 string `json:"sha256"`
-	Size   int64  `json:"size"`
-	Mode   string `json:"mode"`
-}
-
-// DatasetManifest is the canonical immutable file-level CAS description of a Problem Revision dataset.
-type DatasetManifest struct {
-	FormatVersion int                    `json:"format_version"`
-	Entries       []DatasetManifestEntry `json:"entries"`
-}
-
-// ContainsBlob reports whether the manifest includes a file with the given sha256 (or matches the manifest digest itself).
-func (m DatasetManifest) ContainsBlob(sha256 string) bool {
-	norm, err := NormalizeSHA256(sha256)
-	if err != nil {
-		return false
-	}
-	for _, e := range m.Entries {
-		if e.SHA256 == norm {
-			return true
-		}
-	}
-	return false
-}
 
 // DatasetFileInput represents a single file supplied to CreateDatasetFromFiles.
 type DatasetFileInput struct {
@@ -65,7 +38,7 @@ type DatasetOptions struct {
 // DatasetResult summarizes a created CAS dataset and its pre-assembled single-node view.
 type DatasetResult struct {
 	DatasetDigest string
-	Manifest      DatasetManifest
+	Manifest      dataset.Manifest
 	ManifestJSON  []byte
 	FileCount     int
 	TotalBytes    int64
@@ -304,12 +277,12 @@ func (s *Service) CommitDataset(ctx context.Context, d *StagedDataset, opts Data
 		return DatasetResult{}, err
 	}
 
-	entries := make([]DatasetManifestEntry, len(stagedFiles))
+	entries := make([]dataset.Entry, len(stagedFiles))
 	// Map unique sha256 -> one StagedTemp (duplicates cleaned up after commit).
 	uniqueTemps := make(map[string]*StagedTemp, len(stagedFiles)+1)
 	uniqueMedia := make(map[string]string, len(stagedFiles)+1)
 	for i, sf := range stagedFiles {
-		entries[i] = DatasetManifestEntry{
+		entries[i] = dataset.Entry{
 			Path:   sf.path,
 			SHA256: sf.sha,
 			Size:   sf.size,
@@ -321,8 +294,8 @@ func (s *Service) CommitDataset(ctx context.Context, d *StagedDataset, opts Data
 		}
 	}
 
-	manifest := DatasetManifest{
-		FormatVersion: 1,
+	manifest := dataset.Manifest{
+		FormatVersion: dataset.FormatVersion,
 		Entries:       entries,
 	}
 	manifestJSON, err := json.Marshal(manifest)
@@ -442,27 +415,27 @@ func (s *Service) CommitDataset(ctx context.Context, d *StagedDataset, opts Data
 	}, nil
 }
 
-// GetDatasetManifest loads a parsed DatasetManifest and its raw canonical JSON from PostgreSQL.
-func (s *Service) GetDatasetManifest(ctx context.Context, datasetDigest string) (DatasetManifest, []byte, error) {
+// GetDatasetManifest loads a parsed dataset.Manifest and its raw canonical JSON from PostgreSQL.
+func (s *Service) GetDatasetManifest(ctx context.Context, datasetDigest string) (dataset.Manifest, []byte, error) {
 	return s.GetDatasetManifestTx(ctx, nil, datasetDigest)
 }
 
 // GetDatasetManifestTx reads using the caller's connection while a draft is locked.
-func (s *Service) GetDatasetManifestTx(ctx context.Context, tx pgx.Tx, datasetDigest string) (DatasetManifest, []byte, error) {
+func (s *Service) GetDatasetManifestTx(ctx context.Context, tx pgx.Tx, datasetDigest string) (dataset.Manifest, []byte, error) {
 	norm, err := NormalizeSHA256(datasetDigest)
 	if err != nil {
-		return DatasetManifest{}, nil, err
+		return dataset.Manifest{}, nil, err
 	}
 	rec, err := s.dbStore.GetDatasetManifest(ctx, tx, norm)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return DatasetManifest{}, nil, ErrNotFound
+			return dataset.Manifest{}, nil, ErrNotFound
 		}
-		return DatasetManifest{}, nil, err
+		return dataset.Manifest{}, nil, err
 	}
-	var m DatasetManifest
+	var m dataset.Manifest
 	if err := json.Unmarshal(rec.ManifestJSON, &m); err != nil {
-		return DatasetManifest{}, nil, fmt.Errorf("unmarshal dataset manifest %s: %w", norm, err)
+		return dataset.Manifest{}, nil, fmt.Errorf("unmarshal dataset manifest %s: %w", norm, err)
 	}
 	return m, rec.ManifestJSON, nil
 }
@@ -524,7 +497,7 @@ func (s *Service) RebuildDatasets(ctx context.Context) (int, error) {
 		if err := ctx.Err(); err != nil {
 			return rebuilt, err
 		}
-		var m DatasetManifest
+		var m dataset.Manifest
 		if err := json.Unmarshal(rec.ManifestJSON, &m); err != nil {
 			return rebuilt, fmt.Errorf("unmarshal manifest %s: %w", rec.DatasetDigest, err)
 		}
@@ -542,7 +515,7 @@ func (s *Service) RebuildDatasets(ctx context.Context) (int, error) {
 
 // AssembleDatasetView builds storage/datasets/<dataset_digest>/ atomically using same-owner hardlinks
 // from storage/blobs/<aa>/<bb>/<sha256> with zero byte copying.
-func (l *LocalFS) AssembleDatasetView(ctx context.Context, datasetDigest string, manifest DatasetManifest) (string, error) {
+func (l *LocalFS) AssembleDatasetView(ctx context.Context, datasetDigest string, manifest dataset.Manifest) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}

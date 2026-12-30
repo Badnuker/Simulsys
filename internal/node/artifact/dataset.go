@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"simulsys/internal/node/fsguard"
+	"simulsys/internal/shared/dataset"
 )
 
 // A cache entry is pinned from acquisition until the plugin releases the view.
@@ -141,14 +142,8 @@ func (m *Manager) fetchDataset(ctx context.Context, workDir, endpoint, digest, t
 	if err := os.Remove(manifest); err != nil {
 		return "", 0, err
 	}
-	var spec struct {
-		Version int `json:"format_version"`
-		Entries []struct {
-			Path, SHA256, Mode string
-			Size               int64
-		} `json:"entries"`
-	}
-	if err := json.Unmarshal(raw, &spec); err != nil || spec.Version != 1 || spec.Entries == nil || len(spec.Entries) > m.unpackLimits.MaxFiles {
+	var spec dataset.Manifest
+	if err := json.Unmarshal(raw, &spec); err != nil || spec.FormatVersion != dataset.FormatVersion || spec.Entries == nil || len(spec.Entries) > m.unpackLimits.MaxFiles {
 		return "", 0, fmt.Errorf("%w: invalid dataset manifest", ErrInvalidArchive)
 	}
 	root, err := os.OpenRoot(dir)

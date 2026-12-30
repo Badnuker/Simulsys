@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+
+	"simulsys/internal/shared/dataset"
 )
 
 // DatasetMove renames a file or an entire directory prefix.
@@ -15,7 +17,7 @@ type DatasetMove struct {
 // StageDatasetMerge applies uploads over retained manifest entries keyed by
 // their destination paths. Retained data never needs to be read or rehashed.
 // The caller must defer Cleanup on success.
-func (s *Service) StageDatasetMerge(ctx context.Context, retained map[string]DatasetManifestEntry, files []DatasetFileInput) (*StagedDataset, error) {
+func (s *Service) StageDatasetMerge(ctx context.Context, retained map[string]dataset.Entry, files []DatasetFileInput) (*StagedDataset, error) {
 	if len(files) > s.quotas.MaxDatasetFiles {
 		return nil, fmt.Errorf("%w: dataset file count %d exceeds limit %d", ErrQuotaExceeded, len(files), s.quotas.MaxDatasetFiles)
 	}

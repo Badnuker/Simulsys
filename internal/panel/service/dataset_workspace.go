@@ -15,6 +15,7 @@ import (
 	"simulsys/internal/panel/auth"
 	"simulsys/internal/panel/blobstore"
 	"simulsys/internal/panel/store"
+	"simulsys/internal/shared/dataset"
 	"simulsys/oicases"
 )
 
@@ -27,13 +28,13 @@ type datasetChanges struct {
 }
 
 type datasetWorkspace struct {
-	files map[string]blobstore.DatasetManifestEntry
+	files map[string]dataset.Entry
 	dirs  map[string]bool
 }
 
-func (s *ProblemService) draftManifestTx(ctx context.Context, tx pgx.Tx, p store.Problem) (blobstore.DatasetManifest, error) {
+func (s *ProblemService) draftManifestTx(ctx context.Context, tx pgx.Tx, p store.Problem) (dataset.Manifest, error) {
 	if p.DraftDatasetDigest == nil {
-		return blobstore.DatasetManifest{}, nil
+		return dataset.Manifest{}, nil
 	}
 	m, _, err := s.blobSvc.GetDatasetManifestTx(ctx, tx, *p.DraftDatasetDigest)
 	return m, err
@@ -55,12 +56,12 @@ func (s *ProblemService) validateBoundDatasetTx(ctx context.Context, tx pgx.Tx, 
 	return validateOIPaths(paths)
 }
 
-func (s *ProblemService) draftFilesTx(ctx context.Context, tx pgx.Tx, p store.Problem) (map[string]blobstore.DatasetManifestEntry, error) {
+func (s *ProblemService) draftFilesTx(ctx context.Context, tx pgx.Tx, p store.Problem) (map[string]dataset.Entry, error) {
 	m, err := s.draftManifestTx(ctx, tx, p)
 	if err != nil {
 		return nil, err
 	}
-	files := make(map[string]blobstore.DatasetManifestEntry, len(m.Entries))
+	files := make(map[string]dataset.Entry, len(m.Entries))
 	for _, entry := range m.Entries {
 		files[entry.Path] = entry
 	}
