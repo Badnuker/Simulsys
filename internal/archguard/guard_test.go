@@ -721,8 +721,8 @@ func TestDeploy_DockerfilesCopyImportedTopLevelDirs(t *testing.T) {
 		dockerfile string
 		targets    []string
 	}{
-		{"docker/panel/Dockerfile", []string{"./cmd/simulsys-panel"}},
-		{"docker/judge-node/Dockerfile", []string{"./cmd/simulsys-node", "./cmd/simulsys-plugin-oi-coding"}},
+		{"docker/panel/Dockerfile", []string{"./cmd/simulsys-panel", "./cmd/simulsys-deploy"}},
+		{"docker/judge-node/Dockerfile", []string{"./cmd/simulsys-node", "./cmd/simulsys-plugin-oi-coding", "./cmd/simulsys-deploy"}},
 	}
 
 	for _, tc := range cases {

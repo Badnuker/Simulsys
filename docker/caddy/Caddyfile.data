@@ -1,0 +1,25 @@
+{
+	auto_https off
+	persist_config off
+	# IP-address clients do not send SNI.
+	default_sni {$SIMULSYS_TLS_SERVER_NAME}
+}
+
+https://:2081 {
+	tls /etc/simulsys/server.crt /etc/simulsys/server.key
+
+	# Only Judge Node transfers. Never forward browser sessions or serve the SPA.
+	@transfer path /data/v1/nodes/* /data/v1/datasets/*
+	handle @transfer {
+		# Dataset routes also accept human API tokens on the separate Web endpoint.
+		@unscoped not header Authorization "Bearer sim_data_*"
+		respond @unscoped 401
+		reverse_proxy panel:2077 {
+			header_up -Cookie
+			header_down -Set-Cookie
+		}
+	}
+	handle {
+		respond 404
+	}
+}

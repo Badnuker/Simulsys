@@ -57,11 +57,16 @@ services:
       SIMULSYS_LOG_FORMAT: ${SIMULSYS_LOG_FORMAT:-json}
     ports:
       # Business API + embedded SPA (:2078 control plane is intentionally NOT published to host)
-      - "${SIMULSYS_HTTP_PORT:-2077}:2077"
+      - "${SIMULSYS_HTTP_BIND:-127.0.0.1}:${SIMULSYS_HTTP_PORT:-2077}:2077"
       - "127.0.0.1:${SIMULSYS_PANEL_OPS_PORT:-2079}:2079"
     volumes:
       - simulsys_storage:/var/lib/simulsys/storage
-      - simulsys_plugins:/opt/simulsys/plugins
+      - type: volume
+        source: simulsys_plugins
+        target: /opt/simulsys/plugins
+        read_only: true
+        volume:
+          nocopy: true
     networks:
       simulsys_net:
         ipv4_address: ${SIMULSYS_PANEL_PRIVATE_IP:-172.30.0.10}
@@ -127,7 +132,7 @@ services:
       SIMULSYS_NODE_DATA_DIR: /var/lib/simulsys/storage/datasets
       SIMULSYS_NODE_STAGING_DIR: /var/lib/simulsys/storage/staging
       SIMULSYS_PLUGINS_DIR: /opt/simulsys/plugins
-      SIMULSYS_ENABLED_PLUGINS: builtin.objective,builtin.subjective,plugin.oi_coding
+      SIMULSYS_ENABLED_PLUGINS: builtin.objective,builtin.subjective,plugin.oi_coding${SIMULSYS_EXTRA_PLUGINS:+,${SIMULSYS_EXTRA_PLUGINS}}
       SIMULSYS_GO_JUDGE_ADDR: go-judge:5051
       SIMULSYS_NODE_CAPABILITIES: lang:c,lang:cpp,lang:python3
       SIMULSYS_ENROLLMENT_TOKEN: ${SIMULSYS_BOOTSTRAP_ENROLLMENT_TOKEN:-sim_enroll_change_me_bootstrap_token_0001}
@@ -145,7 +150,12 @@ services:
       - "127.0.0.1:${SIMULSYS_NODE_OPS_PORT:-2080}:2080"
     volumes:
       - simulsys_node_work:/var/lib/simulsys/node-work
-      - simulsys_plugins:/opt/simulsys/plugins
+      - type: volume
+        source: simulsys_plugins
+        target: /opt/simulsys/plugins
+        read_only: true
+        volume:
+          nocopy: true
       - type: volume
         source: simulsys_storage
         target: /var/lib/simulsys/storage/blobs
@@ -184,9 +194,9 @@ services:
     environment:
       SIMULSYS_TLS_DOMAIN: ${SIMULSYS_TLS_DOMAIN:-localhost}
     ports:
-      - "${SIMULSYS_TLS_HTTP_PORT:-80}:80"
-      - "${SIMULSYS_TLS_HTTPS_PORT:-443}:443"
-      - "${SIMULSYS_TLS_HTTPS_PORT:-443}:443/udp"
+      - "${SIMULSYS_TLS_BIND:-127.0.0.1}:${SIMULSYS_TLS_HTTP_PORT:-80}:80"
+      - "${SIMULSYS_TLS_BIND:-127.0.0.1}:${SIMULSYS_TLS_HTTPS_PORT:-443}:443"
+      - "${SIMULSYS_TLS_BIND:-127.0.0.1}:${SIMULSYS_TLS_HTTPS_PORT:-443}:443/udp"
     volumes:
       - ./docker/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data

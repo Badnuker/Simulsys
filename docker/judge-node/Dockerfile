@@ -18,7 +18,7 @@ COPY plugins ./plugins
 
 ARG TARGETARCH
 RUN --mount=type=cache,id=simulsys-go-${TARGETARCH},target=/root/.cache/go-build \
-    CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/ ./cmd/simulsys-node ./cmd/simulsys-plugin-oi-coding
+    CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/ ./cmd/simulsys-node ./cmd/simulsys-plugin-oi-coding ./cmd/simulsys-deploy
 
 # Stage 2: Minimal non-root runtime image
 FROM alpine:3.21@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
@@ -35,6 +35,7 @@ RUN apk add --no-cache ca-certificates tzdata \
     && chown -R 10001:10001 /var/lib/simulsys /opt/simulsys/plugins
 
 COPY --from=go-builder --chown=10001:10001 /out/simulsys-node /usr/local/bin/simulsys-node
+COPY --from=go-builder --chmod=0755 /out/simulsys-deploy /usr/local/bin/simulsys-deploy
 ENV SIMULSYS_BUNDLED_PLUGINS_DIR=/opt/simulsys/bundled-plugins
 COPY --from=go-builder --chmod=0755 /out/simulsys-plugin-oi-coding ${SIMULSYS_BUNDLED_PLUGINS_DIR}/plugin.oi_coding/1.0.0/simulsys-plugin-oi-coding
 COPY plugins/oi_coding/manifest.json plugins/oi_coding/runtime.json ${SIMULSYS_BUNDLED_PLUGINS_DIR}/plugin.oi_coding/1.0.0/
