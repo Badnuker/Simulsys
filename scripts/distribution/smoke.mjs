@@ -8,6 +8,13 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { bundleMetadata, extractBundle } from './bundle.mjs';
 
+export function requireSandboxVerdicts(passed) {
+  for (const name of ['c_Accepted', 'cpp_Accepted', 'python3_Accepted', 'cpp_MemoryLimitExceeded_CgroupOOM',
+    'cpp_RuntimeError_SIGFPE', 'Interactive_AdminCancel_ImmediateCgroupKill']) {
+    if (!passed.some(test => test.endsWith(`/${name}`))) throw new Error(`missing required verdict: ${name}`);
+  }
+}
+
 export function smokeOptions(args = process.argv.slice(2)) {
   const { values, positionals: [zip, platform, ...extra] } = parseArgs({ args, allowPositionals: true, options: {
     candidate: { type: 'boolean' }, isolated: { type: 'boolean' }, inspect: { type: 'boolean' },

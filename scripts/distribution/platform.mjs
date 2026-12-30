@@ -6,6 +6,7 @@ import { machine, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
+import { requireSandboxVerdicts } from './smoke.mjs';
 
 const targets = {
   'linux/amd64': { arch: 'x64', machine: 'x86_64', cpu: /^flags\s*:.*\blm\b/m },
@@ -73,10 +74,7 @@ function strictTests(cwd, env, password) {
     if (event.Action === 'skip') throw new Error(`skipped: ${event.Test ?? event.Package}`);
     if (event.Action === 'pass' && event.Test) passed.push(event.Test);
   }
-  for (const name of ['c_Accepted', 'cpp_Accepted', 'python3_Accepted', 'cpp_MemoryLimitExceeded_CgroupOOM',
-    'cpp_RuntimeError_SIGFPE', 'Interactive_AdminCancel_ImmediateCgroupKill']) {
-    if (!passed.some(test => test.endsWith(`/${name}`))) throw new Error(`missing required verdict: ${name}`);
-  }
+  requireSandboxVerdicts(passed);
   return passed;
 }
 

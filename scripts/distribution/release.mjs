@@ -48,30 +48,35 @@ function verifyProof(subject, bundle, sbom) {
   }
 }
 
-async function seal(manifest, verifyOnly) {
+export function inventory(manifest) {
+  const { version } = manifest;
   const images = subjects(manifest);
-  const extras = [];
-  for (const { sbom } of images) {
-    if (!sbom) continue;
-    const doc = json(file(sbom));
-    if (!/^SPDX-2\.[23]$/.test(doc.spdxVersion) || doc.SPDXID !== 'SPDXRef-DOCUMENT' ||
-        !Array.isArray(doc.packages) || doc.packages.length < 2) throw new Error(`Invalid SPDX inventory: ${sbom}`);
-    extras.push(sbom);
-  }
-  for (const { name, repository, digest, sbom } of images) {
+  const sboms = images.map(image => image.sbom).filter(Boolean);
+  const proofs = images.flatMap(({ name, repository, digest, sbom }) => {
     const subject = `oci://${repository}@${digest}`;
-    const proof = `${name}.provenance.sigstore.json`;
-    verifyProof(subject, proof);
-    extras.push(proof);
-    if (sbom) {
-      const proof = `${name}.sbom.sigstore.json`;
-      verifyProof(subject, proof, sbom);
-      extras.push(proof);
-    }
-  }
-  const attachments = ['release.json', `simulsys-deploy-${version}.zip`,
-    ...manifest.platforms.map(p => `simulsys-offline-${version}-${p.replace('/', '-')}.zip`), ...extras];
-  const proof = 'attachments.sigstore.json';
+    const files = [{ subject, name: `${name}.provenance.sigstore.json` }];
+    if (sbom) files.push({ subject, name: `${name}.sbom.sigstore.json`, sbom });
+    return files;
+  });
+  const online = `simulsys-deploy-${version}.zip`;
+  const offline = Object.fromEntries(manifest.platforms.map(p => [p, `simulsys-offline-${version}-${p.replace('/', '-')}.zip`]));
+  return { online, offline, sboms, proofs, proof: 'attachments.sigstore.json' };
+}
+
+export function checkSBOM(dir, sbom) {
+  const path = join(dir, sbom);
+  if (statSync(path).size >= 2 ** 31) throw new Error(`Invalid attachment size: ${sbom}`);
+  const doc = json(path);
+  if (!/^SPDX-2\.[23]$/.test(doc.spdxVersion) || doc.SPDXID !== 'SPDXRef-DOCUMENT' ||
+      !Array.isArray(doc.packages) || doc.packages.length < 2) throw new Error(`Invalid SPDX inventory: ${sbom}`);
+}
+
+async function seal(manifest, verifyOnly) {
+  const { online, offline, sboms, proofs, proof } = inventory(manifest);
+  for (const sbom of sboms) checkSBOM(assets, sbom);
+  for (const item of proofs) verifyProof(item.subject, item.name, item.sbom);
+  const extras = [...sboms, ...proofs.map(item => item.name)];
+  const attachments = ['release.json', online, ...Object.values(offline), ...extras];
   const allowed = [...attachments, 'SHA256SUMS'];
   if (verifyOnly) allowed.push(proof);
   if (!isDeepStrictEqual(readdirSync(assets).sort(), allowed.sort())) throw new Error('Unexpected attachment inventory');
@@ -131,4 +136,6 @@ async function run() {
   }
 }
 
-try { await run(); } catch (error) { console.error(error.message); process.exitCode = 1; }
+if (import.meta.main) {
+  try { await run(); } catch (error) { console.error(error.message); process.exitCode = 1; }
+}

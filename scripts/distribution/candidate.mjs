@@ -6,12 +6,16 @@ import { isAbsolute, join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { parseArgs } from 'node:util';
 import { createManifest, imagesFor } from './manifest.mjs';
+import { requireSandboxVerdicts } from './smoke.mjs';
+import { checkSBOM, inventory } from './release.mjs';
 
 const local = import.meta.dirname;
 const json = path => JSON.parse(readFileSync(path));
 const save = (path, data) => writeFileSync(path, JSON.stringify(data, null, 2) + '\n', { flag: 'wx' });
 const digest = bytes => `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
-const script = (name, ...args) => execFileSync(process.execPath, [join(local, `${name}.mjs`), ...args], { stdio: 'inherit' });
+const script = (name, ...args) => execFileSync(process.execPath, [join(local, `${name}.mjs`), ...args], {
+  stdio: ['ignore', 'pipe', 'inherit'], encoding: 'utf8',
+});
 function blob(layout, id) {
   if (!/^sha256:[a-f0-9]{64}$/.test(id)) throw new Error('Invalid OCI blob digest');
   return join(layout, 'blobs', 'sha256', id.slice(7));
@@ -74,11 +78,11 @@ async function mirror(layout, service, ref, platforms) {
 }
 
 async function assemble() {
-  const { positionals: [version, commit, output, ...dirs], values: { upstream } } = parseArgs({
-    allowPositionals: true, options: { upstream: { type: 'string' } },
+  const { positionals: [version, commit, output, ...dirs], values: { upstream, runtime, qualified } } = parseArgs({
+    allowPositionals: true, options: { upstream: { type: 'string' }, runtime: { type: 'string' }, qualified: { type: 'boolean' } },
   });
   if (!dirs.length || !dirs.every(isAbsolute)) {
-    throw new Error('Usage: candidate.mjs VERSION FULL_SHA NEW_DIR ABSOLUTE_NATIVE_DIR ... [--upstream CACHE_DIR]');
+    throw new Error('Usage: candidate.mjs VERSION FULL_SHA NEW_DIR ABSOLUTE_NATIVE_DIR ... [--upstream CACHE_DIR] [--qualified] [--runtime linux/ARCH]');
   }
   const out = resolve(output);
   const sources = dirs.map(dir => ({ dir, report: json(join(dir, 'qualification.json')) }))
@@ -87,6 +91,20 @@ async function assemble() {
   if (!['linux/amd64', 'linux/amd64,linux/arm64'].includes(platforms.join(',')) ||
       sources.some(({ report }) => report.version !== version || report.revision !== commit)) {
     throw new Error('Require matching native qualifications for linux/amd64 and optionally linux/arm64');
+  }
+  if (runtime !== undefined && (!platforms.includes(runtime) || !upstream)) {
+    throw new Error('--runtime requires a selected platform and --upstream cache');
+  }
+  const native = [];
+  for (const { report } of sources) {
+    const { platform, host, passed } = report;
+    if (!host && !passed && !qualified && !runtime) continue;
+    const machine = platform === 'linux/amd64' ? 'x86_64' : 'aarch64';
+    if (host?.machine !== machine || ![`${platform} 2`, `linux/${machine} 2`].includes(host.engine) || !Array.isArray(passed)) {
+      throw new Error(`${platform}: missing native cgroup v2 and sandbox evidence`);
+    }
+    requireSandboxVerdicts(passed);
+    native.push({ platform, host, passed });
   }
   mkdirSync(out);
   const images = {};
@@ -100,6 +118,19 @@ async function assemble() {
   }
   const inputs = { version, commit, platforms, images };
   const manifest = createManifest(inputs);
+  const plan = inventory(manifest);
+  const sboms = {};
+  const catalog = join(out, 'sboms');
+  mkdirSync(catalog);
+  for (const name of plan.sboms) {
+    const { dir } = sources.find(({ report }) => name.endsWith(`-${report.platform.replace('/', '-')}.spdx.json`));
+    const source = join(dir, 'sboms', name);
+    if (!existsSync(source) && !qualified) continue;
+    const target = join(catalog, name);
+    copyFileSync(source, target);
+    checkSBOM(catalog, name);
+    sboms[name] = digest(readFileSync(target));
+  }
   for (const { report } of sources) {
     for (const service of ['postgres', 'caddy']) {
       const image = manifest.images[service];
@@ -128,7 +159,31 @@ async function assemble() {
   }
   script('bundle', 'create', release, stage, assets, ...pairs);
   script('bundle', 'verify', release, assets);
-  console.log(readFileSync(join(assets, 'SHA256SUMS'), 'utf8'));
+  const sums = readFileSync(join(assets, 'SHA256SUMS'), 'utf8');
+  console.log(sums);
+  const inspections = [];
+  for (const platform of platforms) {
+    for (const name of [plan.online, plan.offline[platform]]) {
+      inspections.push(JSON.parse(script('standalone-smoke', join(assets, name), platform, '--candidate', '--inspect')));
+    }
+  }
+  const pending = {
+    native: platforms.filter(p => !native.some(item => item.platform === p)), runtime: platforms.filter(p => p !== runtime),
+    attachments: [...plan.sboms.filter(name => !sboms[name]), ...plan.proofs.map(item => item.name), plan.proof],
+    remote: ['CI/Main', 'anonymous pulls', 'formal online/offline acceptance', 'attestations', 'promotion'],
+  };
+  const evidence = { version, commit, checksums: digest(sums), sboms, native, inspections, runtime: [], pending };
+  if (runtime) {
+    if (process.platform !== 'linux' || execFileSync('docker', ['--host', 'unix:///var/run/docker.sock', 'ps', '-aq'],
+      { encoding: 'utf8' }).trim()) throw new Error('Runtime rehearsal requires a disposable Linux engine without containers');
+    const args = [join(assets, plan.offline[runtime]), runtime, '--candidate'];
+    const standalone = JSON.parse(script('standalone-smoke', ...args));
+    requireSandboxVerdicts(standalone.strictSandbox);
+    const multinode = script('multinode-smoke', ...args).trim();
+    evidence.runtime.push({ platform: runtime, standalone, multinode });
+  }
+  save(join(out, 'rehearsal.json'), evidence);
+  console.log(runtime ? `Local offline runtime: ${runtime}.` : 'Local archive inspection only.', 'Pending gates:', JSON.stringify(pending));
 }
 
 try { await assemble(); } catch (error) { console.error(error.message); process.exitCode = 1; }

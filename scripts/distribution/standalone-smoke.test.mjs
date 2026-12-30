@@ -5,12 +5,12 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { amd64, fixture, localImages } from './bundle-fixture.mjs';
 
-function bundle(t, mutate) {
+function bundle(t, mutate, role = 'standalone') {
   const setup = fixture(t, [amd64]);
   const { file, stage, out } = setup;
   execFileSync(process.execPath, [join(import.meta.dirname, 'compose.mjs'), stage]);
   if (mutate) {
-    const file = join(stage, 'standalone/compose.yaml');
+    const file = join(stage, role, 'compose.yaml');
     const compose = JSON.parse(readFileSync(file, 'utf8'));
     mutate(compose.services);
     writeFileSync(file, JSON.stringify(compose));
@@ -37,6 +37,28 @@ test('inspect the shipped online ZIP without executing it or claiming native run
   assert.equal(report.bundle, 'online');
   assert.equal(report.platform, amd64);
   assert.equal(report.images['go-judge'], setup.manifest.images['go-judge'].platforms[amd64].id);
+});
+
+test('inspection refuses swapped Node images even when the set of digests matches', t => {
+  const setup = bundle(t, ({ 'go-judge': sandbox, 'judge-node': node }) => {
+    [sandbox.image, node.image] = [node.image, sandbox.image];
+  }, 'node');
+  const result = smoke(setup, amd64, '--candidate', '--inspect');
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /node.*release image/);
+});
+
+test('inspection refuses root permissions in the independent Panel role', t => {
+  const setup = bundle(t, services => { services.panel.user = '0:0'; }, 'panel');
+  const result = smoke(setup, amd64, '--candidate', '--inspect');
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /panel.*10001/);
+});
+test('inspection refuses a sandbox with an extra host capability in the independent Node role', t => {
+  const setup = bundle(t, services => { services['go-judge'].cap_add.push('NET_ADMIN'); }, 'node');
+  const result = smoke(setup, amd64, '--candidate', '--inspect');
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /go-judge.*capabilities/);
 });
 
 test('a request to quarantine an online bundle fails before any network or Docker change', t => {

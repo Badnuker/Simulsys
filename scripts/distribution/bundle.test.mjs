@@ -117,6 +117,14 @@ test('verification distinguishes incomplete sets, unsupported platforms, damage 
   reject(/2 GiB/, 'verify', file, out, 'online');
 });
 
+test('incomplete legal notices cannot enter an online or offline deployment bundle', t => {
+  const { stage, file, out } = fixture(t);
+  const notices = path.join(stage, 'THIRD-PARTY-NOTICES.md');
+  fs.unlinkSync(notices);
+  reject(/THIRD-PARTY-NOTICES/, 'create', file, stage, out);
+  fs.writeFileSync(notices, ' \n');
+  reject(/THIRD-PARTY-NOTICES/, 'create', file, stage, out);
+});
 test('packages only runtime files and rejects incomplete or unpinned role inputs', (t) => {
   const { file, stage, out, online, root } = fixture(t);
   fs.writeFileSync(path.join(stage, 'node/.env'), 'PRIVATE=staging\n');

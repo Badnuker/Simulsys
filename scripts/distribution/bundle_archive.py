@@ -11,8 +11,9 @@ from tempfile import TemporaryDirectory
 import zipfile
 
 
-REQUIRED = {'init.sh', 'init.ps1', 'README.md', 'LICENSE', 'standalone/compose.remote.yaml'}
-OPTIONAL = {'THIRD-PARTY-NOTICES.md'}
+ENTRYPOINTS = {'init.sh', 'init.ps1', 'README.md', 'LICENSE', 'THIRD-PARTY-NOTICES.md'}
+REQUIRED = ENTRYPOINTS | {'standalone/compose.remote.yaml'}
+OPTIONAL = set()
 for role in ('standalone', 'panel', 'node'):
     REQUIRED.update((f'{role}/compose.yaml', f'{role}/.env.example'))
     if role != 'node':
@@ -115,6 +116,9 @@ FIELD = re.compile(r'''(?m)(?:^|[,{])\s*["']?(image|pull_policy|build)["']?\s*:\
 
 
 def compose(files, plan, *, render):
+    for name in ENTRYPOINTS:
+        if not files[name].strip():
+            raise ValueError(f'Empty runtime file: {name}')
     result = files.copy()
     policy = 'never' if 'target' in plan else 'missing'
     for name, content in files.items():
@@ -198,6 +202,8 @@ def verify_zip(path, plan, release, out=None):
         names = set(archive.namelist())
         if len(names) != len(archive.infolist()) or not required <= names <= required | OPTIONAL:
             raise ValueError(f'{path.name}: unexpected, duplicate or missing bundle entries')
+        if (archive.getinfo('init.sh').external_attr >> 16) & 0o777 != 0o755:
+            raise ValueError(f'{path.name}: expected executable init.sh')
         if archive.read('release.json') != release:
             raise ValueError(f'{path.name}: release.json mismatch')
         if out:

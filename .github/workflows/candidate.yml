@@ -115,16 +115,7 @@ jobs:
         run: |
           dirs=("$RUNNER_TEMP/inputs/native-amd64")
           if [[ "$ARM64" == true ]]; then dirs+=("$RUNNER_TEMP/inputs/native-arm64"); fi
-          node scripts/distribution/candidate.mjs "$VERSION" "$COMMIT" "$RUNNER_TEMP/candidate" "${dirs[@]}"
-          mkdir sboms
-          for dir in "${dirs[@]}"; do cp "$dir"/sboms/*.spdx.json sboms/; done
-          for name in panel judge-node go-judge; do
-            for arch in amd64 arm64; do
-              if [[ "$arch" == amd64 || "$ARM64" == true ]]; then
-                jq -e '.spdxVersion and (.packages | length > 1)' "sboms/$name-linux-$arch.spdx.json" >/dev/null
-              fi
-            done
-          done
+          node scripts/distribution/candidate.mjs "$VERSION" "$COMMIT" "$RUNNER_TEMP/candidate" "${dirs[@]}" --qualified
           du -h "$RUNNER_TEMP"/candidate/assets/* | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v6
         with:
@@ -143,7 +134,7 @@ jobs:
       - uses: actions/upload-artifact@v6
         with:
           name: sboms
-          path: sboms
+          path: ${{ runner.temp }}/candidate/sboms
           if-no-files-found: error
           retention-days: 14
 

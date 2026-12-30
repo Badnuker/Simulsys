@@ -13,25 +13,69 @@ function check(ok, message) {
   if (!ok) throw new Error(message);
 }
 
+function checkSandboxCapabilities(added, label) {
+  const capabilities = (added ?? []).map(cap => cap.replace(/^CAP_/, '')).sort();
+  check(capabilities.join() === 'DAC_OVERRIDE,KILL,MKNOD,SETGID,SETUID,SYS_ADMIN,SYS_CHROOT,SYS_PTRACE,SYS_RESOURCE',
+    `${label}: unexpected go-judge capabilities`);
+}
+
 function inspectPackage({ root, env, images, offline }) {
   command(root, env, 'sh', ['-n', 'init.sh']);
-  const model = JSON.parse(readFileSync(join(root, 'standalone/compose.yaml'), 'utf8'));
-  check(Object.keys(model.services).length === services.length + 1, 'Unexpected Standalone services');
-  for (const name of [...services, 'caddy-web']) {
-    const service = model.services[name];
-    const image = images[name === 'caddy-web' ? 'caddy' : name];
-    check(service?.image === image.ref && !service.build && service.pull_policy === (offline ? 'never' : 'missing'),
-      `${name}: expected the release image and pull policy`);
-    check(!service.privileged && service.network_mode !== 'host', `${name}: privileged or host networking`);
-    check(!service.volumes?.some(mount => mount.type !== 'volume' && name !== 'caddy-web'), `${name}: host mount`);
-    if (name !== 'caddy-web') {
-      const published = (service.ports ?? []).map(port => Number(port.target ?? port.split(':').at(-1)));
-      check(published.sort().join() === ports[name].join(), `${name}: unexpected published ports`);
+  const settings = {
+    ...env, SIMULSYS_CONFIG_DIR: root, SIMULSYS_TLS_DIR: 'tls', SIMULSYS_TLS_SERVER_NAME: 'panel.invalid',
+    SIMULSYS_REMOTE_BIND: '192.0.2.1', SIMULSYS_CONTROL_PORT: '2078', SIMULSYS_DATA_PORT: '2081',
+    SIMULSYS_PANEL_ADDR: 'panel:2078', INTERNAL_DATA_BASE_URL: 'https://panel.invalid:2081',
+    POSTGRES_PASSWORD: 'inspect', SIMULSYS_DATA_TOKEN_SECRET: 'inspect', SIMULSYS_BOOTSTRAP_ADMIN_PASSWORD: 'inspect',
+    SIMULSYS_BOOTSTRAP_ENROLLMENT_TOKEN: 'inspect', SIMULSYS_ENROLLMENT_TOKEN: 'inspect',
+  };
+  for (const file of ['standalone/compose.yaml', 'standalone/compose.remote.yaml', 'panel/compose.yaml', 'node/compose.yaml']) {
+    const raw = JSON.parse(readFileSync(join(root, file), 'utf8'));
+    for (const resource of [...Object.values(raw.volumes), ...Object.values(raw.networks)]) {
+      check(!resource.name && !resource.external, `${file}: must not adopt another project’s resources`);
     }
-  }
-  check(model.services['go-judge'].cgroup === 'private', 'go-judge: expected private cgroup namespace');
-  for (const resource of [...Object.values(model.volumes), ...Object.values(model.networks)]) {
-    check(!resource.name && !resource.external, 'Standalone must not adopt another project’s resources');
+    const model = JSON.parse(command(root, settings, 'docker', ['compose', '-p', 'inspection', '-f', file,
+      '--profile', 'tls', 'config', '--format', 'json']));
+    const remote = file !== 'standalone/compose.yaml';
+    const expected = file.startsWith('node/') ? ['judge-node', 'go-judge'] :
+      file.startsWith('panel/') ? ['panel', 'postgres', 'caddy', 'caddy-web'] :
+      [...services, 'caddy-web', ...remote ? ['caddy'] : []];
+    check(Object.keys(model.services).length === expected.length, `${file}: unexpected services`);
+    for (const name of expected) {
+      const service = model.services[name];
+      const image = images[name === 'caddy-web' ? 'caddy' : name];
+      const label = `${file}: ${name}`;
+      check(service?.image === image.ref && !service.build && service.pull_policy === (offline ? 'never' : 'missing'),
+        `${label}: expected the release image and pull policy`);
+      check(!service.privileged && service.network_mode !== 'host', `${label}: privileged or host networking`);
+      for (const mount of service.volumes ?? []) {
+        if (mount.type === 'volume') continue;
+        check(mount.type === 'bind' && mount.read_only && !mount.source.includes('docker.sock') &&
+          (name.startsWith('caddy') || (remote && ['panel', 'judge-node'].includes(name))), `${label}: host mount`);
+      }
+      if (name === 'panel' || name === 'judge-node') {
+        check(service.user === '10001:10001' && !service.cap_add?.length, `${label}: expected user 10001 without added capabilities`);
+        check(service.volumes.some(m => m.target === '/opt/simulsys/plugins' && m.read_only), `${label}: writable plugins`);
+      }
+      if (name === 'go-judge') {
+        check(service.cgroup === 'private' && !service.volumes?.length, `${label}: expected private cgroup namespace and no mounts`);
+        checkSandboxCapabilities(service.cap_add, label);
+      }
+      if (name === 'judge-node') {
+        const shared = service.volumes.filter(m => m.source === 'simulsys_storage');
+        if (file.startsWith('node/')) check(!shared.length, `${label}: unexpected shared storage`);
+        else for (const dir of ['blobs', 'datasets', 'staging']) {
+          const mount = shared.find(m => m.volume?.subpath === dir);
+          check(mount?.target === `/var/lib/simulsys/storage/${dir}` && !!mount.read_only === (dir !== 'staging'),
+            `${label}: incorrect ${dir} access`);
+        }
+      }
+      const targets = name === 'caddy-web' ? [80, 443, 443] : name === 'caddy' ? [2081] :
+        name === 'panel' && remote ? [2077, 2078, 2079] : ports[name];
+      const published = service.ports ?? [];
+      check(published.map(p => p.target).sort((a, b) => a - b).join() === targets.join() &&
+        published.every(p => p.host_ip === ([2078, 2081].includes(p.target) ? settings.SIMULSYS_REMOTE_BIND : '127.0.0.1')),
+      `${label}: unexpected published ports`);
+    }
   }
 }
 
@@ -143,9 +187,7 @@ function inspectRuntime({ images, platform }, docker, compose, published) {
     }
     if (name === 'go-judge') {
       check(host.CgroupnsMode === 'private' && !mounts.length, 'Expected an isolated go-judge cgroup and no mounts');
-      const capabilities = host.CapAdd.map(cap => cap.replace(/^CAP_/, '')).sort();
-      check(capabilities.join() === 'DAC_OVERRIDE,KILL,MKNOD,SETGID,SETUID,SYS_ADMIN,SYS_CHROOT,SYS_PTRACE,SYS_RESOURCE',
-        'Unexpected go-judge capabilities');
+      checkSandboxCapabilities(host.CapAdd, name);
       const cmdline = docker('exec', cid, 'sh', '-ec',
         'cd /sys/fs/cgroup; test -e cgroup.kill && test -r memory.max && test -r memory.peak && cat /proc/1/cmdline');
       check(cmdline.split('\0').includes('-no-fallback'), 'go-judge allows fallback');
