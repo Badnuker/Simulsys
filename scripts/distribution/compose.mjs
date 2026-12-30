@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 const [stage, ...extra] = process.argv.slice(2);
@@ -121,6 +121,11 @@ function generate(role, dir, expanded = false) {
   const file = expanded ? 'compose.remote.yaml' : 'compose.yaml';
   writeFileSync(join(dir, file), JSON.stringify(model, null, 2) + '\n');
 }
+
+mkdirSync(stage, { recursive: true });
+copyFileSync(join(import.meta.dirname, 'init.ps1'), join(stage, 'init.ps1'));
+// The stage must also be runnable before packaging on a CRLF checkout.
+writeFileSync(join(stage, 'init.sh'), readFileSync(join(import.meta.dirname, 'init.sh'), 'utf8').replaceAll('\r\n', '\n'));
 
 for (const role of ['standalone', 'panel', 'node']) {
   const dir = join(stage, role);
