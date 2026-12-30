@@ -110,6 +110,10 @@ type majorKey struct {
 // and selects ONLY the highest matching minor.patch version per (plugin_id, major) while
 // permitting multiple major versions of the same plugin_id to coexist concurrently.
 func DiscoverPackages(pluginsDir string, enabledSelectors []string) (DiscoveryResult, error) {
+	return discoverPackages(pluginsDir, enabledSelectors, nil)
+}
+
+func discoverPackages(pluginsDir string, enabledSelectors []string, reserve map[majorKey]bool) (DiscoveryResult, error) {
 	pluginsDir = strings.TrimSpace(pluginsDir)
 	if pluginsDir == "" {
 		return DiscoveryResult{}, nil
@@ -170,12 +174,16 @@ func DiscoverPackages(pluginsDir string, enabledSelectors []string) (DiscoveryRe
 			}
 
 			available = true
+			mk := majorKey{pluginID: pkg.Manifest.PluginID, major: pkg.SemVer.Major}
+			// A selector can disable an image executor, never delegate its major to the volume.
+			if reserve != nil {
+				reserve[mk] = true
+			}
 			// Explicit enablement gate: packages not matched by EnabledPlugins are NEVER activated.
 			if !matchesAnySelector(cleanedSelectors, pkg.Manifest.PluginID, pkg.Manifest.Version) {
 				continue
 			}
 
-			mk := majorKey{pluginID: pkg.Manifest.PluginID, major: pkg.SemVer.Major}
 			if cur, exists := bestByMajor[mk]; !exists || semver.Compare(pkg.SemVer, cur.SemVer) > 0 {
 				bestByMajor[mk] = pkg
 			}

@@ -174,7 +174,7 @@ func (r *Registry) StartExternalPlugins(ctx context.Context, cfg ExternalStartCo
 	r.mu.RUnlock()
 
 	if cfg.BundledPluginsDir != "" {
-		bundled, err := DiscoverPackages(cfg.BundledPluginsDir, selectors)
+		bundled, err := discoverPackages(cfg.BundledPluginsDir, selectors, reserved)
 		if err != nil {
 			return err
 		}
@@ -186,7 +186,6 @@ func (r *Registry) StartExternalPlugins(ctx context.Context, cfg ExternalStartCo
 			return fmt.Errorf("no bundled plugin packages found in %q; check the image and volume mounts", cfg.BundledPluginsDir)
 		}
 		for _, pkg := range bundled.Selected {
-			reserved[majorKey{pkg.Manifest.PluginID, pkg.SemVer.Major}] = true
 			if _, err := r.StartSupervisedPackage(ctx, pkg, cfg); err != nil {
 				return fmt.Errorf("start bundled plugin %s@%s: %w", pkg.Manifest.PluginID, pkg.Manifest.Version, err)
 			}

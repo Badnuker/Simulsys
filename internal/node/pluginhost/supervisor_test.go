@@ -131,6 +131,25 @@ func TestSupervisor_BundledPluginsMissingDoesNotFallBackToVolume(t *testing.T) {
 	}
 }
 
+func TestSupervisor_BundledMajorStaysReservedWithExactSelectors(t *testing.T) {
+	bundled, user := t.TempDir(), t.TempDir()
+	installTestPluginPackage(t, bundled, "ext.image", "1.0.0", "single_shot", nil, 10000)
+	installTestPluginPackage(t, user, "ext.image", "1.1.0", "single_shot", nil, 10000)
+	installTestPluginPackage(t, user, "ext.image", "2.0.0", "single_shot", nil, 10000)
+	reg := pluginhost.NewRegistry([]string{"ext.image@1.1.0", "ext.image@2.0.0"})
+	defer reg.Shutdown(context.Background())
+	if err := reg.StartExternalPlugins(t.Context(), pluginhost.ExternalStartConfig{
+		BundledPluginsDir: bundled,
+		PluginsDir:        user,
+		WorkDir:           t.TempDir(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if infos := reg.EnabledPluginInfos(); len(infos) != 1 || infos[0].GetVersion() != "2.0.0" {
+		t.Fatalf("expected only the independent major from the volume, got %v", infos)
+	}
+}
+
 func TestSupervisor_BundledPluginsTakePrecedenceWithoutReplacingUserPackages(t *testing.T) {
 	bundled, user := t.TempDir(), t.TempDir()
 	installTestPluginPackage(t, bundled, "ext.image", "1.0.0", "single_shot", nil, 10000)
