@@ -50,9 +50,12 @@ async function waitForPort(id, port, check) {
     if (status !== 'running') throw new Error(`${id} ${status} before readiness`);
     const { status: ready } = spawnSync('docker', ['exec', id, ...check], { timeout: 5000, stdio: 'ignore' });
     if (ready === 0) {
-      const addr = docker('port', id, `${port}/tcp`);
-      if (!/^127\.0\.0\.1:\d+$/.test(addr)) throw new Error(`expected a single loopback port, got ${addr}`);
-      return addr;
+      const ports = JSON.parse(docker('inspect', '-f', '{{json .NetworkSettings.Ports}}', id));
+      const bindings = ports[`${port}/tcp`];
+      if (bindings?.length !== 1 || bindings[0].HostIp !== '127.0.0.1' || !Number(bindings[0].HostPort)) {
+        throw new Error(`expected a single loopback binding for ${port}/tcp, got ${JSON.stringify(bindings)}`);
+      }
+      return `${bindings[0].HostIp}:${bindings[0].HostPort}`;
     }
     await delay(1000);
   }
