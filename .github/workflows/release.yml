@@ -1,0 +1,246 @@
+name: Publish Alpha distribution
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Exact vX.Y.Z-alpha.N version to publish
+        required: true
+        type: string
+      commit:
+        description: Expected full verified main SHA (40 lowercase hex digits)
+        required: true
+        type: string
+      arm64:
+        description: Require native ARM64 in addition to AMD64 (any failure blocks the release)
+        type: boolean
+        default: false
+
+# Protect container-release for main only. Restrict tag/package writes to this
+# workflow. Resume with `gh run rerun RUN_ID --failed` within artifact retention;
+# never import another run's artifacts or rebuild during promotion.
+concurrency:
+  group: container-release
+  cancel-in-progress: false
+permissions: {}
+env:
+  VERSION: ${{ inputs.version }}
+  COMMIT: ${{ inputs.commit }}
+  ARCHES: ${{ inputs.arm64 && 'amd64,arm64' || 'amd64' }}
+
+jobs:
+  authorize:
+    permissions:
+      actions: read
+      contents: read
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require trusted dispatch before checkout
+        run: |
+          [[ "${GITHUB_REPOSITORY,,}" == badnuker/simulsys && "$GITHUB_REF" == refs/heads/main && "$COMMIT" == "$GITHUB_SHA" ]]
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Require latest successful integration and Main pushes for the exact tip
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/distribution/promotion.mjs "$VERSION" "$COMMIT"
+
+  candidate:
+    needs: authorize
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/candidate.yml
+    with:
+      version: ${{ inputs.version }}
+      commit: ${{ inputs.commit }}
+      arm64: ${{ inputs.arm64 }}
+
+  push:
+    needs: candidate
+    if: &trusted github.event_name == 'workflow_dispatch' && github.repository == 'Badnuker/Simulsys' && github.ref == 'refs/heads/main' && github.sha == inputs.commit
+    environment: container-release
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+    runs-on: ubuntu-24.04
+    steps:
+      - &checkout
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - &node
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - &unsigned
+        uses: actions/download-artifact@v7
+        with:
+          name: unsigned
+          path: assets
+      - uses: actions/download-artifact@v7
+        with:
+          name: candidate-oci
+          path: oci
+      - name: Transfer verified blobs, manifests and indexes by digest only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<EOF
+          First publication: an authorized package administrator must explicitly make
+          each of [panel](https://github.com/users/Badnuker/packages/container/simulsys%2Fpanel/settings),
+          [judge-node](https://github.com/users/Badnuker/packages/container/simulsys%2Fjudge-node/settings) and
+          [go-judge](https://github.com/users/Badnuker/packages/container/simulsys%2Fgo-judge/settings) public
+          in Package settings → Change visibility. Confirm anonymous access, then resume
+          with \`gh run rerun $GITHUB_RUN_ID --failed\` within 14 days, on the unchanged tip.
+          Do not re-dispatch, replace assets or change a tag manually.
+          EOF
+          node scripts/distribution/release.mjs push assets "$VERSION" "$COMMIT" "$ARCHES"
+
+  anonymous:
+    needs: push
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    outputs:
+      subjects: ${{ steps.plan.outputs.subjects }}
+    steps:
+      - *checkout
+      - *node
+      - *unsigned
+      - id: plan
+        name: Resolve anonymous indexes and child identities before granting signing access
+        run: |
+          export DOCKER_CONFIG="$RUNNER_TEMP/anonymous"
+          mkdir "$DOCKER_CONFIG"
+          printf '%s\n' '{"auths":{"unused.invalid":{}}}' > "$DOCKER_CONFIG/config.json"
+          node scripts/distribution/release.mjs anonymous assets "$VERSION" "$COMMIT" "$ARCHES"
+          matrix=$(node scripts/distribution/release.mjs subjects assets "$VERSION" "$COMMIT" "$ARCHES")
+          echo "subjects=$matrix" >> "$GITHUB_OUTPUT"
+
+  online:
+    needs: anonymous
+    permissions:
+      contents: read
+    uses: ./.github/workflows/distribution-smoke.yml
+    with:
+      version: ${{ inputs.version }}
+      arm64: ${{ inputs.arm64 }}
+      offline: false
+
+  attest-images:
+    needs: [anonymous, online]
+    if: *trusted
+    environment: container-release
+    permissions: &signing
+      contents: read
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.anonymous.outputs.subjects) }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v7
+        if: matrix.sbom != ''
+        with:
+          name: sboms
+          path: sboms
+      - uses: actions/attest-build-provenance@v3
+        id: provenance
+        with:
+          subject-name: ${{ matrix.repository }}
+          subject-digest: ${{ matrix.digest }}
+      - name: Retain provenance before signing a second statement about the same digest
+        env:
+          NAME: ${{ matrix.name }}
+          PROVENANCE: ${{ steps.provenance.outputs.bundle-path }}
+        run: |
+          mkdir proofs
+          cp "$PROVENANCE" "proofs/$NAME.provenance.sigstore.json"
+      - uses: actions/attest-sbom@v3
+        if: matrix.sbom != ''
+        id: sbom
+        with:
+          subject-name: ${{ matrix.repository }}
+          subject-digest: ${{ matrix.digest }}
+          sbom-path: sboms/${{ matrix.sbom }}
+      - name: Retain signed SPDX statement
+        if: matrix.sbom != ''
+        env:
+          NAME: ${{ matrix.name }}
+          SBOM: ${{ steps.sbom.outputs.bundle-path }}
+        run: cp "$SBOM" "proofs/$NAME.sbom.sigstore.json"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: proof-${{ matrix.name }}
+          path: proofs
+          if-no-files-found: error
+          retention-days: 14
+
+  sign-assets:
+    needs: attest-images
+    if: *trusted
+    environment: container-release
+    permissions: *signing
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout
+      - *node
+      - *unsigned
+      - uses: actions/download-artifact@v7
+        with:
+          name: sboms
+          path: assets
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: proof-*
+          merge-multiple: true
+          path: assets
+      - name: Verify image proofs and checksums before signing all attachments
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/distribution/release.mjs seal assets "$VERSION" "$COMMIT" "$ARCHES"
+      - uses: actions/attest-build-provenance@v3
+        id: signed
+        with:
+          subject-path: assets/*
+      - env:
+          BUNDLE: ${{ steps.signed.outputs.bundle-path }}
+        run: cp "$BUNDLE" assets/attachments.sigstore.json
+      - uses: actions/upload-artifact@v6
+        with:
+          name: sealed
+          path: assets
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14
+
+  promote:
+    needs: sign-assets
+    if: *trusted
+    environment: container-release
+    permissions:
+      actions: read
+      attestations: read
+      contents: write
+      packages: write
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout
+      - *node
+      - uses: actions/download-artifact@v7
+        with:
+          name: sealed
+          path: assets
+      - name: Verify original proofs, complete draft, publish prerelease and advance alpha last
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/distribution/release.mjs promote assets "$VERSION" "$COMMIT" "$ARCHES"

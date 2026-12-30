@@ -1,0 +1,81 @@
+name: Distribution smoke
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+      arm64:
+        required: true
+        type: boolean
+      offline:
+        required: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(inputs.arm64 && '["amd64","arm64"]' || '["amd64"]') }}
+        scenario: [standalone, multinode]
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: pnpm/action-setup@v5
+      - name: Prepare test tools before network isolation
+        run: |
+          go mod download
+          pnpm install --frozen-lockfile
+          pnpm --filter @simulsys/e2e exec playwright install --with-deps chromium
+          command -v ip unshare setpriv dockerd
+          sudo -n true
+      - uses: actions/download-artifact@v7
+        with:
+          name: unsigned
+          path: assets
+      - name: Install from the actual ZIP on a fresh native runner
+        env:
+          VERSION: ${{ inputs.version }}
+          ARCH: ${{ matrix.arch }}
+          SCENARIO: ${{ matrix.scenario }}
+          OFFLINE: ${{ inputs.offline }}
+        run: |
+          (cd assets && sha256sum --check SHA256SUMS)
+          if [[ "$OFFLINE" == true ]]; then
+            node "scripts/distribution/$SCENARIO-smoke.mjs" "assets/simulsys-offline-$VERSION-linux-$ARCH.zip" "linux/$ARCH" --isolated
+          else
+            node "scripts/distribution/$SCENARIO-smoke.mjs" "assets/simulsys-deploy-$VERSION.zip" "linux/$ARCH"
+          fi
+      - name: Re-pull every pinned child anonymously, including optional Caddy
+        shell: bash
+        if: ${{ !inputs.offline && matrix.scenario == 'standalone' }}
+        env:
+          PLATFORM: linux/${{ matrix.arch }}
+        run: |
+          export DOCKER_CONFIG="$RUNNER_TEMP/anonymous"
+          mkdir "$DOCKER_CONFIG"
+          printf '%s\n' '{"auths":{"unused.invalid":{}}}' > "$DOCKER_CONFIG/config.json"
+          node scripts/distribution/manifest.mjs show assets/release.json "$PLATFORM" standalone --caddy |
+            jq -er '.[] | [.online, .digest, .id] | @tsv' |
+            while read -r online digest config; do
+              ref="${online%%:*}@$digest"
+              docker pull --platform "$PLATFORM" "$ref"
+              actual=$(docker image inspect --format '{{.Os}}/{{.Architecture}} {{.Id}}' "$ref")
+              [[ "$actual" == "$PLATFORM $config" || "$actual" == "$PLATFORM $digest" ]]
+            done
