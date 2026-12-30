@@ -92,6 +92,7 @@ type SubmissionView struct {
 	EffectiveNormalizedScore *float64             `json:"effective_normalized_score"`
 	EffectivePoints          *float64             `json:"effective_points,omitempty"`
 	ScoredPortion            *store.ScoredPortion `json:"scored_portion,omitempty"`
+	GradebookPoints          *float64             `json:"gradebook_points,omitempty"`
 	HasReviewRecord          bool                 `json:"has_review_record"`
 	LateWaived               bool                 `json:"late_waived"`
 	CreatedAt                time.Time            `json:"created_at"`
@@ -411,7 +412,8 @@ type ListSubmissionsInput struct {
 }
 
 // ListSubmissions returns a cursor-paginated, role-scoped, and visibility-redacted page of Submissions.
-//   - Admin: global visibility across all submissions matching filters.
+//   - view=mine: owner-only results and disclosure policy, regardless of staff permissions.
+//   - Admin: global visibility across all submissions matching filters by default.
 //   - Assessment Manager / Grader passing an authorized assessment_id: all submissions in that assessment.
 //   - All other callers (Student or non-collaborator): strictly scoped to own submissions with visibility redaction.
 func (s *SubmissionService) ListSubmissions(
@@ -440,14 +442,18 @@ func (s *SubmissionService) ListSubmissions(
 		limit = 100
 	}
 
-	staffAccess := actor.User.GlobalRole == rbac.RoleAdmin
-	if !staffAccess && in.AssessmentID != nil && s.assessments != nil {
-		role, err := s.assessments.StaffRole(ctx, actor, *in.AssessmentID)
-		if err != nil {
-			return nil, nil, err
-		}
-		if role == store.AssessmentRoleManager || role == store.AssessmentRoleGrader {
-			staffAccess = true
+	role := rbac.SubmissionRoleOwnerStudent
+	if in.View != "mine" {
+		if actor.User.GlobalRole == rbac.RoleAdmin {
+			role = rbac.SubmissionRoleAdmin
+		} else if in.AssessmentID != nil && s.assessments != nil {
+			staff, err := s.assessments.StaffRole(ctx, actor, *in.AssessmentID)
+			if err != nil {
+				return nil, nil, err
+			}
+			if authorized := rbac.AssessmentStaffSubmissionRole(staff); authorized.IsStaffViewer() {
+				role = authorized
+			}
 		}
 	}
 
@@ -460,12 +466,12 @@ func (s *SubmissionService) ListSubmissions(
 		Limit:        limit + 1,
 	}
 	switch in.View {
-	case "":
-		if !staffAccess {
+	case "", "mine":
+		if !role.IsStaffViewer() {
 			filter.UserID = &actor.User.ID
 		}
 	case "review":
-		if in.AssessmentID == nil || !staffAccess {
+		if in.AssessmentID == nil || !role.IsStaffViewer() {
 			return nil, nil, ErrForbidden
 		}
 		filter.ExcludeUserID = &actor.User.ID
@@ -507,23 +513,15 @@ func (s *SubmissionService) ListSubmissions(
 			break
 		}
 		for _, sub := range rows {
-			view := toSubmissionView(sub)
-			if !staffAccess && sub.AssessmentID != nil {
-				vis, err := resolveOwnerVisibility(sub)
+			vis := rbac.FullVisibility()
+			if !role.IsStaffViewer() && sub.AssessmentID != nil {
+				vis, err = resolveOwnerVisibility(sub)
 				if err != nil {
 					return nil, nil, err
 				}
-				view.FileDownloadRestricted = !vis.AllowsSubmissionArtifactDownload(rbac.SubmissionRoleOwnerStudent)
-				if vis.Level == rbac.VisibilityNone {
-					if verdict != "" {
-						// Never expose existence of a hidden verdict through ?verdict= filter.
-						continue
-					}
-					view.EffectiveVerdict = nil
-					view.EffectiveNormalizedScore = nil
-					view.EffectivePoints = nil
-					view.HasReviewRecord = false
-					view.LateWaived = false
+				if vis.Level == rbac.VisibilityNone && verdict != "" {
+					// Never expose existence of a hidden verdict through ?verdict= filter.
+					continue
 				}
 			}
 			if len(out) == limit {
@@ -531,7 +529,7 @@ func (s *SubmissionService) ListSubmissions(
 				nextCursor = &lastID
 				return out, nextCursor, nil
 			}
-			out = append(out, view)
+			out = append(out, visibleSubmission(sub, actor.User.ID, role, vis))
 		}
 		if len(rows) < filter.Limit {
 			break
@@ -577,11 +575,15 @@ func (s *SubmissionService) GetSubmission(ctx context.Context, actor *auth.Princ
 	if !role.CanReadSubmission() {
 		return SubmissionView{}, ErrForbidden
 	}
-	view := toSubmissionView(sub)
 	visibility, err := s.visibilityFor(ctx, role, sub)
 	if err != nil {
 		return SubmissionView{}, err
 	}
+	return visibleSubmission(sub, actor.User.ID, role, visibility), nil
+}
+
+func visibleSubmission(sub store.Submission, userID uuid.UUID, role rbac.SubmissionRole, visibility rbac.VisibilityPolicy) SubmissionView {
+	view := toSubmissionView(sub)
 	view.FileDownloadRestricted = !visibility.AllowsSubmissionArtifactDownload(role)
 	if visibility.Level == rbac.VisibilityNone {
 		view.EffectiveVerdict = nil
@@ -589,8 +591,10 @@ func (s *SubmissionService) GetSubmission(ctx context.Context, actor *auth.Princ
 		view.EffectivePoints = nil
 		view.HasReviewRecord = false
 		view.LateWaived = false
+	} else if view.EffectivePoints != nil && sub.UserID == userID {
+		view.GradebookPoints = sub.GradebookPoints
 	}
-	return view, nil
+	return view
 }
 
 // ListSubmissionEvaluations lists all Evaluations for submissionID ordered by eval_seq DESC.

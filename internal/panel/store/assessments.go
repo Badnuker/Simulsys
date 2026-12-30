@@ -54,6 +54,7 @@ type AssessmentItem struct {
 	MaxPoints        float64         `json:"max_points"`
 	PolicyOverrides  json.RawMessage `json:"policy_overrides"`
 	CreatedAt        time.Time       `json:"created_at"`
+	MemberCount      int             `json:"member_count,omitempty"`
 }
 
 type AssessmentMember struct {
@@ -282,7 +283,9 @@ func (s *AssessmentStore) GetItem(ctx context.Context, tx pgx.Tx, id, item uuid.
 }
 
 func (s *AssessmentStore) Items(ctx context.Context, id uuid.UUID) ([]AssessmentItem, error) {
-	rows, err := s.pool.Query(ctx, `SELECT `+assessmentItemColumns+` FROM assessment_items WHERE assessment_id=$1 ORDER BY ordinal`, id)
+	rows, err := s.pool.Query(ctx, `SELECT `+assessmentItemColumns+`,
+		(SELECT count(*) FROM problem_group_revision_members m WHERE m.group_revision_id=i.pinned_revision_id)
+		FROM assessment_items i WHERE assessment_id=$1 ORDER BY ordinal`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -313,6 +316,44 @@ func (s *AssessmentStore) AttemptTx(ctx context.Context, tx pgx.Tx, id, user uui
 		err = ErrNotFound
 	}
 	return
+}
+
+// AssessmentAnswerPart is internal input to answer completeness, never a public revision or report.
+type AssessmentAnswerPart struct {
+	ItemID     uuid.UUID
+	Widget     string
+	Layout     string
+	CodeField  string
+	AnswerText bool
+	Config     []byte
+	Content    []byte
+	Attached   bool
+}
+
+// LatestAnswerParts selects one submission per item before expanding groups. The
+// pinned manifest describes the submitted payload, independent of grading and rejudges.
+func (s *AssessmentStore) LatestAnswerParts(ctx context.Context, attempt AssessmentAttempt) ([]AssessmentAnswerPart, error) {
+	rows, err := s.pool.Query(ctx, `WITH latest AS (
+		SELECT DISTINCT ON (s.assessment_item_id) s.assessment_item_id, s.problem_revision_id, s.answer_payload_json AS payload
+		FROM submissions s JOIN assessment_items i ON i.id = s.assessment_item_id AND i.assessment_id = s.assessment_id
+			AND i.pinned_revision_id = s.problem_revision_id
+		WHERE s.assessment_id = $1 AND s.user_id = $2 AND s.assessment_attempt_id = $3
+		ORDER BY s.assessment_item_id, s.submission_order DESC
+	)
+	SELECT l.assessment_item_id, COALESCE(p.manifest_json #>> '{ui_schema,answer_input,widget}', ''),
+	       COALESCE(p.manifest_json #>> '{ui_schema,answer_input,layout}', ''),
+	       COALESCE(NULLIF(p.manifest_json #>> '{ui_schema,answer_input,code_field}', ''), 'source_code'),
+	       p.manifest_json @> '{"answer_payload_schema":{"x-answer-text":true}}', r.problem_config_json,
+	       CASE WHEN m.member_id IS NULL THEN l.payload->'content' ELSE l.payload->'content'->m.member_id END,
+	       EXISTS (SELECT 1 FROM jsonb_array_elements(NULLIF(l.payload->'attachments','null'::jsonb)) f
+	               WHERE f->>'member_id' IS NOT DISTINCT FROM m.member_id)
+	FROM latest l LEFT JOIN problem_group_revision_members m ON m.group_revision_id = l.problem_revision_id
+	JOIN problem_revisions r ON r.id = COALESCE(m.child_problem_revision_id, l.problem_revision_id)
+	JOIN plugins p ON p.plugin_id = r.plugin_id AND p.version = r.plugin_version`, attempt.AssessmentID, attempt.UserID, attempt.ID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[AssessmentAnswerPart])
 }
 
 func (s *AssessmentStore) SubmissionUsageTx(ctx context.Context, tx pgx.Tx, attempt AssessmentAttempt, item uuid.UUID) (count int, last *time.Time, err error) {

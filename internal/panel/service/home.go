@@ -26,6 +26,13 @@ func (s *AssessmentService) Teaching(ctx context.Context, actor *auth.Principal)
 	return s.assessments.Teaching(ctx, actor.User.ID)
 }
 
+func (s *AssessmentService) RecentManagement(ctx context.Context, actor *auth.Principal) ([]store.ManagedAssessment, error) {
+	if actor == nil || !actor.AllowsScope(rbac.ScopeAssessmentsRead) {
+		return nil, ErrForbidden
+	}
+	return s.assessments.RecentManagement(ctx, actor.User.ID)
+}
+
 func (s *ProblemService) RecentMaintenance(ctx context.Context, actor *auth.Principal) ([]store.MaintainedProblem, error) {
 	if actor == nil || !actor.AllowsScope(rbac.ScopeProblemsRead) {
 		return nil, ErrForbidden

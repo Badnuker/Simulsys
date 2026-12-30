@@ -169,6 +169,26 @@ func TestSubmissionsList_PaginationFiltersRoleScopingAndRedaction(t *testing.T) 
 		t.Fatalf("admin Completed+WrongAnswer: want 2, got %d", len(adminWrong.Submissions))
 	}
 
+	// A grader's personal history must skip the newer classmate's answer before
+	// applying the page limit, and must not reveal withheld scores via a filter.
+	responseJSON(t, e.inst1.DoJSON(t, http.MethodPost, assessPath+"/members", map[string]any{
+		"user_id": e.ids["stua"], "role": "grader",
+	}), http.StatusCreated, nil)
+	mine := "/api/v1/submissions?view=mine&assessment_id=" + aid + "&limit=1"
+	personal := fetchList(e.stuA, mine)
+	if len(personal.Submissions) != 1 || personal.Submissions[0].ID != subAssessA.Submission.ID || personal.NextCursor != nil {
+		t.Fatal("personal history must contain only the grader's own submission with no continuation")
+	}
+	if row := personal.Submissions[0]; row.EffectiveVerdict != nil || row.EffectivePoints != nil || row.GradebookPoints != nil {
+		t.Fatal("personal history exposed a withheld result")
+	}
+	if filtered := fetchList(e.stuA, mine+"&verdict=Accepted"); len(filtered.Submissions) != 0 || filtered.NextCursor != nil {
+		t.Fatal("personal history exposed a withheld verdict via filtering")
+	}
+	if personal := fetchList(e.admin, "/api/v1/submissions?view=mine&limit=1"); len(personal.Submissions) != 0 || personal.NextCursor != nil {
+		t.Fatal("administrator's personal history included other users")
+	}
+
 	// Closing this activity tightens its policy. No old score, review state,
 	// verdict filter or continuation cursor can reveal the withdrawn result.
 	tight := e.createAssessment(t, e.inst1, map[string]any{"during_assessment": "full_feedback", "after_assessment": "none"})
@@ -186,6 +206,9 @@ func TestSubmissionsList_PaginationFiltersRoleScopingAndRedaction(t *testing.T) 
 	if len(before.Submissions) != 1 || before.Submissions[0].ID != graded.Submission.ID || before.NextCursor == nil {
 		t.Fatalf("missing authorized result before close: %+v", before)
 	}
+	if detail := getAssessmentSubmission(t, e.stuA, graded.Submission.ID.String()); detail.GradebookPoints == nil || *detail.GradebookPoints != 10 {
+		t.Fatal("submission detail lost the current gradebook selection")
+	}
 	if detail := scheduleEvaluation(t, e.stuA, evalID); detail["effective_points"] != 10.0 || detail["has_review_record"] != true {
 		t.Fatalf("missing reviewed points: %+v", detail)
 	}
@@ -199,7 +222,7 @@ func TestSubmissionsList_PaginationFiltersRoleScopingAndRedaction(t *testing.T) 
 		t.Fatalf("submission must remain reachable: %+v", visible)
 	}
 	for _, view := range []service.SubmissionView{visible.Submissions[0], getAssessmentSubmission(t, e.stuA, graded.Submission.ID.String())} {
-		if view.EffectivePoints != nil || view.EffectiveVerdict != nil || view.EffectiveNormalizedScore != nil || view.HasReviewRecord || view.ScoredPortion != nil {
+		if view.EffectivePoints != nil || view.GradebookPoints != nil || view.EffectiveVerdict != nil || view.EffectiveNormalizedScore != nil || view.HasReviewRecord || view.ScoredPortion != nil {
 			t.Fatalf("withdrawn submission result: %+v", view)
 		}
 	}

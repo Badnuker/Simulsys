@@ -34,6 +34,7 @@ type Submission struct {
 	CreatedAt                time.Time
 	RejudgeInProgress        bool
 	ScoredPortion            *ScoredPortion
+	GradebookPoints          *float64
 }
 
 // ScoredPortion describes a mixed practice group, never a whole-group grade.
@@ -104,7 +105,10 @@ const submissionResultColumns = `, EXISTS (SELECT 1 FROM evaluations e
 		WITH practice_parents AS (SELECT submissions.active_evaluation_id)
 		SELECT json_build_object('earned', earned, 'maximum', maximum, 'self_check', self_check_points)
 		FROM (` + practicePortions + `) portion WHERE earned IS NOT NULL
-	) END AS portion`
+	) END AS portion,
+	(SELECT g.effective_points FROM assessment_item_scores g
+	 WHERE g.assessment_id=submissions.assessment_id AND g.user_id=submissions.user_id
+	 AND g.assessment_item_id=submissions.assessment_item_id AND g.best_or_latest_submission_id=submissions.id) AS gradebook_points`
 
 // GetByID fetches a Submission by primary key.
 func (s *SubmissionStore) GetByID(ctx context.Context, id uuid.UUID) (Submission, error) {
@@ -287,7 +291,7 @@ func scanSubmission(row rowScanner, includeResults bool) (Submission, error) {
 		&sub.HasReviewRecord, &sub.LateWaived, &sub.CreatedAt,
 	}
 	if includeResults {
-		dest = append(dest, &sub.RejudgeInProgress, &sub.ScoredPortion)
+		dest = append(dest, &sub.RejudgeInProgress, &sub.ScoredPortion, &sub.GradebookPoints)
 	}
 	err := row.Scan(dest...)
 	if errors.Is(err, pgx.ErrNoRows) {

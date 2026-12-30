@@ -80,6 +80,39 @@ func getAssessmentSubmission(t *testing.T, c *testkit.CookieClient, id string) s
 	return out.Submission
 }
 
+func TestAssessment_ProgressIsLatestOwnAttemptWithoutFeedback(t *testing.T) {
+	e := newAssessEnv(t, true)
+	problem, revision := e.publishObjective(t, e.inst1, "private", validObjectiveDraftConfig("4"))
+	group, _ := createAndPublishProblemGroup(t, e.inst1, "Pair", "", "private", []map[string]any{
+		{"member_id": "one", "points": 10, "source_problem_id": problem, "pinned_source_revision_id": revision},
+		{"member_id": "two", "points": 10, "source_problem_id": problem, "pinned_source_revision_id": revision},
+	})
+	aid := e.createAssessment(t, e.inst1, map[string]any{"during_assessment": "none"})
+	pair := e.mountItem(t, e.inst1, aid, group, 20, nil)
+	item := e.mountItem(t, e.inst1, aid, problem, 10, nil)
+	path := "/api/v1/assessments/" + aid
+	startAssessment(t, e.stuA, path)
+	startAssessment(t, e.stuB, path)
+	first := submitAssessment(t, e.stuA, path+"/items/"+item, "4")
+	submitAssessment(t, e.stuA, path+"/items/"+item, "")
+	submitAssessment(t, e.stuB, path+"/items/"+item, "4")
+	responseJSON(t, e.stuA.DoJSON(t, http.MethodPost, path+"/items/"+pair+"/submissions", map[string]any{
+		"answer_payload": map[string]any{"schema_version": "1", "content": map[string]any{
+			"two": map[string]any{"selected_option_id": "wrong"},
+		}},
+	}), http.StatusCreated, nil)
+	var got map[string]any
+	responseJSON(t, e.stuA.DoJSON(t, http.MethodGet, path+"/progress?user_id="+e.ids["stub"], nil), http.StatusOK, &got)
+	want := map[string]any{
+		"attempt_id": first.Submission.AssessmentAttemptID.String(),
+		"answered":   map[string]any{item: float64(0), pair: float64(1)},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("unexpected owner progress or leaked fields: %v; want %v", got, want)
+	}
+	responseJSON(t, e.inst1.DoJSON(t, http.MethodGet, path+"/progress", nil), http.StatusForbidden, nil)
+}
+
 func TestAssessment_PoliciesAndGradebookRebuild(t *testing.T) {
 	e := newAssessEnv(t, true)
 	problem, _ := e.publishObjective(t, e.inst2, "public", validObjectiveDraftConfig("4"))

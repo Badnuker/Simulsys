@@ -67,6 +67,24 @@ func (s *AssessmentStore) Teaching(ctx context.Context, user uuid.UUID) ([]Teach
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[TeachingAssessment])
 }
 
+type ManagedAssessment struct {
+	ID       uuid.UUID `json:"id"`
+	Title    string    `json:"title"`
+	RecentAt time.Time `json:"recent_at"`
+}
+
+func (s *AssessmentStore) RecentManagement(ctx context.Context, user uuid.UUID) ([]ManagedAssessment, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT a.id, a.title, GREATEST(a.updated_at, m.created_at) AS recent_at
+		FROM assessment_members m JOIN assessments a ON a.id=m.assessment_id
+		WHERE m.user_id=$1 AND m.role=$2
+		ORDER BY recent_at DESC, a.id DESC LIMIT 4`, user, AssessmentRoleManager)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[ManagedAssessment])
+}
+
 type MaintainedProblem struct {
 	ID        uuid.UUID `json:"id"`
 	Slug      *string   `json:"slug"`

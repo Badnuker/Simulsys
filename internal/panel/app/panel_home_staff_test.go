@@ -41,6 +41,44 @@ func TestHome_RecentMaintenance(t *testing.T) {
 	check(e.stuA)
 }
 
+func TestHome_RecentManagement(t *testing.T) {
+	e := newAssessEnv(t, false)
+	first := e.createAssessment(t, e.inst1, nil)
+	e.h.Clock.Advance(time.Second)
+	second := e.createAssessment(t, e.inst1, nil)
+	grant := func(id, role string) {
+		t.Helper()
+		e.h.Clock.Advance(time.Second)
+		responseJSON(t, e.inst1.DoJSON(t, http.MethodPost, "/api/v1/assessments/"+id+"/members", map[string]any{
+			"user_id": e.ids["stua"], "role": role,
+		}), http.StatusCreated, nil)
+	}
+	check := func(c *testkit.CookieClient, want ...string) {
+		t.Helper()
+		var data struct{ Assessments []struct{ ID string } }
+		responseJSON(t, c.DoJSON(t, http.MethodGet, "/api/v1/home/management", nil), http.StatusOK, &data)
+		var got []string
+		for _, assessment := range data.Assessments {
+			got = append(got, assessment.ID)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("recent management = %v, want %v", got, want)
+		}
+	}
+	grant(first, "grader")
+	check(e.stuA)
+	check(e.admin)
+	grant(second, "manager")
+	grant(first, "manager")
+	check(e.stuA, first, second)
+	check(e.inst1, second, first)
+	e.h.Clock.Advance(time.Second)
+	responseJSON(t, e.inst1.DoJSON(t, http.MethodPost, "/api/v1/assessments/"+second+"/close", nil), http.StatusNoContent, nil)
+	check(e.stuA, second, first)
+	responseJSON(t, e.inst1.DoJSON(t, http.MethodDelete, "/api/v1/assessments/"+first+"/members/"+e.ids["stua"]+"?role=manager", nil), http.StatusNoContent, nil)
+	check(e.stuA, second)
+}
+
 func TestHome_Teaching(t *testing.T) {
 	e := newAssessEnv(t, false)
 	registerSubjective(t, e)
