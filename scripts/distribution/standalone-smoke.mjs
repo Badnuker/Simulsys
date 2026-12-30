@@ -5,7 +5,7 @@ import { readFileSync, renameSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { accepted, command, createCodingProblem, freePorts, login, probe, smokeOptions, submitCoding, withBundle } from './smoke.mjs';
+import { accepted, command, createCodingProblem, freePorts, login, probe, runInstaller, smokeOptions, submitCoding, withBundle } from './smoke.mjs';
 
 const ports = { panel: [2077, 2079], 'judge-node': [2080], postgres: [], 'go-judge': [] };
 const services = Object.keys(ports);
@@ -258,7 +258,7 @@ async function install(context, shell) {
   const config = join(root, `config-${shell}`);
   const installer = shell === 'pwsh' ? ['-NoProfile', '-NonInteractive', '-File', './init.ps1', '-ConfigDir'] :
     ['init.sh', '--config-dir'];
-  const init = (...args) => command(root, env, shell, [...installer, config, ...args]);
+  const init = (...args) => runInstaller(root, env, shell, [...installer, config, ...args], config);
   const volumeNames = (...args) => docker('volume', 'ls', '-q', ...args).split('\n').filter(Boolean);
   const before = volumeNames();
   const snapshot = () => before.length ? docker('volume', 'inspect', '--format', '{{.Name}} {{.CreatedAt}}', ...before) : '';

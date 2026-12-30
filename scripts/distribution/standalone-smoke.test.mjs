@@ -4,6 +4,16 @@ import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { amd64, fixture, localImages } from './bundle-fixture.mjs';
+import { runInstaller } from './smoke.mjs';
+
+test('installer failure identifies the phase without leaking stderr or secret input', () => {
+  const script = `console.error('Simulsys: Services not ready. DB password=private', require('fs').readFileSync(0,'utf8')); process.exit(1)`;
+  assert.throws(() => runInstaller(import.meta.dirname, process.env, process.execPath,
+    ['-e', script], import.meta.dirname, 'private-token'), error => {
+      assert.equal(error.message, `${process.execPath} failed (exit 1); readiness`);
+      return true;
+    });
+});
 
 function bundle(t, mutate, role = 'standalone') {
   const setup = fixture(t, [amd64]);

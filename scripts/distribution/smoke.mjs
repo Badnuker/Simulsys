@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { randomInt } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { machine, tmpdir } from 'node:os';
 import { join, relative, resolve, sep, isAbsolute } from 'node:path';
@@ -28,10 +28,66 @@ export function smokeOptions(args = process.argv.slice(2)) {
   return { zip, platform, ...values };
 }
 
+// Runner logs are public. Classify known failure signals, never echo the
+// matched text: even a single log line may contain passwords or node tokens.
+const failureSignals = [
+  [/checksum mismatch|wrong image identity|cannot import/i, 'image verification'],
+  [/cannot create deployment|invalid compose settings/i, 'compose creation'],
+  [/configuration failed/i, 'configuration'],
+  [/services not ready|unhealthy/i, 'readiness'],
+  [/permission denied|operation not permitted/i, 'permission denied'],
+  [/address already in use|port is already allocated/i, 'port collision'],
+  [/no space left/i, 'disk full'],
+  [/read-only file system/i, 'read-only filesystem'],
+  [/no such file or directory/i, 'missing file'],
+  [/no such host|server misbehaving|temporary failure in name resolution/i, 'DNS'],
+  [/connection refused/i, 'connection refused'],
+  [/network is unreachable|no route to host/i, 'unreachable network'],
+  [/deadline exceeded|timed? ?out/i, 'timeout'],
+  [/x509|tls handshake/i, 'certificate'],
+  [/authentication failed|unauthenticated|unauthorized/i, 'authentication'],
+  [/bootstrap.*fail|failed to bootstrap/i, 'bootstrap'],
+  [/panic:|fatal:/i, 'fatal error'],
+];
+
+function signals(text) {
+  return failureSignals.filter(([pattern]) => pattern.test(text)).map(([, label]) => label).join(', ');
+}
+
+export function runInstaller(cwd, env, exe, args, config, input) {
+  const result = run(cwd, env, exe, args, input);
+  if (result.status === 0) return;
+  const details = [signals(result.stderr)];
+  const identity = join(config, 'deployment.id');
+  if (existsSync(identity)) {
+    const project = readFileSync(identity, 'utf8').trim();
+    if (/^simulsys-[a-f0-9]{24}$/.test(project)) {
+      const inspect = (...argv) => spawnSync('docker', argv, { cwd, env, encoding: 'utf8', timeout: 5000 });
+      const ps = inspect('ps', '-aq', '--filter', `label=com.docker.compose.project=${project}`);
+      for (const id of (ps.stdout ?? '').split(/\s+/).filter(Boolean)) {
+        const status = inspect('inspect', '--format', '{{index .Config.Labels "com.docker.compose.service"}} ' +
+          '{{.State.Status}} {{.State.ExitCode}} {{if .State.Health}}{{.State.Health.Status}}{{end}}', id).stdout?.trim();
+        if (!/^(postgres|panel|go-judge|judge-node|caddy(?:-web)?) (created|running|restarting|exited|dead|paused) \d+(?: (healthy|starting|unhealthy))?$/.test(status)) continue;
+        const logs = inspect('logs', '--tail', '50', id);
+        details.push([status, signals(`${logs.stdout}\n${logs.stderr}`)].filter(Boolean).join(' '));
+      }
+    }
+  }
+  throw new Error([failure(exe, result), ...details].filter(Boolean).join('; '));
+}
+
+function failure(exe, result) {
+  return `${exe} failed (${result.error?.code ?? result.signal ?? `exit ${result.status}`})`;
+}
+
+function run(cwd, env, exe, args, input) {
+  return spawnSync(exe, args, { cwd, env, input, encoding: 'utf8', timeout: 900_000, maxBuffer: 16 << 20 });
+}
+
 // Never print stderr, argv or inspect output. They may contain bootstrap material.
 export function command(cwd, env, exe, args, input) {
-  const result = spawnSync(exe, args, { cwd, env, input, encoding: 'utf8', timeout: 900_000, maxBuffer: 16 << 20 });
-  if (result.status !== 0) throw new Error(`${exe} failed (${result.error?.code ?? result.signal ?? `exit ${result.status}`})`);
+  const result = run(cwd, env, exe, args, input);
+  if (result.status !== 0) throw new Error(failure(exe, result));
   return result.stdout.trim();
 }
 

@@ -5,7 +5,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from
 import { get } from 'node:https';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { accepted, command, createCodingProblem, freePorts, login, probe, smokeOptions, submitCoding, withBundle } from './smoke.mjs';
+import { accepted, command, createCodingProblem, freePorts, login, probe, runInstaller, smokeOptions, submitCoding, withBundle } from './smoke.mjs';
 
 // The Panel reports the same route for HEAD, PUT and GET. A cache probe is
 // not an upload; a counter from another submission is not evidence either.
@@ -96,7 +96,7 @@ function deployment({ root, env }, role, name, overrides) {
   const settings = { ...env, ...overrides, SIMULSYS_NODE_NAME: name };
   const file = join(config, 'deployment.env');
   function install(args = [], secret) {
-    command(root, settings, 'sh', ['init.sh', '--role', role, '--config-dir', config, ...args],
+    runInstaller(root, settings, 'sh', ['init.sh', '--role', role, '--config-dir', config, ...args], config,
       secret === undefined ? undefined : `${secret}\n`);
   }
   function compose(...args) {
