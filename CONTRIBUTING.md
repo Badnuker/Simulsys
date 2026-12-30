@@ -19,7 +19,7 @@ docker exec simulsys-pg16 pg_isready -U simulsys -d simulsys_test
 
 ## 数据库结构
 
-未发行的个人开发阶段只维护 [0001_baseline.sql](internal/panel/migrations/0001_baseline.sql)。直接在表、索引和约束定义上修改最终结构，不新增增量迁移，不转换旧数据或保留旧结构读写路径。保留内嵌执行器；`internal/archguard` 检查迁移目录只包含这份 SQL，不锁定文件内容。
+Alpha 技术预览阶段只维护 [0001_baseline.sql](internal/panel/migrations/0001_baseline.sql)。直接在表、索引和约束定义上修改最终结构，不新增增量迁移，不转换旧数据或保留旧结构读写路径。保留内嵌执行器；`internal/archguard` 检查迁移目录只包含这份 SQL，不锁定文件内容。
 
 结构变更用空库验证初始化、再次启动和不匹配拒绝，见 [面板数据库测试](internal/panel/app/panel_migrations_test.go) 和[部署说明](docs/deployment.md#开发数据库基线)。可重建开发库不等于可改写业务历史：已冻结题目版本、已交作答、评测报告和追加的评阅记录仍须保持不可变。
 
@@ -70,6 +70,28 @@ pnpm --filter @simulsys/e2e test:e2e
 完整交付使用 `pwsh -File scripts/check-delivery.ps1 -GoParallelism 2`，依次构建前端、运行完整 `check.ps1`、运行全套 Playwright。任一步失败即停止。脱敏后的日志位于 `dist/check-delivery/`，可用 `node scripts/summarize-test-logs.mjs dist/check-delivery/check.log` 单独提取失败信息。Compose 冒烟另行运行。
 
 交付脚本和 CI 的 Playwright 允许一次诊断性重试，但首次失败、重试通过的用例仍会阻止交付。可从 `test-results/` 查看失败截图和 trace；修复后用 `pnpm --filter @simulsys/e2e exec playwright test <用例文件> --retries=0` 验证。日常本地运行默认不重试。
+
+## 容器发行验收
+
+源码 Compose 用于开发；[部署包指南](docs/distribution.md)同时作为 ZIP 根目录 README。改动安装或运维命令时同步演练。`node scripts/distribution/compose.mjs stageDir` 生成待打包的角色配置、双脚本、指南和许可文件；其中的镜像位置在打包时由发行清单填充，不能直接把中间目录给用户。
+
+### 本地恢复演练
+
+要求本地 Linux 容器引擎、POSIX sh、tar、sha256sum、Go、Node.js 和已缓存的依赖。在隔离的开发引擎中先用 `docker compose -p simulsys build panel judge-node go-judge` 准备本地开发镜像，并准备 `postgres:16-alpine`。不要在承载用户实例的引擎上构建或演练。
+
+```sh
+node --test scripts/distribution/recovery.mjs
+```
+
+演练不拉取镜像。它在随机项目和独立卷上运行包内命令，经管理接口排空，验证停机备份、目标非空拒绝、恢复后登录、节点身份重连、文件保留和不匹配基线拒绝。仅清理本次创建的临时项目。使用开发镜像的恢复演练不替代正式包验收。
+
+### 维护者发行条件
+
+- 合入或主干检查成功不等于授权发行。先做无写权限演练。获得明确授权后才可在 `main` 手动指定 `vX.Y.Z-alpha.N` 与预期完整 40 位 SHA，核对同一提交的候选 `CI`、`Main` 和当前主干尖端。打标签前再次核对；同一提交不复用版本号，已发布内容不覆盖。
+- 每个入选架构原生构建一次，记录固定上游、缓存来源、耗时、层数及镜像和离线包大小。`linux/amd64` 必须通过，ARM64 仅在原生依赖、cgroup v2 和沙箱验证通过后才纳入。用相同内容生成清单和部署包，不在验收后重建。每个附件小于 2 GiB。按[第三方声明](THIRD-PARTY-NOTICES.md)核对许可、对应源码和离线交付条件。
+- 在目标架构空缓存环境，从解压目录验证匿名在线安装、断网离线安装、真实登录与报告、客观题、C/C++/Python、边车内存限制与取消清理、重启持久化、多节点数据与产物传输、扩容、错误证书和重复令牌拒绝。跳过不是通过；隔离网络不等于物理跨机实测。任一入选架构失败即停止。
+- 构建、授权写入和证明分离。首发由管理员逐包确认公开权限，匿名按摘要复验。核对精确 Git 标签、三组件同版本标签及 `sha-完整提交号`、每架构 SPDX、镜像来源与 SBOM 证明、附件来源证明和散列。草稿齐备才公开预发布，最后按语义版本单调推进 `alpha`，不用 `latest`。镜像仓库与 Release 之间没有原子切换。
+- 中断后用原始提交、清单、附件和摘要恢复，先重新检查主干、标签、草稿和公开状态。`node scripts/distribution/promotion.mjs VERSION COMMIT [DIRECTORY]` 是经授权的手动工作流内的只读决策检查，不是本地发布命令。仅继续缺失的同内容步骤；摘要冲突、权限或证明缺失时停止，修复公开内容另发新版本。
 
 ## 修改协议
 

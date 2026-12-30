@@ -123,6 +123,8 @@ function generate(role, dir, expanded = false) {
 }
 
 mkdirSync(stage, { recursive: true });
+copyFileSync(join(root, 'docs/distribution.md'), join(stage, 'README.md'));
+for (const name of ['LICENSE', 'THIRD-PARTY-NOTICES.md']) copyFileSync(join(root, name), join(stage, name));
 copyFileSync(join(import.meta.dirname, 'init.ps1'), join(stage, 'init.ps1'));
 // The stage must also be runnable before packaging on a CRLF checkout.
 writeFileSync(join(stage, 'init.sh'), readFileSync(join(import.meta.dirname, 'init.sh'), 'utf8').replaceAll('\r\n', '\n'));

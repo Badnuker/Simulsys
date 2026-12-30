@@ -1,6 +1,6 @@
 # Simulsys
 
-> **Alpha 技术预览**：适用于自托管试用与反馈，不建议用于正式考试。版本间暂不保证数据库兼容，请使用独立环境并备份数据。升级前请阅读[部署指南](docs/deployment.md)。
+> **Alpha 技术预览**：适用于自托管试用与反馈，不建议用于正式考试。版本间不保证数据库兼容。更换版本前请[停机并成套备份](docs/distribution.md#停机与恢复)。
 
 Simulsys 是一个自托管的在线测评系统，适用于课程作业、考试和程序设计训练。教师可以把编程题、客观题和主观题编入同一份试卷，结合自动评测和人工评阅给出成绩。
 
@@ -17,13 +17,21 @@ Simulsys 是一个自托管的在线测评系统，适用于课程作业、考�
 
 ## 使用 Docker Compose 启动
 
-需要 Docker Compose v2 和支持 cgroup v2 的 Linux 容器环境。在仓库根目录执行：
+### 从部署包安装
+
+在 [Releases](https://github.com/Badnuker/Simulsys/releases) 选择有完整附件的预发布，按[部署包指南](docs/distribution.md)核验并解压在线 ZIP 或本机架构的离线 ZIP。需要 Docker 26+、Compose 2.35+ 和 Linux 容器环境；运行测评节点还需要支持内存限制的 cgroup v2。
+
+在**解压目录**运行 `sh init.sh` 或 PowerShell 的 `.\init.ps1`，无需下载源码。默认单机启动，打开 [本机面板](http://127.0.0.1:2077)，使用 `admin` 和 `config/deployment.env` 中的初始管理员密码登录。独立面板、远程节点和原地扩容见[多机接入](docs/distribution.md#独立面板和远程节点)。
+
+### 开发者从源码构建
+
+仅在**源码仓库根目录**执行，使用独立的开发数据和配置：
 
 ```sh
 cp .env.example .env
 ```
 
-先编辑 `.env`，分别设置数据库密码、管理员密码、节点注册令牌和数据签名密钥。保留注册令牌的 `sim_enroll_` 前缀。默认 HTTP 端口对所有网卡开放；仅在本机体验时，将 `SIMULSYS_HTTP_PORT` 设为 `127.0.0.1:2077`。
+先编辑 `.env`，分别设置数据库密码、管理员密码、节点注册令牌和数据签名密钥。保留注册令牌的 `sim_enroll_` 前缀。HTTP 默认只在本机监听；`SIMULSYS_HTTP_BIND` 设置地址，`SIMULSYS_HTTP_PORT` 只填端口号。
 
 ```sh
 docker compose up -d --build --wait
@@ -35,9 +43,9 @@ docker compose up -d --build --wait
 
 - [从源码启动并完成第一次评测](docs/getting-started.md)
 - [出题、组织考试和评阅](docs/user-guide.md)
-- [部署、配置与备份](docs/deployment.md) · [定位页面加载延迟](docs/deployment.md#定位页面加载延迟)
+- [部署包安装、诊断与恢复](docs/distribution.md) · [服务配置与运维](docs/deployment.md) · [定位页面加载延迟](docs/deployment.md#定位页面加载延迟)
 - [系统架构](docs/architecture.md) · [贡献指南](CONTRIBUTING.md) · [全部文档](docs/README.md)
 
 ## 许可证
 
-Simulsys 使用 [GNU Affero General Public License v3.0](LICENSE)（`AGPL-3.0-only`）。
+Simulsys 使用 [GNU Affero General Public License v3.0](LICENSE)（`AGPL-3.0-only`）。另见[第三方许可和对应源码](THIRD-PARTY-NOTICES.md)。
