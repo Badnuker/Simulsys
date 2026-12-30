@@ -437,6 +437,7 @@ func (n *JudgeNode) Shutdown(ctx context.Context) error {
 	if err := n.agent.Drain(ctx); err != nil {
 		errs = append(errs, fmt.Errorf("drain node agent: %w", err))
 	}
+	n.artifactMgr.DropIdleDatasets()
 	if err := n.pluginReg.Shutdown(ctx); err != nil {
 		errs = append(errs, fmt.Errorf("shutdown external plugins: %w", err))
 	}

@@ -116,6 +116,7 @@ type Manager struct {
 	unpackLimits UnpackLimits
 	httpClient   *http.Client
 	clk          clock.Clock
+	datasets     datasetCache
 
 	mu          sync.Mutex
 	evalQuotas  map[string]*evalQuotaState
@@ -682,7 +683,8 @@ func (m *Manager) MaterializeInputs(ctx context.Context, session TaskSession, re
 		if err := os.MkdirAll(tmpDir, 0o700); err != nil {
 			return MaterializeResult{}, fmt.Errorf("create inputs tmp dir: %w", err)
 		}
-		downloadedPath, err := m.downloadBlobHTTP(ctx, session, tmpDir, digest, expectedSize, maxDownload)
+		endpoint := strings.TrimRight(session.DataBaseURL, "/") + "/data/v1/nodes/" + session.NodeID + "/blobs/" + digest
+		downloadedPath, err := m.downloadBlobHTTP(ctx, endpoint, session.DataAccessToken, tmpDir, digest, expectedSize, maxDownload)
 		if err != nil {
 			return MaterializeResult{}, err
 		}
@@ -739,13 +741,12 @@ func (m *Manager) tryLocalBlob(ctx context.Context, digest string, expectedSize,
 	return p, true, nil
 }
 
-func (m *Manager) downloadBlobHTTP(ctx context.Context, session TaskSession, tmpDir, digest string, expectedSize, maxBytes int64) (string, error) {
-	endpoint := strings.TrimRight(session.DataBaseURL, "/") + "/data/v1/nodes/" + session.NodeID + "/blobs/" + digest
+func (m *Manager) downloadBlobHTTP(ctx context.Context, endpoint, token, tmpDir, digest string, expectedSize, maxBytes int64) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("Authorization", "Bearer "+session.DataAccessToken)
+	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := m.httpClient.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("%w: GET blob %s: %v", ErrTransferFailed, digest, err)
@@ -806,7 +807,7 @@ func (m *Manager) downloadBlobHTTP(ctx context.Context, session TaskSession, tmp
 		removeTmp()
 		return "", fmt.Errorf("%w: downloaded blob expected %s, got %s", ErrDigestMismatch, digest, gotSHA)
 	}
-	if total != expectedSize {
+	if expectedSize >= 0 && total != expectedSize {
 		removeTmp()
 		return "", fmt.Errorf("%w: downloaded blob expected %d bytes, got %d", ErrSizeMismatch, expectedSize, total)
 	}

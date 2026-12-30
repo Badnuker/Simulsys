@@ -545,6 +545,43 @@ func (st *oiFakeExecState) handleInteractive(_ context.Context, req *pb.Request,
 	}
 }
 
+func TestPanel_OICoding_RemoteDataset(t *testing.T) {
+	h := testkit.NewPanelHarness(t)
+	admin := h.Login(t, h.AdminUsername, h.AdminPassword)
+	pluginsDir := t.TempDir()
+	installOICodingPluginPackage(t, pluginsDir)
+	registerOICodingManifest(t, admin)
+	gj, err := fakegojudge.Start("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = gj.Close() })
+	gj.SetExecHandler((&oiFakeExecState{}).handler())
+	h.StartJudgeNode(t, func(cfg *nodeconfig.NodeConfig) {
+		// No shared datasets, blobs or staging directories on the remote machine.
+		cfg.PluginsDir = pluginsDir
+		cfg.EnabledPlugins = []string{oi_coding.PluginID}
+		cfg.GoJudgeAddr = gj.Addr()
+		cfg.Capabilities = []string{"lang:cpp"}
+	})
+	root := createOIWorkspace(t, admin, map[string]any{
+		"judge_mode": "standard", "allowed_languages": []string{"cpp"},
+		"time_limit_ms": 1000, "memory_limit_mb": 64, "output_limit_kb": 64,
+		"io_mode": "stdio", "checker": map[string]string{"kind": "token_ignore_ws"},
+	})
+	id := strings.TrimPrefix(root, "/api/v1/problems/")
+	uploadOIDataset(t, h, admin, id, map[string]string{
+		"dataset.json": `{"cases":[{"points":100}]}`,
+		"cases/1.in":   "remote", "cases/1.out": "OK:remote\n",
+	})
+	responseJSON(t, admin.DoJSON(t, http.MethodPost, root+"/publish", nil), http.StatusCreated, nil)
+	eval, _ := submitOICode(t, admin, id, "cpp", "int main(){}")
+	result := waitForOIEval(t, admin, eval, 15*time.Second).Evaluation
+	if result.Status != "Completed" || result.Verdict == nil || *result.Verdict != gradereport.VerdictAccepted {
+		t.Fatalf("expected remote Accepted, got %+v", result)
+	}
+}
+
 func TestPanel_OICoding_E2E_Validate_Projection_Languages_Verdicts_FileIO_SPJ_AndInteractive(t *testing.T) {
 	h := testkit.NewPanelHarness(t)
 	admin := h.Login(t, h.AdminUsername, h.AdminPassword)

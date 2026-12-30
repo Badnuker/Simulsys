@@ -200,7 +200,19 @@ func (r *Runner) HandleValidateProblem(ctx context.Context, req *simulsysv1.Disp
 	defer execHandle.Release()
 
 	taskToken := uuidv7.NewAt(r.clk.Now().UTC()).String()
-	datasetDir := r.resolveDatasetDir(req.GetDatasetDigest())
+	if req.GetDeadlineMs() > 0 && req.GetDatasetDigest() != "" {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(req.GetDeadlineMs())*time.Millisecond)
+		defer cancel()
+	}
+	datasetDir, release, err := r.resolveDatasetDir(ctx, req.GetDatasetDigest(), req.GetDataBaseUrl(), req.GetDataAccessToken())
+	if err != nil {
+		r.sendValidateError(reqID, "DATASET_TRANSFER_ERROR", err.Error())
+		return
+	}
+	if release != nil {
+		defer release()
+	}
 
 	resp, callErr, canceled := invokePlugin(ctx, r.clk, execHandle, req.GetDeadlineMs(), "ValidateProblem",
 		func(callCtx context.Context, plugin pluginhost.BuiltinPlugin) (*simulsysv1.PluginValidateProblemResponse, error) {
@@ -335,7 +347,13 @@ func (r *Runner) execute(runCtx context.Context, assignedCPU string, dispatch *s
 		_ = artifact.RemoveTree(taskWorkDir)
 	}()
 
-	datasetDir := r.resolveDatasetDir(dispatch.GetDatasetDigest())
+	datasetDir, release, err := r.resolveDatasetDir(runCtx, dispatch.GetDatasetDigest(), dispatch.GetDataBaseUrl(), dispatch.GetDataAccessToken())
+	if err != nil {
+		return r.buildFailedCompleted(dispatch, transient, "DATASET_TRANSFER_ERROR", err.Error())
+	}
+	if release != nil {
+		defer release()
+	}
 	taskToken := uuidv7.NewAt(r.clk.Now().UTC()).String()
 
 	var nodeID string
@@ -685,11 +703,19 @@ func (r *Runner) invalidReportOutput(dispatch *simulsysv1.DispatchWorkUnit, exec
 	return r.buildFailedCompleted(dispatch, simulsysv1.PluginErrorCode_PLUGIN_ERROR_CODE_INVALID_REQUEST, category, err.Error())
 }
 
-func (r *Runner) resolveDatasetDir(digest string) string {
-	if r.datasetDirFn == nil || digest == "" {
-		return ""
+func (r *Runner) resolveDatasetDir(ctx context.Context, digest, baseURL, token string) (string, func(), error) {
+	if digest == "" {
+		return "", nil, nil
 	}
-	return r.datasetDirFn(digest)
+	if r.datasetDirFn != nil {
+		if local := r.datasetDirFn(digest); local != "" {
+			return local, nil, nil
+		}
+	}
+	if r.artifactMgr == nil {
+		return "", nil, errors.New("no remote dataset manager configured")
+	}
+	return r.artifactMgr.AcquireDataset(ctx, r.workDir, digest, baseURL, token)
 }
 
 func (r *Runner) triggerUrgentHB() {
