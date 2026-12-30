@@ -1,3 +1,4 @@
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -64,4 +65,52 @@ export function fixture(t, platforms = [amd64, arm64], version = 'v0.1.0-alpha.2
     }
   }
   return { root, file, manifest, stage, out, online: path.join(out, `simulsys-deploy-${version}.zip`) };
+}
+
+// Load real, tiny single-layer images without a registry or build. Use a unique
+// version so parallel runs cannot share Docker tags with each other or releases.
+export function localImages(t) {
+  const version = `v0.0.0-alpha.${process.pid}${Date.now()}`;
+  const setup = fixture(t, [amd64], version);
+  const { root, manifest, file } = setup;
+  const source = path.join(root, 'input.tar');
+  const refs = Object.fromEntries(roles.standalone.map((s) => [s, `bundle-test/${s}:${version}`]));
+  const python = process.platform === 'win32' ? 'python' : 'python3';
+  const result = execFileSync(python, ['-c', `
+import hashlib, io, json, sys, tarfile
+refs = json.loads(sys.argv[2])
+ids = {}
+with tarfile.open(sys.argv[1], 'w') as archive:
+    def add(name, data):
+        info = tarfile.TarInfo(name)
+        info.size = len(data)
+        archive.addfile(info, io.BytesIO(data))
+    layer = bytes(10240)
+    add('layer.tar', layer)
+    images = []
+    for service, ref in refs.items():
+        config = json.dumps({'architecture': 'amd64', 'os': 'linux',
+          'config': {'Labels': {'service': service, 'release': ref}},
+          'rootfs': {'type': 'layers', 'diff_ids': ['sha256:' + hashlib.sha256(layer).hexdigest()]}}).encode()
+        ident = hashlib.sha256(config).hexdigest()
+        ids[service] = 'sha256:' + ident
+        add(ident + '.json', config)
+        images.append({'Config': ident + '.json', 'RepoTags': [ref], 'Layers': ['layer.tar']})
+    add('manifest.json', json.dumps(images).encode())
+print(json.dumps(ids))
+`, source, JSON.stringify(refs)], { encoding: 'utf8' });
+  const ids = JSON.parse(result);
+  const aliases = [];
+  for (const [service, id] of Object.entries(ids)) {
+    const item = manifest.images[service].platforms[amd64];
+    item.id = id;
+    aliases.push(item.alias);
+  }
+  fs.writeFileSync(file, JSON.stringify(manifest));
+  const refFile = path.join(root, 'refs.json');
+  fs.writeFileSync(refFile, JSON.stringify(refs));
+  t.after(() => spawnSync('docker', ['image', 'rm', ...aliases, ...Object.values(refs)]));
+  execFileSync('docker', ['image', 'load', '--input', source]);
+  return { ...setup, refFile, images: path.join(root, 'prepared'),
+    offline: path.join(setup.out, `simulsys-offline-${version}-linux-amd64.zip`) };
 }

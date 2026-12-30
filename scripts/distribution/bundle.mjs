@@ -29,10 +29,14 @@ function plan(manifest, target, imagesDir) {
   return { name, rows, roles, target, imagesDir };
 }
 
+export function bundleMetadata(zip) {
+  return JSON.parse(archive({ command: 'metadata', zip }));
+}
+
 // Single-asset smoke runs may have neither sibling ZIPs nor a registry connection.
 // Use the same inventory and archive checks as full release verification.
 export function extractBundle(zip, platform, out) {
-  const { release, offline } = JSON.parse(archive({ command: 'metadata', zip }));
+  const { release, offline } = bundleMetadata(zip);
   const manifest = validateManifest(JSON.parse(release));
   const images = imagesFor(manifest, platform, 'standalone', true);
   for (const [service, image] of Object.entries(images)) {

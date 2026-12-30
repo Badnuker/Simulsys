@@ -1,12 +1,12 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { randomBytes, randomInt } from 'node:crypto';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { randomInt } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { machine, tmpdir } from 'node:os';
 import { join, relative, resolve, sep, isAbsolute } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
-import { extractBundle } from './bundle.mjs';
+import { bundleMetadata, extractBundle } from './bundle.mjs';
 
 export function smokeOptions(args = process.argv.slice(2)) {
   const { values, positionals: [zip, platform, ...extra] } = parseArgs({ args, allowPositionals: true, options: {
@@ -65,31 +65,30 @@ function checkHost({ root, env, platform, images, offline }, candidate) {
   }
 }
 
-// A unique inet table covers IPv4 and IPv6, including daemon pulls (OUTPUT)
-// and container traffic (FORWARD). Never flush, rewrite or restore caller rules.
-async function quarantine(context, run) {
-  const { env, root } = context;
+// Re-exec the CLI with its own loopback-only network, PID tree, /run and Docker
+// daemon. This also contains platform.mjs, which uses /var/run/docker.sock.
+function quarantine(zip) {
+  const env = process.env;
+  if (!bundleMetadata(zip).offline) throw new Error('--isolated is only for offline ZIPs');
   if (process.platform !== 'linux' || env.GITHUB_ACTIONS !== 'true' || env.RUNNER_ENVIRONMENT !== 'github-hosted') {
     throw new Error('--isolated requires a disposable GitHub-hosted Linux runner');
   }
-  const name = `simulsys_${randomBytes(10).toString('hex')}`;
-  const nft = rules => command(root, env, 'sudo', ['-n', 'nft', '-f', '-'], rules);
-  nft(`create table inet ${name}\n` + ['output', 'forward'].map(hook =>
-    `add chain inet ${name} ${hook} { type filter hook ${hook} priority -5; policy drop; }\n` +
-    `add rule inet ${name} ${hook} oifname { "lo", "docker0" } accept\n` +
-    `add rule inet ${name} ${hook} oifname "br-*" accept\n` +
-    `add rule inet ${name} ${hook} reject\n`).join(''));
-  const restore = () => nft(`delete table inet ${name}\n`);
-  process.once('exit', restore);
-  try {
-    return await run(context);
-  } finally {
-    process.off('exit', restore);
-    restore();
+  if (env.SIMULSYS_PRIVATE_ENGINE === '1') {
+    const netns = readFileSync('/run/simulsys-netns', 'utf8').trim();
+    if (netns !== readlinkSync('/proc/self/ns/net')) throw new Error('Missing isolated network namespace');
+    return;
   }
+  const pass = ['HOME', 'PATH', 'USER', 'LANG', 'CI', 'GITHUB_ACTIONS', 'RUNNER_ENVIRONMENT', 'RUNNER_ARCH',
+    'PLAYWRIGHT_BROWSERS_PATH', 'GOROOT', 'GOPATH', 'GOMODCACHE', 'GOCACHE'];
+  const child = spawnSync('sudo', ['-n', 'unshare', '--net', '--mount', '--pid', '--fork', '--kill-child', '--mount-proc',
+    'sh', join(import.meta.dirname, 'isolated-engine.sh'), ...pass.filter(k => env[k]).map(k => `${k}=${env[k]}`),
+    'GOPROXY=off', process.execPath, ...process.argv.slice(1)], { stdio: 'inherit' });
+  if (child.status !== 0) throw new Error('Offline smoke failed in the disposable Docker namespace');
+  process.exit(0);
 }
 
 export async function withBundle(zip, { platform, candidate, isolated, inspect }, run) {
+  if (isolated) quarantine(zip);
   const scratch = realpathSync(tmpdir());
   const fromRepo = relative(realpathSync(resolve(import.meta.dirname, '../..')), scratch);
   if (!isAbsolute(fromRepo) && fromRepo !== '..' && !fromRepo.startsWith(`..${sep}`)) {
@@ -107,10 +106,10 @@ export async function withBundle(zip, { platform, candidate, isolated, inspect }
     writeFileSync(join(env.DOCKER_CONFIG, 'config.json'), JSON.stringify({ auths: { 'unused.invalid': {} } }));
     const context = { ...bundle, env, root, platform };
     if (inspect) return await run(context);
-    if (isolated && !bundle.offline) throw new Error('--isolated is only for offline ZIPs');
+    if (isolated && !bundle.offline) throw new Error('Offline ZIP changed during isolation');
     if (!candidate && bundle.offline && !isolated) throw new Error('Formal offline smoke requires explicit --isolated');
     checkHost(context, candidate);
-    return await (isolated ? quarantine(context, run) : run(context));
+    return await run(context);
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
