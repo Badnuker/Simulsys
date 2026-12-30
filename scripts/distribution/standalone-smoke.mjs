@@ -22,13 +22,14 @@ function checkSandboxCapabilities(added, label) {
 function inspectPackage({ root, env, images, offline }) {
   command(root, env, 'sh', ['-n', 'init.sh']);
   const settings = {
-    ...env, SIMULSYS_CONFIG_DIR: root, SIMULSYS_TLS_DIR: 'tls', SIMULSYS_TLS_SERVER_NAME: 'panel.invalid',
+    ...env, SIMULSYS_CONFIG_DIR: root, SIMULSYS_TLS_DIR: 'tls', SIMULSYS_MTLS_DIR: 'mtls', SIMULSYS_TLS_SERVER_NAME: 'panel.invalid',
     SIMULSYS_REMOTE_BIND: '192.0.2.1', SIMULSYS_CONTROL_PORT: '2078', SIMULSYS_DATA_PORT: '2081',
     SIMULSYS_PANEL_ADDR: 'panel:2078', INTERNAL_DATA_BASE_URL: 'https://panel.invalid:2081',
     POSTGRES_PASSWORD: 'inspect', SIMULSYS_DATA_TOKEN_SECRET: 'inspect', SIMULSYS_BOOTSTRAP_ADMIN_PASSWORD: 'inspect',
     SIMULSYS_BOOTSTRAP_ENROLLMENT_TOKEN: 'inspect', SIMULSYS_ENROLLMENT_TOKEN: 'inspect',
   };
-  for (const file of ['standalone/compose.yaml', 'standalone/compose.remote.yaml', 'panel/compose.yaml', 'node/compose.yaml']) {
+  for (const file of ['standalone/compose.yaml', 'standalone/compose.remote.yaml', 'panel/compose.yaml', 'node/compose.yaml',
+    'standalone/compose.mtls.yaml', 'panel/compose.mtls.yaml', 'node/compose.mtls.yaml']) {
     const raw = JSON.parse(readFileSync(join(root, file), 'utf8'));
     for (const resource of [...Object.values(raw.volumes), ...Object.values(raw.networks)]) {
       check(!resource.name && !resource.external, `${file}: must not adopt another project’s resources`);

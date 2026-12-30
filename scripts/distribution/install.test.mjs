@@ -91,6 +91,15 @@ for (const host of hosts) {
     assert.equal(readFileSync(join(dir, 'deployment.env'), 'utf8'), env);
   });
 
+  test(`${host[0]}: client identity needs a private directory and cannot come from the shell`, t => {
+    const { root, reject } = bundle(t, host);
+    reject(/SIMULSYS_MTLS_DIR/, [], { SIMULSYS_MTLS_DIR: sentinel });
+    reject(/--mtls-dir/i, ['--action', 'mtls']);
+    mkdirSync(join(root, 'identity'));
+    reject(/remote access/i, ['--mtls-dir', 'identity']);
+    assert.equal(existsSync(join(root, 'config')), false);
+  });
+
   test(`${host[0]}: reject duplicate or unsafe inventory before invoking any image`, (t) => {
     const { root, reject } = bundle(t, host);
     const rows = offline(root);

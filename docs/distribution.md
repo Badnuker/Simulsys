@@ -99,7 +99,19 @@ sh init.sh
    sh init.sh --role panel --action renew
    ```
 
-   PowerShell 用 `-Role panel -Action check` / `-Role panel -Action renew`。关注 `ca_expires`、`server_expires`（UTC）。续签前备份，外部证书须另加导入目录提供**同一 CA** 的新证书及私钥；本地 CA 保留原密钥。续签后检查服务、重导接入配置给未来节点；既有节点信任 CA 不固定叶证书。根 CA 失效或信任变更不属于叶证书续签，提前规划重新建立信任。部署包不自动发放 mTLS 客户端证书。
+   PowerShell 用 `-Role panel -Action check` / `-Role panel -Action renew`。关注 `ca_expires`、`server_expires`（UTC）。续签前备份，外部证书须另加导入目录提供**同一 CA** 的新证书及私钥；本地 CA 保留原密钥。续签后检查服务、重导接入配置给未来节点；既有节点信任 CA 不固定叶证书。根 CA 失效或信任变更不属于叶证书续签，提前规划重新建立信任。
+
+### 可选：控制面双向 TLS（mTLS）
+
+mTLS 额外验证每个节点的客户端证书，不替代节点注册令牌或持久节点凭证，不改变 HTTPS 数据入口。部署包不签发客户端证书。由运维人员在外部签发，限制导入目录仅本人可读，**不要提供 CA 私钥**：
+
+- 独立面板仅需 `client-ca.crt`（单个受信任的客户端 CA，PEM）。
+- 每个独立节点都要有同一份 `client-ca.crt`、各自独立的 `client.crt`（允许客户端认证，叶在前、随后为中间链）和匹配的 `client.key`（未加密 PEM）。不要共用私钥。
+- 扩容单机同时承担两种角色，也需上述三个文件，使用本地节点自己的证书。客户端 CA 可与服务端 CA 不同。
+
+首次部署独立面板、独立节点或单机启用远程接入时，在上面的相应命令末尾加 `--mtls-dir /secure/client` 或 `-MtlsDir 'D:\Secure\client'`。节点接入配置不带客户端身份，另行安全交付。启用后脚本保存配置，每次重启和检查都会验证证书，无需重复传参。`check` 同时显示 `client_ca_expires` 及节点的 `client_expires`。
+
+已有远程接入要启用 mTLS 或换发客户端证书，先排空并备份，先配置所有独立节点，再配置面板（扩容单机含本地节点）；保持原角色、目录和网络参数。例如独立节点运行 `sh init.sh --role node --action mtls --mtls-dir /secure/client` 或 `.\init.ps1 -Role node -Action mtls -MtlsDir 'D:\Secure\client'`。换根需协调停机；只续签服务端证书仍用 `renew`。备份须包含 `mtls-*` 私有目录。
 
 ## 日常操作
 
@@ -128,7 +140,9 @@ select_project() {
     *) exit 1 ;;
   esac
   file=$role/compose.yaml
-  if test "$role" = standalone && grep -Fxq SIMULSYS_REMOTE=true "$cfg/deployment.env"; then
+  if grep -q '^SIMULSYS_MTLS_DIR=' "$cfg/deployment.env"; then
+    file=$role/compose.mtls.yaml
+  elif test "$role" = standalone && grep -Fxq SIMULSYS_REMOTE=true "$cfg/deployment.env"; then
     file=standalone/compose.remote.yaml
   fi
 }
@@ -140,7 +154,7 @@ dc() {
 
 运行 `select_project`，核对 `echo "$project $file"` 后用 `dc ps -a`、`dc images`、`dc logs --tail 60 panel`（或 `judge-node`）。开启 Web HTTPS 时用 `dc --profile tls ps -a`。检查对应主机的 `http://127.0.0.1:2079/readyz`、`http://127.0.0.1:2080/readyz`；`/healthz` 只表示进程存活，`/metrics` 含指标。停机前见下节。重启用原安装命令，不用 `down -v` 或卷清理。
 
-PowerShell 示例（按实际角色和扩容状态选择文件；使用 Web HTTPS 加 `--profile tls`）。只在直接调用 Compose 时临时设置绝对路径，调用初始化脚本前移除。
+PowerShell 示例（按实际角色和扩容状态选择文件；启用 mTLS 用相应角色的 `compose.mtls.yaml`，使用 Web HTTPS 加 `--profile tls`）。只在直接调用 Compose 时临时设置绝对路径，调用初始化脚本前移除。
 
 ```powershell
 $env:SIMULSYS_CONFIG_DIR = (Resolve-Path .\config).Path

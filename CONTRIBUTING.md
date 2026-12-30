@@ -98,7 +98,7 @@ node scripts/distribution/candidate.mjs "$VERSION" "$SHA" /work/candidate \
 
 `/work/cache` 包含 `postgres/`、`caddy/` 两个 OCI 布局，保留锁定的上游索引及入选平台的清单、配置和层。提供缓存时组装无需联网；省略 `--upstream` 会匿名访问 Docker Hub。双架构时在 `--upstream` 前追加 `/work/native-arm64`。加入 `--qualified` 要求每份原生报告含严格沙箱结果，且各导出目录的 `sboms/` 下有 Syft 从三个 OCI 布局生成的 `组件-linux-架构.spdx.json`，与发行工作流一致。
 
-要在同一次组装中实际部署，在**断网、空引擎的一次性原生 Linux 虚拟机**中给组装命令追加 `--runtime linux/amd64`（或已入选的 `linux/arm64`），必须提供上游缓存。预先备齐 Go 模块、锁定的 pnpm 依赖和 Playwright Chromium；不要在承载任何用户实例的引擎上运行。命令从该架构的离线 ZIP 运行单机、浏览器、严格沙箱及多节点验收，失败即停止。用后销毁虚拟机；不把同机隔离网络称为物理跨机测试。
+要在同一次组装中实际部署，在**断网、空引擎的一次性原生 Linux 虚拟机**中给组装命令追加 `--runtime linux/amd64`（或已入选的 `linux/arm64`），必须提供上游缓存。预先备齐 Go 模块、锁定的 pnpm 依赖、Playwright Chromium 和 OpenSSL 3（用于生成临时 mTLS 测试证书）；不要在承载任何用户实例的引擎上运行。命令从该架构的离线 ZIP 运行单机、浏览器、严格沙箱及多节点验收，失败即停止。用后销毁虚拟机；不把同机隔离网络称为物理跨机测试。
 
 检查输出目录中的 `rehearsal.json`：`inspections` 只记录解包检查，`runtime` 仅记录实际运行的离线候选，`pending` 列出未满足的条件。`assets/` 是未签名 ZIP、发行清单和校验和；`sboms/` 与演练记录分开保存，不把本地记录当作签名附件。演练不推送、不签名、不公开。原生报告与 SPDX 的本地内容检查不替代正式验收、匿名在线复验和来源证明。
 

@@ -15,7 +15,7 @@ ENTRYPOINTS = {'init.sh', 'init.ps1', 'README.md', 'LICENSE', 'THIRD-PARTY-NOTIC
 REQUIRED = ENTRYPOINTS | {'standalone/compose.remote.yaml'}
 OPTIONAL = set()
 for role in ('standalone', 'panel', 'node'):
-    REQUIRED.update((f'{role}/compose.yaml', f'{role}/.env.example'))
+    REQUIRED.update((f'{role}/compose.yaml', f'{role}/compose.mtls.yaml', f'{role}/.env.example'))
     if role != 'node':
         REQUIRED.add(f'{role}/Caddyfile')
         OPTIONAL.update((f'{role}/Caddyfile.remote', f'{role}/Caddyfile.data'))

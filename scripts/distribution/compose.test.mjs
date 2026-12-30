@@ -26,7 +26,7 @@ function stage(t) {
 }
 
 function config(root, role, settings, { expanded, online, tls, missing } = {}) {
-  const file = join(root, role, expanded ? 'compose.remote.yaml' : 'compose.yaml');
+  const file = join(root, role, settings.SIMULSYS_MTLS_DIR ? 'compose.mtls.yaml' : expanded ? 'compose.remote.yaml' : 'compose.yaml');
   const image = online ? 'registry.example.org/$1:v1@sha256:' + 'a'.repeat(64) : 'offline/$1:v1';
   const installed = readFileSync(file, 'utf8').replaceAll(/@@IMAGE:([a-z-]+)@@/g, image)
     .replaceAll('@@PULL_POLICY@@', online ? 'missing' : 'never');
@@ -121,6 +121,24 @@ function checkNode(node, address) {
   assert.equal(env.SIMULSYS_TLS_CA_FILE, '/etc/simulsys/ca.crt');
   assert.equal(env.SSL_CERT_FILE, env.SIMULSYS_TLS_CA_FILE);
 }
+
+test('mTLS exposes only the required control-plane identity to each service', t => {
+  const root = stage(t);
+  for (const role of ['standalone', 'panel', 'node']) {
+    const { services } = config(root, role, { ...remote, SIMULSYS_MTLS_DIR: 'mtls-456' });
+    for (const [name, service] of Object.entries(services)) {
+      const certs = name === 'panel' ? { SIMULSYS_CONTROL_TLS_CLIENT_CA_FILE: 'client-ca.crt' } :
+        name === 'judge-node' ? { SIMULSYS_TLS_CERT_FILE: 'client.crt', SIMULSYS_TLS_KEY_FILE: 'client.key' } : {};
+      const mounts = (service.volumes ?? []).filter(m => m.source.includes('mtls-456'));
+      assert.equal(mounts.length, Object.keys(certs).length);
+      for (const [key, file] of Object.entries(certs)) {
+        const mount = mounts.find(m => m.target === service.environment[key]);
+        assert.ok(mount?.read_only && !mount.bind?.create_host_path);
+        assert.ok(mount.source.replaceAll('\\', '/').endsWith(`/mtls-456/${file}`));
+      }
+    }
+  }
+});
 
 test('enabling remote access preserves Standalone volumes and switches both transports to TLS', (t) => {
   const root = stage(t);

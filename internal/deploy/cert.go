@@ -67,17 +67,21 @@ func parseCA(data []byte) (*x509.Certificate, error) {
 }
 
 func verify(ca *x509.Certificate, data []byte, host string) (trust, error) {
+	return verifyLeaf(ca, data, host, "server", x509.ExtKeyUsageServerAuth)
+}
+
+func verifyLeaf(ca *x509.Certificate, data []byte, host, name string, usage x509.ExtKeyUsage) (trust, error) {
 	chain, err := parseCerts(data)
 	if err != nil || len(chain) == 0 || chain[0].IsCA {
-		return trust{}, errors.New("server.crt must contain a leaf followed by any intermediates")
+		return trust{}, fmt.Errorf("%s.crt must contain a leaf followed by any intermediates", name)
 	}
 	roots, intermediates := x509.NewCertPool(), x509.NewCertPool()
 	roots.AddCert(ca)
 	for _, cert := range chain[1:] {
 		intermediates.AddCert(cert)
 	}
-	if _, err := chain[0].Verify(x509.VerifyOptions{Roots: roots, Intermediates: intermediates, DNSName: host}); err != nil {
-		return trust{}, fmt.Errorf("server certificate verification failed (expires=%s); check hostname, CA chain and clock or renew", chain[0].NotAfter.UTC().Format(time.RFC3339))
+	if _, err := chain[0].Verify(x509.VerifyOptions{Roots: roots, Intermediates: intermediates, DNSName: host, KeyUsages: []x509.ExtKeyUsage{usage}}); err != nil {
+		return trust{}, fmt.Errorf("%s certificate verification failed (expires=%s); check usage, hostname, CA chain and clock or renew", name, chain[0].NotAfter.UTC().Format(time.RFC3339))
 	}
 	return trust{ca, chain}, nil
 }
@@ -95,23 +99,27 @@ func readServer(dir, host string) (trust, []byte, error) {
 	if err != nil {
 		return trust{}, nil, err
 	}
-	cert, err := readFile(filepath.Join(dir, "server.crt"))
+	return readLeaf(dir, ca, host, "server", x509.ExtKeyUsageServerAuth)
+}
+
+func readLeaf(dir string, ca *x509.Certificate, host, name string, usage x509.ExtKeyUsage) (trust, []byte, error) {
+	cert, err := readFile(filepath.Join(dir, name+".crt"))
 	if err != nil {
 		return trust{}, nil, err
 	}
-	key, err := readFile(filepath.Join(dir, "server.key"))
+	key, err := readFile(filepath.Join(dir, name+".key"))
 	if err != nil {
 		return trust{}, nil, err
 	}
 	block, rest := pem.Decode(key)
 	if block == nil || len(block.Headers) != 0 || len(bytes.TrimSpace(rest)) != 0 || bytes.Count(key, []byte("-----BEGIN ")) != 1 {
-		return trust{}, nil, errors.New("server.key must contain only one private key")
+		return trust{}, nil, fmt.Errorf("%s.key must contain only one private key", name)
 	}
 	key = pem.EncodeToMemory(block)
 	if _, err := tls.X509KeyPair(cert, key); err != nil {
-		return trust{}, nil, errors.New("server.key must match server.crt and be unencrypted PEM")
+		return trust{}, nil, fmt.Errorf("%[1]s.key must match %[1]s.crt and be unencrypted PEM", name)
 	}
-	t, err := verify(ca, cert, host)
+	t, err := verifyLeaf(ca, cert, host, name, usage)
 	return t, key, err
 }
 

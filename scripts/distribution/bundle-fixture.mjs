@@ -59,6 +59,7 @@ export function fixture(t, platforms = [amd64, arm64], version = 'v0.1.0-alpha.2
       image: `@@IMAGE:${service}@@`, pull_policy: '@@PULL_POLICY@@',
     }]));
     fs.writeFileSync(path.join(dir, 'compose.yaml'), JSON.stringify({ services: compose }));
+    fs.writeFileSync(path.join(dir, 'compose.mtls.yaml'), JSON.stringify({ services: compose }));
     if (role === 'standalone') {
       fs.writeFileSync(path.join(dir, 'compose.remote.yaml'), 'services:\n' + services.map((s) =>
         `  ${s}:\n    image: @@IMAGE:${s}@@\n    pull_policy: @@PULL_POLICY@@\n`).join(''));

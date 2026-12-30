@@ -105,11 +105,28 @@ function trustPanel(node) {
   });
 }
 
-function generate(role, dir, expanded = false) {
+function clientAuthentication(services) {
+  function mount(service, key, name) {
+    const source = `${required('SIMULSYS_CONFIG_DIR')}/${required('SIMULSYS_MTLS_DIR')}/${name}`;
+    const file = bind(source, `/etc/simulsys-client/${name}`);
+    service.volumes.push(file);
+    service.environment[key] = file.target;
+  }
+  if (services.panel) mount(services.panel, 'SIMULSYS_CONTROL_TLS_CLIENT_CA_FILE', 'client-ca.crt');
+  const node = services['judge-node'];
+  if (node) {
+    mount(node, 'SIMULSYS_TLS_CERT_FILE', 'client.crt');
+    mount(node, 'SIMULSYS_TLS_KEY_FILE', 'client.key');
+  }
+}
+
+function generate(role, dir, mode) {
   const { panel, judge, remote } = roles[role];
+  const expanded = mode !== undefined;
   const services = {};
   if (panel) Object.assign(services, panelServices(role, expanded || remote));
   if (judge) Object.assign(services, judgeServices(role, expanded || remote));
+  if (mode === 'mtls') clientAuthentication(services);
   const volumes = {};
   for (const service of Object.values(services)) {
     for (const mount of service.volumes ?? []) {
@@ -119,7 +136,7 @@ function generate(role, dir, expanded = false) {
   const { driver, ipam } = source.networks.simulsys_net;
   const network = role === 'standalone' ? { driver, ipam } : { driver };
   const model = { services, networks: { simulsys_net: network }, volumes };
-  const file = expanded ? 'compose.remote.yaml' : 'compose.yaml';
+  const file = expanded ? `compose.${mode}.yaml` : 'compose.yaml';
   writeFileSync(join(dir, file), JSON.stringify(model, null, 2) + '\n');
 }
 
@@ -134,7 +151,8 @@ for (const role of Object.keys(roles)) {
   const dir = join(stage, role);
   mkdirSync(dir, { recursive: true });
   generate(role, dir);
-  if (role === 'standalone') generate(role, dir, true);
+  if (role === 'standalone') generate(role, dir, 'remote');
+  generate(role, dir, 'mtls');
   const example = ['# Optional overrides only. Keep generated deployment.env unchanged.'];
   if (role !== 'node') {
     for (const file of ['Caddyfile', 'Caddyfile.data']) copyFileSync(join(root, 'docker/caddy', file), join(dir, file));

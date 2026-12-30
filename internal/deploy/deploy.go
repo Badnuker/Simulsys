@@ -22,6 +22,7 @@ var release = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0
 type options struct {
 	dir, id, role, version         string
 	passwordStdin                  bool
+	mtlsDir                        string
 	bind, host, importDir, profile string
 	control, data                  int
 }
@@ -51,8 +52,11 @@ func Run(args []string, stdin io.Reader, stdout io.Writer) error {
 	if cmd == "init" || cmd == "remote" || cmd == "renew" {
 		f.StringVar(&o.importDir, "import-dir", "", "mounted directory containing ca.crt, server.crt and server.key")
 	}
+	if cmd == "init" || cmd == "remote" || cmd == "mtls" {
+		f.StringVar(&o.mtlsDir, "mtls-dir", "", "mounted directory containing client-ca.crt and node client identity")
+	}
 	switch cmd {
-	case "token", "remote", "renew", "export":
+	case "token", "remote", "renew", "export", "mtls":
 	case "init", "check":
 		f.StringVar(&o.role, "role", "", "deployment role")
 		f.StringVar(&o.version, "version", "", "release version")
@@ -101,6 +105,10 @@ func Run(args []string, stdin io.Reader, stdout io.Writer) error {
 			return errors.New("already initialized; use remote to enable remote access in place")
 		}
 	}
+	client, clientKey, err := o.clientIdentity(c, cmd)
+	if err != nil {
+		return err
+	}
 	if c["SIMULSYS_ROLE"] == "node" {
 		if cmd == "renew" || cmd == "remote" || cmd == "export" {
 			return errors.New("manage remote certificates and export profiles on Panel, not on a node")
@@ -112,12 +120,20 @@ func Run(args []string, stdin io.Reader, stdout io.Writer) error {
 		}
 	}
 	var previous []byte
-	if cmd == "token" || cmd == "renew" || cmd == "remote" && c["SIMULSYS_REMOTE"] != "true" {
+	if cmd == "token" || cmd == "renew" || cmd == "mtls" || cmd == "remote" && c["SIMULSYS_REMOTE"] != "true" {
 		previous = c.encode()
 	}
 	certs, err := o.certificate(cmd, c)
 	if err != nil {
 		return err
+	}
+	if o.mtlsDir != "" && (cmd == "mtls" || c["SIMULSYS_MTLS_DIR"] == "") {
+		if c["SIMULSYS_REMOTE"] != "true" {
+			return errors.New("mTLS requires remote access")
+		}
+		if err := o.installClient(c, client, clientKey); err != nil {
+			return err
+		}
 	}
 	if cmd == "export" {
 		if err := exportProfile(o.dir, c, certs); err != nil {
@@ -149,6 +165,12 @@ func Run(args []string, stdin io.Reader, stdout io.Writer) error {
 		fmt.Fprintln(stdout, "Previous configuration: deployment.env.bak; recreate affected services to load the new settings.")
 	}
 	fmt.Fprintf(stdout, "project=%s role=%s version=%s remote=%s\n", c["COMPOSE_PROJECT_NAME"], c["SIMULSYS_ROLE"], c["SIMULSYS_VERSION"], c["SIMULSYS_REMOTE"])
+	if client.ca != nil {
+		fmt.Fprintf(stdout, "client_ca_expires=%s\n", client.ca.NotAfter.UTC().Format(time.RFC3339))
+		if len(client.chain) > 0 {
+			fmt.Fprintf(stdout, "client_expires=%s\n", client.chain[0].NotAfter.UTC().Format(time.RFC3339))
+		}
+	}
 	if certs.ca != nil {
 		fmt.Fprintf(stdout, "ca_expires=%s\n", certs.ca.NotAfter.UTC().Format(time.RFC3339))
 		if len(certs.chain) > 0 {

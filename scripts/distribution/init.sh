@@ -10,13 +10,13 @@ die() { printf 'Simulsys: %s\n' "$1" >&2; exit 1; }
 # inherit another project's identity, authentication or transport settings.
 for key in $(env | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p'); do
     case $key in
-        COMPOSE_PROJECT_NAME|COMPOSE_FILE|COMPOSE_ENV_FILES|COMPOSE_PROFILES|DOCKER_DEFAULT_PLATFORM|POSTGRES_*|INTERNAL_DATA_BASE_URL|SIMULSYS_CONFIG_DIR|SIMULSYS_ROLE|SIMULSYS_VERSION|SIMULSYS_BOOTSTRAP_*|SIMULSYS_ENROLLMENT_TOKEN|SIMULSYS_DATA_TOKEN_SECRET|SIMULSYS_PANEL_ADDR|SIMULSYS_REMOTE*|SIMULSYS_TLS_DIR|SIMULSYS_TLS_SERVER_NAME|SIMULSYS_CONTROL_PORT|SIMULSYS_DATA_PORT|SIMULSYS_CA_*)
+        COMPOSE_PROJECT_NAME|COMPOSE_FILE|COMPOSE_ENV_FILES|COMPOSE_PROFILES|DOCKER_DEFAULT_PLATFORM|POSTGRES_*|INTERNAL_DATA_BASE_URL|SIMULSYS_CONFIG_DIR|SIMULSYS_ROLE|SIMULSYS_VERSION|SIMULSYS_BOOTSTRAP_*|SIMULSYS_ENROLLMENT_TOKEN|SIMULSYS_DATA_TOKEN_SECRET|SIMULSYS_PANEL_ADDR|SIMULSYS_REMOTE*|SIMULSYS_TLS_DIR|SIMULSYS_MTLS_DIR|SIMULSYS_TLS_SERVER_NAME|SIMULSYS_CONTROL_PORT|SIMULSYS_DATA_PORT|SIMULSYS_CA_*)
             die "Unset conflicting environment variable $key and rerun." ;;
     esac
 done
 
 role=standalone action=init config=$root/config explicit=no config_only=no tls=no
-bind= host= control=2078 data=2081 import_dir= profile= secret_mode=
+bind= host= control=2078 data=2081 import_dir= mtls_dir= profile= secret_mode=
 while [ "$#" -gt 0 ]; do
     case $1 in
         --config-only) config_only=yes ;;
@@ -24,7 +24,7 @@ while [ "$#" -gt 0 ]; do
         --ask-password|--password-stdin|--token-stdin)
             [ -z "$secret_mode" ] || die 'Choose a single secret input option.'
             secret_mode=$1 ;;
-        --role|--action|--config-dir|--bind|--host|--control-port|--data-port|--import-dir|--profile)
+        --role|--action|--config-dir|--bind|--host|--control-port|--data-port|--import-dir|--mtls-dir|--profile)
             [ -n "${2:-}" ] || die "Missing value for $1"
             case $1 in
                 --role) role=$2 ;;
@@ -35,6 +35,7 @@ while [ "$#" -gt 0 ]; do
                 --control-port) control=$2 ;;
                 --data-port) data=$2 ;;
                 --import-dir) import_dir=$2 ;;
+                --mtls-dir) mtls_dir=$2 ;;
                 --profile) profile=$2 ;;
             esac
             shift ;;
@@ -43,7 +44,8 @@ while [ "$#" -gt 0 ]; do
     shift
 done
 case $role in standalone|panel|node) ;; *) die 'Expected --role standalone|panel|node.' ;; esac
-case $action in init|remote|renew|check|export|token) ;; *) die 'Expected --action init|remote|renew|check|export|token.' ;; esac
+case $action in init|remote|renew|check|export|token|mtls) ;; *) die 'Expected --action init|remote|renew|check|export|token|mtls.' ;; esac
+if [ "$action" = mtls ] && [ -z "$mtls_dir" ]; then die 'Specify --mtls-dir for client authentication.'; fi
 for path in "$root/.env" "$root/$role/.env"; do
     [ ! -e "$path" ] || die 'Remove conflicting .env; this bundle uses deployment.env.'
 done
@@ -88,7 +90,7 @@ if [ -n "$profile" ]; then
     case $profile in /*) ;; *) profile=$PWD/$profile ;; esac
 fi
 if [ -n "$bind" ]; then
-    case $role:$action in node:*|*:renew|*:check|*:export|*:token) die 'Use --bind on Panel during init or remote.' ;; esac
+    case $role:$action in node:*|*:renew|*:check|*:export|*:token|*:mtls) die 'Use --bind on Panel during init or remote.' ;; esac
 elif [ -n "$host" ] || [ "$control:$data" != 2078:2081 ]; then
     die 'Remote settings require --bind.'
 fi
@@ -96,7 +98,17 @@ if [ -n "$import_dir" ]; then
     [ -n "$bind" ] || [ "$action" = renew ] || die 'Use --import-dir with --bind or renew.'
     import_dir=$(cd -P "$import_dir" && pwd) || die 'Check --import-dir.'
 fi
-case "$config$import_dir$profile" in *','*|*'"'*) die 'Use paths without commas or double quotes for Docker bind mounts.' ;; esac
+if [ -n "$mtls_dir" ]; then
+    case $action in init|remote|mtls) ;; *) die 'Use --mtls-dir during init, remote or mtls.' ;; esac
+    [ "$role" = node ] || [ -n "$bind" ] || [ "$remote" = true ] || die 'mTLS requires remote access.'
+    mtls_dir=$(cd -P "$mtls_dir" && pwd) || die 'Check --mtls-dir.'
+    mtls_files=client-ca.crt
+    if [ "$role" != panel ]; then mtls_files="$mtls_files client.crt client.key"; fi
+    for name in $mtls_files; do
+        [ -f "$mtls_dir/$name" ] && [ ! -L "$mtls_dir/$name" ] || die "Provide a regular $name in --mtls-dir."
+    done
+fi
+case "$config$import_dir$mtls_dir$profile" in *','*|*'"'*) die 'Use paths without commas or double quotes for Docker bind mounts.' ;; esac
 if [ "$role" = node ] && [ "$tls" = yes ]; then die 'Web TLS requires Panel.'; fi
 case $secret_mode in
     --ask-password|--password-stdin)
@@ -193,7 +205,7 @@ protect_config() {
     for file in "$config"/deployment.* "$config"/ca-*/ca.key; do
         if [ -f "$file" ]; then chmod 600 "$file"; fi
     done
-    for dir in "$config"/ca-* "$config"/tls-*; do
+    for dir in "$config"/ca-* "$config"/tls-* "$config"/mtls-*; do
         if [ -d "$dir" ]; then chmod 700 "$dir"; fi
     done
 }
@@ -279,10 +291,16 @@ if [ -n "$bind" ]; then
 fi
 if [ -n "$profile" ]; then set -- "$@" --profile /input/node-profile.json; fi
 if [ -n "$import_dir" ]; then set -- "$@" --import-dir /input; fi
+if [ -n "$mtls_dir" ]; then set -- "$@" --mtls-dir /mtls; fi
 case $secret_mode in --ask-password|--password-stdin) set -- "$@" --password-stdin ;; esac
 set -- "$helper" "$@"
 if [ -n "$profile" ]; then set -- --mount "type=bind,src=$profile,dst=/input/node-profile.json,readonly" "$@"; fi
 if [ -n "$import_dir" ]; then set -- --mount "type=bind,src=$import_dir,dst=/input,readonly" "$@"; fi
+if [ -n "$mtls_dir" ]; then
+    for name in $mtls_files; do
+        set -- --mount "type=bind,src=$mtls_dir/$name,dst=/mtls/$name,readonly" "$@"
+    done
+fi
 set -- run -i --rm --pull never --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
     --user "$(id -u):$(id -g)" --mount "type=bind,src=$config,dst=/config" \
     --entrypoint /usr/local/bin/simulsys-deploy "$@"
@@ -329,7 +347,9 @@ printf 'Configuration: %s\n' "$config"
 if [ "$action" = export ]; then printf 'Node Connection Profile: %s/node-profile.json\n' "$config"; fi
 export SIMULSYS_CONFIG_DIR=$config
 file=$root/$role/compose.yaml
-if [ "$role" = standalone ] && grep -Fxq SIMULSYS_REMOTE=true "$config/deployment.env"; then
+if grep -q '^SIMULSYS_MTLS_DIR=' "$config/deployment.env"; then
+    file=$root/$role/compose.mtls.yaml
+elif [ "$role" = standalone ] && grep -Fxq SIMULSYS_REMOTE=true "$config/deployment.env"; then
     file=$root/standalone/compose.remote.yaml
 fi
 set -- compose --env-file "$config/deployment.env" --project-name "$id" -f "$file"

@@ -2,7 +2,7 @@
 [CmdletBinding(PositionalBinding=$false)]
 param(
     [Alias('-role')][ValidateSet('standalone','panel','node')][string] $Role = 'standalone',
-    [Alias('-action')][ValidateSet('init','remote','renew','check','export','token')][string] $Action = 'init',
+    [Alias('-action')][ValidateSet('init','remote','renew','check','export','token','mtls')][string] $Action = 'init',
     [Alias('-config-dir','config-dir')][ValidateNotNullOrEmpty()][string] $ConfigDir,
     [Alias('-config-only','config-only')][switch] $ConfigOnly,
     [Alias('-tls')][switch] $Tls,
@@ -11,6 +11,7 @@ param(
     [Alias('-control-port','control-port')][string] $ControlPort = '2078',
     [Alias('-data-port','data-port')][string] $DataPort = '2081',
     [Alias('-import-dir','import-dir')][string] $ImportDir,
+    [Alias('-mtls-dir','mtls-dir')][string] $MtlsDir,
     [Alias('-profile','Profile')][string] $NodeProfile,
     [Alias('-ask-password','ask-password')][switch] $AskPassword,
     [Alias('-password-stdin','password-stdin')][switch] $PasswordStdin,
@@ -24,13 +25,14 @@ function Stop-Install([string] $Message) {
 
 # Compose prioritizes the ambient environment over the generated env file.
 foreach ($key in [Environment]::GetEnvironmentVariables().Keys) {
-    if ($key -match '^(COMPOSE_(PROJECT_NAME|FILE|ENV_FILES|PROFILES)|DOCKER_DEFAULT_PLATFORM|POSTGRES_\w*|INTERNAL_DATA_BASE_URL|SIMULSYS_(CONFIG_DIR|ROLE|VERSION|BOOTSTRAP_\w*|ENROLLMENT_TOKEN|DATA_TOKEN_SECRET|PANEL_ADDR|REMOTE\w*|TLS_DIR|TLS_SERVER_NAME|CONTROL_PORT|DATA_PORT|CA_\w*))$') {
+    if ($key -match '^(COMPOSE_(PROJECT_NAME|FILE|ENV_FILES|PROFILES)|DOCKER_DEFAULT_PLATFORM|POSTGRES_\w*|INTERNAL_DATA_BASE_URL|SIMULSYS_(CONFIG_DIR|ROLE|VERSION|BOOTSTRAP_\w*|ENROLLMENT_TOKEN|DATA_TOKEN_SECRET|PANEL_ADDR|REMOTE\w*|TLS_DIR|MTLS_DIR|TLS_SERVER_NAME|CONTROL_PORT|DATA_PORT|CA_\w*))$') {
         Stop-Install "Unset conflicting environment variable $key and rerun."
     }
 }
 
 $Role = $Role.ToLowerInvariant()
 $Action = $Action.ToLowerInvariant()
+if ($Action -eq 'mtls' -and !$MtlsDir) { Stop-Install 'Specify --mtls-dir for client authentication.' }
 $roleDir = Join-Path $PSScriptRoot $Role
 foreach ($dir in $PSScriptRoot, $roleDir) {
     if (Test-Path -LiteralPath (Join-Path $dir '.env')) {
@@ -97,7 +99,19 @@ if ($ImportDir) {
     if (!$Bind -and $Action -ne 'renew') { Stop-Install 'Use --import-dir with --bind or renew.' }
     $ImportDir = (Get-Item -LiteralPath $ImportDir).FullName
 }
-if ("$config$ImportDir$NodeProfile" -match '[,"]') { Stop-Install 'Use paths without commas or double quotes for Docker bind mounts.' }
+if ($MtlsDir) {
+    if ($Action -notin 'init','remote','mtls') { Stop-Install 'Use --mtls-dir during init, remote or mtls.' }
+    if ($Role -ne 'node' -and !$Bind -and !$remote) { Stop-Install 'mTLS requires remote access.' }
+    $MtlsDir = (Get-Item -LiteralPath $MtlsDir).FullName
+    $mtlsFiles = @('client-ca.crt')
+    if ($Role -ne 'panel') { $mtlsFiles += 'client.crt','client.key' }
+    foreach ($name in $mtlsFiles) {
+        $path = Join-Path $MtlsDir $name
+        Assert-NotLink $path
+        if (!(Test-Path -LiteralPath $path -PathType Leaf)) { Stop-Install "Provide a regular $name in --mtls-dir." }
+    }
+}
+if ("$config$ImportDir$MtlsDir$NodeProfile" -match '[,"]') { Stop-Install 'Use paths without commas or double quotes for Docker bind mounts.' }
 if ($Role -eq 'node' -and $Tls) { Stop-Install 'Web TLS requires Panel.' }
 if ($AskPassword -or $PasswordStdin) {
     if ($Action -ne 'init' -or $id -or $Role -eq 'node') { Stop-Install 'Only set the admin password during the first Panel installation.' }
@@ -304,6 +318,13 @@ if ($ImportDir) {
     $run += '--mount',"type=bind,src=$ImportDir,dst=/input,readonly"
     $command += '--import-dir','/input'
 }
+if ($MtlsDir) {
+    foreach ($name in $mtlsFiles) {
+        $path = Join-Path $MtlsDir $name
+        $run += '--mount',"type=bind,src=$path,dst=/mtls/$name,readonly"
+    }
+    $command += '--mtls-dir','/mtls'
+}
 if ($PasswordStdin -or $AskPassword) { $command += '--password-stdin' }
 $prompt = $null
 if ($Action -eq 'token' -or ($Role -eq 'node' -and !$id)) {
@@ -330,7 +351,10 @@ if ($config -eq $default) { [IO.File]::WriteAllText($marker, "$id $config`n", $O
 Write-Host "Configuration: $config"
 if ($Action -eq 'export') { Write-Host "Node Connection Profile: $config\node-profile.json" }
 $file = Join-Path $roleDir 'compose.yaml'
-if ($Role -eq 'standalone' -and [IO.File]::ReadAllLines($envFile) -ccontains 'SIMULSYS_REMOTE=true') {
+$active = [IO.File]::ReadAllLines($envFile)
+if ($active -cmatch '^SIMULSYS_MTLS_DIR=') {
+    $file = Join-Path $roleDir 'compose.mtls.yaml'
+} elseif ($Role -eq 'standalone' -and $active -ccontains 'SIMULSYS_REMOTE=true') {
     $file = Join-Path $roleDir 'compose.remote.yaml'
 }
 $compose = @('compose','--env-file',$envFile,'--project-name',$id,'-f',$file)

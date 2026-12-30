@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { get } from 'node:https';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -100,8 +100,10 @@ function deployment({ root, env }, role, name, overrides) {
   function compose(...args) {
     const project = readFileSync(join(config, 'deployment.id'), 'utf8').trim();
     assert.ok(/^simulsys-[a-f0-9]{24}$/.test(project), 'invalid deployment ID');
-    const expanded = role === 'standalone' && /^SIMULSYS_REMOTE=true$/m.test(readFileSync(file, 'utf8'));
-    const model = join(root, role, expanded ? 'compose.remote.yaml' : 'compose.yaml');
+    const configText = readFileSync(file, 'utf8');
+    const expanded = role === 'standalone' && /^SIMULSYS_REMOTE=true$/m.test(configText);
+    const model = join(root, role, /^SIMULSYS_MTLS_DIR=/m.test(configText) ? 'compose.mtls.yaml' :
+      expanded ? 'compose.remote.yaml' : 'compose.yaml');
     return command(root, { ...settings, SIMULSYS_CONFIG_DIR: config }, 'docker',
       ['compose', '--env-file', file, '--project-name', project, '-f', model, ...args]);
   }
@@ -235,6 +237,25 @@ async function separate(bundle, ports, address) {
   }
 }
 
+// Stand in for the operator's offline PKI. The signing key never enters a
+// deployment or a container, and each node gets a different client leaf.
+function clientIdentities({ root, env }) {
+  const openssl = (...args) => command(root, env, 'openssl', args);
+  openssl('req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-days', '1',
+    '-subj', '/CN=Issuer', '-addext', 'basicConstraints=critical,CA:true', '-keyout', 'issuer.key', '-out', 'issuer.crt');
+  writeFileSync(join(root, 'usage.cnf'), 'extendedKeyUsage=clientAuth\n');
+  return ['local', 'extra'].map(name => {
+    const dir = join(root, `identity-${name}`);
+    mkdirSync(dir, { mode: 0o700 });
+    copyFileSync(join(root, 'issuer.crt'), join(dir, 'client-ca.crt'));
+    openssl('req', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-subj', `/CN=${name}`,
+      '-keyout', join(dir, 'client.key'), '-out', `${name}.csr`);
+    openssl('x509', '-req', '-in', `${name}.csr`, '-days', '1', '-CA', 'issuer.crt', '-CAkey', 'issuer.key',
+      '-extfile', 'usage.cnf', '-out', join(dir, 'client.crt'));
+    return dir;
+  });
+}
+
 async function expand(bundle, ports, untrustedProfile, subnet) {
   const { web, ops, left, right, remote, baseURL } = ports;
   const local = deployment(bundle, 'standalone', 'local', {
@@ -250,7 +271,8 @@ async function expand(bundle, ports, untrustedProfile, subnet) {
     const original = await login(baseURL, password);
     await roster(original, [local]);
     const saved = await evaluate(original, local, 'cpp');
-    local.install(['--action', 'remote', ...remote]);
+    const [localIdentity, extraIdentity] = clientIdentities(bundle);
+    local.install(['--action', 'remote', ...remote, '--mtls-dir', localIdentity]);
     const api = await login(baseURL, password);
     await roster(api, [local]);
     await accepted(api, saved.evaluation);
@@ -260,7 +282,7 @@ async function expand(bundle, ports, untrustedProfile, subnet) {
     const token = await issue(api);
     await rejectEnrollment(bad, untrustedProfile, token, 'CA');
     await roster(api, [local]);
-    extra.enroll(local.profile, token);
+    extra.enroll(local.profile, token, '--mtls-dir', extraIdentity);
     await roster(api, [local, extra]);
     verifyIsolation(ports, local.inspect(), extra.inspect());
     local.compose('stop', 'judge-node');

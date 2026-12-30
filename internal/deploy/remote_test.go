@@ -1,17 +1,74 @@
 package deploy_test
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func tlsDir(t *testing.T, dir string) string {
 	t.Helper()
 	return filepath.Join(dir, env(t, dir)["SIMULSYS_TLS_DIR"])
+}
+
+func TestOperatorClientIdentity(t *testing.T) {
+	issuer := panel(t)
+	ca, err := tls.LoadX509KeyPair(filepath.Join(tlsDir(t, issuer), "ca.crt"), filepath.Join(issuer, env(t, issuer)["SIMULSYS_CA_DIR"], "ca.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf := &x509.Certificate{NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}
+	cert, err := x509.CreateCertificate(rand.Reader, leaf, ca.Leaf, key.Public(), ca.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := t.TempDir()
+	put := func(name, data string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(input, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("client-ca.crt", read(t, tlsDir(t, issuer), "ca.crt"))
+	put("client.crt", string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert})))
+	put("client.key", string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der})))
+	dir := t.TempDir()
+	run(t, dir, "", true, "init", "--role", "standalone", "--version", version)
+	run(t, dir, "", true, "remote", "--bind", "10.11.12.13", "--mtls-dir", input)
+	saved := read(t, dir, "deployment.env")
+	installed := filepath.Join(dir, env(t, dir)["SIMULSYS_MTLS_DIR"])
+	if read(t, installed, "client.key") != read(t, input, "client.key") {
+		t.Fatal("missing operator-supplied node identity")
+	}
+	run(t, dir, "", true, "init", "--role", "standalone", "--version", version)
+	run(t, dir, "", true, "export")
+	if strings.Contains(read(t, dir, "node-profile.json"), "PRIVATE KEY") {
+		t.Fatal("private key exported")
+	}
+	put("client.key", read(t, input, "client.key")+read(t, filepath.Join(issuer, env(t, issuer)["SIMULSYS_CA_DIR"]), "ca.key"))
+	run(t, dir, "", false, "mtls", "--mtls-dir", input)
+	put("client.key", read(t, tlsDir(t, issuer), "server.key"))
+	put("client.crt", read(t, tlsDir(t, issuer), "server.crt"))
+	run(t, dir, "", false, "mtls", "--mtls-dir", input)
+	if read(t, dir, "deployment.env") != saved {
+		t.Fatal("restart or invalid client credentials changed active configuration")
+	}
 }
 
 func TestMissingLocalAuthority(t *testing.T) {
