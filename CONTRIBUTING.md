@@ -85,7 +85,7 @@ node --test scripts/distribution/candidate.test.mjs scripts/distribution/release
 
 它用微型 OCI 导出和独立的上游缓存走实际组装命令，解压在线及两个架构的离线 ZIP，检查文档、许可、入口、镜像和各角色的 Compose 配置。它不能证明镜像可运行或 ARM64 受支持。
 
-实际演练使用同一提交的原生导出。仅在一次性原生 Linux 构建机上运行第一条 `node` 命令，需要 cgroup v2、Docker Buildx、Go 和匿名读取固定上游镜像的网络条件。已有导出时直接复用，不重新构建。以下路径均为绝对路径，输出目录必须尚不存在。
+实际演练使用同一提交的原生导出。仅在一次性原生 Linux 构建机上运行第一条 `node` 命令，需要 cgroup v2、Docker Buildx、Go 和匿名读取固定上游镜像的网络条件。组装机需要 PowerShell 7（`pwsh`）解析包内脚本；Windows 还检查 Windows PowerShell 5.1。已有导出时直接复用，不重新构建。以下路径均为绝对路径，输出目录必须尚不存在。
 
 ```sh
 VERSION=v0.1.0-alpha.2
@@ -98,7 +98,7 @@ node scripts/distribution/candidate.mjs "$VERSION" "$SHA" /work/candidate \
 
 `/work/cache` 包含 `postgres/`、`caddy/` 两个 OCI 布局，保留锁定的上游索引及入选平台的清单、配置和层。提供缓存时组装无需联网；省略 `--upstream` 会匿名访问 Docker Hub。双架构时在 `--upstream` 前追加 `/work/native-arm64`。加入 `--qualified` 要求每份原生报告含严格沙箱结果，且各导出目录的 `sboms/` 下有 Syft 从三个 OCI 布局生成的 `组件-linux-架构.spdx.json`，与发行工作流一致。
 
-要在同一次组装中实际部署，在**断网、空引擎的一次性原生 Linux 虚拟机**中给组装命令追加 `--runtime linux/amd64`（或已入选的 `linux/arm64`），必须提供上游缓存。预先备齐 Go 模块、锁定的 pnpm 依赖、Playwright Chromium 和 OpenSSL 3（用于生成临时 mTLS 测试证书）；不要在承载任何用户实例的引擎上运行。命令从该架构的离线 ZIP 运行单机、浏览器、严格沙箱及多节点验收，失败即停止。用后销毁虚拟机；不把同机隔离网络称为物理跨机测试。
+要在同一次组装中实际部署，在**断网、空引擎的一次性原生 Linux 虚拟机**中给组装命令追加 `--runtime linux/amd64`（或已入选的 `linux/arm64`），必须提供上游缓存。预先备齐 Go 模块、锁定的 pnpm 依赖、Playwright Chromium 和 OpenSSL 3（用于生成临时 mTLS 测试证书）；不要在承载任何用户实例的引擎上运行。命令从该架构的离线 ZIP 运行单机、浏览器、严格沙箱及多节点验收，另用 PowerShell 7 独立安装、在线重入、恢复配置并核对原节点身份，失败即停止。Linux 上的 `pwsh` 结果不能代替 Windows ACL 或 Windows PowerShell 5.1 验收。用后销毁虚拟机；不把同机隔离网络称为物理跨机测试。
 
 检查输出目录中的 `rehearsal.json`：`inspections` 只记录解包检查，`runtime` 仅记录实际运行的离线候选，`pending` 列出未满足的条件。`assets/` 是未签名 ZIP、发行清单和校验和；`sboms/` 与演练记录分开保存，不把本地记录当作签名附件。演练不推送、不签名、不公开。原生报告与 SPDX 的本地内容检查不替代正式验收、匿名在线复验和来源证明。
 

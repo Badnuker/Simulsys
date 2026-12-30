@@ -12,7 +12,7 @@ function bundle(t, mutate, role = 'standalone') {
   if (mutate) {
     const file = join(stage, role, 'compose.yaml');
     const compose = JSON.parse(readFileSync(file, 'utf8'));
-    mutate(compose.services);
+    mutate(compose.services, stage);
     writeFileSync(file, JSON.stringify(compose));
   }
   execFileSync(process.execPath, [join(import.meta.dirname, 'bundle.mjs'), 'create', file, stage, out]);
@@ -37,6 +37,13 @@ test('inspect the shipped online ZIP without executing it or claiming native run
   assert.equal(report.bundle, 'online');
   assert.equal(report.platform, amd64);
   assert.equal(report.images['go-judge'], setup.manifest.images['go-judge'].platforms[amd64].id);
+});
+
+test('candidate inspection rejects a PowerShell installer truncated in transit', t => {
+  const setup = bundle(t, (_, stage) => writeFileSync(join(stage, 'init.ps1'), 'param([string]$Role'));
+  const result = smoke(setup, amd64, '--candidate', '--inspect');
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /pwsh|powershell/i);
 });
 
 test('inspection refuses swapped Node images even when the set of digests matches', t => {

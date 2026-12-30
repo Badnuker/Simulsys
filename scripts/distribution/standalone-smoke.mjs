@@ -1,6 +1,7 @@
 #!/usr/bin/env node
+import { spawnSync } from 'node:child_process';
 import { randomBytes, randomInt } from 'node:crypto';
-import { readFileSync, statSync } from 'node:fs';
+import { readFileSync, renameSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -21,6 +22,13 @@ function checkSandboxCapabilities(added, label) {
 
 function inspectPackage({ root, env, images, offline }) {
   command(root, env, 'sh', ['-n', 'init.sh']);
+  for (const shell of process.platform === 'win32' ? ['powershell', 'pwsh'] : ['pwsh']) {
+    command(root, env, shell, ['-NoProfile', '-NonInteractive', '-Command', `
+      $ErrorActionPreference = 'Stop'
+      $errors = $null
+      [void][Management.Automation.Language.Parser]::ParseFile((Resolve-Path ./init.ps1).Path, [ref]$null, [ref]$errors)
+      if ($errors.Count) { exit 1 }`]);
+  }
   const settings = {
     ...env, SIMULSYS_CONFIG_DIR: root, SIMULSYS_TLS_DIR: 'tls', SIMULSYS_MTLS_DIR: 'mtls', SIMULSYS_TLS_SERVER_NAME: 'panel.invalid',
     SIMULSYS_REMOTE_BIND: '192.0.2.1', SIMULSYS_CONTROL_PORT: '2078', SIMULSYS_DATA_PORT: '2081',
@@ -197,7 +205,7 @@ function inspectRuntime({ images, platform }, docker, compose, published) {
   return ids;
 }
 
-async function exercise(context, docker, compose, published, admin, init) {
+async function exercise(context, docker, compose, published, admin, init, recovery) {
   const baseURL = url(published[2077]);
   const verify = async () => {
     const ids = inspectRuntime(context, docker, compose, published);
@@ -206,6 +214,18 @@ async function exercise(context, docker, compose, published, admin, init) {
     return { ids, api, node: await localNode(api) };
   };
   const { ids, api, node } = await verify();
+  if (recovery) {
+    // Exercise re-entry with live listeners, then recover a partially running
+    // deployment from the original private settings, not a fresh enrollment.
+    init();
+    check((await verify()).node === node, 'PowerShell re-entry replaced the node');
+    compose('down');
+    compose('up', '--detach', '--wait', '--no-build', '--pull', 'never', 'postgres');
+    recovery();
+    const restored = await verify();
+    check(restored.node === node, 'PowerShell recovery replaced the node');
+    return ids;
+  }
   const reports = [await objective(api, baseURL)];
   const id = await createCodingProblem(api);
   for (const language of ['c', 'cpp', 'python3']) {
@@ -222,7 +242,7 @@ async function exercise(context, docker, compose, published, admin, init) {
   return ids;
 }
 
-async function install(context) {
+async function install(context, shell) {
   const { root, env, platform } = context;
   const [web, panel, node] = await freePorts(3);
   const subnet = `10.207.${randomInt(1, 255)}`;
@@ -231,14 +251,16 @@ async function install(context) {
     SIMULSYS_SUBNET: `${subnet}.0/24`, SIMULSYS_PANEL_PRIVATE_IP: `${subnet}.10`,
   });
   const docker = (...args) => command(root, env, 'docker', args);
-  const config = join(root, 'config');
-  const init = (...args) => command(root, env, 'sh', ['init.sh', '--config-dir', config, ...args]);
+  const config = join(root, `config-${shell}`);
+  const installer = shell === 'pwsh' ? ['-NoProfile', '-NonInteractive', '-File', './init.ps1', '-ConfigDir'] :
+    ['init.sh', '--config-dir'];
+  const init = (...args) => command(root, env, shell, [...installer, config, ...args]);
   const volumeNames = (...args) => docker('volume', 'ls', '-q', ...args).split('\n').filter(Boolean);
   const before = volumeNames();
   const snapshot = () => before.length ? docker('volume', 'inspect', '--format', '{{.Name}} {{.CreatedAt}}', ...before) : '';
   const previous = snapshot();
   // Generate the identity first so even a partially failed startup has an unambiguous cleanup boundary.
-  init('--config-only');
+  init(shell === 'pwsh' ? '-ConfigOnly' : '--config-only');
   const project = readFileSync(join(config, 'deployment.id'), 'utf8').trim();
   check(/^simulsys-[a-f0-9]{24}$/.test(project), 'Invalid generated project identity');
   const filter = `label=com.docker.compose.project=${project}`;
@@ -246,14 +268,27 @@ async function install(context) {
     !docker('network', 'ls', '-q', '--filter', filter), 'Refusing to reuse existing deployment resources');
   const file = join(config, 'deployment.env');
   check((statSync(file).mode & 0o077) === 0, 'Readable deployment secrets');
-  const admin = readFileSync(file, 'utf8').match(/^SIMULSYS_BOOTSTRAP_ADMIN_PASSWORD='([^']+)'$/m)?.[1];
+  const settings = readFileSync(file, 'utf8');
+  const admin = settings.match(/^SIMULSYS_BOOTSTRAP_ADMIN_PASSWORD='([^']+)'$/m)?.[1];
   check(admin, 'Missing generated admin password');
   const compose = (...args) => command(root, { ...env, SIMULSYS_CONFIG_DIR: config }, 'docker',
     ['compose', '--env-file', file, '--project-name', project, '-f', 'standalone/compose.yaml', ...args]);
+  function restoreSettings() {
+    const backup = join(root, 'saved-settings');
+    renameSync(file, backup);
+    const result = spawnSync(shell, [...installer, config], { cwd: root, env, encoding: 'utf8', timeout: 30_000 });
+    renameSync(backup, file);
+    check(result.status === 1 && /restore.*deployment\.env/i.test(result.stderr),
+      'PowerShell did not require recovery of missing deployment settings');
+    init();
+  }
   let ids;
   try {
     init();
-    ids = await exercise(context, docker, compose, { 2077: web, 2079: panel, 2080: node }, admin, init);
+    ids = await exercise(context, docker, compose, { 2077: web, 2079: panel, 2080: node }, admin, init,
+      shell === 'pwsh' ? restoreSettings : null);
+    check(readFileSync(file, 'utf8') === settings && readFileSync(join(config, 'deployment.id'), 'utf8').trim() === project,
+      `${shell}: restart changed credentials or deployment identity`);
   } finally {
     compose('down');
     const owned = volumeNames('--filter', filter);
@@ -261,6 +296,7 @@ async function install(context) {
     if (owned.length) docker('volume', 'rm', ...owned);
     check(!volumeNames().some(v => v.startsWith(`${project}_`)) && previous === snapshot(), 'Unexpected volume change');
   }
+  if (shell === 'pwsh') return ids;
   const evidence = JSON.parse(command(root, env, process.execPath, [join(import.meta.dirname, 'platform.mjs'),
     '--platform', platform, '--go-judge', ids['go-judge'], '--postgres', ids.postgres]));
   return { runningImages: ids, strictSandbox: evidence.passed };
@@ -276,7 +312,7 @@ try {
       mode, bundle: offline ? 'offline' : 'online', platform, isolated: Boolean(options.isolated),
       version: context.manifest.version, commit: context.manifest.commit,
       images: Object.fromEntries(Object.entries(images).map(([name, image]) => [name, image.id])),
-      ...(options.inspect ? {} : await install(context)),
+      ...(options.inspect ? {} : { ...await install(context, 'sh'), powerShellRecovery: await install(context, 'pwsh') }),
     };
   });
   console.log(JSON.stringify(report));

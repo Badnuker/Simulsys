@@ -9,10 +9,8 @@ import { join } from 'node:path';
 import test, { after, before } from 'node:test';
 
 const hosts = [['sh', './init.sh']];
-if (process.platform === 'win32') {
-  for (const shell of ['powershell', 'pwsh']) {
-    hosts.push([shell, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', './init.ps1']);
-  }
+for (const shell of process.platform === 'win32' ? ['powershell', 'pwsh'] : ['pwsh']) {
+  hosts.push([shell, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', './init.ps1']);
 }
 const staging = mkdtempSync(join(tmpdir(), 'stage installers '));
 let engineArch;

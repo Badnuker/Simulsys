@@ -194,10 +194,29 @@ if ($LASTEXITCODE -or $composeVersion -notmatch '^v?(\d+\.\d+)' -or [version]$Ma
 
 # Windows can bypass parent traversal checks. Protect existing children as
 # well as inheriting onto newly written files.
-$user = [Security.Principal.WindowsIdentity]::GetCurrent().User
-$system = [Security.Principal.SecurityIdentifier]::new('S-1-5-18')
+if ($IsLinux) {
+    $uidNumber = id -u
+    $gidNumber = id -g
+    if ($uidNumber -notmatch '^\d+$' -or $gidNumber -notmatch '^\d+$') { Stop-Install 'Cannot resolve the invoking user.' }
+    $helperUser = "${uidNumber}:$gidNumber"
+} else {
+    $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $system = [Security.Principal.SecurityIdentifier]::new('S-1-5-18')
+    $helperUser = '0:0'
+}
 function Protect-Config([IO.FileSystemInfo] $Item) {
     if ($Item.Attributes -band [IO.FileAttributes]::ReparsePoint) { Stop-Install 'Restore configuration files without links.' }
+    if ($IsLinux) {
+        if ($Item -is [IO.DirectoryInfo]) {
+            chmod 700 -- $Item.FullName
+            if ($LASTEXITCODE) { Stop-Install 'Cannot protect configuration directory.' }
+            foreach ($child in Get-ChildItem -LiteralPath $Item.FullName -Force) { Protect-Config $child }
+        } elseif ($Item.Name -like 'deployment.*' -or $Item.Name -eq 'ca.key') {
+            chmod 600 -- $Item.FullName
+            if ($LASTEXITCODE) { Stop-Install 'Cannot protect deployment secrets.' }
+        }
+        return
+    }
     if ($Item -is [IO.DirectoryInfo]) {
         $acl = [Security.AccessControl.DirectorySecurity]::new()
         $inherit = 'ContainerInherit,ObjectInherit'
@@ -302,7 +321,7 @@ if (!$id) {
 }
 
 $run = @('run','--rm','--pull','never','--network','none','--read-only','--cap-drop','ALL','--security-opt','no-new-privileges',
-    '--user','0:0','--mount',"type=bind,src=$config,dst=/config",'--entrypoint','/usr/local/bin/simulsys-deploy')
+    '--user',$helperUser,'--mount',"type=bind,src=$config,dst=/config",'--entrypoint','/usr/local/bin/simulsys-deploy')
 $command = @($helper,$Action,'--dir','/config')
 if ($id) { $command += '--id',$id }
 if ($Action -in 'init','check') { $command += '--role',$Role,'--version',$version }

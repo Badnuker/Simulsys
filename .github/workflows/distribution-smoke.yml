@@ -43,7 +43,7 @@ jobs:
           go mod download
           pnpm install --frozen-lockfile
           pnpm --filter @simulsys/e2e exec playwright install --with-deps chromium
-          command -v ip unshare setpriv dockerd
+          for tool in ip unshare setpriv dockerd pwsh openssl; do command -v "$tool"; done
           sudo -n true
       - uses: actions/download-artifact@v7
         with:
