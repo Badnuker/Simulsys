@@ -2,6 +2,7 @@ import DOMPurify from 'dompurify';
 import katex from 'katex';
 import { Marked, type Token } from 'marked';
 import { imageURL } from '../contexts/ProblemImages';
+import { readSamplePair, sampleCode } from './codingStatement';
 
 const blankPattern = /\{\{([\w-]+)\}\}/g;
 const blankStart = new RegExp(`^${blankPattern.source}`);
@@ -195,38 +196,76 @@ export function activeAnswerImages(source: string, receipts: unknown): Record<st
   return active;
 }
 
-export function renderSafeMarkdown(source: string, options?: RenderSafeMarkdownOptions): string {
-  if (!source) return '';
+function prepareMarkdown(source: string, options?: RenderSafeMarkdownOptions) {
   const blanks = options && source.includes('{{') ? renderBlankSlots(options) : undefined;
   const images = source.includes('problem-image:') && options?.problemImages;
   const answer = options?.answer;
-  const html = markdown.parse(source, {
-    async: false,
-    walkTokens: images || answer ? token => {
-      blanks?.(token);
-      // Strip raw HTML before parsing into DOM. This includes srcset, SVG,
-      // style URLs and other ways to embed a remote resource without Markdown.
-      if (answer && token.type === 'html') {
-        token.text = /<(img|picture|svg|image)\b/i.test(token.text) ? answer.blocked : '';
-      }
-      if (token.type !== 'image') return;
-      const match = problemImage.exec(token.href);
-      if (images && match && (!answer || answer.template.has(match[1]))) {
-        token.href = imageURL(images, match[1]);
-      } else if (answer) {
-        const id = inlineImage.exec(token.href)?.[1];
-        if (id && answer.local?.has(id)) {
-          // Only a validated reference ID enters HTML. SafeMarkdown binds
-          // the file after sanitization; Markdown never supplies a blob URL.
-          Object.assign(token, { type: 'html', text: `<img data-trial-image="${id}">` });
-        } else if (id && answer.urls[id]) token.href = answer.urls[id];
-        else Object.assign(token, { type: 'text', text: answer.blocked, tokens: undefined });
-      }
-    } : blanks,
+  const tokens = markdown.lexer(source);
+  if (images || answer || blanks) markdown.walkTokens(tokens, token => {
+    blanks?.(token);
+    // Strip raw HTML before parsing into DOM. This includes srcset, SVG,
+    // style URLs and other ways to embed a remote resource without Markdown.
+    if (answer && token.type === 'html') {
+      token.text = /<(img|picture|svg|image)\b/i.test(token.text) ? answer.blocked : '';
+    }
+    if (token.type !== 'image') return;
+    const match = problemImage.exec(token.href);
+    if (images && match && (!answer || answer.template.has(match[1]))) {
+      token.href = imageURL(images, match[1]);
+    } else if (answer) {
+      const id = inlineImage.exec(token.href)?.[1];
+      if (id && answer.local?.has(id)) {
+        // Only a validated reference ID enters HTML. SafeMarkdown binds
+        // the file after sanitization; Markdown never supplies a blob URL.
+        Object.assign(token, { type: 'html', text: `<img data-trial-image="${id}">` });
+      } else if (id && answer.urls[id]) token.href = answer.urls[id];
+      else Object.assign(token, { type: 'text', text: answer.blocked, tokens: undefined });
+    }
   });
-  return DOMPurify.sanitize(html, {
+  return tokens;
+}
+
+function renderTokens(tokens: Token[]): string {
+  return DOMPurify.sanitize(markdown.parser(tokens), {
     USE_PROFILES: { html: true, mathMl: true, svg: true },
     FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form', 'input', 'textarea', 'button'],
     FORBID_ATTR: ['onerror', 'onload', 'onclick', 'onmouseover', 'onfocus', 'onblur'],
   });
+}
+
+export function renderSafeMarkdown(source: string, options?: RenderSafeMarkdownOptions): string {
+  return source ? renderTokens(prepareMarkdown(source, options)) : '';
+}
+
+type StatementPart = string | { number: string | number; input: string; output: string };
+
+// Match only top-level headings followed by closed fenced blocks. Lex the whole
+// document once so links, images, math and code surrounding a pair stay intact.
+export function renderStatementMarkdown(source: string, problemImages?: string): string | StatementPart[] {
+  const tokens = prepareMarkdown(source, { problemImages });
+  const parts: StatementPart[] = [];
+  let start = 0;
+  let count = 0;
+  for (let i = 0; i < tokens.length; i++) {
+    if (tokens[i].type !== 'heading') continue;
+    let cursor = i;
+    const pair = readSamplePair(() => {
+      const token = tokens[cursor++];
+      while (tokens[cursor]?.type === 'space') cursor++;
+      if (token?.type === 'heading' && (token.depth === 2 || token.depth === 3)) return { heading: token.text };
+      if (token?.type === 'code' && token.codeBlockStyle !== 'indented') {
+        const code = sampleCode(token.raw);
+        if (code !== undefined) return { code };
+      }
+    });
+    if (!pair) continue;
+    if (i > start) parts.push(renderTokens(tokens.slice(start, i)));
+    count++;
+    parts.push({ number: pair.number || count, input: pair.input, output: pair.output });
+    start = cursor;
+    i = cursor - 1;
+  }
+  if (!parts.length) return renderTokens(tokens);
+  if (start < tokens.length) parts.push(renderTokens(tokens.slice(start)));
+  return parts;
 }

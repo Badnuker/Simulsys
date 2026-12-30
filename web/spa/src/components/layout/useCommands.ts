@@ -3,7 +3,7 @@ import { listCommands, type CommandPage } from '../../api/commands';
 import { useLocale } from '../../contexts/LocaleContext';
 import type { TranslationKey } from '../../i18n';
 import type { GlobalRole } from '../../types/api';
-import { getNavGroupsForRole } from './navigation';
+import { ACCOUNT_SECTIONS, getNavGroupsForRole } from './navigation';
 import { readRecent } from './recentCommands';
 
 interface Command {
@@ -80,10 +80,7 @@ function commandItems(t: ReturnType<typeof useLocale>['t'], role: GlobalRole, qu
     shortcut('authoring.newProblem', '/authoring/problems?create=1');
     shortcut('assessments.createModalTitle', '/authoring/assessments?create=1');
   }
-  shortcut('account.profile', '/profile#profile');
-  shortcut('account.security', '/profile#security');
-  shortcut('account.tokens', '/profile#tokens');
-  shortcut('account.preferences', '/profile#preferences');
+  for (const section of ACCOUNT_SECTIONS) shortcut(section.labelKey, section.to);
   for (const group of getNavGroupsForRole(role, page?.collaboration)) {
     for (const item of group.items) shortcut(item.labelKey, item.to, 'commands.pages');
   }

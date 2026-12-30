@@ -287,6 +287,27 @@ describe('codingAuthoring core utilities', () => {
       });
     });
 
+    it('pairs standalone input and output headings rather than inventing empty partners', () => {
+      const raw = [
+        'Question', '', '## 样例输入 #1', '```text', 'a', 'b', '```', '## 样例输出 #1', '```', 'c ', '```', '',
+        '### Sample Input 2', '~~~', '  d', '~~~', '### Sample Output 2', '~~~', 'e', '~~~', '',
+        '### Explanation #2', 'Public note.', '', '## Constraints and Hints', 'Limits.',
+      ].join('\n');
+      const parsed = parseStructuredStatement(raw);
+      expect(parsed.samples).toEqual([
+        { id: 'sample-1', input: 'a\nb', output: 'c ', explanation: '' },
+        { id: 'sample-2', input: '  d', output: 'e', explanation: 'Public note.' },
+      ]);
+      expect(parseStructuredStatement(composeStructuredStatement(parsed))).toEqual(parsed);
+    });
+
+    it('keeps a mismatched pair in prose instead of inventing an output while editing', () => {
+      const raw = '## Sample Input #1\n```\na\n```\n## Sample Output #2\n```\nb\n```';
+      const parsed = parseStructuredStatement(raw);
+      expect(parsed.samples).toEqual([]);
+      expect(parsed.description).toBe(raw);
+    });
+
     it('round-trips exact field and sample whitespace even with Markdown headings, fences and marker text', () => {
       const statement = {
         background: '\n  \t\n',

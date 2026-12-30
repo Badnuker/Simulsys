@@ -16,9 +16,9 @@ function jsonRes(body: unknown, status = 200) {
   });
 }
 
-function renderProfile() {
+function renderProfile(path = '/profile') {
   render(
-    <MemoryRouter initialEntries={['/profile']}>
+    <MemoryRouter initialEntries={[path]}>
       <ThemeProvider>
         <LocaleProvider>
           <AuthProvider>
@@ -100,6 +100,18 @@ describe('ProfilePage (Change Password & PAT Lifecycle)', () => {
     });
 
     renderProfile();
+    expect(await screen.findByText('chen@example.edu')).toBeVisible();
+    expect(screen.queryByLabelText('当前密码')).toBeNull();
+    expect(screen.queryByLabelText('主题')).toBeNull();
+    expect(fetchSpy.mock.calls.some(([url]) => url === '/api/v1/tokens')).toBe(false);
+    await user.click(screen.getByRole('button', { name: /账号菜单/ }));
+    await user.click(screen.getByRole('menuitem', { name: 'API 令牌' }));
+    expect(screen.queryByText('chen@example.edu')).toBeNull();
+    expect(within(screen.getByRole('navigation', { name: '个人中心' })).getByRole('link', { name: 'API 令牌' }))
+      .toHaveAttribute('aria-current', 'page');
+    const crumbs = within(screen.getByRole('navigation', { name: '面包屑' }));
+    expect(crumbs.getByRole('link', { name: '个人中心' })).toHaveAttribute('href', '/profile');
+    expect(crumbs.getByText('API 令牌')).toHaveAttribute('aria-current', 'page');
 
     // Existing token rendered
     await screen.findByText('Existing CLI Token');
@@ -164,25 +176,30 @@ describe('ProfilePage (Change Password & PAT Lifecycle)', () => {
       }
       return jsonRes({}, 404);
     });
-    renderProfile();
+    renderProfile('/profile/tokens');
     expect(await screen.findByRole('alert')).toHaveTextContent('未能加载令牌列表');
     expect(screen.queryByText('尚未创建任何个人 API 令牌。')).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '重试' }));
     await screen.findByText('尚未创建任何个人 API 令牌。');
-    const edit = screen.getByRole('button', { name: '偏好设置' });
-    await user.click(edit);
+    await user.click(screen.getByRole('link', { name: '偏好设置' }));
+    expect(screen.queryByText('尚未创建任何个人 API 令牌。')).toBeNull();
+    expect(screen.getByRole('button', { name: '保存偏好' })).toBeDisabled();
     await user.selectOptions(screen.getByLabelText('主题'), 'dark');
     await user.click(screen.getByRole('button', { name: '取消' }));
     await user.click(screen.getByRole('button', { name: '放弃修改' }));
-    await waitFor(() => expect(edit).toHaveFocus());
+    expect(screen.getByLabelText('主题')).toHaveValue('light');
     expect(document.documentElement.dataset.theme).toBe('light');
-    await user.click(edit);
     await user.selectOptions(screen.getByLabelText('主题'), 'dark');
     await user.selectOptions(screen.getByLabelText('界面语言'), 'en-US');
     await user.click(screen.getByRole('button', { name: '保存偏好' }));
     expect(await screen.findByRole('status')).toHaveTextContent('Preferences updated');
-    await waitFor(() => expect(edit).toHaveFocus());
+    expect(screen.getByRole('button', { name: 'Save preferences' })).toBeDisabled();
     expect(document.documentElement.dataset.theme).toBe('dark');
+    expect(document.documentElement.lang).toBe('en-US');
+    await user.selectOptions(screen.getByLabelText('Language'), 'zh-CN');
+    await user.click(screen.getByTestId('theme-toggle'));
+    expect(screen.getByLabelText('Theme')).toHaveValue('light');
+    expect(screen.getByLabelText('Language')).toHaveValue('zh-CN');
     expect(document.documentElement.lang).toBe('en-US');
   });
   it('changes password with X-CSRF-Token and redirects to /login with confirmation banner', async () => {
@@ -205,9 +222,6 @@ describe('ProfilePage (Change Password & PAT Lifecycle)', () => {
           csrf_token: 'csrf-pw-888',
         });
       }
-      if (url === '/api/v1/tokens' && method === 'GET') {
-        return jsonRes({ api_tokens: [] });
-      }
       if (url === '/api/v1/auth/change-password' && method === 'POST') {
         return jsonRes({ status: 'password_changed' });
       }
@@ -217,10 +231,8 @@ describe('ProfilePage (Change Password & PAT Lifecycle)', () => {
       return jsonRes({}, 404);
     });
 
-    renderProfile();
-
-    await user.click(await screen.findByRole('button', { name: '修改登录密码' }));
-    await user.type(screen.getByLabelText('当前密码'), 'OldPass123!');
+    renderProfile('/profile/security');
+    await user.type(await screen.findByLabelText('当前密码'), 'OldPass123!');
     await user.type(screen.getByLabelText('新密码'), 'NewStrongPass456!');
     await user.type(screen.getByLabelText('确认新密码'), 'NewStrongPass456!');
     await user.click(screen.getByRole('button', { name: '更新密码' }));

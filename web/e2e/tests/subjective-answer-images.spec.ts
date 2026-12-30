@@ -51,35 +51,35 @@ test('group files stay with each member across clears, switching, review and sel
   const file = { name: 'paper.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.7') };
   const pictures = ['one.png', 'two.png', 'three.png'].map(name => ({ name, mimeType: 'image/png', buffer: png }));
   async function answer(assessmentItem = false) {
-    const progress = exam.getByTestId('group-answer-sheet-progress');
-    await expect(progress).toHaveText('0 / 3');
+    const progress = exam.getByTestId(assessmentItem ? 'assessment-answer-sheet-progress' : 'group-answer-sheet-progress');
+    await expect(progress).toContainText(assessmentItem ? '0 / 6' : '0 / 3');
     await expect(member('essay').getByTestId('attachment-file-input')).toHaveCount(0);
     await dropImage(exam, text);
     await expect(exam.getByTestId('group-member-progress-essay')).toBeVisible();
     await text.press('End');
     await text.pressSequentially(' My explanation');
-    await expect(progress).toHaveText('1 / 3');
+    await expect(progress).toContainText(assessmentItem ? '1 / 6' : '1 / 3');
     if (!assessmentItem) {
       await exam.getByTestId('group-submit-btn').click();
       await expect(member('pdf').getByRole('alert')).toContainText(/请上传附件|Attach a file/, { timeout: 2500 });
       await expect(member('pdf').getByRole('button', { name: /选择并上传文件|Choose & Upload File/ })).toBeFocused();
     }
     await pdf.setInputFiles(file);
-    await expect(progress).toHaveText('2 / 3');
+    await expect(progress).toContainText(assessmentItem ? '2 / 6' : '2 / 3');
     await expect(member('photos')).not.toContainText(file.name);
     await member('photos').getByTestId('attachment-file-input').setInputFiles(pictures);
-    await expect(progress).toHaveText('3 / 3');
+    await expect(progress).toContainText(assessmentItem ? '3 / 6' : '3 / 3');
     await clearAnswer(exam, 'pdf');
-    await expect(progress).toHaveText('2 / 3');
+    await expect(progress).toContainText(assessmentItem ? '2 / 6' : '2 / 3');
     await exam.reload();
     if (assessmentItem) await exam.getByRole('button', { name: /^#2 / }).click();
-    await expect(progress).toHaveText('2 / 3');
+    await expect(progress).toContainText(assessmentItem ? '2 / 6' : '2 / 3');
     await expect(member('essay').getByRole('img')).toHaveJSProperty('naturalWidth', 1);
     await expect(member('pdf')).not.toContainText(file.name);
     await expect(member('photos')).toContainText('three.png');
     await expect(pdf).toBeEnabled();
     await pdf.setInputFiles(file);
-    await expect(progress).toHaveText('3 / 3');
+    await expect(progress).toContainText(assessmentItem ? '3 / 6' : '3 / 3');
     await exam.getByTestId('group-submit-btn').click();
     await expect(report('pdf').getByRole('link', { name: file.name })).toBeVisible();
     await expect(report('photos')).not.toContainText(file.name);
@@ -129,7 +129,7 @@ test('group files stay with each member across clears, switching, review and sel
 
     // Hand in the inactive item’s file-only draft without resubmitting the other item.
     await exam.getByRole('button', { name: /^#1 / }).click();
-    await expect(exam.getByTestId('group-answer-sheet-progress')).toHaveText('0 / 3');
+    await expect(exam.getByTestId('assessment-answer-sheet-progress')).toContainText('3 / 6');
     await expect(pdf).toBeEnabled();
     await pdf.setInputFiles({ ...file, name: 'deadline.pdf' });
     await expect(member('pdf')).toContainText('deadline.pdf');
@@ -237,7 +237,7 @@ test('inline images leave the required PDF slot free and survive hand-in, review
     await exam.clock.fastForward(3600000);
     await expect(exam.getByText(/已自动提交 1|Automatically submitted 1/)).toBeVisible();
     await exam.getByTestId('subtab-submissions').click();
-    await exam.getByRole('link', { name: /查看报告|View Report/ }).click();
+    await exam.getByRole('link', { name: /查看报告 #2|View Report #2/ }).click();
     await expect(exam.getByTestId('subpage-report').getByRole('img')).toHaveJSProperty('naturalWidth', 1);
     await expect(exam.getByTestId('subpage-report').getByRole('link', { name: 'report.pdf' })).toBeVisible();
     await expect.poll(async () => {

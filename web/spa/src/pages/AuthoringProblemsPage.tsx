@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { Link, useNavigate } from 'react-router-dom';
 import { ResourceRow } from '../components/common/ResourceRow';
@@ -42,6 +42,8 @@ export function AuthoringProblemsPage() {
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [busy, setBusy] = useState(false);
   const [discard, setDiscard] = useState<ProblemSummary>();
+  const searchInput = useRef<HTMLInputElement>(null);
+  const discardFocus = useRef<HTMLElement>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ message: string; id: number }>();
 
@@ -137,6 +139,7 @@ export function AuthoringProblemsPage() {
     setActionError(null);
     try {
       await authoringApi.discardDraft(problem.id, problem.latest_revision_id ?? null);
+      discardFocus.current = searchInput.current;
       setDiscard(undefined);
       setNotice({ message: t(problem.latest_revision_id ? 'authoring.reverted' : 'authoring.deleted'), id: Date.now() });
       await loadData();
@@ -231,6 +234,7 @@ export function AuthoringProblemsPage() {
           <label className="catalog-search">
             <SearchIcon />
             <input
+              ref={searchInput}
               type="search"
               className="input"
               aria-label={t('authoring.searchPlaceholder')}
@@ -351,7 +355,7 @@ export function AuthoringProblemsPage() {
                       </td>
                       <td style={{ textAlign: 'right' }}>
                         <button type="button" className="btn btn-xs"
-                          onClick={() => { setActionError(null); setDiscard(p); }}>
+                          onClick={() => { discardFocus.current = null; setActionError(null); setDiscard(p); }}>
                           {t(p.latest_revision_id ? 'authoring.revertDraft' : 'authoring.deleteDraft')}
                         </button>
                       </td>
@@ -367,7 +371,7 @@ export function AuthoringProblemsPage() {
       {discard && <ConfirmDialog open title={discard.title || t('authoring.subjective.untitled')}
         description={t(discard.latest_revision_id ? 'authoring.confirmRevertDraft' : 'authoring.confirmDeleteDraft')}
         confirmLabel={t(discard.latest_revision_id ? 'authoring.revertDraft' : 'authoring.deleteDraft')}
-        busy={busy} error={actionError} onConfirm={() => void handleDiscardDraft(discard)}
+        busy={busy} error={actionError} returnFocus={discardFocus} onConfirm={() => void handleDiscardDraft(discard)}
         onClose={() => setDiscard(undefined)} />}
       <Dialog open={showCreateModal} title={t('authoring.quickCreateTitle')} busy={busy}
         onClose={() => setShowCreateModal(false)}>

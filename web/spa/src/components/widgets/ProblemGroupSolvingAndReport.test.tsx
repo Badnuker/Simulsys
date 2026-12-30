@@ -123,9 +123,10 @@ describe('ProblemGroupSolver', () => {
     expect(screen.getByTestId('group-solver-pure-objective')).toBeInTheDocument();
     expect(screen.getByText('Pick Alpha.')).toBeVisible();
     expect(screen.getByRole('radio', { name: /Alpha/ })).toBeChecked();
-    await user.click(screen.getByTestId('more-member-m1'));
+    await user.click(screen.getByRole('button', { name: 'More actions for question 1' }));
     await user.click(screen.getByRole('menuitem', { name: 'Clear answer' }));
     expect(onMemberChange).not.toHaveBeenCalled();
+    expect(screen.getByRole('alertdialog')).toHaveAccessibleDescription(/question 1\?/);
     await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Clear answer' }));
     expect(onMemberChange).toHaveBeenCalledWith('m1', {});
     expect(screen.getByTestId('group-answer-sheet')).toBeInTheDocument();
@@ -146,6 +147,24 @@ describe('ProblemGroupSolver', () => {
     // Confirming submits anyway
     fireEvent.click(screen.getByTestId('group-confirm-submit-btn'));
     expect(onSubmit).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows both sides of a member sample once when its coding workspace opens', async () => {
+    const user = userEvent.setup();
+    const member = {
+      ...pureObjectiveMembers[0], plugin_id: 'plugin.oi_coding', title: 'Double the values',
+      statement_md: '## 样例 #1\n\n### 样例输入 #1\n\n```\n2\n5\n```\n\n### 样例输出 #1\n\n```\n4\n10\n```',
+      public_problem_config: { allowed_languages: ['cpp'] },
+    };
+    renderWithLocale(<ProblemGroupSolver title="Lab" statementMd="" members={[member]}
+      descriptors={{ [descriptorKey(member.plugin_id, member.plugin_version)]: {
+        ...objectiveDescriptor, plugin_id: member.plugin_id, ui_schema: { answer_input: { widget: 'code_editor' } },
+      } }} answersByMember={{ m1: {} }} flaggedMembers={[]} onMemberAnswerChange={vi.fn()} onToggleFlag={vi.fn()} />);
+    await user.click(screen.getByTestId('toggle-member-m1'));
+    expect(screen.getByLabelText('Sample Input #1').textContent).toBe('2\n5');
+    expect(screen.getByLabelText('Sample Output #1').textContent).toBe('4\n10');
+    await user.click(screen.getByRole('button', { name: 'Copy Sample Output #1' }));
+    expect(await navigator.clipboard.readText()).toBe('4\n10');
   });
 
   it('renders heterogeneous group with pinned material, nav sidebar, and lazy-mounted sandboxed Plugin UI Slot', () => {
@@ -248,7 +267,7 @@ describe('ProblemGroupSolver', () => {
       }
     };
     renderWithLocale(
-      <ProblemGroupSolver title="Quiz" statementMd="" members={[
+      <ProblemGroupSolver title="Quiz" statementMd="" parentOrdinal={2} members={[
         { ...pureObjectiveMembers[0], public_problem_config: undefined },
         { ...pureObjectiveMembers[1], statement_md: '' },
       ]} descriptors={{ [descriptorKey('builtin.objective', '1.0.0')]: desc }}
@@ -257,6 +276,7 @@ describe('ProblemGroupSolver', () => {
         submitting={false} onSubmitGroup={vi.fn()} onRetryMember={retry} />,
     );
     expect(screen.queryByText(/selected_option_id|boolean_answer/)).toBeNull();
+    expect(screen.getByRole('alert')).toHaveTextContent('Question #2.1 failed to load');
     expect(screen.getByTestId('group-submit-btn')).toBeDisabled();
     expect(screen.getByText('True/False Q2')).toBeVisible();
     expect(screen.getByRole('radio', { name: /False/ })).toBeChecked();
@@ -408,6 +428,32 @@ describe('ProblemGroupGradeReport via GradeReportWidget', () => {
     const iframe = container.querySelector('iframe');
     expect(iframe).not.toBeNull();
     expect(iframe?.getAttribute('sandbox')).toBe('allow-scripts');
+  });
+
+  it('uses the submitted choice only for members without their own objective grade card', () => {
+    const run: EvaluationView = {
+      id: 'parent', submission_id: 'sub', eval_seq: 1, trigger_kind: 'initial', status: 'Completed',
+      created_at: '2026-06-01T10:00:00Z', updated_at: '2026-06-01T10:00:01Z',
+      member_evaluations: pureObjectiveMembers.map(member => ({ ...member, status: 'Completed',
+        updated_at: '2026-06-01T10:00:01Z', evaluation_id: `run-${member.member_id}`,
+        report: member.member_id === 'm1' ? null : { verdict: null, normalized_score: null, metrics: {
+          objective: { kind: 'true_false', student_answer: { boolean_answer: false } },
+        } },
+      })),
+    };
+    renderWithLocale(<GradeReportWidget evaluation={run} groupMembers={pureObjectiveMembers} submission={{
+      id: 'sub', user_id: 'user', problem_id: 'group', problem_revision_id: 'rev', is_late: false,
+      late_penalty_ratio: 0, rejudge_in_progress: false, effective_status: 'Completed', has_review_record: false,
+      late_waived: false, created_at: run.created_at, answer_payload: { schema_version: '1', content: {
+        m1: { selected_option_id: 'opt_b' }, m2: { boolean_answer: false },
+      } },
+    }} />);
+    const first = screen.getByTestId('group-member-report-m1');
+    expect(first).toHaveTextContent('Beta');
+    expect(first).not.toHaveTextContent('Alpha');
+    const second = within(screen.getByTestId('group-member-report-m2'));
+    expect(second.getByTestId('objective-grade-card')).toBeVisible();
+    expect(second.queryByRole('region', { name: 'My answer' })).toBeNull();
   });
 
   it('renders full ObjectiveGradeCard for unanswered objective members with synthesized metrics', () => {

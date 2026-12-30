@@ -154,7 +154,7 @@ export function AssessmentsPage({ managementMode = false }: { managementMode?: b
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ id: string; message: string } | null>(null);
 
   // Join invite code per assessment
   const [inviteCodes, setInviteCodes] = useState<Record<string, string>>({});
@@ -211,7 +211,7 @@ export function AssessmentsPage({ managementMode = false }: { managementMode?: b
     setJoining(assessmentId);
     try {
       await assessmentsApi.join(assessmentId, inviteCodes[assessmentId] || '');
-      setNotice(t('assessments.joinedNotice'));
+      setNotice({ id: assessmentId, message: t('assessments.joinedNotice') });
       setItems(rows => rows.map(row => row.id === assessmentId ? { ...row, my_roles: [...(row.my_roles ?? []), 'participant'] } : row));
     } catch (err) {
       setJoinError(err instanceof Error ? err.message : t('common.unknownError'));
@@ -240,11 +240,11 @@ export function AssessmentsPage({ managementMode = false }: { managementMode?: b
 
       <PersistentError message={error} onRetry={loadAssessments} />
       <PersistentError message={joinError} />
-      {notice && <Toast message={notice} />}
+      {notice && <Toast key={notice.id} message={notice.message} />}
       {showCreate && isStaff && <CreateAssessment onClose={() => setShowCreate(false)} onCreate={assessment => {
         setShowCreate(false);
         setItems(rows => [{ ...assessment, my_roles: ['manager'] }, ...rows]);
-        setNotice(t('assessments.created', { title: assessment.title }));
+        setNotice({ id: assessment.id, message: t('assessments.created', { title: assessment.title }) });
       }} />}
       <div className="card">
         {loading ? (

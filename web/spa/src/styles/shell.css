@@ -1,6 +1,7 @@
 .va-shell {
   display: grid;
-  grid-template-columns: 232px minmax(0, 1fr);
+  --rail: 68px;
+  grid-template-columns: var(--rail) minmax(0, 1fr);
   min-height: 100dvh;
   --gutter: clamp(20px, 2.4vw, 40px);
 }
@@ -10,11 +11,10 @@
   border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
-  padding: 0 14px;
   position: sticky;
   top: 0;
   height: 100dvh;
-  overflow-y: auto;
+  overflow: hidden;
 }
 
 .va-brand,
@@ -100,7 +100,6 @@
 .va-account div span { font-size: 12px; color: var(--text-soft); }
 
 .va-main { min-width: 0; }
-.va-location { display: flex; align-items: center; min-width: 0; }
 .va-topbar,
 .va-crumbs,
 .va-tools,
@@ -202,70 +201,39 @@
   padding: 26px var(--gutter);
 }
 
-@media (width > 960px) {
-  .va-nav { overflow-y: auto; scrollbar-width: thin; }
-  .va-sidebar-toggle { margin: 0 12px 0 -9px; }
-  .va-crumbs { border-left: 1px solid var(--border); padding-left: 18px; }
-  .va-shell[data-compact='true'] {
-    --rail: 68px;
-    grid-template-columns: var(--rail) minmax(0, 1fr);
-  }
-  [data-compact='true'] .va-sidebar {
-    padding: 0;
+@media (width > 960px) and (hover: hover) {
+  /* Only the sticky surface grows. Keep the grid track and icon positions fixed. */
+  .va-sidebar {
+    width: var(--rail);
     z-index: 21;
-    scrollbar-width: thin;
-  }
-  [data-compact='true'] .va-brand,
-  [data-compact='true'] .va-account {
-    justify-content: center;
-    font-size: 0;
-    gap: 0;
-  }
-  [data-compact='true'] .va-avatar { font-size: 14px; }
-  [data-compact='true'] .va-account > svg,
-  [data-compact='true'] .va-account div,
-  [data-compact='true'] .va-nav-label,
-  [data-compact='true'] .va-nav-item span { display: none; }
-  [data-compact='true'] .va-nav { padding: 8px 0; }
-  [data-compact='true'] .va-nav-group + .va-nav-group { margin-top: 14px; }
-  [data-compact='true'] .va-nav-group + .va-nav-group::before {
-    content: '';
-    display: block;
-    width: 28px;
-    margin: 0 auto 14px;
-    border-top: 1px solid var(--border);
-  }
-  [data-compact='true'] .va-nav-item {
-    justify-content: center;
-    width: 42px;
-    height: 42px;
-    margin: 0 auto 3px;
-    border-radius: 10px;
-    anchor-scope: --nav-link;
-    anchor-name: --nav-link;
-  }
-  [data-compact='true'] .va-nav-item svg { width: 20px; height: 20px; }
-  [data-compact='true'] .va-nav-item:is(:hover, :focus-visible) span {
-    display: block;
-    position: fixed;
-    left: calc(var(--rail) + 6px);
-    padding: 6px 11px;
-    border-radius: var(--radius-sm);
-    background: var(--text);
-    color: var(--surface);
-    box-shadow: var(--shadow-md);
-    font-size: 13px;
     white-space: nowrap;
-    pointer-events: none;
+    --nav-labels: hidden;
   }
-  @supports (anchor-scope: --nav-link) {
-    [data-compact='true'] .va-nav-item span {
-      position-anchor: --nav-link;
-      top: anchor(center);
-      translate: 0 -50%;
-      position-visibility: anchors-visible;
-    }
+  .va-sidebar:not([data-dismissed]):is(:hover, :has(:focus-visible)),
+  .va-sidebar:has(.va-account[data-state='open']) {
+    width: 232px;
+    box-shadow: var(--shadow-md);
+    --nav-labels: visible;
   }
+  .va-brand, .va-account { padding-inline: 17px; }
+  .va-brand::before { flex: none; }
+  .va-brand span, .va-nav span, .va-account div, .va-account > svg { visibility: var(--nav-labels); }
+  .va-nav {
+    min-height: 0;
+    overflow: hidden auto;
+    scrollbar-width: thin;
+    padding-block: 6px;
+  }
+  .va-nav-group + .va-nav-group { margin-top: 12px; }
+  .va-nav-label { padding-inline: 22px; }
+  .va-nav-item {
+    margin-inline: 12px;
+    min-width: 44px;
+    height: 42px;
+    overflow: hidden;
+  }
+  .va-nav-item svg { width: 20px; height: 20px; }
+  .va-nav-item:focus-visible { outline-offset: -2px; }
 }
 
 /* Guest pages: keep the illustrations outside the form and its focus order. */
@@ -311,8 +279,7 @@
 .auth-form .btn { min-height: 43px; margin-top: 6px; }
 .auth-form a:not(.btn):hover { text-decoration: underline; text-underline-offset: 4px; }
 
-@media (max-width: 960px) {
-  .va-sidebar-toggle { display: none; }
+@media (max-width: 960px), (hover: none) {
   .va-shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; --gutter: 16px; }
   .va-sidebar {
     flex-direction: row;
@@ -354,8 +321,9 @@
   .auth-form h1 { font-size: 24px; }
   .va-brand { font-size: 0; gap: 0; padding: 10px; }
   .va-topbar { min-height: 50px; padding-block: 6px; }
-  .va-crumbs span { display: none; }
-  .va-crumbs strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .va-crumbs { gap: 8px; }
+  .va-crumbs span::after { margin-left: 8px; }
+  .va-crumbs span:not(:first-child) { display: none; }
   .va-tools { gap: 2px; }
   .va-tool { padding: 0 7px; }
 }

@@ -29,6 +29,12 @@ interface MaintainedProblem {
   updated_at: string;
 }
 
+interface ManagedAssessment {
+  id: string;
+  title: string;
+  recent_at: string;
+}
+
 interface TeachingAssessment {
   id: string;
   title: string;
@@ -37,6 +43,8 @@ interface TeachingAssessment {
 }
 
 export const homeApi = {
+  management: async (signal: AbortSignal) =>
+    (await apiClient.get<{ assessments: ManagedAssessment[] }>('/api/v1/home/management', { signal })).assessments,
   maintenance: async (signal: AbortSignal) =>
     (await apiClient.get<{ problems: MaintainedProblem[] }>('/api/v1/home/maintenance', { signal })).problems,
   teaching: async (signal: AbortSignal) =>

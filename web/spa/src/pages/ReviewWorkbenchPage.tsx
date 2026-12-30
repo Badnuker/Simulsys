@@ -19,11 +19,14 @@ import { useLocale } from '../contexts/LocaleContext';
 import { assessmentImageSource, ProblemImageSource } from '../contexts/ProblemImages';
 import type {
   AssessmentDetailResponse, AssessmentSummary, EvaluationView, MemberEvaluationView,
-  PluginUIDescriptor, ProblemRevisionPublic, ReviewRecord, SubmissionView, User,
+  ObjectivePublicConfig, PluginUIDescriptor, ProblemRevisionPublic, ReviewRecord, SubmissionView, User,
 } from '../types/api';
 import { formatDateTime, formatNormalizedScore, shortId, verdictBadgeClass } from '../utils/format';
 import { canWaiveLatePenalty } from '../utils/reviewValidation';
 import { checkSubjectiveAnswer } from '../utils/subjectiveAnswer';
+import { isCodingPlugin } from '../utils/codingAuthoring';
+import { isObjectivePlugin } from '../utils/pluginPresentation';
+import { solveStatement } from '../utils/solveStatement';
 import { allowsFiles, useFileLimits } from '../utils/answerFiles';
 import type { SubjectiveDraft } from '../utils/subjectiveAuthoring';
 import { ReviewForm } from './ReviewForm';
@@ -33,7 +36,6 @@ interface Paper {
   evaluation: EvaluationView;
   revision: ProblemRevisionPublic;
   history: ReviewRecord[];
-  descriptor?: PluginUIDescriptor;
 }
 
 export function ReviewWorkbenchPage() {
@@ -189,10 +191,6 @@ function ReviewWorkbench({ user, onUnavailable }: { user: User; onUnavailable: (
         return;
       }
       setPaper({ submission, evaluation, revision, history: reviews ?? [] });
-      if (revision.plugin_id && revision.plugin_version) {
-        const descriptor = await problemsApi.getPluginUIDescriptor(revision.plugin_id, revision.plugin_version).catch(() => undefined);
-        if (active && descriptor) setPaper(previous => previous && { ...previous, descriptor });
-      }
     }
     void load(selected, assessmentId).catch(err => { if (active) handleError(err); });
     return () => { active = false; };
@@ -292,19 +290,21 @@ function ReviewWorkbench({ user, onUnavailable }: { user: User; onUnavailable: (
         </div>
       </section>
       {current && detail ? <div className="subjective-split" style={{ '--editor-width': `${width}%` } as CSSProperties}>
-        <section className="card subjective-pane" aria-label={t('review.answerColTitle')}>
-          <div className="card-head"><strong>{t('review.answerColTitle')}</strong>
-            <span className="badge mono">{shortId(current.submission.id)}</span>
+        <section className="card subjective-pane review-answer" aria-label={t('review.studentAnswerTitle')}>
+          <div className="card-head">
+            <h2>{t('review.studentAnswerTitle')}</h2>
+            <span className="mono" title={current.submission.id}>{shortId(current.submission.id)}</span>
           </div>
           {!!member && <div className="subjective-row review-members" data-testid="review-group-member-tabs"
             role="group" aria-label={t('groupReport.selectGroupMemberTitle')}>
             {members.map((m, index) => <button type="button" className={`btn btn-sm${member === m ? ' btn-primary' : ''}`}
-              key={m.member_id} data-testid={`review-member-tab-${m.member_id}`} disabled={submitting}
+              key={m.member_id} data-testid={`review-member-tab-${m.member_id}`} aria-pressed={member === m} disabled={submitting}
               onClick={() => select(current.submission.id, m.member_id)}>
               #{index + 1} {m.title} <span className={verdictBadgeClass(m.verdict ?? null, m.status)}>{t(`statuses.${m.status}`)}</span>
             </button>)}
           </div>}
-          <ReviewAnswer key={member?.evaluation_id ?? current.evaluation.id} paper={current} member={member} config={config} />
+          <ReviewAnswer key={member?.evaluation_id ?? current.evaluation.id} paper={current} member={member} config={config}
+            reportLinked={!!member && hash === '#group-report-member-' + member.member_id} />
         </section>
         <PaneSeparator label={t('review.resize')} width={width} onChange={setWidth} />
         <ProblemImageSource.Provider value={images}>
@@ -320,46 +320,109 @@ function ReviewWorkbench({ user, onUnavailable }: { user: User; onUnavailable: (
   </div>;
 }
 
-function ReviewAnswer({ paper, member, config }: { paper: Paper; member?: MemberEvaluationView; config?: SubjectiveDraft }) {
+function ReviewAnswer({ paper, member, config, reportLinked }: {
+  paper: Paper; member?: MemberEvaluationView; config?: SubjectiveDraft; reportLinked: boolean;
+}) {
   const { t } = useLocale();
-  const { submission, revision, evaluation, descriptor } = paper;
+  const { submission, revision } = paper;
+  const [questionLoaded, setQuestionLoaded] = useState(false);
+  const [reportLoaded, setReportLoaded] = useState(reportLinked);
   const source = (id?: string) => assessmentImageSource(submission.assessment_id!, submission.assessment_item_id!, id);
   const part = revision.group_members?.find(m => m.member_id === member?.member_id);
+  const question = part ?? revision;
   const payload = submission.answer_payload;
   const content = member ? payload?.content[member.member_id] : payload?.content;
   const text = content && typeof content === 'object' && 'text' in content && typeof content.text === 'string' ? content.text : '';
   const images = content && typeof content === 'object' && 'inline_images' in content ? content.inline_images : undefined;
-  const check = config?.answer_mode && checkSubjectiveAnswer(config, text, !!payload?.attachments?.some(file => file.member_id === member?.member_id), images);
-  const limits = useFileLimits(!!config && allowsFiles(config));
-  return <div className="subjective-scroll">
-    <strong>{revision.title}</strong>
-    <SafeMarkdown content={revision.statement_md} problemImages={source()} />
-    {part && <SafeMarkdown content={part.statement_md} problemImages={source(part.member_id)} />}
-    {config?.answer_instructions_md && <section>
-      <strong>{t('authoring.subjective.instructions')}</strong>
-      <SafeMarkdown content={config.answer_instructions_md} problemImages={source(member?.member_id)} />
-    </section>}
-    {config?.answer_mode && <AnswerFileSummary config={config} platform={limits} />}
-    {config?.answer_mode && config.answer_mode !== 'file' && (config.min_words != null || config.max_words != null) &&
-      <span>{t('problems.wordLimit')}: {config.min_words ?? 0} – {config.max_words ?? '∞'}</span>}
-    <strong>{t('review.studentAnswerTitle')}</strong>
-    {check && <div className={check.issue ? 'alert alert-warn' : ''}>
-      {t(`groupSolving.${check.state}`)}{config?.answer_mode !== 'file' && ` · ${t('widgets.wordCount')}: ${check.words}`}
-      {check.issue && <strong> · {t(check.issue)}</strong>}
-      {check.fileIssue && <strong> · {t(check.fileIssue)}</strong>}
-    </div>}
-    {check || text ? text && <AnswerMarkdown text={text} images={submission.file_download_restricted ? undefined : images}
-      config={config} memberId={member?.member_id} submissionId={submission.id} problemImages={source(member?.member_id)} /> : !content ? t('groupReport.memberUnanswered')
-      : <pre className="diff-log-box">{JSON.stringify(content, null, 2)}</pre>}
-    <AnswerAttachments submission={submission} memberId={member?.member_id} />
-    {member && <section data-testid="review-member-auto-reference">
-      <strong>{t('groupReport.memberAutoResultTitle')}: {formatNormalizedScore(member.effective_normalized_score)}</strong>
-      <p>{member.report?.summary || member.summary}</p>
-      {member.report?.score_items?.map(item => <span key={item.id} className="badge mono">
-        {item.label || item.id}: {item.score ?? '–'}/{item.max_score}
-      </span>)}
-    </section>}
-    <strong>{t('review.preflightReportTitle')}</strong>
-    <GradeReportWidget evaluation={evaluation} submissionId={submission.id} descriptor={descriptor ?? null} slotMode="review" />
+  const hasFiles = payload?.attachments?.some(file => file.member_id === member?.member_id);
+  const check = config?.answer_mode && checkSubjectiveAnswer(config, text, hasFiles, images);
+  const limits = useFileLimits(questionLoaded && !!config && allowsFiles(config));
+  return <div className="subjective-scroll review-paper">
+    <div className="review-response">
+      {text ? <AnswerMarkdown text={text} images={submission.file_download_restricted ? undefined : images}
+        config={config} memberId={member?.member_id} submissionId={submission.id} problemImages={source(member?.member_id)} />
+        : !check && <StructuredAnswer content={content} plugin={member?.plugin_id ?? revision.plugin_id}
+            config={question.public_problem_config ?? question.problem_config}
+            images={source(member?.member_id)} hasFiles={hasFiles} />}
+      <AnswerAttachments submission={submission} memberId={member?.member_id} />
+      {check && <div className={check.issue ? 'alert alert-warn' : 'review-answer-meta'}>
+        {t(`groupSolving.${check.state}`)}{config?.answer_mode !== 'file' && ` · ${t('widgets.wordCount')}: ${check.words}`}
+        {check.issue && <strong> · {t(check.issue)}</strong>}
+        {check.fileIssue && <strong> · {t(check.fileIssue)}</strong>}
+      </div>}
+    </div>
+    <details className="review-reference" onToggle={event => {
+      if (event.currentTarget.open) setQuestionLoaded(true);
+    }}>
+      <summary>{t('review.question')} <span>{revision.title}</span></summary>
+      {questionLoaded && <div className="review-question">
+        <SafeMarkdown content={solveStatement(revision.title, revision.statement_md)} problemImages={source()} />
+        {part && <SafeMarkdown content={solveStatement(part.title, part.statement_md)} problemImages={source(part.member_id)} />}
+        {config?.answer_instructions_md && <section>
+          <strong>{t('authoring.subjective.instructions')}</strong>
+          <SafeMarkdown content={config.answer_instructions_md} problemImages={source(member?.member_id)} />
+        </section>}
+        {config?.answer_mode && <AnswerFileSummary config={config} platform={limits} />}
+        {config?.answer_mode && config.answer_mode !== 'file' && (config.min_words != null || config.max_words != null) &&
+          <span>{t('problems.wordLimit')}: {config.min_words ?? 0} – {config.max_words ?? '∞'}</span>}
+      </div>}
+    </details>
+    <details className="review-reference" open={reportLinked} onToggle={event => {
+      if (event.currentTarget.open) setReportLoaded(true);
+    }}>
+      <summary>{t('review.machineReport')} {member?.effective_normalized_score != null &&
+        <span>{t('review.memberScore', { score: formatNormalizedScore(member.effective_normalized_score) })}</span>}</summary>
+      {reportLoaded && <ReviewReport paper={paper} />}
+    </details>
   </div>;
+}
+
+function StructuredAnswer({ content, plugin, config, images, hasFiles }: {
+  content: unknown; plugin: string; config?: ObjectivePublicConfig; images: string; hasFiles?: boolean;
+}) {
+  const { t } = useLocale();
+  if (content == null || (typeof content === 'object' && !Object.keys(content).length)) {
+    return hasFiles ? null : t('groupSolving.pending');
+  }
+  if (typeof content === 'object' && isObjectivePlugin(plugin)) {
+    if ('boolean_answer' in content && typeof content.boolean_answer === 'boolean') {
+      return t(content.boolean_answer ? 'widgets.trueOption' : 'widgets.falseOption');
+    }
+    if ('blank_answers' in content && content.blank_answers && typeof content.blank_answers === 'object') {
+      const entries = Object.entries(content.blank_answers);
+      if (!entries.length) return t('groupSolving.pending');
+      return <dl>{entries.map(([id, answer]) => <div key={id}>
+        <dt>{config?.blanks?.find(blank => blank.blank_id === id)?.label || id}</dt>
+        <dd>{String(answer)}</dd>
+      </div>)}</dl>;
+    }
+    const selected = 'selected_option_ids' in content ? content.selected_option_ids
+      : 'selected_option_id' in content ? [content.selected_option_id] : undefined;
+    if (Array.isArray(selected)) {
+      if (!selected.length) return t('groupSolving.pending');
+      return selected.map(id => {
+        const option = config?.options?.find(item => item.option_id === id);
+        return option ? <SafeMarkdown key={id} content={option.content_md} problemImages={images} /> : <span key={id}>{id}</span>;
+      });
+    }
+  }
+  if (isCodingPlugin(plugin) && typeof content === 'object' && 'source_code' in content && typeof content.source_code === 'string') {
+    return <div className="md-prose">
+      {'language' in content && typeof content.language === 'string' && <small>{content.language}</small>}
+      <pre><code>{content.source_code}</code></pre>
+    </div>;
+  }
+  return <pre className="diff-log-box">{JSON.stringify(content, null, 2)}</pre>;
+}
+
+function ReviewReport({ paper: { evaluation, submission, revision } }: { paper: Paper }) {
+  const [descriptor, setDescriptor] = useState<PluginUIDescriptor | null>(null);
+  useEffect(() => {
+    if (!revision.plugin_id || !revision.plugin_version) return;
+    const controller = new AbortController();
+    void problemsApi.getPluginUIDescriptor(revision.plugin_id, revision.plugin_version, controller.signal)
+      .then(setDescriptor, () => setDescriptor(null));
+    return () => controller.abort();
+  }, [revision]);
+  return <GradeReportWidget evaluation={evaluation} submissionId={submission.id} descriptor={descriptor} slotMode="review" />;
 }

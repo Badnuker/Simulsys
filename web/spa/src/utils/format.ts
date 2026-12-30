@@ -42,6 +42,11 @@ export function formatDateTime(iso: string | null | undefined, locale: 'zh-CN' |
   });
 }
 
+export function formatScaledScore(rate: number | null, points?: number): string | null {
+  if (rate == null || points == null) return null;
+  return `${Number((rate * points).toFixed(2))} / ${points}`;
+}
+
 export function formatNormalizedScore(score: number | null | undefined): string {
   if (score === null || score === undefined || !Number.isFinite(score)) {
     return '-';

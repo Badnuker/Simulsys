@@ -80,17 +80,29 @@
 .catalog-table .practice-score { white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; }
 
 .profile-page {
-  max-width: 1120px;
+  max-width: 960px;
   margin: 0 auto;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 20px;
+  gap: 18px;
 }
-.profile-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr));
-  gap: 20px;
+.profile-nav {
+  display: flex;
+  gap: 22px;
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+  scrollbar-width: thin;
 }
+.profile-nav a {
+  padding: 6px 2px 10px;
+  color: var(--text-muted);
+  font-weight: 500;
+  white-space: nowrap;
+  border-bottom: 2px solid transparent;
+}
+.profile-nav a:focus-visible { outline-offset: -2px; }
+.profile-nav a:hover { color: var(--text); }
+.profile-nav a[aria-current] { color: var(--text); border-color: var(--accent); }
 .profile-page .card { min-width: 0; scroll-margin-top: 76px; }
 .profile-page h2 {
   display: inline-flex;
@@ -99,11 +111,9 @@
   font-weight: 600;
   font-size: 16px;
 }
-.profile-page h2 svg { color: var(--gold); }
-.profile-controls, .account-form { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); }
-.profile-controls p, .account-form p { color: var(--text-muted); }
-.profile-controls p { margin: 6px 0 12px; }
-.profile-controls { gap: 20px; }
+.profile-page h2 svg { color: var(--text-muted); }
+.account-form { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); }
+.account-form p { color: var(--text-muted); }
 .profile-identity dt, .account-form > label, .account-form legend { font-size: 13px; color: var(--text-muted); }
 .account-form .input { display: block; margin-top: 5px; }
 .account-form .input[aria-invalid='true'] { border-color: var(--err); }
@@ -117,11 +127,22 @@
 .token-list .badge { margin: 1px; }
 .profile-identity dl {
   display: grid;
-  gap: 4px;
+  grid-template-columns: minmax(84px, 22%) minmax(0, 1fr);
+  align-items: baseline;
+  gap: 18px;
   overflow-wrap: anywhere;
 }
-.profile-identity dd + dt { margin-top: 14px; }
 .profile-identity dd { font-size: 15px; }
+
+@media (width > 720px) {
+  .profile-page form.account-form > label {
+    display: grid;
+    grid-template-columns: minmax(140px, 30%) minmax(0, 1fr);
+    align-items: center;
+    gap: 18px;
+  }
+  .profile-page .account-form .input { margin-top: 0; }
+}
 
 @media (max-width: 720px) {
   .catalog-search { width: 100%; }

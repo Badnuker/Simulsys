@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { adminApi } from '../../api/admin';
+import { activeAlerts } from '../../utils/opsAlerts';
 import { PersistentError } from '../../components/ui/Feedback';
 import { useLocale } from '../../contexts/LocaleContext';
 import type { OpsStatusSummary } from '../../types/api';
@@ -73,20 +74,8 @@ export function AdminOpsPage() {
 function Alerts({ ops, stale }: { ops: OpsStatusSummary; stale: boolean }) {
   const { t } = useLocale();
   const rf = ops?.red_flags;
-  const flagUnmatchable = (rf?.unmatchable_work_units ?? 0) > 0;
-  const flagDiskRedline = (rf?.disk_redline_nodes?.length ?? 0) > 0;
-  const flagOpenCircuit = (rf?.open_circuit_plugins?.length ?? 0) > 0;
-  const flagSidecarOrOffline =
-    (rf?.sidecar_unhealthy_nodes?.length ?? 0) > 0 || (rf?.offline_active_nodes?.length ?? 0) > 0;
-  const flagStorageOrGC = Boolean(rf?.blob_gc_failing || rf?.panel_storage_low_space);
-
-  const activeFlagCount = [
-    flagUnmatchable,
-    flagDiskRedline,
-    flagOpenCircuit,
-    flagSidecarOrOffline,
-    flagStorageOrGC,
-  ].filter(Boolean).length;
+  const categories = new Set(activeAlerts(ops).map(alert => alert.category));
+  const activeFlagCount = categories.size;
   if (!activeFlagCount) return stale ? null : (
     <div className="alert alert-ok" data-testid="ops-healthy-banner">{t('admin.ops.healthyBanner')}</div>
   );
@@ -94,7 +83,7 @@ function Alerts({ ops, stale }: { ops: OpsStatusSummary; stale: boolean }) {
   return (
     <section className="admin-red-flag-stack" aria-label={title}>
       <strong>{title}</strong>
-      {flagUnmatchable && (
+      {categories.has('capacity') && (
         <div
           className="admin-red-flag-banner"
           role="alert"
@@ -113,7 +102,7 @@ function Alerts({ ops, stale }: { ops: OpsStatusSummary; stale: boolean }) {
         </div>
       )}
 
-      {flagDiskRedline && (
+      {categories.has('disk') && (
         <div
           className="admin-red-flag-banner"
           role="alert"
@@ -132,7 +121,7 @@ function Alerts({ ops, stale }: { ops: OpsStatusSummary; stale: boolean }) {
         </div>
       )}
 
-      {flagOpenCircuit && (
+      {categories.has('circuit') && (
         <div
           className="admin-red-flag-banner"
           role="alert"
@@ -151,7 +140,7 @@ function Alerts({ ops, stale }: { ops: OpsStatusSummary; stale: boolean }) {
         </div>
       )}
 
-      {flagSidecarOrOffline && (
+      {categories.has('availability') && (
         <div
           className="admin-red-flag-banner"
           role="alert"
@@ -181,7 +170,7 @@ function Alerts({ ops, stale }: { ops: OpsStatusSummary; stale: boolean }) {
         </div>
       )}
 
-      {flagStorageOrGC && (
+      {categories.has('storage') && (
         <div
           className="admin-red-flag-banner"
           role="alert"
@@ -220,14 +209,20 @@ function Summary({ ops }: { ops: OpsStatusSummary }) {
   const { t } = useLocale();
   const { available_credits: avail, total_capacity: total } = ops;
   const pools = [
-    { id: 'lightweight', label: t('admin.ops.classLightweight'), available: avail.lightweight_slots,
-      capacity: total.lightweight_slots, unit: t('admin.ops.slotsUnit') },
-    { id: 'isolated_single', label: t('admin.ops.classIsolatedSingle'), available: avail.isolated_single_slots,
+    {
+      id: 'lightweight', label: t('admin.ops.classLightweight'), available: avail.lightweight_slots,
+      capacity: total.lightweight_slots, unit: t('admin.ops.slotsUnit')
+    },
+    {
+      id: 'isolated_single', label: t('admin.ops.classIsolatedSingle'), available: avail.isolated_single_slots,
       capacity: total.isolated_single_slots, unit: t('admin.ops.slotsUnit'),
-      memory: avail.isolated_single_memory_mb + ' / ' + total.isolated_single_memory_mb },
-    { id: 'heavy_parallel', label: t('admin.ops.classHeavyParallel'), available: avail.heavy_parallel_cpu_cores,
+      memory: avail.isolated_single_memory_mb + ' / ' + total.isolated_single_memory_mb
+    },
+    {
+      id: 'heavy_parallel', label: t('admin.ops.classHeavyParallel'), available: avail.heavy_parallel_cpu_cores,
       capacity: total.heavy_parallel_cpu_cores, unit: t('admin.ops.coresUnit'),
-      memory: avail.heavy_parallel_memory_mb + ' / ' + total.heavy_parallel_memory_mb },
+      memory: avail.heavy_parallel_memory_mb + ' / ' + total.heavy_parallel_memory_mb
+    },
   ];
   return <>
     <dl className="card admin-kpi-grid">

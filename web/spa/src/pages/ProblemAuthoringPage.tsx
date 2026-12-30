@@ -113,6 +113,7 @@ function AuthoringSession() {
   // Draft form state
   const [title, setTitle] = useState('');
   const [slug, setSlug] = useState('');
+  const [propertiesDirty, setPropertiesDirty] = useState(false);
   const [visibility, setVisibility] = useState<'public' | 'private'>('private');
   const [pluginKey, setPluginKey] = useState('');
   const [statementMd, setStatementMd] = useState('');
@@ -588,7 +589,7 @@ function AuthoringSession() {
   useUnsavedChanges(editing && (!!backup || busy), () => {
     if (!recoveryConflict) backupWriter.current?.(null);
   }, busy);
-  useDraftShortcut(editing && !busy, handleSaveDraft);
+  useDraftShortcut(editing && !busy && !propertiesDirty, handleSaveDraft);
 
   async function handlePublish() {
     if (!detail || blocked || missingObjectiveStem || publishing || uploadingDataset || jsonError || isCodingWorkbench && !dataset) return;
@@ -863,13 +864,14 @@ function AuthoringSession() {
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
           {detail && (
             <>
+              {propertiesDirty && <small role="status" className="subjective-warning">{t('authoring.propertiesPending')}</small>}
               {management}
               <button
                 type="button"
                 className="btn btn-sm"
                 title="Ctrl / ⌘ + S" aria-keyshortcuts="Control+S Meta+S"
                 onClick={() => void handleSaveDraft()}
-                disabled={saving || publishing || uploadingDataset || Boolean(jsonError) || isCodingWorkbench && !dataset}
+                disabled={busy || propertiesDirty || Boolean(jsonError) || isCodingWorkbench && !dataset}
               >
                 {saving ? t('authoring.savingDraft') : t('authoring.saveDraft')}
               </button>
@@ -878,7 +880,7 @@ function AuthoringSession() {
                 className="btn btn-sm btn-primary"
                 data-testid="publish-revision-btn"
                 onClick={() => void handlePublish()}
-                disabled={blocked || missingObjectiveStem || saving || publishing || uploadingDataset || Boolean(jsonError) || isCodingWorkbench && !dataset}
+                disabled={blocked || missingObjectiveStem || busy || propertiesDirty || Boolean(jsonError) || isCodingWorkbench && !dataset}
               >
                 {publishing ? t('authoring.publishing') : t('authoring.publish')}
               </button>
@@ -968,6 +970,7 @@ function AuthoringSession() {
             onTitleChange: setTitle,
             onSlugChange: setSlug,
             onVisibilityChange: setVisibility,
+            onPropertiesDirtyChange: setPropertiesDirty,
           }}
           statement={{
             markdown: statementMd,
@@ -1016,6 +1019,7 @@ function AuthoringSession() {
           onTitleChange={setTitle}
           onSlugChange={setSlug}
           onVisibilityChange={setVisibility}
+          onPropertiesDirtyChange={setPropertiesDirty}
           onStatementChange={setStatementMd}
           onConfigChange={handleFormConfigChange}
         />
@@ -1027,7 +1031,8 @@ function AuthoringSession() {
           platform={platform}
           visible={studentPreview.projected} onTitleChange={setTitle} onStatementChange={setStatementMd}
           onConfigChange={handleFormConfigChange} properties={
-            <ProblemProperties slug={slug} visibility={visibility} onSlugChange={setSlug} onVisibilityChange={setVisibility} />
+            <ProblemProperties slug={slug} visibility={visibility} onDirtyChange={setPropertiesDirty}
+              onSlugChange={setSlug} onVisibilityChange={setVisibility} />
           } />
         </DraftImages>
       )}
@@ -1169,14 +1174,15 @@ function AuthoringSession() {
               </div>
             </div>
             <div className="va-pane-body" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', alignItems: 'end', gap: '10px' }}>
+              <div className="problem-title-row">
                 <label>
                   <div style={{ fontSize: '12.5px', fontWeight: 600, marginBottom: '4px' }}>
                     {t('authoring.fieldTitle')}
                   </div>
                   <input className="input" value={title} onChange={(e) => setTitle(e.target.value)} />
                 </label>
-                <ProblemProperties slug={slug} visibility={visibility} onSlugChange={setSlug} onVisibilityChange={setVisibility}>
+                <ProblemProperties slug={slug} visibility={visibility} onDirtyChange={setPropertiesDirty}
+                  onSlugChange={setSlug} onVisibilityChange={setVisibility}>
                   {() => <div>{t('authoring.fieldPlugin')} <span className="badge mono">{pluginKey}</span></div>}
                 </ProblemProperties>
               </div>

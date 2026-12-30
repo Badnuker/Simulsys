@@ -21,13 +21,18 @@ import {
 } from '../../utils/format';
 import { DiffLogViewerWidget } from './DiffLogViewerWidget';
 import { ProblemGroupGradeReport } from './ProblemGroupGradeReport';
+import { SubmittedAnswer } from './AnswerMarkdown';
 
 export interface GradeReportWidgetProps {
   evaluation: EvaluationView | null;
   submissionId?: string | null;
   submission?: SubmissionView;
   revisionNumber?: number;
+  /** Scope member links when multiple items are expanded on the same marked paper. */
+  paperItemId?: string;
   groupMembers?: GroupRevisionMemberPublicView[];
+  publicProblemConfig?: Record<string, unknown>;
+  problemImages?: string;
   connectionMode?: LiveConnectionMode;
   onRefresh?: () => void;
   onSelectRun?: (id: string) => void;
@@ -52,7 +57,10 @@ export function GradeReportWidget({
   submissionId,
   submission,
   revisionNumber,
+  paperItemId,
   groupMembers,
+  publicProblemConfig,
+  problemImages,
   connectionMode = 'idle',
   onRefresh,
   onSelectRun,
@@ -238,6 +246,7 @@ export function GradeReportWidget({
           evaluation={evaluation}
           submissionId={effectiveSubmissionId}
           memberEvaluations={evaluation.member_evaluations}
+          paperItemId={paperItemId}
           submission={submission}
           groupMembers={groupMembers}
           memberDescriptors={memberDescriptors}
@@ -248,8 +257,17 @@ export function GradeReportWidget({
           onReviewMember={onReviewMember}
           onRefresh={onRefresh}
         />
-      ) : <ReportDetails key={evaluation.id} evaluation={evaluation} submissionId={effectiveSubmissionId}
-        descriptor={descriptor} slotMode={active ? slotMode : 'readonly'} customReportSlot={customReportSlot} customReportSlotMode={customReportSlotMode} />}
+      ) : <>
+        <ReportDetails key={evaluation.id} evaluation={evaluation} submissionId={effectiveSubmissionId}
+          descriptor={descriptor} slotMode={active ? slotMode : 'readonly'} customReportSlot={customReportSlot} customReportSlotMode={customReportSlotMode} />
+        {/* Score-only policies may omit every member evaluation. Use only the public paper and submitted answers. */}
+        {submission?.answer_payload && (groupMembers?.length ? groupMembers.map((member, index) =>
+          member.plugin_id === 'builtin.objective' && <SubmittedAnswer key={member.member_id} submission={submission}
+            memberId={member.member_id} memberTitle={`#${index + 1} ${member.title}`} objectiveOnly
+            config={member.public_problem_config} problemImages={problemImages} />
+        ) : <SubmittedAnswer submission={submission} config={publicProblemConfig} report={report} problemImages={problemImages}
+          objectiveOnly={!!paperItemId || !submission.assessment_id} />)}
+      </>}
 
       <section className="card card-pad" style={{ display: 'grid', gap: '8px', overflowWrap: 'anywhere' }}>
         <div style={{ display: 'flex', gap: '12px', alignItems: 'center', flexWrap: 'wrap', color: 'var(--text-muted)', fontSize: '13px' }}>

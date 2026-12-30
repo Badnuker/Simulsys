@@ -1,7 +1,7 @@
 import { useContext, useMemo, useState } from 'react';
 import { ProblemImageSource } from '../../contexts/ProblemImages';
 import { assessmentsApi } from '../../api/assessments';
-import { ConfirmDialog } from '../ui/Dialog';
+import { ConfirmDialog, Dialog, DialogClose } from '../ui/Dialog';
 import { Toast } from '../ui/Feedback';
 import { useLocale } from '../../contexts/LocaleContext';
 import type { TranslationKey } from '../../i18n';
@@ -10,7 +10,6 @@ import type {
   GroupRevisionMemberPublicView,
   MemberEvaluationView,
   PluginUIDescriptor,
-  ReviewKind,
   SubmissionView,
 } from '../../types/api';
 import {
@@ -18,8 +17,8 @@ import {
 } from '../../utils/format';
 import { descriptorKey } from '../../utils/groupSolving';
 import { reviewScore, startReviewScore } from '../../utils/reviewValidation';
-import { ReviewScoreFields } from './ReviewScoreFields';
-import { SafeMarkdown } from './SafeMarkdown';
+import { ReviewGuidance, ReviewScoreFields } from './ReviewScoreFields';
+import { useReviewSubmission } from './useReviewSubmission';
 import { AnswerAttachments } from './AnswerAttachments';
 import { SubmittedAnswer } from './AnswerMarkdown';
 import { SelfCheckComparison } from './SelfCheckComparison';
@@ -30,6 +29,7 @@ import { extractObjectiveReportMeta } from './ObjectiveGradeCard';
 export interface ProblemGroupGradeReportProps {
   evaluation: EvaluationView;
   submissionId: string;
+  paperItemId?: string;
   submission?: SubmissionView;
   groupMembers?: GroupRevisionMemberPublicView[];
   memberEvaluations: MemberEvaluationView[];
@@ -67,6 +67,7 @@ function isPureObjectiveReport(members: MemberEvaluationView[]): boolean {
 export function ProblemGroupGradeReport({
   evaluation,
   submissionId,
+  paperItemId,
   submission,
   groupMembers,
   memberEvaluations,
@@ -84,17 +85,9 @@ export function ProblemGroupGradeReport({
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  // Built-in inline modal state for per-member manual review / score override
-  const [reviewingMember, setReviewingMember] = useState<MemberEvaluationView | null>(null);
-  const [reviewKind, setReviewKind] = useState<ReviewKind>('score_override');
-  const [scoreDraft, setScoreDraft] = useState(() => startReviewScore());
-  const grading = reviewingMember?.manual_grading;
-  const groupImages = useContext(ProblemImageSource);
+  const [reviewingMember, setReviewingMember] = useState<MemberEvaluationView>();
   const configs = useMemo(() => new Map(groupMembers?.map(member => [member.member_id, member.public_problem_config])), [groupMembers]);
-  const result = useMemo(() => reviewScore(grading, reviewKind, scoreDraft), [grading, reviewKind, scoreDraft]);
-  const [reviewComment, setReviewComment] = useState('');
-  const [reviewInternalNote, setReviewInternalNote] = useState('');
-  const [reviewSubmitting, setReviewSubmitting] = useState(false);
+  const memberAnchor = paperItemId ? `paper-${paperItemId}-group-report-member-` : 'group-report-member-';
 
   async function confirmRejudge() {
     if (!canRejudgeMembers || !rejudgeTarget || rejudging) return;
@@ -123,35 +116,6 @@ export function ProblemGroupGradeReport({
       return;
     }
     setReviewingMember(member);
-    setReviewKind(member.status === 'AwaitingReview' ? 'initial_review' : 'score_override');
-    setScoreDraft(startReviewScore(member.manual_grading, member.effective_normalized_score));
-    setReviewComment('');
-    setReviewInternalNote('');
-  }
-
-  async function handleSubmitMemberReview() {
-    if (!canReviewMembers || !reviewingMember || reviewSubmitting || !result.payload) return;
-    setReviewSubmitting(true);
-    setActionError(null);
-    setActionNotice(null);
-    try {
-      await assessmentsApi.createReview(reviewingMember.evaluation_id, {
-        member_id: reviewingMember.member_id,
-        expected_review_seq: reviewingMember.next_review_seq ?? 0,
-        kind: reviewKind,
-        ...result.payload,
-        comment: reviewComment,
-        internal_note: reviewInternalNote,
-        waive_late_penalty: false,
-      });
-      setReviewingMember(null);
-      setActionNotice(t('review.reviewSubmitted'));
-      onRefresh?.();
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : t('common.unknownError'));
-    } finally {
-      setReviewSubmitting(false);
-    }
   }
 
   const pureObjective = useMemo(
@@ -206,7 +170,7 @@ export function ProblemGroupGradeReport({
           {memberEvaluations.map((m, idx) => (
             <a
               key={m.member_id}
-              href={`#group-report-member-${m.member_id}`}
+              href={`#${memberAnchor}${m.member_id}`}
               data-testid={`group-member-pill-${m.member_id}`}
               className={verdictBadgeClass(m.verdict ?? null, m.status)}
               style={{ textDecoration: 'none' }}
@@ -223,11 +187,6 @@ export function ProblemGroupGradeReport({
           submission: submissionId, run: evaluation.eval_seq, member: rejudgeTarget.title, ordinal: rejudgeTarget.ordinal,
         })}
         onConfirm={confirmRejudge} onClose={() => { setRejudgeTarget(undefined); setActionError(null); }} />}
-      {!rejudgeTarget && actionError && (
-        <div className="alert alert-err" role="alert">
-          {actionError}
-        </div>
-      )}
       {actionNotice && <Toast message={actionNotice} />}
 
       {/* Per-member report cards */}
@@ -242,7 +201,7 @@ export function ProblemGroupGradeReport({
         return (
           <section
             key={m.member_id}
-            id={`group-report-member-${m.member_id}`}
+            id={memberAnchor + m.member_id}
             ref={revealLinkedMember}
             data-testid={`group-member-report-${m.member_id}`}
             className="card"
@@ -322,7 +281,7 @@ export function ProblemGroupGradeReport({
                 <ReportDetails key={m.evaluation_id} evaluation={m} submissionId={submissionId}
                   parentId={evaluation.id} descriptor={desc} slotMode={slotMode} />
                 {submission && <>
-                  <SubmittedAnswer submission={submission} memberId={m.member_id} config={configs.get(m.member_id)}
+                  <SubmittedAnswer submission={submission} memberId={m.member_id} report={m.report} config={configs.get(m.member_id)}
                     problemImages={`/data/v1/evaluations/${m.evaluation_id}/problem-images`} />
                   <AnswerAttachments submission={submission} memberId={m.member_id} />
                 </>}
@@ -336,86 +295,62 @@ export function ProblemGroupGradeReport({
         );
       })}
 
-      {/* Inline Manual Review / Override Modal */}
-      {canReviewMembers && reviewingMember && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          data-testid="member-manual-review-modal"
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'rgba(15, 23, 42, 0.45)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 1000,
-            padding: '16px',
-          }}
-        >
-          <div
-            className="card card-pad"
-            style={{ width: '100%', maxWidth: '460px', maxHeight: '90vh', overflow: 'auto', display: 'flex', flexDirection: 'column', gap: '12px' }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <strong>{t('groupReport.memberReviewModalTitle')}</strong>
-              <span className="badge mono">{reviewingMember.member_id}</span>
-            </div>
-            <div style={{ fontSize: '13px', color: 'var(--text-soft)' }}>
-              {reviewingMember.title} ({reviewingMember.points} {t('problems.pointsUnit')})
-            </div>
-            <strong>{t(reviewKind === 'initial_review' ? 'review.kindInitial' : 'review.kindOverride')}</strong>
-            <ProblemImageSource.Provider value={groupImages && `${groupImages}?member_id=${encodeURIComponent(reviewingMember.member_id)}`}>
-              {grading?.reference_answer_md && <SafeMarkdown content={grading.reference_answer_md} />}
-              {grading?.grading_notes_md && <SafeMarkdown content={grading.grading_notes_md} />}
-              <ReviewScoreFields grading={grading} kind={reviewKind} points={reviewingMember.points}
-                draft={scoreDraft} onChange={setScoreDraft} result={result} />
-            </ProblemImageSource.Provider>
-            <label>
-              <div style={{ fontSize: '12.5px', fontWeight: 600, marginBottom: '4px' }}>
-                {t('review.commentLabel')}
-              </div>
-              <textarea
-                className="input"
-                rows={2}
-                placeholder={t('review.commentPlaceholder')}
-                value={reviewComment}
-                onChange={(e) => setReviewComment(e.target.value)}
-              />
-            </label>
-            <label>
-              <div style={{ fontSize: '12.5px', fontWeight: 600, marginBottom: '4px' }}>
-                {t('review.internalNoteLabel')}
-              </div>
-              <textarea
-                className="input"
-                rows={2}
-                placeholder={t('review.internalNotePlaceholder')}
-                value={reviewInternalNote}
-                onChange={(e) => setReviewInternalNote(e.target.value)}
-              />
-            </label>
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => setReviewingMember(null)}
-              >
-                {t('common.cancel')}
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm btn-primary"
-                data-testid="member-review-submit-btn"
-                disabled={reviewSubmitting || !result.payload}
-                onClick={() => void handleSubmitMemberReview()}
-              >
-                {reviewSubmitting ? t('review.submittingReview') : t('review.submitReview')}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {canReviewMembers && reviewingMember && <MemberReviewDialog member={reviewingMember} submissionId={submissionId}
+        onClose={() => setReviewingMember(undefined)} onSaved={() => {
+          setReviewingMember(undefined);
+          setActionNotice(t('review.reviewSubmitted'));
+          onRefresh?.();
+        }} />}
     </div>
   );
+}
+
+function MemberReviewDialog({ member, submissionId, onClose, onSaved }: {
+  member: MemberEvaluationView; submissionId: string; onClose: () => void; onSaved: () => void;
+}) {
+  const { t } = useLocale();
+  const groupImages = useContext(ProblemImageSource);
+  const grading = member.manual_grading;
+  const kind = member.status === 'AwaitingReview' ? 'initial_review' : 'score_override';
+  const [initial] = useState(() => startReviewScore(grading, kind === 'score_override' ? member.effective_normalized_score : null));
+  const [score, setScore] = useState(initial);
+  const [comment, setComment] = useState('');
+  const [internalNote, setInternalNote] = useState('');
+  const [busy, setBusy] = useState(false);
+  const dirty = !!comment || !!internalNote || score.total !== initial.total ||
+    (score.items !== initial.items && Object.values(score.items).some(item => item.score || item.comment));
+  const result = useMemo(() => reviewScore(grading, kind, score), [grading, kind, score]);
+
+  const { submit, feedback } = useReviewSubmission({
+    submissionId, evaluationId: member.evaluation_id, member, grading, points: member.points,
+    sequence: member.next_review_seq ?? 0, kind, result, comment, internalNote, disabled: busy, busy, setBusy, onSaved,
+  });
+
+  return <Dialog open title={t('groupReport.memberReviewModalTitle')} onClose={onClose} dirty={dirty} busy={busy}>
+    <div data-testid="member-manual-review-modal" style={{ display: 'grid', gap: '12px' }}>
+      <strong>{t(kind === 'initial_review' ? 'review.kindInitial' : 'review.kindOverride')}</strong>
+      <div>{t('groupReport.targetMemberLabel')}: {member.title} · {member.member_id} ({member.points} {t('problems.pointsUnit')})</div>
+      <ProblemImageSource.Provider value={groupImages && `${groupImages}?member_id=${encodeURIComponent(member.member_id)}`}>
+        <ReviewGuidance grading={grading} />
+        <ReviewScoreFields grading={grading} kind={kind} points={member.points} disabled={busy}
+          draft={score} onChange={setScore} result={result} />
+      </ProblemImageSource.Provider>
+      <label>{t('review.commentLabel')}
+        <textarea className="input" rows={2} disabled={busy} placeholder={t('review.commentPlaceholder')}
+          value={comment} onChange={event => setComment(event.target.value)} />
+      </label>
+      <label>{t('review.internalNoteLabel')} <span className="badge badge-warn">{t('review.internalNoteBadge')}</span>
+        <textarea className="input" rows={2} disabled={busy} placeholder={t('review.internalNotePlaceholder')}
+          value={internalNote} onChange={event => setInternalNote(event.target.value)} />
+      </label>
+      {feedback}
+      <div className="ui-actions">
+        <DialogClose type="button" className="btn" disabled={busy}>{t('common.cancel')}</DialogClose>
+        <button type="button" className="btn btn-primary" data-testid="member-review-submit-btn"
+          disabled={busy || !result.payload} onClick={() => void submit()}>
+          {busy ? t('review.submittingReview') : t('review.submitReview')}
+        </button>
+      </div>
+    </div>
+  </Dialog>;
 }

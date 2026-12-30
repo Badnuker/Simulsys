@@ -24,6 +24,15 @@ test('a group author can repair an incomplete private essay, check disclosure an
   await stem.fill('Explain the reaction.');
   const title = page.getByRole('textbox', { name: /^(题目标题|Title)$/i });
   await expect(title).toHaveValue('Explain the reaction.');
+  await title.fill('Reaction');
+  const restore = page.getByRole('button', { name: /恢复自动标题|Restore automatic title/ });
+  const titleBox = (await title.boundingBox())!;
+  const restoreBox = (await restore.boundingBox())!;
+  expect(restoreBox.y).toBeCloseTo(titleBox.y, 0);
+  expect(restoreBox.height).toBeCloseTo(titleBox.height, 0);
+  await restore.click();
+  await expect(title).toHaveValue('Explain the reaction.');
+  await expect(title).toBeFocused();
   const chooser = page.waitForEvent('filechooser');
   await page.getByRole('button', { name: /插入图片|Insert image/ }).click();
   await (await chooser).setFiles({ name: 'reaction.png', mimeType: 'image/png', buffer: png });

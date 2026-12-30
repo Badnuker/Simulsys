@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { createMemoryRouter, MemoryRouter, Route, RouterProvider, Routes } from 'react-router-dom';
 import { UnsavedChangesProvider } from '../components/ui/Dialog';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -9,6 +10,7 @@ import { ProblemAuthoringPage } from './ProblemAuthoringPage';
 
 vi.mock('../api/authoring', () => ({ authoringApi: {
   listPlugins: vi.fn(), getProblem: vi.fn(), getDatasetSummary: vi.fn(), archiveRevision: vi.fn(),
+  deleteRevision: vi.fn(), listMaintainers: vi.fn(), revokeMaintainer: vi.fn(),
   listRevisions: vi.fn(), replaceGroupMembers: vi.fn(), uploadDatasetFiles: vi.fn(), uploadDatasetArchive: vi.fn(),
   updateDraft: vi.fn(), publishRevision: vi.fn(), readDatasetFile: vi.fn(), getDatasetDownloadUrl: vi.fn(() => '/download'),
 } }));
@@ -60,6 +62,45 @@ describe('direct case data', () => {
     expect(screen.getByRole('alertdialog')).toHaveTextContent('samples.zip');
     fireEvent.click(screen.getByRole('button', { name: '取消' }));
     expect(screen.getByLabelText('直接填写输入数据')).toHaveValue('hello\n');
+  });
+
+  it('returns to the history sheet when deleting the last revision removes the trigger', async () => {
+    const user = userEvent.setup();
+    const revision = { ...problem, id: 'rev', problem_id: 'p1', revision_no: 1, problem_config: config, published_by: 'u1' };
+    vi.mocked(authoringApi.listRevisions).mockResolvedValue({ revisions: [revision] });
+    vi.mocked(authoringApi.deleteRevision).mockResolvedValue({ status: 'ok' });
+    await enterDirectCase();
+    const history = screen.getByRole('button', { name: /版本历史/ });
+    await user.click(history);
+    const remove = screen.getByRole('button', { name: '删除未引用版本' });
+    await user.click(remove);
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(remove).toHaveFocus());
+    await user.keyboard('{Enter}');
+    await user.click(screen.getByRole('button', { name: '删除未引用版本' }));
+    await waitFor(() => expect(remove).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('button', { name: '关闭' })).toHaveFocus());
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(history).toHaveFocus());
+  });
+
+  it('leaves keyboard focus in the maintainers sheet after removing a collaborator', async () => {
+    const user = userEvent.setup();
+    vi.mocked(authoringApi.listMaintainers).mockResolvedValue({ maintainers: [
+      { problem_id: 'p1', user_id: 'assistant', created_at: '2026-01-01T00:00:00Z' },
+    ] });
+    vi.mocked(authoringApi.revokeMaintainer).mockResolvedValue({ status: 'ok' });
+    await enterDirectCase();
+    const more = screen.getByRole('button', { name: '更多' });
+    await user.click(more);
+    await user.click(await screen.findByRole('menuitem', { name: '协作者' }));
+    await user.click(await screen.findByRole('button', { name: '移除' }));
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('assistant');
+    await user.click(screen.getByRole('button', { name: '移除' }));
+    await waitFor(() => expect(screen.queryByText('assistant')).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('button', { name: '关闭' })).toHaveFocus());
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(more).toHaveFocus());
   });
 
   it('requires confirmation and retries archiving without losing local case edits', async () => {
@@ -388,23 +429,39 @@ describe('objective authoring workbench integration', () => {
     expect(leave.defaultPrevented).toBe(false);
   });
 
-  it('keeps unapplied property changes in the sheet until confirmed or explicitly discarded', async () => {
+  it('guards unapplied inline properties on navigation, cancel and draft save', async () => {
     vi.mocked(authoringApi.getProblem).mockResolvedValue({ problem: objectiveProblem });
-    render(<LocaleProvider><MemoryRouter initialEntries={['/authoring/problems/p-obj-1']}><Routes>
-      <Route path="/authoring/problems/:problemId" element={<ProblemAuthoringPage />} />
-    </Routes></MemoryRouter></LocaleProvider>);
+    const router = createMemoryRouter([
+      { path: '/authoring/problems/:problemId', element: <UnsavedChangesProvider><ProblemAuthoringPage /></UnsavedChangesProvider> },
+      { path: '/authoring/problems', element: <div>List</div> },
+    ], { initialEntries: ['/authoring/problems/p-obj-1'] });
+    render(<LocaleProvider><RouterProvider router={router} /></LocaleProvider>);
     const properties = await screen.findByRole('button', { name: '题目属性' });
+    const save = screen.getByRole('button', { name: '保存草稿' });
     fireEvent.click(properties);
     const code = screen.getByRole('textbox', { name: '短标识' });
+    expect(code).toHaveFocus();
+    expect(properties).toHaveAttribute('aria-expanded', 'true');
     fireEvent.change(code, { target: { value: 'DraftCode' } });
+    expect(save).toBeDisabled();
+    fireEvent.keyDown(window, { key: 's', ctrlKey: true });
+    expect(authoringApi.updateDraft).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('link', { name: /返回列表/ }));
+    expect(await screen.findByRole('alertdialog')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(code).toHaveValue('DraftCode');
     fireEvent.click(screen.getByRole('button', { name: '取消' }));
     expect(screen.getByRole('alertdialog')).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: '放弃修改' }));
+    expect(properties).toHaveAttribute('aria-expanded', 'false');
+    await waitFor(() => expect(properties).toHaveFocus());
+    expect(save).toBeEnabled();
     fireEvent.click(properties);
     expect(screen.getByRole('textbox', { name: '短标识' })).toHaveValue('');
     fireEvent.change(screen.getByRole('combobox', { name: '可见性' }), { target: { value: 'public' } });
     fireEvent.click(screen.getByRole('button', { name: '应用' }));
-    fireEvent.click(screen.getByRole('button', { name: '保存草稿' }));
+    expect(properties).toHaveFocus();
+    fireEvent.click(save);
     expect(await screen.findByText('草稿已保存')).toBeVisible();
     expect(authoringApi.updateDraft).toHaveBeenCalledWith('p-obj-1', expect.objectContaining({ visibility: 'public' }));
   });

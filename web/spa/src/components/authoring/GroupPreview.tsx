@@ -92,7 +92,7 @@ export function QuickGroupPreview({ statementMd, preview }: PreviewProps) {
                       </span>
                     ))}
                   </>
-                ) : m.statement_md && <SafeMarkdown content={m.statement_md} problemImages={memberImageSource(m)} />}
+                ) : m.statement_md && <SafeMarkdown statement content={m.statement_md} problemImages={memberImageSource(m)} />}
                 {obj?.options && (
                   <ol style={{ listStyle: 'none', padding: 0, margin: '6px 0 0' }} data-testid={`preview-options-${selector}`}>
                     {obj.options.map((opt, i) => (

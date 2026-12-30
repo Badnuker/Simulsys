@@ -269,9 +269,16 @@ describe('ReviewWorkbenchPage (Rubric sum, waive_late_penalty visibility, self-r
       submissionUserId: 'u-stu',
     });
 
-    await waitFor(() => {
-      expect(screen.getByTestId('waive-late-penalty-control')).toBeInTheDocument();
-    });
+    const waiver = await screen.findByTestId('waive-late-penalty-control');
+    fireEvent.change(screen.getByRole('spinbutton', { name: /Clarity/ }), { target: { value: '5' } });
+    fireEvent.change(screen.getByRole('spinbutton', { name: /Accuracy/ }), { target: { value: '0' } });
+    fireEvent.click(within(waiver).getByRole('checkbox'));
+    fireEvent.click(screen.getByTestId('submit-review-btn'));
+    const dialog = screen.getByRole('alertdialog');
+    expect(dialog).toHaveTextContent('sub-1');
+    expect(dialog).toHaveTextContent(/内部得分.*5 \/ 20/);
+    expect(dialog).toHaveTextContent(/换算得分（扣分前）.*6\.25 \/ 25/);
+    expect(dialog).toHaveTextContent('豁免本次提交的迟交扣分');
   });
 
   it('hard-blocks self-review when grader views their own submission', async () => {
@@ -295,6 +302,56 @@ describe('AssessmentDetailPage countdown expiry auto-switches to readonly', () =
     vi.restoreAllMocks();
     clearCsrfToken();
     window.localStorage.clear();
+  });
+
+  it('still counts every unselected group member after saving an item policy', async () => {
+    const user = userEvent.setup();
+    const group = { id: 'group', assessment_id: 'exam', problem_id: 'pg', problem_revision_id: 'rg', ordinal: 2, max_points: 30 };
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === '/api/v1/auth/me') return jsonResp({
+        user: { id: 'sam', global_role: 'student' }, principal_type: 'human_session', csrf_token: 'csrf-test',
+      });
+      if (url === '/api/v1/assessments/exam') return jsonResp({
+        assessment: { id: 'exam', title: 'Quiz', starts_at: '2025-01-01T00:00:00Z', ends_at: '2099-01-01T00:00:00Z' },
+        my_roles: ['participant', 'manager'],
+        items: [
+          { id: 'one', assessment_id: 'exam', problem_id: 'p1', problem_revision_id: 'r1', ordinal: 1, max_points: 10 },
+          { ...group, member_count: 3 },
+        ],
+      });
+      if (url === '/api/v1/assessments/exam/items/one/revision?view=solve') return jsonResp({
+        revision: {
+          id: 'r1', problem_id: 'p1', title: 'One', statement_md: 'Choose a value.', plugin_id: 'builtin.objective',
+          plugin_version: '1.0.0', public_problem_config: { kind: 'true_false' },
+        }
+      });
+      if (url.startsWith('/api/v1/plugins/builtin.objective/')) return jsonResp({
+        plugin_id: 'builtin.objective', requested_version: '1.0.0', resolved_version: '1.0.0',
+        ui_schema: { answer_input: { widget: 'form', layout: 'objective_item', workspace_layout: 'inline_sheet' } },
+      });
+      if (url.startsWith('/api/v1/submissions?')) return jsonResp({ submissions: [] });
+      if (url.startsWith('/api/v1/problems')) return jsonResp({ problems: [{ id: 'pg', title: 'Reading quiz' }] });
+      if (url === '/api/v1/assessments/exam/items/group' && init?.method === 'PATCH') {
+        return jsonResp({ item: { ...group, policy_overrides: { shuffle_items: true } } });
+      }
+      return jsonResp({}, 404);
+    });
+    render(<MemoryRouter initialEntries={['/assessments/exam']}><ThemeProvider><LocaleProvider>
+      <AuthProvider><CountdownProvider><Routes>
+        <Route path="/assessments/:assessmentId" element={<AssessmentDetailPage />} />
+      </Routes></CountdownProvider></AuthProvider>
+    </LocaleProvider></ThemeProvider></MemoryRouter>);
+
+    expect(await screen.findByTestId('assessment-answer-sheet-progress')).toHaveTextContent('0 / 4');
+    await user.click(screen.getByRole('button', { name: '题目与策略' }));
+    await user.click(await screen.findByRole('button', { name: 'Reading quiz' }));
+    await user.selectOptions(screen.getByRole('combobox', { name: '打乱题组成员顺序' }), 'on');
+    await user.click(screen.getByRole('button', { name: '保存题项' }));
+    expect(await screen.findByRole('cell', { name: '强制开启' })).toBeVisible();
+    await user.click(screen.getByRole('button', { name: '作答区' }));
+    expect(await screen.findByTestId('assessment-answer-sheet-progress')).toHaveTextContent('0 / 4');
+    expect(screen.getByRole('button', { name: /^#2 / })).toHaveAttribute('aria-expanded', 'false');
   });
 
   it('locks solving UI to readonly automatically when topbar countdown reaches zero', async () => {
@@ -412,12 +469,8 @@ describe('AssessmentDetailPage countdown expiry auto-switches to readonly', () =
       </MemoryRouter>,
     );
 
-    await waitFor(() => {
-      expect(screen.getByTestId('assessment-submit-btn')).toBeInTheDocument();
-    });
-
-    // Before expiry: submit is enabled and topbar countdown shows active timer.
-    expect(screen.getByTestId('assessment-submit-btn')).not.toBeDisabled();
+    // The persistent sheet renders before the active item's answer controls are ready.
+    await waitFor(() => expect(screen.getByTestId('assessment-submit-btn')).toBeEnabled());
     expect(screen.queryByTestId('countdown-expired-banner')).not.toBeInTheDocument();
 
     // Advance time past effective_deadline -> topbar expires and UI switches to readonly automatically.
@@ -464,6 +517,7 @@ describe('AssessmentDetailPage countdown expiry auto-switches to readonly', () =
         my_roles: ['participant'],
         my_attempt: { id: attemptId, user_id: 'u-stu', assessment_id: 'exam', effective_deadline: '2099-01-01T00:00:00Z' },
       });
+      if (url === '/api/v1/assessments/exam/progress') return jsonResp({ attempt_id: attemptId, answered: { two: 1 } });
       if (url === '/api/v1/assessments/exam/items/one/revision?view=solve') {
         return holdRetry ? delayed.response : jsonResp({ revision: firstRevision });
       }
@@ -502,26 +556,30 @@ describe('AssessmentDetailPage countdown expiry auto-switches to readonly', () =
     await user.click(screen.getByRole('button', { name: /#2/ }));
     expect(within(await screen.findByTestId('objective-tf-false')).getByRole('radio')).toBeChecked();
     await user.click(screen.getByTestId('flag-member-tf'));
-    await user.click(screen.getByTestId('more-member-tf'));
+    expect(screen.getByTestId('answer-sheet-btn-tf')).toHaveAccessibleName(/^#2\.1\b/);
+    expect(within(screen.getByTestId('group-member-card-tf')).getByText('#2.1')).toBeVisible();
+    await user.click(screen.getByRole('button', { name: /#2\.1.*更多操作/ }));
     await user.click(screen.getByRole('menuitem', { name: '清空作答' }));
-    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '清空作答' }));
+    const clear = screen.getByRole('alertdialog');
+    expect(clear).toHaveAccessibleDescription(/#2\.1/);
+    await user.click(within(clear).getByRole('button', { name: '清空作答' }));
     await act(async () => {
       delayed.resolve(jsonResp({ revision: { ...firstRevision, public_problem_config: { kind: 'true_false', points: 5 } } }));
     });
     expect(screen.getByText('Five is even.')).toBeInTheDocument();
-    expect(screen.getByTestId('group-answer-sheet-progress')).toHaveTextContent('0 / 1');
+    expect(screen.getByTestId('assessment-answer-sheet-progress')).toHaveTextContent('0 / 2');
     first.unmount();
     holdRetry = false;
     const restored = openExam();
     await user.click(await screen.findByRole('button', { name: /#2/ }));
-    expect(await screen.findByTestId('group-answer-sheet-progress')).toHaveTextContent('0 / 1');
-    expect(screen.getByTestId('group-flagged-count')).toHaveTextContent('1');
+    expect(await screen.findByTestId('answer-sheet-btn-tf')).toHaveAttribute('data-flagged', 'true');
+    expect(screen.getByTestId('assessment-answer-sheet-progress')).toHaveTextContent('0 / 2');
     restored.unmount();
     attemptId = 'attempt-two';
     openExam();
     await user.click(await screen.findByRole('button', { name: /#2/ }));
     expect(within(await screen.findByTestId('objective-tf-true')).getByRole('radio')).toBeChecked();
-    expect(screen.queryByTestId('group-flagged-count')).not.toBeInTheDocument();
+    expect(screen.getByTestId('answer-sheet-btn-tf')).toHaveAttribute('data-flagged', 'false');
   });
 
   it('carries pre-start edits on both items into the first attempt only, including false and independent flags', async () => {
@@ -548,6 +606,7 @@ describe('AssessmentDetailPage countdown expiry auto-switches to readonly', () =
         })),
         my_roles: ['participant'], my_attempt: started ? attempt : null,
       });
+      if (url === '/api/v1/assessments/exam/progress') return jsonResp({ attempt_id: attempt.id, answered: {} });
       if (url === '/api/v1/assessments/exam/attempts') {
         started = true;
         return jsonResp({ attempt }, 201);
@@ -699,7 +758,7 @@ describe('AssessmentDetailPage countdown expiry auto-switches to readonly', () =
           },
         });
       }
-      if (url === '/api/v1/assessments/a-obj/submissions') {
+      if (url.startsWith('/api/v1/submissions?')) {
         return jsonResp({ submissions: [] });
       }
       if (url === '/api/v1/assessments/a-obj/items/item-obj/submissions' && init?.method === 'POST') {

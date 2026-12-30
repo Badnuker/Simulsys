@@ -36,6 +36,7 @@ export function SubjectiveEditor({
   const [tab, setTab] = useState<typeof tabs[number][0]>('content');
   const grading = config.manual_grading;
   const pane = useRef<HTMLElement>(null);
+  const titleInput = useRef<HTMLInputElement>(null);
   const id = useId();
   const error = (field: string) => issues.some(issue => issue.field === field && !issue.warning);
   function hint(field: string) {
@@ -75,20 +76,23 @@ export function SubjectiveEditor({
         })}
       </div>
       <div role="tabpanel" className="subjective-scroll" hidden={tab !== 'content'}>
-        <div className="subjective-row">
-          <label className="subjective-title">{t('authoring.fieldTitle')}
-            <input className="input" value={title} data-subjective-field="title" aria-invalid={error('title')}
+        <div>
+          <label htmlFor={`${id}-title-input`}>{t('authoring.fieldTitle')}</label>
+          <div className="subjective-title-controls">
+            <input ref={titleInput} id={`${id}-title-input`} className="input" value={title}
+              data-subjective-field="title" aria-invalid={error('title')}
               aria-describedby={`${id}-title`} onChange={event => {
-              onTitleChange(event.target.value);
-              if (config.auto_title) onConfigChange({ ...config, auto_title: false });
-            }} />
-          </label>
-          {!config.auto_title && (
-            <button className="btn btn-sm" type="button" onClick={() => {
-              onConfigChange({ ...config, auto_title: true });
-              onTitleChange(firstMarkdownTitle(statementMd));
-            }}>{t('authoring.subjective.restoreTitle')}</button>
-          )}
+                onTitleChange(event.target.value);
+                if (config.auto_title) onConfigChange({ ...config, auto_title: false });
+              }} />
+            {!config.auto_title && (
+              <button className="btn" type="button" onClick={() => {
+                onConfigChange({ ...config, auto_title: true });
+                onTitleChange(firstMarkdownTitle(statementMd));
+                titleInput.current?.focus();
+              }}>{t('authoring.subjective.restoreTitle')}</button>
+            )}
+          </div>
         </div>
         {hint('title')}
         <MarkdownField label={t('authoring.subjective.stem')} field="stem" invalid={error('stem')}

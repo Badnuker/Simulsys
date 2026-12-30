@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter, MemoryRouter, RouterProvider, useLocation, type MemoryRouterProps } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -27,6 +27,7 @@ function openApp(initialEntries: MemoryRouterProps['initialEntries'], request: (
       case '/api/v1/auth/login': return response({ user: student });
       case '/api/v1/auth/config': return response({ self_registration_enabled: false });
       case '/api/v1/tokens': return response({ api_tokens: [] });
+      case '/api/v1/home/management':
       case '/api/v1/home/teaching': return response({ assessments: [] });
       case '/api/v1/home/maintenance': return response({ problems: [] });
       default: return response({ error: { code: 'NOT_FOUND', message: 'missing' } }, 404);
@@ -66,15 +67,19 @@ it('keeps timed attempts first and leaves real tasks usable when a section needs
   let offline = true;
   openApp(['/'], url => {
     switch (url.pathname) {
-      case '/api/v1/home/assessments': return response({ assessments: [
-        { ...assessment, started: true, duration_seconds: 600, deadline: '2030-05-08T15:30:00Z' },
-        { id: 'homework', title: 'Weekly set', started: false, deadline: '2030-05-08T15:00:00Z' },
-      ] });
+      case '/api/v1/home/assessments': return response({
+        assessments: [
+          { ...assessment, started: true, duration_seconds: 600, deadline: '2030-05-08T15:30:00Z' },
+          { id: 'homework', title: 'Weekly set', started: false, deadline: '2030-05-08T15:00:00Z' },
+        ]
+      });
       case '/api/v1/home/practice': return response({ problems: [{ id: 'wave', title: 'Waves', slug: 'P2012' }] });
-      case '/api/v1/home/feedback': return offline ? response({}, 503) : response({ feedback: [{
-        title: 'Signals', id: 'attempt', problem_id: 'signal', created_at: '2026-01-01T15:00:00Z',
-        effective_verdict: 'SelfCheck', scored_portion: { earned: 0, maximum: 7, self_check: 3 },
-      }] });
+      case '/api/v1/home/feedback': return offline ? response({}, 503) : response({
+        feedback: [{
+          title: 'Signals', id: 'attempt', problem_id: 'signal', created_at: '2026-01-01T15:00:00Z',
+          effective_verdict: 'SelfCheck', scored_portion: { earned: 0, maximum: 7, self_check: 3 },
+        }]
+      });
       case '/api/v1/assessments/alpha': return response({ assessment, items: [], my_roles: ['participant'] });
     }
   });
@@ -100,30 +105,75 @@ it('keeps student work ahead of grading and management, recovering the teaching 
   let offline = true;
   openApp(['/'], url => {
     switch (url.pathname) {
-      case '/api/v1/home/assessments': return response({ assessments: [
-        { ...assessment, started: true, duration_seconds: 600, deadline: '2030-05-08T15:30:00Z' },
-      ] });
+      case '/api/v1/home/assessments': return response({
+        assessments: [
+          { ...assessment, started: true, duration_seconds: 600, deadline: '2030-05-08T15:30:00Z' },
+        ]
+      });
       case '/api/v1/home/practice': return response({ problems: [] });
       case '/api/v1/home/feedback': return response({ feedback: [] });
       case '/api/v1/assessments/collaboration': return response({ manage: true, review: true });
-      case '/api/v1/home/teaching': return offline ? response({}, 503) : response({ assessments: [
-        { id: 'lab', title: 'Lab reports', manage: false, pending: 3 },
-        { id: 'design', title: 'Course design', manage: true, pending: 0 },
-      ] });
+      case '/api/v1/home/management': return response({
+        assessments: [
+          { id: 'design', title: 'Course design', recent_at: '2026-05-02T09:00:00Z' },
+        ]
+      });
+      case '/api/v1/home/teaching': return offline ? response({}, 503) : response({
+        assessments: [
+          { id: 'lab', title: 'Lab reports', manage: false, pending: 3 },
+          { id: 'design', title: 'Course design', manage: true, pending: 0 },
+        ]
+      });
     }
   });
   const main = within(await screen.findByRole('main'));
   const exam = await main.findByRole('link', { name: 'Lab seminar' });
-  const teaching = within(await main.findByRole('region', { name: '教学协作' }));
+  const teaching = within(await main.findByRole('region', { name: '待评阅列表' }));
+  const management = within(await main.findByRole('region', { name: '最近管理的活动' }));
+  const design = await management.findByRole('link', { name: 'Course design' });
+  expect(design).toHaveAttribute('href', '/authoring/assessments/design');
+  expect(management.getAllByRole('link')).toEqual([design]);
   offline = false;
   await userEvent.click(await teaching.findByRole('button', { name: '重试' }));
   const lab = await teaching.findByRole('link', { name: 'Lab reports' });
   expect(lab).toHaveAttribute('href', '/review?assessmentId=lab');
   expect(teaching.getByText('3 份待评阅')).toBeVisible();
-  expect(teaching.getByRole('link', { name: 'Course design' })).toHaveAttribute('href', '/authoring/assessments/design');
+  expect(teaching.queryByText('Course design')).not.toBeInTheDocument();
+  expect(teaching.getAllByRole('link')).toEqual([lab]);
+  expect(management.queryByText('Lab reports')).not.toBeInTheDocument();
+  expect(main.queryByText('0 份待评阅')).not.toBeInTheDocument();
+  expect(main.queryByRole('button', { name: '新建测评活动' })).not.toBeInTheDocument();
   expect(main.getAllByRole('row')[0]).toContainElement(exam);
   expect(main.queryByRole('link', { name: '管理题目' })).not.toBeInTheDocument();
   expect(main.queryByRole('link', { name: '全局评阅' })).not.toBeInTheDocument();
+});
+
+it('recovers management independently of reviews and rechecks access when opening an activity', async () => {
+  let offline = true;
+  openApp(['/'], url => {
+    switch (url.pathname) {
+      case '/api/v1/home/assessments': return response({ assessments: [] });
+      case '/api/v1/home/practice': return response({ problems: [] });
+      case '/api/v1/home/feedback': return response({ feedback: [] });
+      case '/api/v1/assessments/collaboration': return response({ manage: true, review: true });
+      case '/api/v1/home/management': return offline ? response({}, 503) : response({
+        assessments: [
+          { ...assessment, recent_at: '2026-05-02T09:00:00Z' },
+        ]
+      });
+      case '/api/v1/assessments/alpha': return response({ assessment, my_roles: ['grader'], items: [] });
+    }
+  });
+  const main = within(await screen.findByRole('main'));
+  const management = within(await main.findByRole('region', { name: '最近管理的活动' }));
+  offline = false;
+  await userEvent.click(await management.findByRole('button', { name: '重试' }));
+  await management.findByRole('link', { name: assessment.title });
+  expect(main.queryByRole('region', { name: '待评阅列表' })).not.toBeInTheDocument();
+  await userEvent.click(management.getByRole('row'));
+  expect(screen.getByLabelText('Address')).toHaveTextContent('/authoring/assessments/alpha');
+  expect(await screen.findByRole('heading', { name: '页面不可用' })).toBeVisible();
+  expect(screen.queryByText(assessment.title)).not.toBeInTheDocument();
 });
 
 it('lets a student maintain a shared group but not create problems, and rechecks a stale dashboard link', async () => {
@@ -135,9 +185,11 @@ it('lets a student maintain a shared group but not create problems, and rechecks
       case '/api/v1/home/practice': return response({ problems: [] });
       case '/api/v1/home/feedback': return response({ feedback: [] });
       case '/api/v1/home/maintenance': return response({ problems: [shared] });
-      case '/api/v1/problems/proofs': return response({ problem: revoked ? shared : {
-        ...shared, draft_version: 1, visibility_scope: 'library', is_maintainer: true, problem_kind: 'group',
-      } });
+      case '/api/v1/problems/proofs': return response({
+        problem: revoked ? shared : {
+          ...shared, draft_version: 1, visibility_scope: 'library', is_maintainer: true, problem_kind: 'group',
+        }
+      });
       case '/api/v1/problems/proofs/revisions': return response({ revisions: [] });
       case '/api/v1/plugins': return response({ plugins: [] });
     }
@@ -174,14 +226,18 @@ it.each(['guest', 'expired'])('restores the exact assessment link for a %s sessi
         mode = 'restored';
         return response({ error: { code: 'UNAUTHORIZED' } }, 401);
       }
-      return response({ assessment, my_roles: ['participant'], items: [
-        { id: 'first', assessment_id: 'alpha', ordinal: 1, max_points: 10, problem_id: 'p', problem_revision_id: 'r1' },
-        { id: 'A+B', assessment_id: 'alpha', ordinal: 2, max_points: 20, problem_id: 'p', problem_revision_id: 'r2' },
-      ] });
+      return response({
+        assessment, my_roles: ['participant'], items: [
+          { id: 'first', assessment_id: 'alpha', ordinal: 1, max_points: 10, problem_id: 'p', problem_revision_id: 'r1' },
+          { id: 'A+B', assessment_id: 'alpha', ordinal: 2, max_points: 20, problem_id: 'p', problem_revision_id: 'r2' },
+        ]
+      });
     }
-    if (url.pathname === '/api/v1/assessments/alpha/items/A%2BB/revision') return response({ revision: {
-      id: 'r2', problem_id: 'p', title: 'Second paper', statement_md: 'Second question', plugin_id: '', plugin_version: '',
-    } });
+    if (url.pathname === '/api/v1/assessments/alpha/items/A%2BB/revision') return response({
+      revision: {
+        id: 'r2', problem_id: 'p', title: 'Second paper', statement_md: 'Second question', plugin_id: '', plugin_version: '',
+      }
+    });
     if (url.pathname === '/api/v1/submissions') return response({ submissions: [] });
   });
   await signIn();
@@ -191,11 +247,97 @@ it.each(['guest', 'expired'])('restores the exact assessment link for a %s sessi
   expect(screen.getByRole('button', { name: /^#2 / })).toHaveAttribute('aria-current', 'step');
 });
 
+it('only previews a restricted assessment when a former participant still grades it', async () => {
+  openApp(['/assessments/alpha'], url => {
+    if (url.pathname === '/api/v1/assessments/alpha') return response({
+      assessment: { ...assessment, access_mode: 'roster_only', duration_seconds: 600 },
+      my_roles: ['grader'],
+      my_attempt: { id: 'old', assessment_id: 'alpha', user_id: student.id, effective_deadline: '2099-01-01T12:00:00Z' },
+      items: [{ id: 'q', assessment_id: 'alpha', problem_id: 'p', problem_revision_id: 'r', ordinal: 1, max_points: 10 }],
+    });
+    if (url.pathname === '/api/v1/assessments/alpha/items/q/revision') return response({
+      revision: {
+        id: 'r', problem_id: 'p', title: 'Question', statement_md: 'Read only',
+        plugin_id: 'builtin.objective', plugin_version: '1.0.0', public_problem_config: { kind: 'true_false' },
+      }
+    });
+    if (url.pathname === '/api/v1/submissions') return response({ submissions: [] });
+  });
+  expect(await screen.findByRole('heading', { name: 'Question' })).toBeVisible();
+  expect(screen.getByText('仅参加本场的考生可提交')).toBeVisible();
+  expect(screen.queryByTestId('assessment-submit-btn')).toBeNull();
+  expect(screen.queryByTestId('start-attempt-btn')).toBeNull();
+  expect(screen.getByRole('button', { name: '快速查找' })).toBeVisible();
+});
+
+it.each(['start', 'submit'])('rechecks participation after rejected %s and keeps a grader in preview', async action => {
+  let revoked = false;
+  openApp(['/assessments/alpha'], (url, init) => {
+    if (url.pathname === '/api/v1/assessments/alpha') return response({
+      assessment: { ...assessment, access_mode: 'roster_only' },
+      my_roles: revoked ? ['grader'] : ['grader', 'participant'],
+      my_attempt: action === 'start' ? null : { id: 'att', assessment_id: 'alpha', user_id: student.id, effective_deadline: '2099-01-01T12:00:00Z' },
+      items: [1, 2].map(i => ({ id: `q${i}`, assessment_id: 'alpha', problem_id: `p${i}`, problem_revision_id: `r${i}`, ordinal: i, max_points: 10 })),
+    });
+    if (url.pathname.endsWith('/q1/revision')) return response({
+      revision: {
+        id: 'r1', problem_id: 'p1', title: 'Question', statement_md: 'True?',
+        plugin_id: 'builtin.objective', plugin_version: '1.0.0', public_problem_config: { kind: 'true_false' },
+      }
+    });
+    if (url.pathname.endsWith('/q2/revision')) return response({ error: { message: 'Offline question' } }, 503);
+    if (url.pathname.startsWith('/api/v1/plugins/')) return response({
+      plugin_id: 'builtin.objective', requested_version: '1.0.0', resolved_version: '1.0.0',
+      ui_schema: { answer_input: { widget: 'form', layout: 'objective_item', workspace_layout: 'inline_sheet' } },
+    });
+    if (url.pathname === '/api/v1/submissions') return response({ submissions: [] });
+    if (url.pathname.endsWith(action === 'start' ? '/attempts' : '/q1/submissions') && init?.method === 'POST') {
+      revoked = true;
+      return response({ error: { code: 'FORBIDDEN', message: 'Not admitted' } }, 403);
+    }
+  });
+  const user = userEvent.setup();
+  await user.click(await screen.findByTestId('objective-tf-true'));
+  await user.click(screen.getByRole('button', { name: '下一题' }));
+  await screen.findByText(/Offline question/);
+  await user.click(screen.getByTestId(action === 'start' ? 'start-attempt-btn' : 'assessment-submit-btn'));
+  expect(await screen.findByText('仅参加本场的考生可提交')).toBeVisible();
+  expect(screen.queryByTestId('assessment-submit-btn')).toBeNull();
+});
+
+it.each([{ text: 'Historical essay' }, { source_code: 'print(42)' }])('replays the submitted answer from an assessment link: %o', async content => {
+  openApp(['/assessments/alpha?itemId=q&tab=report&submissionId=paper&evaluationId=run'], url => {
+    switch (url.pathname) {
+      case '/api/v1/assessments/alpha': return response({
+        assessment, my_roles: ['participant'], items: [
+          { id: 'q', assessment_id: 'alpha', ordinal: 1, max_points: 10, problem_id: 'p', problem_revision_id: 'r' },
+        ]
+      });
+      case '/api/v1/assessments/alpha/items/q/revision': return response({
+        revision: {
+          id: 'r', problem_id: 'p', title: 'Optics', statement_md: 'First question', plugin_id: '', plugin_version: '',
+        }
+      });
+      case '/api/v1/submissions': return response({ submissions: [] });
+      case '/api/v1/submissions/paper': return response({
+        submission: {
+          id: 'paper', user_id: student.id, problem_id: 'p', problem_revision_id: 'r', assessment_id: 'alpha',
+          assessment_item_id: 'q', active_evaluation_id: 'run', answer_payload: { content },
+        }
+      });
+      case '/api/v1/evaluations/run': return response({ evaluation: { id: 'run', submission_id: 'paper', status: 'Completed' } });
+    }
+  });
+  expect(await screen.findByRole('region', { name: '我的作答' })).toHaveTextContent(Object.values(content)[0]);
+});
+
 it('does not substitute the first assessment item for an unavailable deep link', async () => {
   openApp(['/assessments/alpha?itemId=absent'], url => {
-    if (url.pathname === '/api/v1/assessments/alpha') return response({ assessment, items: [
-      { id: 'first', assessment_id: 'alpha', ordinal: 1, max_points: 10, problem_id: 'p', problem_revision_id: 'r1' },
-    ] });
+    if (url.pathname === '/api/v1/assessments/alpha') return response({
+      assessment, items: [
+        { id: 'first', assessment_id: 'alpha', ordinal: 1, max_points: 10, problem_id: 'p', problem_revision_id: 'r1' },
+      ]
+    });
   });
   expect(await screen.findByRole('heading', { name: '页面不可用' })).toBeVisible();
   expect(screen.queryByRole('button', { name: /^#1 / })).not.toBeInTheDocument();
@@ -216,8 +358,10 @@ it.each([
 ])('does not substitute a different paper or member for %s/%s/%s', async (activity, paper, member) => {
   const link = '/review?assessmentId=' + activity + '&submissionId=' + paper + '&memberId=' + member + '#marks';
   openApp([link], url => {
-    const submission = { id: paper, user_id: 'author', assessment_id: paper === 'paper' ? 'alpha' : 'beta',
-      assessment_item_id: 'item', active_evaluation_id: 'run' };
+    const submission = {
+      id: paper, user_id: 'author', assessment_id: paper === 'paper' ? 'alpha' : 'beta',
+      assessment_item_id: 'item', active_evaluation_id: 'run'
+    };
     switch (url.pathname) {
       case '/api/v1/assessments/collaboration': return response({ manage: false, review: true });
       case '/api/v1/assessments': return response({ assessments: [{ ...assessment, my_roles: ['grader'] }] });
@@ -225,8 +369,12 @@ it.each([
       case '/api/v1/assessments/beta': return response({ assessment: { id: 'beta' }, items: [], my_roles: [] });
       case '/api/v1/submissions': return response({ submissions: [] });
       case '/api/v1/submissions/' + paper: return response({ submission });
-      case '/api/v1/evaluations/run': return response({ evaluation: { id: 'run', submission_id: paper,
-        member_evaluations: [{ member_id: 'm1', title: 'Private essay', status: 'AwaitingReview' }] } });
+      case '/api/v1/evaluations/run': return response({
+        evaluation: {
+          id: 'run', submission_id: paper,
+          member_evaluations: [{ member_id: 'm1', title: 'Private essay', status: 'AwaitingReview' }]
+        }
+      });
       case '/api/v1/evaluations/run/reviews': return response({ reviews: [] });
       case '/api/v1/assessments/alpha/items/item/revision': return response({ revision: {} });
     }
@@ -240,8 +388,10 @@ it.each([
 });
 it('a student manager stages item changes, can cancel discard and retry the exact edit without starting an attempt', async () => {
   const changes: unknown[] = [];
-  const item = { id: 'q', assessment_id: 'alpha', problem_id: 'p', problem_revision_id: 'r', ordinal: 1, max_points: 20,
-    policy_overrides: { shuffle_items: true, cooldown_seconds: 30 } };
+  const item = {
+    id: 'q', assessment_id: 'alpha', problem_id: 'p', problem_revision_id: 'r', ordinal: 1, max_points: 20,
+    policy_overrides: { shuffle_items: true, cooldown_seconds: 30 }
+  };
   openApp(['/authoring/assessments/alpha'], (url, init) => {
     switch (url.pathname) {
       case '/api/v1/assessments/collaboration': return response({ manage: true, review: true });
@@ -273,20 +423,30 @@ it('a student manager stages item changes, can cancel discard and retry the exac
 });
 
 it('links the authorized item report, but never opens the report of a different item', async () => {
-  const sub = { id: 'paper', user_id: student.id, problem_id: 'p', problem_revision_id: 'r', assessment_id: 'alpha',
-    assessment_item_id: 'q', active_evaluation_id: 'run', effective_status: 'Completed' };
+  const sub = {
+    id: 'paper', user_id: student.id, problem_id: 'p', problem_revision_id: 'r', assessment_id: 'alpha',
+    assessment_item_id: 'q', active_evaluation_id: 'run', effective_status: 'Completed'
+  };
   openApp(['/assessments/alpha'], url => {
     switch (url.pathname) {
-      case '/api/v1/assessments/alpha': return response({ assessment, my_roles: ['participant'], items: [
-        { id: 'q', assessment_id: 'alpha', ordinal: 1, max_points: 10, problem_id: 'p', problem_revision_id: 'r' },
-      ] });
-      case '/api/v1/assessments/alpha/items/q/revision': return response({ revision: {
-        id: 'r', problem_id: 'p', title: 'Optics', statement_md: 'First question', plugin_id: '', plugin_version: '',
-      } });
+      case '/api/v1/assessments/alpha': return response({
+        assessment, my_roles: ['participant'], items: [
+          { id: 'q', assessment_id: 'alpha', ordinal: 1, max_points: 10, problem_id: 'p', problem_revision_id: 'r' },
+        ]
+      });
+      case '/api/v1/assessments/alpha/items/q/revision': return response({
+        revision: {
+          id: 'r', problem_id: 'p', title: 'Optics', statement_md: 'First question', plugin_id: '', plugin_version: '',
+        }
+      });
       case '/api/v1/submissions': return response({ submissions: [sub, { ...sub, id: 'hidden', active_evaluation_id: null }] });
       case '/api/v1/submissions/paper': return response({ submission: { ...sub, assessment_item_id: 'other' } });
-      case '/api/v1/evaluations/run': return response({ evaluation: { id: 'run', submission_id: 'paper',
-        status: 'Completed', verdict: 'Accepted', report: { summary: 'Private result' } } });
+      case '/api/v1/evaluations/run': return response({
+        evaluation: {
+          id: 'run', submission_id: 'paper',
+          status: 'Completed', verdict: 'Accepted', report: { summary: 'Private result' }
+        }
+      });
     }
   });
   const user = userEvent.setup();
@@ -343,6 +503,30 @@ it('drops the open management workspace when the server revokes access between t
   expect(screen.queryByText('Lab seminar')).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: '授予角色' })).not.toBeInTheDocument();
 });
+it('announces another successful creation after the same title notification expires', async () => {
+  let created = 0;
+  openApp(['/authoring/assessments'], (url, init) => {
+    if (url.pathname === '/api/v1/auth/me') return response({ user: { ...student, global_role: 'instructor' } });
+    if (url.pathname === '/api/v1/assessments/collaboration') return response({ manage: true, review: true });
+    if (url.pathname === '/api/v1/assessments') return init?.method === 'POST'
+      ? response({ assessment: { ...assessment, id: String(++created) } }) : response({ assessments: [] });
+  }, true);
+  const user = userEvent.setup();
+  const create = await screen.findByRole('button', { name: '新建测评活动' });
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    for (let i = 0; i < 2; i++) {
+      await user.click(create);
+      const dialog = within(await screen.findByRole('dialog'));
+      await user.type(dialog.getByLabelText('活动标题'), assessment.title);
+      await user.click(dialog.getByRole('button', { name: '新建测评活动' }));
+      expect(await screen.findByText('已创建「Lab seminar」')).toBeVisible();
+      await act(() => { vi.advanceTimersByTime(5100); });
+      expect(screen.queryByText('已创建「Lab seminar」')).toBeNull();
+    }
+  } finally { vi.useRealTimers(); }
+});
+
 it('protects a new assessment on Escape and keeps its policy editable after a failed create', async () => {
   const requests: unknown[] = [];
   openApp(['/authoring/assessments'], (url, init) => {
@@ -376,9 +560,11 @@ it('keeps joining, participation and grading separate for an invited student gra
   openApp(['/assessments'], (url, init) => {
     if (init?.method === 'POST') writes.push(url.pathname);
     if (url.pathname === '/api/v1/assessments/collaboration') return response({ manage: false, review: true });
-    if (url.pathname === '/api/v1/assessments') return response({ assessments: [
-      { ...assessment, ends_at: '2099-12-31', access_mode: 'invite_code', my_roles: ['grader'] },
-    ] });
+    if (url.pathname === '/api/v1/assessments') return response({
+      assessments: [
+        { ...assessment, ends_at: '2099-12-31', access_mode: 'invite_code', my_roles: ['grader'] },
+      ]
+    });
     if (url.pathname === '/api/v1/assessments/alpha/join') return response({ joined: true });
   });
   const user = userEvent.setup();
@@ -393,8 +579,10 @@ it('keeps joining, participation and grading separate for an invited student gra
 it('a student manager can enter only their managed activities without creation or problem authoring', async () => {
   openApp(['/authoring/assessments'], url => {
     if (url.pathname === '/api/v1/assessments/collaboration') return response({ manage: true, review: true });
-    if (url.pathname === '/api/v1/assessments') return response({ assessments: url.searchParams.get('view') === 'manage'
-      ? [{ ...assessment, my_roles: ['manager'] }] : [{ ...assessment, title: 'Public exam' }] });
+    if (url.pathname === '/api/v1/assessments') return response({
+      assessments: url.searchParams.get('view') === 'manage'
+        ? [{ ...assessment, my_roles: ['manager'] }] : [{ ...assessment, title: 'Public exam' }]
+    });
   });
   await screen.findByText('Lab seminar');
   const sidebar = within(screen.getByRole('complementary'));

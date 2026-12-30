@@ -11,7 +11,7 @@ import type {
 import { apiClient } from './client';
 
 export interface ListSubmissionsParams {
-  view?: 'review';
+  view?: 'mine' | 'review';
   problem_id?: string;
   assessment_id?: string;
   status?: string;

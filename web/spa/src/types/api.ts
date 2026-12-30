@@ -397,6 +397,7 @@ export interface SubmissionView {
   effective_normalized_score?: number | null;
   effective_points?: number | null;
   scored_portion?: { earned: number; maximum: number; self_check: number };
+  gradebook_points?: number;
   has_review_record: boolean;
   late_waived: boolean;
   created_at: string;
@@ -838,6 +839,7 @@ export interface AssessmentSummary {
 }
 
 export interface AssessmentItem {
+  member_count?: number;
   id: string;
   assessment_id: string;
   problem_id: string;

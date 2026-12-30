@@ -24,6 +24,8 @@ interface Confirmation {
 export function ProblemManagement({ problem, revisions, onRevisions, onDiscard }: Props) {
   const { locale, t } = useLocale();
   const menu = useRef<HTMLButtonElement>(null);
+  const sheetClose = useRef<HTMLButtonElement>(null);
+  const confirmationFocus = useRef<HTMLButtonElement>(null);
   const [drawer, setDrawer] = useState<'history' | 'maintainers'>();
   const [maintainers, setMaintainers] = useState<ProblemMaintainer[]>();
   const [userId, setUserId] = useState('');
@@ -39,7 +41,11 @@ export function ProblemManagement({ problem, revisions, onRevisions, onDiscard }
     setBusy(true);
     try {
       await commit();
-      setConfirmation(undefined);
+      if (confirmation) {
+        // A successful action removes its trigger; cancellation still returns to it.
+        confirmationFocus.current = sheetClose.current;
+        setConfirmation(undefined);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : t('common.unknownError'));
     } finally {
@@ -123,7 +129,7 @@ export function ProblemManagement({ problem, revisions, onRevisions, onDiscard }
           </div>
         </article>
       ))}
-      <DialogClose type="button" className="btn">{t('authoring.close')}</DialogClose>
+      <DialogClose ref={sheetClose} type="button" className="btn">{t('authoring.close')}</DialogClose>
     </Sheet>
     <Sheet open={drawer === 'maintainers'} title={t('authoring.maintainersTitle')} returnFocus={menu}
       busy={busy} dirty={!!userId} onClose={() => { setUserId(''); setDrawer(undefined); }}>
@@ -146,11 +152,12 @@ export function ProblemManagement({ problem, revisions, onRevisions, onDiscard }
           },
         })}>{t('authoring.revokeMaintainer')}</button>
       </article>)}
-      <DialogClose type="button" className="btn">{t('authoring.close')}</DialogClose>
+      <DialogClose ref={sheetClose} type="button" className="btn">{t('authoring.close')}</DialogClose>
     </Sheet>
     {confirmation && <ConfirmDialog open title={confirmation.title} description={confirmation.description}
-      confirmLabel={confirmation.label} busy={busy} error={error} returnFocus={drawer ? undefined : menu}
-      onClose={() => { setConfirmation(undefined); setError(null); }} onConfirm={() => void run(confirmation.commit)} />}
+      confirmLabel={confirmation.label} busy={busy} error={error} returnFocus={drawer ? confirmationFocus : menu}
+      onClose={() => { confirmationFocus.current = null; setConfirmation(undefined); setError(null); }}
+      onConfirm={() => void run(confirmation.commit)} />}
     {notice && <Toast message={notice} />}
   </>;
 }

@@ -496,7 +496,7 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
     );
   });
 
-  function serveCodingProblem() {
+  function serveCodingProblem(samples = '') {
     const prob: ProblemSummary = {
       id: 'prob-oi',
       title: 'A + B Problem',
@@ -510,7 +510,7 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
         problem_id: 'prob-oi',
         revision_no: 2,
         title: 'A + B Problem',
-        statement_md: '# A + B Problem\n\nCompute $a + b$.',
+        statement_md: '# A + B Problem\n\nCompute $a + b$.' + samples,
         plugin_id: 'plugin.oi_coding',
         plugin_version: '1.0.0',
         public_problem_config: {
@@ -566,6 +566,39 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
 
     return postSpy;
   }
+
+  it('copies only labelled public pairs, preserving whitespace, literal code and links across samples', async () => {
+    const user = userEvent.setup();
+    const input = ' 2\n1 2\n\n3 4  \n';
+    const output = '3\n7';
+    serveCodingProblem([
+      '', '', '[Details][limits]', '', '## Sample #1', '', '### Sample Input #1', '```text', input, '```',
+      '### Sample Output #1', '```', output, '```', '', '### Explanation #1', 'Two sums.', '',
+      '## 输入样例 2', '~~~~', '<b>literal</b>\n```', '~~~~', '## 输出样例 2', '```', '0', '```', '',
+      '[limits]: /limits', '', '## Sample Input #3', '```', 'Unpaired', '```',
+    ].join('\n'));
+    renderProblemDetail('/problems/prob-oi');
+    const copyInput = await screen.findByRole('button', { name: '复制样例输入 #1' });
+    expect(screen.getAllByRole('button', { name: /复制样例/ })).toHaveLength(4);
+    expect(screen.getByRole('link', { name: 'Details' })).toHaveAttribute('href', '/limits');
+    expect(screen.getByText('Two sums.')).toBeVisible();
+    expect(screen.getByText('Unpaired')).toBeVisible();
+    expect(screen.getByLabelText('样例输入 #1').textContent).toBe(input);
+    expect(screen.getByLabelText('样例输出 #1').textContent).toBe(output);
+    expect(screen.getByLabelText('样例输入 #2').textContent).toBe('<b>literal</b>\n```');
+    await user.click(copyInput);
+    expect(await navigator.clipboard.readText()).toBe(input);
+    expect(copyInput).toHaveTextContent('已复制');
+    const copyOutput = screen.getByRole('button', { name: '复制样例输出 #1' });
+    vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValueOnce(new Error('Clipboard denied'));
+    await user.click(copyOutput);
+    expect(screen.getByRole('alert')).toHaveTextContent(/手动复制/);
+    expect(copyOutput).not.toHaveTextContent('已复制');
+    await user.click(copyOutput);
+    expect(await navigator.clipboard.readText()).toBe(output);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(copyOutput).toHaveTextContent('已复制');
+  });
 
   it('keeps a single coding title, limits and the live editor in focus mode; editor Escape stays local', async () => {
     const user = userEvent.setup();
@@ -631,6 +664,39 @@ describe('Student 3-subpage workflow across all 3 active plugin ui_schemas', () 
     expect(language).toHaveValue('python3');
     await user.keyboard('{Tab}');
     expect(handle).toHaveFocus();
+  });
+
+  it('stacks an undersized solve area and restores the saved split when space returns', async () => {
+    let resize: (width: number) => void;
+    vi.stubGlobal('ResizeObserver', class {
+      notify: (entries: { contentRect: { width: number } }[]) => void;
+      constructor(notify: (entries: { contentRect: { width: number } }[]) => void) { this.notify = notify; }
+      observe(element: HTMLElement) {
+        if (element.dataset.testid === 'solve-layout-split') resize = width => this.notify([{ contentRect: { width } }]);
+      }
+      unobserve() {}
+      disconnect() {}
+    });
+    try {
+      serveCodingProblem();
+      renderProblemDetail('/problems/prob-oi');
+      const handle = await screen.findByRole('separator', { name: /题面宽度/ });
+      const editor = screen.getByRole('textbox');
+      act(() => resize(1400));
+      fireEvent.keyDown(handle, { key: 'Home' });
+      const saved = handle.getAttribute('aria-valuenow');
+      act(() => resize(860));
+      expect(860 * Number(handle.getAttribute('aria-valuenow')) / 100).toBeGreaterThanOrEqual(360);
+      expect(860 * (1 - Number(handle.getAttribute('aria-valuemax')) / 100) - 20).toBeGreaterThanOrEqual(420);
+      act(() => resize(768));
+      expect(screen.queryByRole('separator', { name: /题面宽度/ })).toBeNull();
+      expect(screen.queryByRole('button', { name: '重置分栏' })).toBeNull();
+      act(() => resize(1400));
+      expect(screen.getByRole('separator', { name: /题面宽度/ })).toHaveAttribute('aria-valuenow', saved);
+      expect(screen.getByRole('textbox')).toBe(editor);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('remembers split and code wrapping for this student only on a shared desktop', async () => {

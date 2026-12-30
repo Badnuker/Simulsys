@@ -1,18 +1,18 @@
-import { useCallback, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, NavLink, useLocation } from 'react-router-dom';
 import type { AssessmentCollaboration } from '../../api/assessments';
 import { useAuth } from '../../contexts/AuthContext';
 import { useLocale } from '../../contexts/LocaleContext';
 import { useCountdown } from '../../contexts/CountdownContext';
 import type { TranslationKey } from '../../i18n';
-import { ClockIcon, KeyIcon, LogoutIcon, ShieldIcon, SunIcon, UserIcon } from '../icons/Icons';
+import { ClockIcon, LogoutIcon } from '../icons/Icons';
 import { ConfirmDialog } from '../ui/Dialog';
 import { Menu, MenuItem, MenuSeparator } from '../ui/Menu';
 import { CommandPalette } from './CommandPalette';
 import { DisplayControls } from './DisplayControls';
 import { ResourceCrumbContext } from './ResourceCrumb';
 import { rememberVisit } from './recentCommands';
-import { getNavGroupsForRole, resolveBreadcrumb } from './navigation';
+import { ACCOUNT_SECTIONS, getNavGroupsForRole, resolveBreadcrumb } from './navigation';
 
 const navPaths: Record<string, string> = {
   home: 'M3 3h7v9H3zM14 3h7v6h-7zM14 13h7v8h-7zM3 16h7v5H3z',
@@ -29,16 +29,6 @@ const navPaths: Record<string, string> = {
   adminDiagnostics: 'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0ZM15 15l6 6M10 7v3m0 3v.1',
 };
 
-const sidebarKey = 'simulsys.sidebarExpanded';
-
-function readSidebarExpanded() {
-  try {
-    return window.localStorage.getItem(sidebarKey) === 'true';
-  } catch {
-    return false;
-  }
-}
-
 interface AppShellProps {
   collaboration?: AssessmentCollaboration;
   children: ReactNode;
@@ -51,10 +41,11 @@ export function AppShell({ children, countdownSlot, collaboration }: AppShellPro
   const location = useLocation();
   const countdown = useCountdown();
   const avatar = useRef<HTMLButtonElement>(null);
+  const sidebar = useRef<HTMLElement>(null);
+  const [dismissed, setDismissed] = useState(false);
   const [confirmLogout, setConfirmLogout] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const [logoutFailed, setLogoutFailed] = useState(false);
-  const [expanded, setExpanded] = useState(readSidebarExpanded);
   const [resource, setResource] = useState<{ label: string; problemCode: boolean }>();
   const userId = user?.id;
   const publishCrumb = useCallback((crumb?: typeof resource) => {
@@ -62,23 +53,21 @@ export function AppShell({ children, countdownSlot, collaboration }: AppShellPro
     if (crumb && userId) rememberVisit(userId, location.pathname);
   }, [userId, location.pathname]);
 
+  useEffect(() => {
+    function dismiss(event: KeyboardEvent) {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+      if (sidebar.current?.matches(':hover, :focus-within')) setDismissed(true);
+    }
+    window.addEventListener('keydown', dismiss);
+    return () => window.removeEventListener('keydown', dismiss);
+  }, []);
+
   if (!user) return null;
 
   const navGroups = getNavGroupsForRole(user.global_role, collaboration);
-  const breadcrumb = user.global_role === 'student' && location.pathname.startsWith('/authoring/problems/')
-    ? resolveBreadcrumb('/') : resolveBreadcrumb(location.pathname);
+  const breadcrumb = resolveBreadcrumb(location.pathname, navGroups, !!resource);
   const roleLabelKey = `roles.${user.global_role}` as TranslationKey;
   const displayName = user.display_name || user.username;
-  const toggleLabel = t(expanded ? 'nav.collapse' : 'nav.expand');
-
-  function toggleSidebar() {
-    setExpanded(!expanded);
-    try {
-      window.localStorage.setItem(sidebarKey, String(!expanded));
-    } catch {
-      // Keep the current view usable when browser storage is disabled.
-    }
-  }
 
   async function handleLogout() {
     setLoggingOut(true);
@@ -93,15 +82,17 @@ export function AppShell({ children, countdownSlot, collaboration }: AppShellPro
   }
 
   return (
-    <div className="va-shell" data-compact={!expanded}>
-      <aside id="workspace-sidebar" className="va-sidebar" aria-label={t('brand.title')}>
-        <div className="va-brand">{t('brand.title')}</div>
+    <div className="va-shell">
+      <aside ref={sidebar} className="va-sidebar" aria-label={t('brand.title')} data-dismissed={dismissed || undefined}
+        onPointerEnter={() => setDismissed(false)} onFocus={() => setDismissed(false)}>
+        <div className="va-brand"><span>{t('brand.title')}</span></div>
         <nav className="va-nav">
           {navGroups.map((group) => (
-            <div key={group.id} className="va-nav-group">
-              <div className="va-nav-label">{t(group.labelKey)}</div>
+            <div key={group.id} className="va-nav-group" role="group" aria-label={t(group.labelKey)}>
+              <div className="va-nav-label" aria-hidden="true"><span>{t(group.labelKey)}</span></div>
               {group.items.map((item) => (
-                <NavLink key={item.id} to={item.to} className="va-nav-item" aria-label={t(item.labelKey)}>
+                <NavLink key={item.id} to={item.to} className="va-nav-item" aria-label={t(item.labelKey)}
+                  onClick={() => setDismissed(true)}>
                   <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                     strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                     <path d={navPaths[item.id]} />
@@ -112,7 +103,7 @@ export function AppShell({ children, countdownSlot, collaboration }: AppShellPro
             </div>
           ))}
         </nav>
-        <Menu side="right" label={<>@{user.username} · <span>{t(roleLabelKey)}</span></>} trigger={
+        <Menu key={location.key} side="right" label={<>@{user.username} · <span>{t(roleLabelKey)}</span></>} trigger={
           <button ref={avatar} type="button" className="va-account" data-testid="account-menu"
             aria-label={`${t('account.menu')} · ${displayName}`} title={`${t('account.menu')} · ${displayName}`}>
             <span className="va-avatar" aria-hidden="true">{displayName.match(/^./u)?.[0]}</span>
@@ -126,10 +117,9 @@ export function AppShell({ children, countdownSlot, collaboration }: AppShellPro
           </button>
         }>
           <MenuSeparator />
-          <MenuItem asChild><Link to="/profile#profile"><UserIcon />{t('account.profile')}</Link></MenuItem>
-          <MenuItem asChild><Link to="/profile#security"><ShieldIcon />{t('account.security')}</Link></MenuItem>
-          <MenuItem asChild><Link to="/profile#tokens"><KeyIcon />{t('account.tokens')}</Link></MenuItem>
-          <MenuItem asChild><Link to="/profile#preferences"><SunIcon />{t('account.preferences')}</Link></MenuItem>
+          {ACCOUNT_SECTIONS.map(({ id, to, labelKey, Icon }) => (
+            <MenuItem key={id} asChild><Link to={to}><Icon />{t(labelKey)}</Link></MenuItem>
+          ))}
           <MenuSeparator />
           <MenuItem danger onSelect={() => { setLogoutFailed(false); setConfirmLogout(true); }} data-testid="logout-button">
             <LogoutIcon />{t('topbar.signOut')}
@@ -143,26 +133,13 @@ export function AppShell({ children, countdownSlot, collaboration }: AppShellPro
 
       <div className="va-main">
         <header className="va-topbar">
-          <div className="va-location">
-            <button type="button" className="va-tool va-sidebar-toggle" aria-controls="workspace-sidebar"
-              aria-expanded={expanded} aria-label={toggleLabel} title={toggleLabel} onClick={toggleSidebar}>
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <rect x="2" y="4" width="20" height="16" rx="3" />
-                <path d="M9 4v16" />
-                <path d={expanded ? 'm17 9-3 3 3 3' : 'm14 9 3 3-3 3'} />
-              </svg>
-            </button>
-            <nav aria-label={t('home.breadcrumb')} className="va-crumbs">
-              {breadcrumb.groupLabelKey && <span>{t(breadcrumb.groupLabelKey)}</span>}
-              {resource && breadcrumb.parent && breadcrumb.itemLabelKey ? <>
-                <span><Link to={breadcrumb.parent}>{t(breadcrumb.itemLabelKey)}</Link></span>
-                <strong aria-current="page" title={resource.label} data-problem-code={resource.problemCode || undefined}>
-                  {resource.label}
-                </strong>
-              </> : <strong aria-current="page">{breadcrumb.itemLabelKey ? t(breadcrumb.itemLabelKey) : t('brand.title')}</strong>}
-            </nav>
-          </div>
+          <nav aria-label={t('home.breadcrumb')} className="va-crumbs">
+            {location.pathname !== '/' && <span><Link to="/">{t('home.title')}</Link></span>}
+            {breadcrumb.parent && <span><Link to={breadcrumb.parent.to}>{t(breadcrumb.parent.labelKey)}</Link></span>}
+            <strong aria-current="page" title={resource?.label} data-problem-code={resource?.problemCode || undefined}>
+              {resource?.label ?? t(breadcrumb.labelKey)}
+            </strong>
+          </nav>
           <div className="va-tools">
             {!countdown.active?.timed && countdownSlot == null && (
               <CommandPalette key={user.id + location.key} userId={user.id} role={user.global_role} />

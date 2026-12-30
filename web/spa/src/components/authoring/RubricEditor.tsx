@@ -24,6 +24,7 @@ export function RubricEditor({ grading, issues, onChange }: Props) {
   const drag = useRef<string | undefined>(undefined);
   const focus = useRef<string | undefined>(undefined);
   const root = useRef<HTMLDivElement>(null);
+  const addItem = useRef<HTMLButtonElement>(null);
   const id = useId();
   const byField = new Map(issues.map(issue => [issue.field, issue]));
   function hint(field: string) {
@@ -170,14 +171,14 @@ export function RubricEditor({ grading, issues, onChange }: Props) {
         </section>;
       })}
       <div className="subjective-row">
-        <button type="button" className="btn btn-sm" data-subjective-field="add-item" onClick={() => insert(items.length, newScoreItem())}>
+        <button ref={addItem} type="button" className="btn btn-sm" data-subjective-field="add-item" onClick={() => insert(items.length, newScoreItem())}>
           {t('authoring.subjective.addItem')}
         </button>
         {deleted && <button type="button" className="btn btn-sm" onClick={() => {
           insert(deleted.index, deleted.item);
           setDeleted(undefined);
         }}>{t('authoring.subjective.undoDelete')} {deleted.item.label}</button>}
-        {items.length > 0 && <RubricAction label={t('authoring.subjective.clearItems')}
+        {items.length > 0 && <RubricAction label={t('authoring.subjective.clearItems')} returnFocus={addItem}
           warning={t('authoring.subjective.confirmClear')} onApply={() => {
             setDeleted(undefined);
             setOpen(new Set());

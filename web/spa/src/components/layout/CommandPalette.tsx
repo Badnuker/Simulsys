@@ -7,6 +7,7 @@ import { SearchIcon } from '../icons/Icons';
 import { Dialog, DialogClose } from '../ui/Dialog';
 import { PersistentError } from '../ui/Feedback';
 import { useCommands } from './useCommands';
+import { matchesPageShortcut } from '../../utils/pageShortcut';
 
 interface Props {
   userId: string;
@@ -18,12 +19,7 @@ export function CommandPalette(props: Props) {
   const [open, setOpen] = useState(false);
   useLayoutEffect(() => {
     function onShortcut(event: KeyboardEvent) {
-      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat ||
-        event.altKey || event.shiftKey || event.ctrlKey === event.metaKey || event.key.toLowerCase() !== 'k') return;
-      if (event.target instanceof Element && event.target.closest(
-        'input, textarea, select, [contenteditable], [role="textbox"], [role="combobox"], .cm-editor, .monaco-editor',
-      )) return;
-      if (document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], dialog[open]')) return;
+      if (event.repeat || !matchesPageShortcut(event, 'k')) return;
       event.preventDefault();
       setOpen(true);
     }

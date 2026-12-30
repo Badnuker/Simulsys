@@ -6,7 +6,7 @@ import { Menu, MenuItem } from '../ui/Menu';
 interface Props {
   onClear: () => void;
   revision?: number;
-  member?: { id: string; number: number };
+  member?: { id: string; number: string };
 }
 
 export function SolveMenu({ onClear, revision, member }: Props) {

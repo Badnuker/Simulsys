@@ -44,6 +44,7 @@ export interface ObjectiveProblemWorkbenchProps {
   onTitleChange: (next: string) => void;
   onSlugChange: (next: string) => void;
   onVisibilityChange: (next: 'public' | 'private') => void;
+  onPropertiesDirtyChange?: (dirty: boolean) => void;
   onStatementChange: (next: string) => void;
   onConfigChange: (next: Record<string, unknown>) => void;
 }
@@ -70,6 +71,7 @@ export function ObjectiveProblemWorkbench({
   onTitleChange,
   onSlugChange,
   onVisibilityChange,
+  onPropertiesDirtyChange,
   onStatementChange,
   onConfigChange,
 }: ObjectiveProblemWorkbenchProps) {
@@ -372,7 +374,8 @@ export function ObjectiveProblemWorkbench({
                 </button>
               ))}
             </div>
-            <ProblemProperties slug={slug} visibility={visibility} onSlugChange={onSlugChange} onVisibilityChange={onVisibilityChange}>
+            <ProblemProperties slug={slug} visibility={visibility} onDirtyChange={onPropertiesDirtyChange}
+              onSlugChange={onSlugChange} onVisibilityChange={onVisibilityChange}>
               {() => <>
               <details style={{ minWidth: 0 }}>
                 <summary>{t('authoring.objective.debugConfigJson')}</summary>

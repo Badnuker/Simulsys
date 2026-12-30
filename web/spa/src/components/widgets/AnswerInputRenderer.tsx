@@ -70,7 +70,7 @@ export function AnswerSurface({
   const { t } = useLocale();
   return (
     <div className="answer-surface" style={{ display: 'flex', flexDirection: 'column', gap: '14px', minWidth: 0 }}>
-      {statementMd?.trim() && <SafeMarkdown content={statementMd} />}
+      {statementMd?.trim() && <SafeMarkdown statement content={statementMd} />}
       {children}
       {onClear && (
         <button

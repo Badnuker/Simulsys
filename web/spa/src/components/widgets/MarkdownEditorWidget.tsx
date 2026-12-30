@@ -96,7 +96,7 @@ export function MarkdownEditorWidget({
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
           <span
-            className={`badge mono ${issue ? 'badge-warn' : 'badge-ok'}`}
+            className={`badge mono ${issue ? 'badge-warn' : 'badge-answered'}`}
             data-testid="markdown-word-count"
           >
             {t('widgets.wordCount')}: {words}

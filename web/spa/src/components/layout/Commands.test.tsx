@@ -61,6 +61,13 @@ it('keeps the query on a session change, withholds other accounts’ results and
   expect(field).toHaveValue('seminar');
   expect(field).toHaveFocus();
 });
+it('opens the account section requested by keyboard rather than the profile overview', async () => {
+  const user = userEvent.setup();
+  mount();
+  await user.click(await screen.findByRole('button', { name: '快速查找' }));
+  await user.type(screen.getByRole('combobox'), '偏好设置{Enter}');
+  expect(await screen.findByText('/profile/preferences')).toBeVisible();
+});
 it('keeps the current results through late responses and navigates the chosen resource', async () => {
   const user = userEvent.setup();
   const old = deferredResponse();

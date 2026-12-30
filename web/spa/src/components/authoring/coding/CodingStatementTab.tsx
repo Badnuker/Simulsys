@@ -3,7 +3,6 @@ import { useLocale } from '../../../contexts/LocaleContext';
 import type { TranslationKey } from '../../../i18n';
 import type { OICodingConfig } from '../../../utils/codingAuthoring';
 import { composeStructuredStatement, type SamplePair, type StructuredStatement } from '../../../utils/codingStatement';
-import { CheckIcon, CopyIcon } from '../../icons/Icons';
 import { SafeMarkdown } from '../../widgets/SafeMarkdown';
 
 export interface CodingStatementTabProps {
@@ -39,7 +38,6 @@ export function CodingStatementTab({
 }: CodingStatementTabProps) {
   const { locale, t } = useLocale();
   const [statementMode, setStatementMode] = useState<'structured' | 'raw'>('structured');
-  const [copiedSampleId, setCopiedSampleId] = useState<string | null>(null);
 
   const updateStructured = (patch: Partial<StructuredStatement>) => {
     const next = { ...structuredStatement, ...patch };
@@ -193,21 +191,20 @@ export function CodingStatementTab({
                         {t('authoring.coding.removeSample')}
                       </button>
                     </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
-                      <textarea
-                        className="input mono"
-                        rows={3}
-                        placeholder={t('authoring.coding.sampleInputPlaceholder')}
-                        value={sample.input}
-                        onChange={(e) => updateSample(idx, { input: e.target.value })}
-                      />
-                      <textarea
-                        className="input mono"
-                        rows={3}
-                        placeholder={t('authoring.coding.sampleOutputPlaceholder')}
-                        value={sample.output}
-                        onChange={(e) => updateSample(idx, { output: e.target.value })}
-                      />
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '8px' }}>
+                      {(['input', 'output'] as const).map(kind => (
+                        <label key={kind} style={{ fontSize: '13px', color: 'var(--text-muted)' }}>
+                          {t(kind === 'input' ? 'authoring.coding.sampleInput' : 'authoring.coding.sampleOutput', { num: idx + 1 })}
+                          <textarea
+                            className="input mono"
+                            rows={3}
+                            spellCheck={false}
+                            wrap="off"
+                            value={sample[kind]}
+                            onChange={(e) => updateSample(idx, { [kind]: e.target.value })}
+                          />
+                        </label>
+                      ))}
                     </div>
                     <textarea
                       className="input"
@@ -276,36 +273,7 @@ export function CodingStatementTab({
             </div>
           </div>
 
-          <SafeMarkdown content={statementMd} />
-
-          {structuredStatement.samples.length > 0 && (
-            <div style={{ marginTop: '14px', paddingTop: '12px', borderTop: '1px dashed var(--border)' }}>
-              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                {structuredStatement.samples.map((s, idx) => {
-                  const isCopied = copiedSampleId === s.id;
-                  return (
-                    <button
-                      key={s.id}
-                      type="button"
-                      className="btn btn-xs"
-                      onClick={() => {
-                        void navigator.clipboard?.writeText(s.input);
-                        setCopiedSampleId(s.id);
-                        window.setTimeout(() => setCopiedSampleId(null), 1500);
-                      }}
-                    >
-                      {isCopied ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
-                      <span>
-                        {isCopied
-                          ? t('authoring.coding.copiedSampleInput', { num: idx + 1 })
-                          : t('authoring.coding.copySampleInput', { num: idx + 1 })}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
+          <SafeMarkdown statement content={statementMd} />
         </div>
       </section>
     </div>

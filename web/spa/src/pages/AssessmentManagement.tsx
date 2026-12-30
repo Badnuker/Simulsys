@@ -169,7 +169,7 @@ function PolicySheet(props: Props & { problems: ProblemSummary[]; editing: Asses
     }
     if (item) return run(async () => {
       const result = await assessmentsApi.updateItem(assessment.id, item.id, { policy_overrides: overrides });
-      setItems(prev => prev.map(row => row.id === item.id ? result.item : row));
+      setItems(prev => prev.map(row => row.id === item.id ? { ...row, policy_overrides: result.item.policy_overrides } : row));
     }, t('assessments.shufflePolicySaved'), onClose);
     return run(async () => {
       await assessmentsApi.addItem(assessment.id, { problem_id: String(data.get('problem')), max_points: Number(data.get('points')),

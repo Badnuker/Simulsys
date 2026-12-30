@@ -16,8 +16,6 @@
 }
 [data-solve-focus] .solve-heading { top: 0; }
 .solve-heading > div:empty { display: none; }
-.solve-items { display: flex; gap: 6px; overflow-x: auto; }
-.solve-items button { flex: none; }
 .solve-page { --solve-sticky-offset: 122px; }
 .solve-page[data-solve-focus] { --solve-sticky-offset: 62px; }
 .solve-page .group-question { scroll-margin-top: var(--solve-sticky-offset); }
@@ -28,7 +26,6 @@
     max-height: calc(100dvh - var(--solve-sticky-offset) - 16px);
   }
 }
-.solve-item-title { font-size: 17px; align-self: center; font-weight: 650; margin-right: 10px; overflow-wrap: anywhere; }
 .solve-page .va-subtabs { margin-bottom: 0; }
 .solve-heading > .ui-error { flex-basis: 100%; order: 1; }
 .solve-code, .solve-limits { color: var(--text-muted); font-size: 13px; }
@@ -83,6 +80,10 @@
 .code-wrap { display: flex; align-items: center; gap: 6px; color: var(--text-muted); font-size: 13px; cursor: pointer; }
 .code-wrap input { accent-color: var(--accent); }
 
+/* The answer sheet can leave less room than the outer workspace. */
+.solve-split[data-stacked] { flex: none; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; gap: 14px; }
+.solve-split[data-stacked] :is(.va-pane-locked, .va-pane-body) { overflow: visible; }
+.solve-split[data-stacked] .cm-host-wrap { flex-basis: max(280px, 50dvh); }
 @container workspace (width < 928px) {
   .solve-split, .solve-page .va-grid-sheet { flex: none; grid-template-rows: auto; }
   .solve-split { display: flex; flex-direction: column; gap: 14px; }

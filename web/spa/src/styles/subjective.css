@@ -49,6 +49,9 @@ body:has(.inline-member-editor[data-full="true"], .subjective-workspace[data-ful
 .answer-modes label:has(:checked) { border-color: var(--accent); color: var(--accent); }
 .answer-file-limits label { flex: 1 1 9rem; min-width: 0; }
 .subjective-title { flex: 1; min-width: 160px; }
+.subjective-title-controls { display: flex; flex-wrap: wrap; align-items: stretch; gap: 8px; margin-top: 4px; }
+.subjective-title-controls .input { flex: 1 1 10rem; }
+.subjective-title-controls .btn { max-width: 100%; white-space: normal; }
 .subjective-checks {
   display: flex;
   flex-wrap: wrap;
@@ -100,7 +103,23 @@ body:has(.review-workspace[data-full="true"]) { overflow: hidden; }
 .review-grid .subjective-pane > :not(.subjective-scroll) { flex-shrink: 0; }
 .review-grid .va-pane-foot, .review-grid .btn { white-space: normal; overflow-wrap: anywhere; }
 .review-grid .va-pane-foot { padding: 10px 12px; }
-.review-members { padding: 8px; max-height: 20vh; overflow: auto; }
+.review-grid .review-answer > .card-head { padding: 12px 16px; background: var(--accent-soft); border-color: var(--accent-border); }
+.review-answer > .card-head h2 { font-size: 18px; font-weight: 650; letter-spacing: -.02em; }
+.review-answer > .card-head .mono, .review-answer-meta, .review-response dt { color: var(--text-muted); font-size: 13px; }
+.review-members { padding: 8px; max-height: 18dvh; overflow: auto; border-bottom: 1px solid var(--border); }
+.review-paper.subjective-scroll { gap: 0; }
+.review-response { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin-block: 2px 20px; font-size: 16px; }
+.review-response .md-prose > :last-child, .review-response .answer-files ul { margin-bottom: 0; }
+.review-response .answer-files { background: var(--surface-subtle); padding: 4px 12px; border-radius: var(--radius-sm); font-size: 14px; }
+.review-response .alert { font-size: 14px; }
+.review-response dd { white-space: pre-wrap; }
+.review-reference { border-top: 1px solid var(--border); min-width: 0; }
+.review-reference > summary { padding-block: 12px; font-weight: 550; color: var(--text-muted); }
+.review-reference > summary:hover, .review-reference[open] > summary { color: var(--text); }
+.review-reference > summary span { margin-inline-start: 6px; font-size: 13px; font-weight: 400; color: var(--text-soft); }
+.review-question { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; padding-bottom: 14px; }
+.review-question .md-prose { font-size: 14px; }
+.review-question .md-prose > :last-child { margin-bottom: 0; }
 .review-queue { padding: 8px; gap: 8px; }
 .review-queue table { width: 100%; border-spacing: 0 4px; border-collapse: separate; }
 .review-queue td { border-radius: var(--radius-sm); padding: 8px; font-size: 13px; }

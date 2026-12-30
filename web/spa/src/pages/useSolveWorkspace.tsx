@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { flushSync } from 'react-dom';
 import { assessmentsApi } from '../api/assessments';
 import { ApiError } from '../api/client';
 import { problemsApi } from '../api/problems';
@@ -17,39 +18,40 @@ import type {
   ProblemSummary,
   SubmissionView,
 } from '../types/api';
-import { clearAnswerDraft, hasAnswerEdits, openAnswerDraft, saveAnswerDraft, type AnswerDraft, type DraftScope } from '../utils/answerDraft';
+import { clearAnswerDraft, hasAnswerEdits, openAnswerDraft, saveAnswerDraft, type AnswerDraft, type DraftScope, type StoredDraft, type UnsavedDrafts } from '../utils/answerDraft';
 import { isAnswerReady } from '../utils/answerReadiness';
 import { solveStatement } from '../utils/solveStatement';
-import { buildGroupSubmissionContent, buildInitialMemberAnswer, descriptorKey, groupAttachments, mergePreservedGroupAnswers, restoredFiles, submissionContent } from '../utils/groupSolving';
+import { buildGroupSubmissionContent, buildInitialMemberAnswer, descriptorKey, groupAttachments, memberAnswerProgress, mergePreservedGroupAnswers, restoredFiles, submissionContent } from '../utils/groupSolving';
 import { validateAgainstJsonSchema, type SchemaValidationError } from '../utils/jsonSchemaValidator';
 import { notePaperSource } from '../utils/latencyDiagnostics';
-import { isSubjectivePlugin } from '../utils/pluginPresentation';
-import { checkSubjectiveAnswer } from '../utils/subjectiveAnswer';
+import { isObjectivePlugin, isSubjectivePlugin } from '../utils/pluginPresentation';
+import { checkSubjectiveAnswer, type AnswerCheck } from '../utils/subjectiveAnswer';
+
+interface AnswerProgress {
+  answered: number;
+  gaps: { member?: number; text?: AnswerCheck; partial: boolean }[];
+}
 
 export interface PendingAnswer {
   key: string | null;
-  edits: AnswerDraft;
-  saved: boolean;
-  onSubmitted?: () => void;
+  stored: StoredDraft | null;
+  changed: boolean;
+  onSubmitted?: (submission: SubmissionView) => void;
   payload: () => AnswerPayload;
+  matches: (previous: AnswerPayload) => boolean;
+  progress: AnswerProgress;
 }
 
-export type DeadlineAnswer = () => Promise<PendingAnswer | 'failed'>;
+export type DeadlineAnswer = () => Promise<PendingAnswer | null>;
 
-// Manual and scheduled submissions share an attempt-scoped lock. Never erase a
-// newer edit or resubmit a saved answer another tab has already handed in.
-export async function submitAssessmentAnswer(assessmentId: string, itemId: string, attemptId: string | undefined,
-  pending: PendingAnswer, scheduled = false): Promise<CreateSubmissionResponse | undefined> {
-  const { key, edits, saved } = pending;
-  async function send() {
-    const stored = key && saved ? JSON.stringify(edits) : null;
-    if (scheduled && key && stored && localStorage.getItem(key) !== stored) return;
-    const result = await assessmentsApi.createSubmission(assessmentId, itemId, pending.payload(), attemptId);
-    if (key && stored) clearAnswerDraft(key, stored);
-    pending.onSubmitted?.();
-    return result;
-  }
-  return key && navigator.locks ? navigator.locks.request(key, send) : send();
+// Keep in-flight work across item switches, but never pin a failed read to a
+// draft. The next hand-in can retry without replaying any successful POST.
+export function restoreReader<T>(load: () => Promise<T | null>) {
+  let request: Promise<T | null> | undefined;
+  return () => request ??= load().catch(() => null).then(value => {
+    if (value === null) request = undefined;
+    return value;
+  });
 }
 
 const noAttachments: AnswerAttachment[] = [];
@@ -68,7 +70,7 @@ interface SolveInputs {
   target: SolveTarget;
   signal: AbortSignal;
   historyStatus: 'pending' | 'ready' | 'failed';
-  historyRequest?: Promise<AnswerHistory | null>;
+  readHistory?: () => Promise<AnswerHistory | null>;
   revision: ProblemRevisionPublic;
   problem: ProblemSummary | null;
   descriptor: PluginUIDescriptor | null;
@@ -85,11 +87,11 @@ export interface RecentPractice {
 }
 
 export async function loadAnswerHistory({ problemId, assessment, userId }: DraftScope, revisionId: string, signal: AbortSignal): Promise<AnswerHistory> {
-  const params = { problem_id: problemId, assessment_id: assessment?.assessmentId, limit: assessment ? 50 : 20 };
+  const params = { view: 'mine', problem_id: problemId, assessment_id: assessment?.assessmentId, limit: assessment ? 50 : 20 } as const;
   const history = await submissionsApi.list(params, signal);
   const rows = history.submissions ?? [];
   const submissions = assessment ? rows.filter(s => s.assessment_item_id === assessment.itemId) : rows;
-  // The list can include other users, items, revisions and attempts. A busy sibling
+  // The list can include other items, revisions and attempts. A busy sibling
   // can also push the last answer for this item beyond the first page.
   const matches = (s: SubmissionView) => userId && s.user_id === userId && s.problem_id === problemId &&
     s.problem_revision_id === revisionId && (s.assessment_id ?? undefined) === assessment?.assessmentId &&
@@ -105,11 +107,15 @@ export async function loadAnswerHistory({ problemId, assessment, userId }: Draft
   return { submissions, previous, nextCursor: history.next_cursor ?? null };
 }
 
+export async function loadAssessmentRevision(problemId: string, assessment: NonNullable<DraftScope['assessment']>, signal: AbortSignal) {
+  const { revision } = await assessmentsApi.getItemRevision(assessment.assessmentId, assessment.itemId, 'solve', signal);
+  return revision?.problem_id === problemId && revision.id === assessment.revisionId ? revision : null;
+}
+
 async function fetchSnapshot({ problemId, assessment }: SolveTarget, signal: AbortSignal) {
   if (assessment) {
-    const { revision } = await assessmentsApi.getItemRevision(assessment.assessmentId, assessment.itemId, 'solve', signal);
-    if (revision?.problem_id !== problemId || revision.id !== assessment.revisionId) return null;
-    return { problem: null, revision, controls: null };
+    const revision = await loadAssessmentRevision(problemId, assessment, signal);
+    return revision && { problem: null, revision, controls: null };
   }
   const { problem } = await problemsApi.getForSolve(problemId, signal);
   const revision = problem.latest_revision;
@@ -153,12 +159,56 @@ export async function fetchDescriptors(revision: ProblemRevisionPublic, signal: 
   return { descriptor: null, memberDescriptors };
 }
 
+// PostgreSQL can reorder object keys. Only built-in multiple selections
+// are sets; other plugins may assign meaning to array order.
+function sameJson(left: unknown, right: unknown, question?: Pick<ProblemRevisionPublic, 'plugin_id' | 'public_problem_config'>): boolean {
+  if (left === right) return true;
+  if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return false;
+  if (Array.isArray(left)) return Array.isArray(right) && left.length === right.length && left.every((v, i) => sameJson(v, right[i]));
+  if (Array.isArray(right)) return false;
+  const a = left as Record<string, unknown>;
+  const b = right as Record<string, unknown>;
+  for (const key of Object.keys(a)) {
+    const x = a[key];
+    const y = b[key];
+    if (key === 'selected_option_ids' && isObjectivePlugin(question?.plugin_id) && question?.public_problem_config?.kind === 'multi_choice' &&
+      Array.isArray(x) && Array.isArray(y)) {
+      if (x.length !== y.length || !x.every(id => y.includes(id)) || !y.every(id => x.includes(id))) return false;
+    } else if (!sameJson(x, y)) return false;
+  }
+  for (const key of Object.keys(b)) if (b[key] !== undefined && !Object.hasOwn(a, key)) return false;
+  return true;
+}
+
+function sameAnswer(revision: ProblemRevisionPublic, answer: AnswerPayload, previous: AnswerPayload) {
+  if (revision.problem_kind === 'group') {
+    for (const member of revision.group_members ?? []) {
+      if (!sameJson(answer.content[member.member_id], previous.content[member.member_id], member)) return false;
+    }
+  } else if (!sameJson(answer.content, previous.content, revision)) return false;
+  const files = answer.attachments ?? noAttachments;
+  const prior = previous.attachments ?? noAttachments;
+  // A new upload reference for the same named file is not a new answer.
+  return files.length === prior.length && files.every((file, i) => {
+    const other = prior[i];
+    return file.member_id === other.member_id && file.sha256 === other.sha256 && file.name === other.name &&
+      file.size_bytes === other.size_bytes && file.label === other.label;
+  });
+}
+
+interface ResolvedAnswer extends Pick<PendingAnswer, 'payload' | 'matches'> {
+  group: { answers: Record<string, Record<string, unknown>> } | null;
+  changed: () => boolean;
+  progress: () => AnswerProgress;
+}
+
 // Only edits belong in storage. Resolve the same inherited answers, explicit
 // clears and template defaults for the editor and for unattended hand-in.
 export function resolveAnswer(
-  { revision, descriptor, memberDescriptors }: Omit<Paper, 'problem'>,
+  paper: Omit<Paper, 'problem'>,
   draft: AnswerDraft, previous?: AnswerPayload, inheritedFiles = restoredFiles(previous?.attachments),
 ) {
+  const { revision, descriptor, memberDescriptors } = paper;
   const members = revision.group_members ?? [];
   const group = revision.problem_kind === 'group'
     ? mergePreservedGroupAnswers(members, draft.group ?? null, previous?.content, memberDescriptors) : null;
@@ -166,15 +216,42 @@ export function resolveAnswer(
   const content = draft.content ?? previous?.content ?? initial;
   const attachments = draft.attachments ?? previous?.attachments ?? noAttachments;
   const files = draft.group?.files ? { ...inheritedFiles, ...draft.group.files } : inheritedFiles;
-  const payload = (): AnswerPayload => ({
+  let snapshot: AnswerPayload | undefined;
+  const payload = (): AnswerPayload => snapshot ??= {
     schema_version: '1',
     content: group ? buildGroupSubmissionContent(members, group.answers, memberDescriptors, files) : submissionContent(revision, content),
     attachments: group ? groupAttachments(members, files) : attachments,
+  };
+  const matches = (prior: AnswerPayload) => sameAnswer(revision, payload(), prior);
+  // Empty members (including untouched templates) are omitted from a group payload.
+  let dirty: boolean | undefined;
+  const changed = () => dirty ??= hasAnswerEdits(draft) && !matches(previous ?? {
+    schema_version: '1', content: group ? initial : submissionContent(revision, initial),
   });
-  return { initial, content, group, files, attachments, payload };
+  let measured: AnswerProgress | undefined;
+  const progress = () => measured ??= answerProgress(paper, { content, group, files, attachments });
+  return { initial, content, group, files, attachments, payload, changed, matches, progress };
 }
 
-function inputsReady({ revision, descriptor, memberDescriptors }: Paper) {
+function answerProgress(paper: Omit<Paper, 'problem'>, answer: {
+  group: { answers: Record<string, Record<string, unknown>> } | null;
+  files: Record<string, AnswerAttachment[]>;
+  content: Record<string, unknown>;
+  attachments: AnswerAttachment[];
+}): AnswerProgress {
+  const { revision, descriptor, memberDescriptors } = paper;
+  const rows = answer.group ? (revision.group_members ?? []).map(member => {
+    const id = member.member_id;
+    return memberAnswerProgress(member, answer.group?.answers[id],
+      memberDescriptors[descriptorKey(member.plugin_id, member.plugin_version)], !!answer.files[id]?.length);
+  }) : [memberAnswerProgress(revision, answer.content, descriptor, !!answer.attachments.length)];
+  const gaps = rows.flatMap((row, index) => row.total > 0 && row.answered === row.total && !row.text?.issue ? [] : [{
+    member: answer.group ? index + 1 : undefined, text: row.text, partial: row.answered > 0,
+  }]);
+  return { answered: rows.length - gaps.length, gaps };
+}
+
+export function inputsReady({ revision, descriptor, memberDescriptors }: Omit<Paper, 'problem'>) {
   if (revision.problem_kind !== 'group') {
     return isAnswerReady(revision.plugin_id, descriptor, revision.public_problem_config, revision.statement_md);
   }
@@ -185,11 +262,15 @@ function inputsReady({ revision, descriptor, memberDescriptors }: Paper) {
   );
 }
 
-function validateAnswer(inputs: SolveInputs, content: Record<string, unknown>) {
-  const { descriptor, revision } = inputs;
+function validateContent(revision: Pick<ProblemRevisionPublic, 'public_problem_config'>, descriptor: PluginUIDescriptor | null, content: Record<string, unknown>) {
   const errors = validateAgainstJsonSchema(descriptor?.answer_payload_schema, content);
   const spec = descriptor?.ui_schema?.answer_input;
   if (spec?.widget === 'code_editor') {
+    const source = spec.code_field || 'source_code';
+    const code = content[source];
+    if ((typeof code !== 'string' || !code.trim()) && !errors.some(error => error.field === source)) {
+      errors.push({ field: source, path: `/${source}`, message: 'must not be blank', keyword: 'minLength' });
+    }
     const field = spec.language_field || 'language';
     const allowed = extractAllowedLanguages(descriptor?.ui_schema, revision.public_problem_config);
     const chosen = content[field];
@@ -200,13 +281,42 @@ function validateAnswer(inputs: SolveInputs, content: Record<string, unknown>) {
   return errors;
 }
 
+function validateAnswer({ revision, descriptor, memberDescriptors }: Omit<Paper, 'problem'>, answer: ResolvedAnswer) {
+  if (!answer.group) return validateContent(revision, descriptor, answer.payload().content);
+  const { content } = answer.payload();
+  for (const member of revision.group_members ?? []) {
+    const id = member.member_id;
+    if (!Object.hasOwn(content, id)) continue;
+    const control = memberDescriptors[descriptorKey(member.plugin_id, member.plugin_version)];
+    const errors = validateContent(member, control, submissionContent(member, answer.group.answers[id]));
+    if (errors.length) return errors.map(error => ({ ...error, path: `/${id}${error.path}` }));
+  }
+  return [];
+}
+
+export function preparePendingAnswer(
+  paper: Omit<Paper, 'problem'>, answer: ResolvedAnswer,
+  draft: Pick<PendingAnswer, 'key' | 'stored' | 'onSubmitted'>,
+  onInvalid?: (errors: SchemaValidationError[]) => void,
+): PendingAnswer | null {
+  const changed = answer.changed();
+  if (changed) {
+    const errors = validateAnswer(paper, answer);
+    if (errors.length) {
+      onInvalid?.(errors);
+      return null;
+    }
+  }
+  return { ...draft, changed, payload: answer.payload, matches: answer.matches, progress: answer.progress() };
+}
+
 // A target is stable until the user, problem, assessment item or attempt changes. Only an
 // initial load reads drafts/history. A retry replaces inputs, never the user's live work.
-export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) {
+export function useSolveWorkspace(target: SolveTarget | null, readOnly = false, drafts?: UnsavedDrafts) {
   const { t } = useLocale();
   // A cached paper can be replaced without changing the route. Keep the synchronous edit
   // snapshot bound to that publication; plugin content and files can change in one event.
-  const active = useRef<{ revisionId: string; key: string | null; edits: AnswerDraft; saved: AnswerDraft | null } | null>(null);
+  const active = useRef<{ revisionId: string; key: string | null; edits: AnswerDraft; stored: StoredDraft | null } | null>(null);
   const pending = useRef(new Set<string>());
   const [inputs, setInputs] = useState<SolveInputs | null>(null);
   const [failure, setFailure] = useState<{ target: SolveTarget; cause?: unknown } | null>(null);
@@ -218,8 +328,8 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
   const [draft, setDraft] = useState<AnswerDraft>({});
   const [saveState, setSaveState] = useState<'none' | 'saved' | 'failed'>('none');
   // A failed write must not lose an item's answer when switching questions in this attempt.
-  const unsaved = useRef<Map<string, { edits: AnswerDraft; saved: AnswerDraft | null }> | null>(null);
-  useUnsavedChanges(saveState === 'failed' || !!unsaved.current?.size);
+  const [unsaved] = useState<UnsavedDrafts>(() => drafts ?? new Map());
+  useUnsavedChanges(saveState === 'failed' || unsaved.size > 0);
   const [resetKey, setResetKey] = useState(0);
   const [validationErrors, setValidationErrors] = useState<SchemaValidationError[]>([]);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -231,8 +341,10 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
     if (signal.aborted) return;
     setSubmissions(history?.submissions ?? []);
     setNextCursor(history?.nextCursor ?? null);
-    setInputs(loaded => loaded && { ...loaded, previous: history?.previous, historyRequest: undefined,
-      historyStatus: history ? 'ready' : 'failed' });
+    setInputs(loaded => loaded && {
+      ...loaded, previous: history?.previous, readHistory: history ? undefined : loaded.readHistory,
+      historyStatus: history ? 'ready' : 'failed'
+    });
   }
 
   useEffect(() => {
@@ -251,17 +363,15 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
     setSubmitError(null);
     setValidationErrors([]);
     const historyController = current.assessment?.attemptId ? new AbortController() : null;
-    function show(paper: Paper, cached = false, historyRequest?: SolveInputs['historyRequest']) {
+    function show(paper: Paper, cached = false, readHistory?: SolveInputs['readHistory']) {
       notePaperSource(cached);
       if (active.current?.revisionId !== paper.revision.id) {
-        const { key, edits } = openAnswerDraft(current, paper.revision);
-        const pendingDraft = key ? unsaved.current?.get(key) : undefined;
-        active.current = { revisionId: paper.revision.id, key, edits: pendingDraft?.edits ?? edits ?? {},
-          saved: pendingDraft ? pendingDraft.saved : edits };
+        const { key, edits, stored } = openAnswerDraft(current, paper.revision, unsaved);
+        active.current = { revisionId: paper.revision.id, key, edits: edits ?? {}, stored };
         setDraft(active.current.edits);
-        setSaveState(pendingDraft ? 'failed' : edits ? 'saved' : 'none');
+        setSaveState((key && unsaved.has(key)) || (stored && stored.key !== key) ? 'failed' : edits ? 'saved' : 'none');
       }
-      setInputs({ target: current, signal, ...paper, historyStatus: 'pending', historyRequest });
+      setInputs({ target: current, signal, ...paper, historyStatus: 'pending', readHistory });
     }
 
     async function load() {
@@ -285,13 +395,13 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
         return;
       }
       const { revision, problem } = snapshot;
-      const historySignal = historyController
-        ? AbortSignal.any([historyController.signal, AbortSignal.timeout(15_000)]) : readSignal;
-      const historyRequest = loadAnswerHistory(current, revision.id, historySignal).catch(() => null);
+      const readHistory = restoreReader(() => loadAnswerHistory(current, revision.id,
+        AbortSignal.any([historyController?.signal ?? signal, AbortSignal.timeout(15_000)])));
+      const historyRequest = readHistory();
       const controls = snapshot.controls ?? await fetchDescriptors(revision, readSignal);
       if (signal.aborted) return;
       const paper = { revision, problem, ...controls };
-      show(paper, false, historyRequest);
+      show(paper, false, readHistory);
       if (recent && userId && inputsReady(paper)) recent.current = { userId, paper, confirmedUntil: 0 };
 
       // History is not needed to display or edit the paper. Finish restoring untouched
@@ -319,6 +429,23 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
   const inheritedFiles = useMemo(() => restoredFiles(inputs?.previous?.answer_payload?.attachments), [inputs?.previous]);
   const answer = useMemo(() => inputs && resolveAnswer(inputs, draft, inputs.previous?.answer_payload, inheritedFiles),
     [inputs, draft, inheritedFiles]);
+  // Without history an apparent initial value can still be an explicit clear.
+  const changed = !!target?.assessment && !!answer && (inputs?.historyStatus !== 'ready' || !ready ? hasAnswerEdits(draft) : answer.changed());
+  useEffect(() => {
+    // The last successful write may still contain B when a revert to the
+    // submitted A fails to save. Don't resurrect B on reload or item switch.
+    const session = active.current;
+    if (!target?.assessment || !session?.key || session.edits !== draft || inputs?.historyStatus !== 'ready' ||
+      changed || !hasAnswerEdits(draft)) return;
+    const flagged = draft.group?.flagged.length;
+    if (flagged && saveState !== 'failed') return;
+    if (session.stored) clearAnswerDraft(session.stored);
+    session.stored = null;
+    if (!flagged) {
+      unsaved.delete(session.key);
+      setSaveState('none');
+    }
+  }, [target, inputs, changed, draft, saveState]);
   const history = { submissions, setSubmissions, nextCursor, setNextCursor };
   const reload = () => setReloadCount((n) => n + 1);
   if (!target || !inputs || !answer || inputs.target !== target) {
@@ -337,7 +464,7 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
   const isGroup = revision.problem_kind === 'group';
   const members = revision.group_members ?? [];
   const inline = descriptor?.ui_schema?.answer_input?.workspace_layout === 'inline_sheet';
-  const { initial, content, group, files, attachments } = answer;
+  const { initial, content, group, files, attachments, payload } = answer;
   const locked = readOnly || submitting;
   // Pre-start edits are local only. The server binds uploads and submissions to an existing attempt.
   const canSend = !assessment || !!assessment.attemptId;
@@ -348,11 +475,9 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
   }
 
   function retryHistory() {
-    if (!target || inputs?.historyStatus !== 'failed' || !currentPaper()) return;
-    const readSignal = assessment?.attemptId ? AbortSignal.timeout(15_000) : AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
-    const historyRequest = loadAnswerHistory(target, revision.id, readSignal).catch(() => null);
-    setInputs(current => current && { ...current, historyStatus: 'pending', historyRequest });
-    void restoreHistory(historyRequest, signal);
+    if (!inputs?.readHistory || inputs.historyStatus !== 'failed' || !currentPaper()) return;
+    setInputs(current => current && { ...current, historyStatus: 'pending' });
+    void restoreHistory(inputs.readHistory(), signal);
   }
 
   async function retry(memberId?: string) {
@@ -406,12 +531,13 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
   function saveDraft() {
     const session = currentPaper();
     if (!session?.key) return;
-    if (saveAnswerDraft(session.key, session.edits)) {
-      session.saved = session.edits;
-      unsaved.current?.delete(session.key);
+    const stored = saveAnswerDraft(session.key, session.edits, session.stored);
+    if (stored) {
+      session.stored = stored;
+      unsaved.delete(session.key);
       setSaveState('saved');
     } else {
-      (unsaved.current ??= new Map()).set(session.key, { edits: session.edits, saved: session.saved });
+      unsaved.set(session.key, { edits: session.edits, stored: session.stored });
       setSaveState('failed');
     }
   }
@@ -426,30 +552,52 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
   }
 
   const key = active.current?.key;
-  const pendingAnswer: PendingAnswer = {
-    key: key ?? null, edits: draft, saved: saveState === 'saved',
-    onSubmitted: () => {
-      const failed = key && unsaved.current?.get(key);
-      if (!failed || failed.edits !== draft) return;
-      // Remove only the older persisted copy that this edit replaced, not another tab's work.
-      if (failed.saved) clearAnswerDraft(key, JSON.stringify(failed.saved));
-      unsaved.current?.delete(key);
-      if (active.current?.edits === draft) setSaveState('none');
-    },
-    payload: answer.payload,
+  const stored = active.current?.stored ?? null;
+
+  const prepareAnswer: DeadlineAnswer = async () => {
+    // Switching items cancels the old editor's uploads, not its saved text.
+    if (uploading && currentPaper()) return null;
+    let paper = inputs;
+    if (!ready) {
+      const retrySignal = AbortSignal.timeout(15_000);
+      const snapshot = await fetchSnapshot(inputs.target, retrySignal);
+      if (!snapshot) return null;
+      paper = { ...inputs, revision: snapshot.revision, ...await fetchDescriptors(snapshot.revision, retrySignal) };
+      if (!inputsReady(paper)) return null;
+    }
+    let restored = answer;
+    if (inputs.historyStatus !== 'ready') {
+      const request = inputs.readHistory?.();
+      if (!request) return null;
+      if (inputs.historyStatus === 'failed' && currentPaper()) void restoreHistory(request, signal);
+      const history = await request;
+      if (!history) return null;
+      restored = resolveAnswer(paper, draft, history.previous?.answer_payload);
+    } else if (!ready) restored = resolveAnswer(paper, draft, previous?.answer_payload);
+    return preparePendingAnswer(paper, restored, {
+      key: key ?? null, stored,
+      onSubmitted: submission => {
+        if (key && unsaved.get(key)?.edits === draft) unsaved.delete(key);
+        const session = currentPaper();
+        if (session && session.edits === draft) acceptSubmission(session, submission);
+      },
+    }, errors => { if (currentPaper()) setValidationErrors(errors); });
   };
 
-  const prepareDeadlineAnswer: DeadlineAnswer = async () => {
-    if (inputs.historyStatus === 'ready') return pendingAnswer;
-    const history = await inputs.historyRequest;
-    if (!history) return 'failed';
-    return { ...pendingAnswer, payload: resolveAnswer(inputs, draft, history.previous?.answer_payload).payload };
-  };
+  function acceptSubmission(session: NonNullable<typeof active.current>, submission: SubmissionView) {
+    const submitted = { ...submission, answer_payload: submission.answer_payload ?? payload() };
+    session.edits = group ? { group: { answers: {}, flagged: group.flagged } } : {};
+    setDraft(session.edits);
+    session.stored = null;
+    setSaveState('none');
+    setSubmissions(prev => [submitted, ...prev]);
+    setInputs(loaded => loaded && { ...loaded, previous: submitted, historyStatus: 'ready' });
+  }
 
   async function submit(onSuccess: (response: CreateSubmissionResponse) => void, onInvalid?: () => void) {
-    if (!canSubmit || !inputs || !currentPaper()) return;
+    if (assessment || !canSubmit || !inputs || !answer || !currentPaper()) return;
     setSubmitError(null);
-    if (!assessment && group) {
+    if (group) {
       for (const member of members) {
         if (!isSubjectivePlugin(member.plugin_id)) continue;
         const answer = group.answers[member.member_id];
@@ -462,34 +610,26 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
         }
       }
     }
-    if (!isGroup) {
-      const errors = validateAnswer(inputs, content);
-      if (!assessment && isSubjectivePlugin(revision.plugin_id)) {
-        const { issue } = checkSubjectiveAnswer(revision.public_problem_config, content.text, !!attachments.length, content.inline_images);
-        if (issue) errors.push({ field: 'text', path: '/text', message: t(issue), keyword: 'completeness' });
-      }
-      setValidationErrors(errors);
-      if (errors.length) {
-        onInvalid?.();
-        return;
-      }
+    const errors = validateAnswer(inputs, answer);
+    if (!isGroup && isSubjectivePlugin(revision.plugin_id)) {
+      const { issue } = checkSubjectiveAnswer(revision.public_problem_config, content.text, !!attachments.length, content.inline_images);
+      if (issue) errors.push({ field: 'text', path: '/text', message: t(issue), keyword: 'completeness' });
+    }
+    setValidationErrors(errors);
+    if (errors.length) {
+      onInvalid?.();
+      return;
     }
     setSubmitting(true);
     try {
-      const result = assessment
-        ? await submitAssessmentAnswer(assessment.assessmentId, assessment.itemId, assessment.attemptId, pendingAnswer)
-        : await submissionsApi.createFreePractice(problemId, pendingAnswer.payload(), revision.id);
+      const result = await submissionsApi.createFreePractice(problemId, payload(), revision.id);
       const session = currentPaper();
-      if (!session || !result || session.edits !== pendingAnswer.edits) return;
-      if (!assessment && session.key) clearAnswerDraft(session.key);
-      const submitted = { ...result.submission, answer_payload: result.submission.answer_payload ?? pendingAnswer.payload() };
-      session.edits = group ? { group: { answers: {}, flagged: group.flagged } } : {};
-      setDraft(session.edits);
-      session.saved = null;
-      if (!assessment && session.key) unsaved.current?.delete(session.key);
-      setSaveState('none');
-      setSubmissions((prev) => [submitted, ...prev]);
-      setInputs((loaded) => loaded && { ...loaded, previous: submitted, historyStatus: 'ready' });
+      if (!session || session.edits !== draft) return;
+      if (session.stored) clearAnswerDraft(session.stored);
+      if (session.key) unsaved.delete(session.key);
+      // The success callback can navigate immediately. Release the failed-write guard first.
+      if (saveState === 'failed') flushSync(() => acceptSubmission(session, result.submission));
+      else acceptSubmission(session, result.submission);
       onSuccess(result);
     } catch (err) {
       if (currentPaper()) setSubmitError(err instanceof Error ? err.message : t('common.unknownError'));
@@ -520,9 +660,8 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
       edit({ content: isSubjectivePlugin(revision.plugin_id) ? { text: '' } : initial, attachments: [] });
       setResetKey(key => key + 1);
     },
-    deadlineAnswer: assessment && !submitting && hasAnswerEdits(draft) &&
-      (isSubjectivePlugin(revision.plugin_id) || members.some(member => isSubjectivePlugin(member.plugin_id)))
-      ? prepareDeadlineAnswer : null,
+    pendingAnswer: changed ? prepareAnswer : null,
+    progress: assessment ? answer.progress() : { answered: 0, gaps: [] },
     answerProps: {
       ...shared,
       descriptor,
@@ -576,7 +715,8 @@ export function useSolveWorkspace(target: SolveTarget | null, readOnly = false) 
 }
 
 export interface SolveWorkspace extends Omit<SolveInputs, 'target'> {
-  deadlineAnswer: DeadlineAnswer | null;
+  pendingAnswer: DeadlineAnswer | null;
+  progress: PendingAnswer['progress'];
   inline: boolean;
   ready: boolean;
   canSubmit: boolean;
@@ -596,7 +736,7 @@ export interface SolveWorkspace extends Omit<SolveInputs, 'target'> {
   groupProps: Omit<ProblemGroupSolverProps, 'onSubmitGroup'>;
 }
 
-export function SolveUnavailable({ workspace, submitTestId }: { workspace: SolveWorkspace; submitTestId: string }) {
+export function SolveUnavailable({ workspace, submitTestId }: { workspace: SolveWorkspace; submitTestId?: string }) {
   const { t } = useLocale();
   return (
     <div className="card card-pad">
@@ -607,9 +747,9 @@ export function SolveUnavailable({ workspace, submitTestId }: { workspace: Solve
           {t(workspace.retrying ? 'common.loading' : 'common.retry')}
         </button>
       </div>
-      <button type="button" className="btn btn-primary" data-testid={submitTestId} disabled>
+      {submitTestId && <button type="button" className="btn btn-primary" data-testid={submitTestId} disabled>
         {t('problems.submitAnswer')}
-      </button>
+      </button>}
     </div>
   );
 }

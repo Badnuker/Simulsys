@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { RubricAction } from './RubricAction';
 import { useLocale } from '../../contexts/LocaleContext';
 import type { ScoringLevel, SubjectiveRubricItem } from '../../types/api';
@@ -18,6 +18,7 @@ export function ScoringLevelsEditor({ item, index, issues, onChange }: Props) {
   const [deleted, setDeleted] = useState<{ level: ScoringLevel; row: number }>();
   const levels = item.levels_enabled && item.levels ? orderedLevels(item.levels) : [];
   const addField = `add-level-${index}`;
+  const addLevel = useRef<HTMLButtonElement>(null);
   function hint(field: string) {
     const issue = issues.get(field);
     return issue && <small id={id + field} className="subjective-error">{t(issue.message)}</small>;
@@ -87,7 +88,7 @@ export function ScoringLevelsEditor({ item, index, issues, onChange }: Props) {
       })}
       {hint(addField)}
       <div className="subjective-row">
-        <button type="button" className="btn btn-xs" data-subjective-field={addField}
+        <button ref={addLevel} type="button" className="btn btn-xs" data-subjective-field={addField}
           onClick={() => onChange({ levels: [...levels, newLevel()] })}>{t('authoring.subjective.addLevel')}</button>
         {deleted && <button type="button" className="btn btn-xs" onClick={() => {
           const next = levels.slice();
@@ -95,7 +96,7 @@ export function ScoringLevelsEditor({ item, index, issues, onChange }: Props) {
           onChange({ levels: next.sort(descendingScore) });
           setDeleted(undefined);
         }}>{t('authoring.subjective.undoDelete')} {deleted.level.label}</button>}
-        {levels.length > 0 && <RubricAction compact label={t('authoring.subjective.clearLevels')}
+        {levels.length > 0 && <RubricAction compact label={t('authoring.subjective.clearLevels')} returnFocus={addLevel}
           warning={t('authoring.subjective.confirmClearLevels')} onApply={() => {
             setDeleted(undefined);
             onChange({ levels: [] });

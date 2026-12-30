@@ -1,6 +1,14 @@
 import type { AssessmentCollaboration } from '../../api/assessments';
 import type { TranslationKey } from '../../i18n';
 import type { GlobalRole } from '../../types/api';
+import { KeyIcon, ShieldIcon, SunIcon, UserIcon } from '../icons/Icons';
+
+export const ACCOUNT_SECTIONS = [
+  { id: 'profile', to: '/profile', labelKey: 'account.profile', Icon: UserIcon },
+  { id: 'security', to: '/profile/security', labelKey: 'account.security', Icon: ShieldIcon },
+  { id: 'tokens', to: '/profile/tokens', labelKey: 'account.tokens', Icon: KeyIcon },
+  { id: 'preferences', to: '/profile/preferences', labelKey: 'account.preferences', Icon: SunIcon },
+] as const;
 
 export interface NavItemDef {
   collaboration?: keyof AssessmentCollaboration;
@@ -81,19 +89,25 @@ export function getNavGroupsForRole(role: GlobalRole, collaboration?: Assessment
   })).filter(group => group.items.length > 0);
 }
 
-export function resolveBreadcrumb(pathname: string): {
-  groupLabelKey: TranslationKey | null;
-  itemLabelKey: TranslationKey | null;
-  parent?: string;
+export function resolveBreadcrumb(pathname: string, groups: NavGroupDef[], hasResource: boolean): {
+  labelKey: TranslationKey;
+  parent?: Pick<NavItemDef, 'to' | 'labelKey'>;
 } {
-  if (pathname === '/profile') return { groupLabelKey: null, itemLabelKey: 'nav.items.profile' };
-  if (pathname === '/admin/plugins') pathname = '/admin/nodes';
+  const path = pathname.replace(/\/+$/, '').toLowerCase() || '/';
+  const account = ACCOUNT_SECTIONS.find(section => section.to === path);
+  if (account) return {
+    labelKey: account.labelKey,
+    parent: account.id === 'profile' ? undefined : { to: '/profile', labelKey: 'nav.items.profile' },
+  };
   for (const group of NAV_GROUPS) {
     for (const item of group.items) {
-      if (pathname === item.to || pathname.startsWith(`${item.to}/`)) {
-        return { groupLabelKey: group.labelKey, itemLabelKey: item.labelKey, parent: item.to };
+      if (path === item.to || path.startsWith(`${item.to}/`) ||
+          (path === '/admin/plugins' && item.to === '/admin/nodes')) {
+        // A collaborator may open a resource without having access to its collection.
+        const linkParent = hasResource && groups.some(group => group.items.includes(item));
+        return { labelKey: item.labelKey, parent: linkParent ? item : undefined };
       }
     }
   }
-  return { groupLabelKey: null, itemLabelKey: null };
+  return { labelKey: 'common.accessDeniedTitle' };
 }

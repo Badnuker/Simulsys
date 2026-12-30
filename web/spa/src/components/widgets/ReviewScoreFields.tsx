@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
-import { useLocale } from '../../contexts/LocaleContext';
-import type { ManualGrading, ReviewKind } from '../../types/api';
+import { useLocale, type LocaleContextValue } from '../../contexts/LocaleContext';
+import type { ManualGrading, MemberEvaluationView, ReviewKind } from '../../types/api';
+import { formatScaledScore } from '../../utils/format';
 import { type ReviewScoreDraft, type ReviewScoreResult } from '../../utils/reviewValidation';
 import { orderedLevels } from '../../utils/rubric';
 import { validPoints } from '../../utils/subjectiveAuthoring';
@@ -15,6 +16,18 @@ interface Props {
   draft: ReviewScoreDraft;
   result: ReviewScoreResult;
   onChange: (draft: ReviewScoreDraft) => void;
+}
+
+export function reviewSubmissionDescription(t: LocaleContextValue['t'], { submissionId, member, grading, result, points, waive }:
+  Pick<Props, 'grading' | 'result' | 'points'> & { submissionId: string; member?: MemberEvaluationView; waive?: boolean }) {
+  const scaled = formatScaledScore(result.rate, points);
+  const details = [
+    member && `${t('groupReport.targetMemberLabel')}: ${member.title} (${member.member_id})`,
+    `${t(grading?.mode ? 'review.internalScore' : 'review.normalizedScoreLabel')}: ${result.sum} / ${result.maximum}`,
+    scaled && `${t('review.scaled')}: ${scaled}`,
+    waive && t('review.waiveLatePenaltyLabel'),
+  ].filter(Boolean).join(' · ');
+  return t('review.submitRisk', { id: submissionId, details });
 }
 
 export function ReviewGuidance({ grading }: Pick<Props, 'grading'>) {
@@ -108,8 +121,8 @@ export function ReviewScoreFields({ grading, kind, points, disabled, draft, resu
 
 function ScaledScore({ result, points }: Pick<Props, 'result' | 'points'>) {
   const { t } = useLocale();
-  if (result.rate == null || points == null) return null;
-  return <output>{t('review.scaled')}: {Number((result.rate * points).toFixed(2))} / {points}</output>;
+  const scaled = formatScaledScore(result.rate, points);
+  return scaled == null ? null : <output>{t('review.scaled')}: {scaled}</output>;
 }
 
 export function ReviewScoreSummary({ result, grading, points, disabled, locate }:

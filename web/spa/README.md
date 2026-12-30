@@ -12,6 +12,15 @@ Offline self-contained React 19 + TypeScript + Vite + Tailwind CSS frontend embe
 
 Build the SPA before compiling `simulsys-panel`. Go embeds the contents of `internal/panel/webui/dist/` at compile time. Without a frontend build the server provides the API and a fallback page.
 
+## Interface design review
+
+- Give each view a distinct task and each action one clear entry point. A graded paper shows the results selected by the scoring policy; submission history lists attempts and filters by question.
+- Put the primary content first: the answer and attachments when grading, the prompt and input when solving. Keep controls near their targets, align related fields and buttons, and open simple properties in place.
+- Size controls to content, not to leftover space. Use spacing, alignment and type before adding a border. Short true/false options sit side by side without a nested card; keep the entire label clickable and keyboard focus visible. Allow longer content to wrap.
+- Keep numbering and progress consistent across the paper, answer sheet and confirmation. Count leaf questions once. Distinguish filled (blue), submitted and correct with more than color; never present withheld scores as zero.
+- Show read-only preview or the action required to start before a user tries to submit. Preserve server-side authorization. Prefer precise labels over explanatory subtitles; retain constraints, risks, recovery instructions and accessible names.
+- Check both languages and themes with mouse and keyboard, including narrow and short desktop windows. Check that overlays dismiss, focus returns and unsaved work survives cancellation or failure.
+
 ## Account and workspace interactions
 
 Use the host components in `src/components/ui/`. They use the existing theme and locale providers; Radix Dialog and Dropdown Menu are bundled locally with their MIT notice.

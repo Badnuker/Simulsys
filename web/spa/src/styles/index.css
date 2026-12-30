@@ -10,6 +10,7 @@
 @import './catalog.css';
 @import './group-solving.css';
 @import './solve.css';
+@import './exam.css';
 @import './subjective.css';
 @import './attachment-viewer.css';
 
@@ -349,6 +350,49 @@ pre,
   background: transparent;
   border: 0;
   padding: 0;
+}
+
+.statement-samples {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 198px), 1fr));
+  gap: 10px;
+  margin: 1em 0;
+}
+
+.statement-sample {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+  font-size: 13px;
+}
+
+.statement-sample-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+}
+
+.statement-sample pre {
+  margin: 0;
+  padding: 10px 12px;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--mono);
+  white-space: pre;
+  word-break: normal;
+  user-select: text;
+}
+
+.statement-sample [role="alert"] {
+  padding: 0 12px 8px;
+  color: var(--err);
 }
 
 .md-prose blockquote {
@@ -748,6 +792,54 @@ table.tbl tbody tr:hover td {
   .dataset-entries { max-height: 180px; }
 }
 
+/* Problem and group metadata */
+.problem-title-row, .problem-properties-fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 10px;
+}
+.problem-title-row > :is(label, input) { flex: 1 1 12rem; min-width: 0; }
+.problem-title-row label > .input { display: block; }
+.subjective-scroll > .problem-properties-trigger { align-self: flex-start; }
+.problem-properties-trigger::after {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-2px) rotate(45deg);
+}
+.problem-properties-trigger[aria-expanded='true']::after { transform: translateY(2px) rotate(225deg); }
+.problem-properties {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  padding: 14px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow-wrap: anywhere;
+  scroll-margin-block: 12px;
+}
+.problem-properties-fields label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  flex: 1 1 9rem;
+  min-width: 0;
+  font-weight: 550;
+  font-size: 13px;
+}
+.problem-properties-fields label:first-child { flex: 3 1 18rem; }
+.problem-properties-fields .input { font-weight: 400; }
+.problem-properties-fields .input::placeholder { font-family: var(--sans); font-size: 13px; }
+.problem-properties summary { cursor: pointer; color: var(--text-muted); }
+.problem-properties .badge { max-width: 100%; white-space: normal; }
+.problem-properties .ui-actions { flex-wrap: wrap; margin: 0; }
+
 /* Objective Single-Item Side-by-Side Authoring Workbench */
 .obj-wb-mobile-tabs {
   display: none;
@@ -856,8 +948,8 @@ table.tbl tbody tr:hover td {
 }
 
 .fb-inline-wrap.is-filled {
-  border-bottom-color: var(--ok);
-  background: var(--ok-bg);
+  border-bottom-color: var(--answer-blue);
+  background: var(--answer-bg);
 }
 
 .fb-inline-num {
@@ -877,7 +969,7 @@ table.tbl tbody tr:hover td {
 }
 
 .fb-inline-wrap.is-filled .fb-inline-num {
-  background: var(--ok);
+  background: var(--answer-blue);
   color: var(--surface);
 }
 

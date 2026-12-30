@@ -102,8 +102,9 @@ export function SmartBatchImportModal({
       dirty={!!rawText || defaultPoints !== '5' || targetMode !== 'inline'} onClose={onClose}>
       <div className="authoring-batch" data-testid="smart-batch-import-modal">
         <PersistentError message={error} />
-        <div
+        <fieldset disabled={importing}
           style={{
+            border: 0, padding: 0, margin: 0, minWidth: 0,
             display: 'grid',
             gridTemplateColumns: 'minmax(280px, 1fr) minmax(360px, 1.3fr)',
             gap: '14px',
@@ -372,7 +373,7 @@ export function SmartBatchImportModal({
               )}
             </div>
           </div>
-        </div>
+        </fieldset>
 
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', borderTop: '1px solid var(--border)', paddingTop: '10px' }}>
           <DialogClose type="button" className="btn btn-sm" disabled={importing}>{t('common.cancel')}</DialogClose>

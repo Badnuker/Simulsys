@@ -458,7 +458,11 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
     const oiProblemId = await createProblemViaAuthoringUI(page, stack, {
       title: 'E2E OI Interactive Guess',
       pluginKey: 'plugin.oi_coding@1.0.0',
-      statement: '# Interactive Guess\n\nGuess the secret number.',
+      statement: [
+        '# Interactive Guess', '', 'Guess the secret number.', '', '## Sample #1', '',
+        '### Sample Input #1', '', '```text', 'HIGHER', 'EXACT', '```', '',
+        '### Sample Output #1', '', '```text', '5', '6', '```',
+      ].join('\n'),
       config: {
         judge_mode: 'interactive',
         allowed_languages: ['cpp'],
@@ -599,6 +603,16 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
       { timeout: 30_000 },
     );
 
+    const assertSamples = async () => {
+      const split = page.getByTestId('solve-layout-split');
+      await expect(split.getByRole('button', { name: /复制样例输入 #1|Copy Sample Input #1/ })).toBeVisible();
+      await expect(split.getByRole('button', { name: /复制样例输出 #1|Copy Sample Output #1/ })).toBeVisible();
+      await expect(split.locator('.md-prose pre')).toHaveText(['HIGHER\nEXACT', '5\n6']);
+      await expect(split.locator('.md-prose')).not.toContainText('42');
+    };
+    await page.getByRole('button', { name: /^#3 / }).click();
+    await assertSamples();
+
     // 3b. Objective Problem in unified 3-subpages (inline_sheet + SSE -> visual ObjectiveGradeCard + History)
     await page.goto(`${stack.baseUrl}/problems/${objectiveProblemId}`, {
       waitUntil: 'domcontentloaded',
@@ -677,6 +691,7 @@ test.describe('Full-Role Teaching, Solving, Reviewing & Ops E2E Loop', () => {
     // 3d. OI Interactive Problem: client JSON Schema validation -> solve -> SSE -> Grade Report + oi-coding-report-viewer readArtifact Range timeline
     await page.goto(`${stack.baseUrl}/problems/${oiProblemId}`, { waitUntil: 'domcontentloaded' });
     await expect(page.getByTestId('solve-layout-split')).toBeVisible();
+    await assertSamples();
     await page.getByTestId('code-editor-language-select').selectOption('cpp');
     // Empty source_code violates minLength: 1 in plugin.oi_coding answer_payload_schema -> client-side validation error.
     await page.getByTestId('submit-answer-button').click();

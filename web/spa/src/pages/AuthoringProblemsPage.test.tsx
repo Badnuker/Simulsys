@@ -146,13 +146,16 @@ describe('AuthoringProblemsPage', () => {
     const user = userEvent.setup();
 
     const fetchMock = vi.mocked(globalThis.fetch);
+    let problems = mockProblems;
     fetchMock.mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input instanceof Request ? input.url : '';
       if (url.includes('/draft/discard')) {
-        return new Response(JSON.stringify({ deleted: false }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        const deleted = url.includes('/prob-3/');
+        if (deleted) problems = problems.filter(problem => problem.id !== 'prob-3');
+        return Response.json({ deleted });
       }
       if (url.endsWith('/api/v1/problems')) {
-        return new Response(JSON.stringify({ problems: mockProblems }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        return Response.json({ problems });
       }
       return new Response(JSON.stringify({ plugins: mockPlugins }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     });
@@ -168,8 +171,17 @@ describe('AuthoringProblemsPage', () => {
       String(url).includes('/prob-1/draft/discard') &&
       JSON.parse(String(init?.body)).latest_revision_id === 'rev-1',
     )).toBe(true));
-    await user.click(screen.getAllByRole('button', { name: '删除草稿' })[0]);
+    const remove = within(screen.getByRole('row', { name: /Explain QuickSort/ })).getByRole('button', { name: '删除草稿' });
+    remove.focus();
+    await user.keyboard('{Enter}{Escape}');
+    await waitFor(() => expect(remove).toHaveFocus());
+    await user.keyboard('{Enter}');
     expect(screen.getByRole('alertdialog')).toHaveTextContent('永久删除');
+    await user.tab();
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(screen.getByRole('searchbox')).toHaveFocus());
+    expect(screen.queryByText('Explain QuickSort')).not.toBeInTheDocument();
+    expect(screen.getByText('Math Single Choice')).toBeVisible();
   });
 
   it('opens the editor from a passive cell and orders rows by last edit', async () => {

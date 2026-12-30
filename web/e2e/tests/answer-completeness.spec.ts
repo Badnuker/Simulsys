@@ -38,12 +38,12 @@ const essay = {
   },
 };
 
-async function examFor({ post }: Teacher, problemIds: string[]) {
+async function examFor({ post }: Teacher, problemIds: string[], during: 'full_feedback' | 'score_and_verdict_only' = 'full_feedback') {
   const now = Date.now();
   const { assessment } = await post('assessments', {
     title: 'Networks', access_mode: 'public', starts_at: new Date(now - 60000).toISOString(),
     ends_at: new Date(now + 7200000).toISOString(), duration_seconds: 3600, late_policy: 'reject',
-    cooldown_seconds: 0, scoring_aggregation: 'best_score', during_assessment: 'full_feedback', after_assessment: 'full_feedback',
+    cooldown_seconds: 0, scoring_aggregation: 'best_score', during_assessment: during, after_assessment: 'full_feedback',
   });
   for (const [index, problemId] of problemIds.entries()) {
     await post(`assessments/${assessment.id}/items`, { problem_id: problemId, ordinal: index + 1, max_points: 10 });
@@ -51,6 +51,81 @@ async function examFor({ post }: Teacher, problemIds: string[]) {
   return assessment.id;
 }
 
+test('one answer sheet submits changed items and retries only the failed item', async ({ page, browser, stack }) => {
+  const teacher = await teacherSession(page, stack);
+  const { problem } = await teacher.post('problems', {
+    title: 'Boolean signals', statement_md: 'Is the signal high?', visibility: 'public',
+    plugin_id: 'builtin.objective', plugin_version: '1.0.0', draft_config: { kind: 'true_false', answer_key: true },
+  });
+  await teacher.post(`problems/${problem.id}/publish`, {});
+  const id = await examFor(teacher, [problem.id, problem.id, problem.id], 'score_and_verdict_only');
+  await page.goto(`${stack.baseUrl}/assessments/${id}`);
+  await expect(page.getByTestId('objective-tf-true').getByRole('radio')).toBeDisabled();
+  await expect(page.getByTestId('assessment-submit-btn')).toHaveCount(0);
+  await expect(page.getByTestId('start-attempt-btn')).toHaveCount(0);
+  const student = await browser.newPage({ viewport: { width: 1120, height: 780 } });
+  try {
+    await loginViaUI(student, stack.baseUrl, teacher.username, teacher.password);
+    await student.goto(`${stack.baseUrl}/assessments/${id}`);
+    await expect(student.getByRole('complementary', { name: /答题卡与提交|Answer Sheet/ }).getByTestId('start-attempt-btn')).toBeVisible();
+    await startTimedAttempt(student);
+    const next = student.getByRole('button', { name: /下一题|Next/ });
+    const prev = student.getByRole('button', { name: /上一题|Previous/ });
+    await expect(prev).toBeDisabled();
+    await student.getByTestId('objective-tf-true').click();
+    await next.click();
+    await student.getByTestId('objective-tf-false').click();
+    await next.click();
+    await expect(next).toBeDisabled();
+    await prev.click();
+    await expect(student.getByTestId('objective-tf-false').getByRole('radio')).toBeChecked();
+    await student.reload();
+    const sheet = student.getByRole('complementary', { name: /答题卡与提交|Answer Sheet/ });
+    await expect(sheet).toContainText('2 / 3');
+    const answered = sheet.getByRole('button', { name: /^#1 / });
+    await expect(answered).toHaveAccessibleName(/已答|Answered/i);
+    expect(await answered.evaluate(button => getComputedStyle(button, '::after').content)).not.toBe('none');
+    const submit = sheet.getByTestId('assessment-submit-btn');
+    await submit.click();
+    await expect(student.getByRole('dialog')).toContainText('#1, #2');
+    const gate = await createNetworkGate(student, '**/items/*/submissions');
+    try {
+      await student.getByRole('dialog').getByRole('button', { name: /提交作答|Submit answers/i }).click();
+      const first = await gate.waitForRequest(0);
+      await gate.fulfill(0, { status: 503, json: { error: { code: 'TRANSIENT_INFRA_ERROR', message: 'Try again' } } });
+      await gate.release(1);
+      await expect(student.getByRole('alert')).toContainText('Try again');
+      expect(gate.requests).toHaveLength(2);
+      await submit.click();
+      expect((await gate.waitForRequest(2)).url).toBe(first.url);
+      await gate.release(2);
+      await expect(student.getByTestId('subtab-report')).toHaveAttribute('aria-pressed', 'true');
+      expect(gate.requests).toHaveLength(3);
+    } finally { await gate.dispose(); }
+    await student.getByTestId('subtab-submissions').click();
+    await expect(student.getByTestId('subpage-submissions').getByRole('link')).toHaveCount(2);
+    const history = student.getByTestId('subpage-submissions');
+    await history.getByRole('combobox').selectOption({ label: '#2' });
+    await expect(history.getByRole('link')).toHaveCount(1);
+    const tab = student.context().waitForEvent('page');
+    await history.getByRole('link').click({ modifiers: ['ControlOrMeta'] });
+    const report = await tab;
+    await expect(report.getByRole('region', { name: /我的作答|My answer/ })).toContainText(/错误|False/);
+    await expect(report.getByTestId('objective-grade-card')).toHaveCount(0);
+    await report.close();
+    await student.getByTestId('subtab-report').click();
+    const summary = student.getByTestId('assessment-summary');
+    await expect(summary).toContainText(/尚未提交|Not submitted/);
+    await expect(summary.getByRole('table')).toHaveCount(0);
+    await expect(async () => {
+      await summary.getByRole('button', { name: /刷新|Refresh/ }).click();
+      await expect(summary).toContainText(/已计分 2|Scored 2/, { timeout: 600 });
+    }).toPass({ timeout: 8000 });
+    await summary.locator('summary').first().click();
+    await expect(summary.getByRole('heading', { name: 'Boolean signals' })).toBeVisible();
+    await expect(summary.getByRole('region', { name: /我的作答|My answer/ })).toContainText(/正确|True/);
+  } finally { await student.close(); }
+});
 test('deadline handles a switched pre-start draft and keeps a failed hand-in after reload', async ({ page, browser, stack }) => {
   const teacher = await teacherSession(page, stack);
   const { problem } = await teacher.post('problems', { ...essay, visibility: 'public' });
@@ -184,7 +259,7 @@ test('deadline retires unsaved answers only after successful submission', async 
     await student.getByRole('button', { name: /^#2 / }).click();
     await student.getByTestId('subtab-submissions').click();
     const tab = student.context().waitForEvent('page');
-    await student.getByRole('link', { name: /查看报告|View Report/ }).click({ modifiers: ['ControlOrMeta'] });
+    await student.getByRole('link', { name: /查看报告 #2|View Report #2/ }).click({ modifiers: ['ControlOrMeta'] });
     const report = await tab;
     await expect(report.getByRole('button', { name: /^#2 / })).toHaveAttribute('aria-current', 'step');
     await expect(report.getByTestId('report-status-value')).toContainText(/待评阅|待人工评阅|Awaiting Review/);

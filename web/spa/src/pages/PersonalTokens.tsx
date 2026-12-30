@@ -163,9 +163,9 @@ export function PersonalTokens({ admin }: { admin: boolean }) {
   }
 
   return (
-    <section ref={section} id="tokens" tabIndex={-1} className="card">
+    <section ref={section} id="tokens" tabIndex={-1} className="card" aria-labelledby="tokens-title">
       <div className="card-head">
-        <h2><KeyIcon />{t('profile.patCardTitle')}</h2>
+        <h2 id="tokens-title"><KeyIcon />{t('profile.patCardTitle')}</h2>
         <button type="button" className="btn btn-primary btn-sm" disabled={!tokens}
           onClick={() => setIssuing(true)}>{t('profile.patCreateTitle')}</button>
       </div>

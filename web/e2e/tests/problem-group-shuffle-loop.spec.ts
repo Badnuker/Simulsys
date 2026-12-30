@@ -615,7 +615,7 @@ test.describe('Problem Group, 4-Kind Objective, Assessment Shuffling & Security 
     const mixed = page.getByTestId('group-solver-heterogeneous');
     const retry = mixed.getByTestId(`retry-member-${singleChoiceMemberId}`);
     await expect(retry).toBeVisible();
-    await expect(mixed.getByTestId('group-submit-btn')).toBeDisabled();
+    await expect(page.getByTestId('group-submit-btn')).toBeDisabled();
     await expect(mixed).not.toContainText(/selected_option_ids?|boolean_answer|blank_answers/);
     const essay = mixed.getByTestId(`group-member-section-${inlineSaMemberId}`)
       .getByTestId('markdown-editor-textarea');
@@ -623,7 +623,7 @@ test.describe('Problem Group, 4-Kind Objective, Assessment Shuffling & Security 
     await essay.fill(explanation);
     await outage.dispose();
     await retry.click();
-    await expect(mixed.getByTestId('group-submit-btn')).toBeEnabled();
+    await expect(page.getByTestId('group-submit-btn')).toBeEnabled();
     await expect(essay).toHaveValue(explanation);
     await expect(mixed).toContainText('One byte contains eight bits.');
     await expect.poll(readRenderedMemberOrder).toEqual(stu1MemberOrder);
@@ -695,7 +695,15 @@ test.describe('Problem Group, 4-Kind Objective, Assessment Shuffling & Security 
     await expect(refFrame.getByTestId('ref-answer-textarea')).toBeVisible();
     await refFrame.getByTestId('ref-answer-textarea').fill('Solved inside Problem Group!');
 
-    await expect(page.getByTestId('group-answer-sheet-progress')).toContainText(/7\s*\/\s*9/);
+    await expect(page.getByTestId('assessment-answer-sheet-progress')).toContainText('7 / 9');
+    const card = page.getByRole('complementary', { name: /答题卡与提交|Answer Sheet/i });
+    await expect(card.getByRole('progressbar')).toHaveCount(1);
+    const groupToggle = card.getByRole('button', { name: /^#1 / });
+    await groupToggle.click();
+    const firstMember = card.getByRole('button', { name: /^#1\.1 / });
+    await expect(firstMember).toBeHidden();
+    await groupToggle.click();
+    await expect(firstMember).toBeVisible();
     await page.locator('body').press('Control+Home');
     const navButton = page.getByTestId(`member-nav-btn-${inlineSaMemberId}`);
     expect(await navButton.evaluate((button) => button.scrollHeight <= button.clientHeight)).toBe(true);
@@ -736,6 +744,10 @@ test.describe('Problem Group, 4-Kind Objective, Assessment Shuffling & Security 
     expect(evaluation.member_evaluations).toBeUndefined();
 
     // During assessment (score_and_verdict_only): explanation & reference answer MUST be hidden!
+    const replay = page.getByTestId('subpage-report');
+    await expect(replay.getByText('HTTP', { exact: true })).toBeVisible();
+    await expect(replay.getByText('Go', { exact: true })).toBeVisible();
+    await expect(replay.getByTestId('objective-grade-card')).toHaveCount(0);
     await expect(page.locator('body')).not.toContainText('EXPLANATION_SECRET_HTTP_IS_STATELESS');
     await expect(page.locator('[data-testid^="objective-ref-option-"]')).toHaveCount(0);
 
@@ -818,6 +830,7 @@ test.describe('Problem Group, 4-Kind Objective, Assessment Shuffling & Security 
     // Verify visual ObjectiveGradeCard displays reference answer & revealed explanation!
     const singleReportCard = page.getByTestId(`group-member-report-${singleChoiceMemberId}`);
     await expect(singleReportCard.getByTestId('objective-grade-card')).toBeVisible();
+    await expect(singleReportCard.getByText('HTTP', { exact: true })).toHaveCount(1);
     await expect(singleReportCard.getByTestId('objective-ref-option-opt_b')).toBeVisible();
     await expect(singleReportCard).toContainText('EXPLANATION_SECRET_HTTP_IS_STATELESS');
     await expect(page.locator('body')).not.toContainText('INTERNAL_GROUP_NOTE_NEVER_LEAK');

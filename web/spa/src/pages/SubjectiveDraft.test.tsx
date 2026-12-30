@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { authoringApi } from '../api/authoring';
@@ -36,6 +37,44 @@ async function openDraft() {
   const stem = await within(view.container).findByRole('textbox', { name: '题干' });
   return { ...view, stem, edit: (value: string) => fireEvent.change(stem, { target: { value } }) };
 }
+
+it('restores title focus and closes inline properties without exiting fullscreen or interrupting composition', async () => {
+  const editor = await openDraft();
+  fireEvent.click(screen.getByRole('button', { name: '工作台全屏' }));
+  const title = screen.getByRole('textbox', { name: '题目标题' });
+  fireEvent.click(screen.getByRole('button', { name: '恢复自动标题' }));
+  expect(title).toHaveValue('Explain.');
+  expect(title).toHaveFocus();
+  editor.edit('New stem');
+  expect(title).toHaveValue('New stem');
+  const properties = screen.getByRole('button', { name: '题目属性' });
+  fireEvent.click(properties);
+  const code = screen.getByRole('textbox', { name: '短标识' });
+  fireEvent.keyDown(code, { key: 'Escape', isComposing: true });
+  expect(code).toHaveFocus();
+  fireEvent.keyDown(code, { key: 'Escape' });
+  expect(properties).toHaveFocus();
+  expect(screen.getByRole('button', { name: '退出工作台全屏' })).toBeVisible();
+});
+
+it('restores keyboard focus after cancelling or confirming a rubric clear', async () => {
+  const user = userEvent.setup();
+  await openDraft();
+  await user.click(screen.getByRole('tab', { name: '答案与评分' }));
+  await user.selectOptions(screen.getByRole('combobox', { name: '评分方式' }), 'analytic');
+  await user.click(screen.getByRole('checkbox', { name: /启用评分档位/ }));
+  for (const subject of ['档位', '评分项']) {
+    const clear = screen.getByRole('button', { name: `清空${subject}` });
+    clear.focus();
+    await user.keyboard('{Enter}{Escape}');
+    await waitFor(() => expect(clear).toHaveFocus());
+    await user.keyboard('{Enter}');
+    await user.tab();
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(screen.getByRole('button', { name: `新增${subject}` })).toHaveFocus());
+    expect(screen.queryByRole('textbox', { name: `${subject}名称` })).not.toBeInTheDocument();
+  }
+});
 
 function confirmPublish() {
   fireEvent.click(screen.getByRole('button', { name: '校验并发布版本' }));

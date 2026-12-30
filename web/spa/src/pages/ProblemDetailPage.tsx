@@ -18,7 +18,6 @@ import { PersistentError } from '../components/ui/Feedback';
 import { solveStatement } from '../utils/solveStatement';
 import { SelfCheckComparison } from '../components/widgets/SelfCheckComparison';
 import { AnswerAttachments } from '../components/widgets/AnswerAttachments';
-import { SubmittedAnswer } from '../components/widgets/AnswerMarkdown';
 import { ProblemImageSource, problemImageSource } from '../contexts/ProblemImages';
 import { useOptionalAuth } from '../contexts/AuthContext';
 import { useLocale } from '../contexts/LocaleContext';
@@ -82,7 +81,7 @@ function ProblemDetail({ problemId, user }: { problemId: string; user: User | nu
     const controller = new AbortController();
     const { signal } = controller;
     setPageFailed(false);
-    void submissionsApi.list({ problem_id: problemId, after: after ?? undefined, limit: 20 }, signal)
+    void submissionsApi.list({ view: 'mine', problem_id: problemId, after: after ?? undefined, limit: 20 }, signal)
       .then((res) => {
         if (signal.aborted) return;
         const rows = res.submissions ?? [];
@@ -329,6 +328,8 @@ function ProblemDetail({ problemId, user }: { problemId: string; user: User | nu
               submission={report?.submission}
               revisionNumber={revision?.revision_no}
               groupMembers={selection.paper?.revision.group_members}
+              publicProblemConfig={revision?.public_problem_config}
+              problemImages={liveEvaluation ? `/data/v1/evaluations/${liveEvaluation.id}/problem-images` : undefined}
               connectionMode={stream.connectionMode}
               descriptor={selection.paper?.descriptor}
               memberDescriptors={selection.paper?.memberDescriptors}
@@ -340,11 +341,7 @@ function ProblemDetail({ problemId, user }: { problemId: string; user: User | nu
           )}
           {!reportError && report && (liveEvaluation?.report?.self_check
             ? <SelfCheckComparison submission={report.submission} report={liveEvaluation.report} evaluationId={liveEvaluation.id} />
-            : <>
-              {report.submission.assessment_id && liveEvaluation && <SubmittedAnswer submission={report.submission}
-                config={revision?.public_problem_config} problemImages={`/data/v1/evaluations/${liveEvaluation.id}/problem-images`} />}
-              <AnswerAttachments submission={report.submission} />
-            </>)}
+            : <AnswerAttachments submission={report.submission} />)}
         </div>
       )}
 
@@ -390,7 +387,7 @@ function ProblemDetail({ problemId, user }: { problemId: string; user: User | nu
                     {submissions.map((sub) => (
                       <ResourceRow key={sub.id}>
                         <td className="mono" title={sub.id}>
-                          <Link to={reportUrl(sub)} data-row-link aria-label={t('submissions.viewReport')}
+                          <Link to={reportUrl(sub)} data-row-link aria-label={`${t('submissions.viewReport')} · ${shortId(sub.id)}`}
                             onClick={event => {
                               if (!(event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)) {
                                 setOpened({ submission: sub });
@@ -489,25 +486,25 @@ function SplitSolveView({ workspace, latestSubmission, liveEvaluation, onOpenRep
         </button>
       )}
       footer={
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-            <span style={{ fontSize: '13px', color: 'var(--text-muted)' }}>
-              {t('problems.latestResult')}:
-            </span>
-            {latestStatus ? (
-              <>
-                <span className={verdictBadgeClass(latestVerdict, latestStatus)}>
-                  {formatVerdictOrStatus(latestVerdict, latestStatus, t)}
-                </span>
-                <span className="mono" style={{ fontSize: '13px' }}>
-                  {latestVerdict === 'SelfCheck' ? t('selfCheck.unscored') : formatNormalizedScore(latestScore)}
-                </span>
-              </>
-            ) : (
-              <span style={{ fontSize: '13px', color: 'var(--text-soft)' }}>
-                {t('problems.noSubmissionYet')}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+          <span style={{ fontSize: '13px', color: 'var(--text-muted)' }}>
+            {t('problems.latestResult')}:
+          </span>
+          {latestStatus ? (
+            <>
+              <span className={verdictBadgeClass(latestVerdict, latestStatus)}>
+                {formatVerdictOrStatus(latestVerdict, latestStatus, t)}
               </span>
-            )}
-          </div>
+              <span className="mono" style={{ fontSize: '13px' }}>
+                {latestVerdict === 'SelfCheck' ? t('selfCheck.unscored') : formatNormalizedScore(latestScore)}
+              </span>
+            </>
+          ) : (
+            <span style={{ fontSize: '13px', color: 'var(--text-soft)' }}>
+              {t('problems.noSubmissionYet')}
+            </span>
+          )}
+        </div>
       }
     >
       <ValidationErrorBanner errors={validationErrors} />
@@ -557,7 +554,7 @@ function InlineSheetSolveView({ workspace, latestSubmission, liveEvaluation, onO
         <div className="card-head">
           <strong>{t('problems.answerSheetTitle')}</strong>
           <span
-            className={`badge mono ${progress.total > 0 && progress.answered === progress.total ? 'badge-ok' : 'badge-warn'
+            className={`badge mono ${progress.total > 0 && progress.answered === progress.total ? 'badge-answered' : 'badge-warn'
               }`}
             data-testid="answer-sheet-progress"
           >
@@ -589,8 +586,8 @@ function InlineSheetSolveView({ workspace, latestSubmission, liveEvaluation, onO
                 style={{
                   padding: '9px 6px',
                   borderRadius: 'var(--radius-sm)',
-                  border: `1px solid ${slot.filled ? 'var(--ok-border)' : 'var(--border)'}`,
-                  background: slot.filled ? 'var(--ok-bg)' : 'var(--surface-subtle)',
+                  border: `1px solid ${slot.filled ? 'var(--answer-blue)' : 'var(--border)'}`,
+                  background: slot.filled ? 'var(--answer-bg)' : 'var(--surface-subtle)',
                   color: 'var(--text)',
                   cursor: 'pointer',
                   textAlign: 'center',

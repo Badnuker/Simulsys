@@ -225,6 +225,9 @@ describe('Admin Ops Dashboard, Governance & Troubleshooting Workbench', () => {
     let offline = true;
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       if (input === '/api/v1/auth/me') return jsonRes(ADMIN_ME);
+      if (input === '/api/v1/home/management') return jsonRes({ assessments: [
+        { id: 'ta', title: 'Seminar', recent_at: '2026-05-02T09:00:00Z' },
+      ] });
       if (input === '/api/v1/home/teaching') return jsonRes({ assessments: [
         { id: 'ta', title: 'Seminar', manage: true, pending: 2 },
       ] });
@@ -237,8 +240,13 @@ describe('Admin Ops Dashboard, Governance & Troubleshooting Workbench', () => {
     });
     renderAdminRoute('/');
     const main = within(await screen.findByRole('main'));
-    expect(await main.findByRole('link', { name: 'Seminar' })).toHaveAttribute('href', '/review?assessmentId=ta');
-    expect(main.getByRole('link', { name: '活动管理' })).toHaveAttribute('href', '/authoring/assessments/ta');
+    const pending = within(await main.findByRole('region', { name: '待评阅列表' }));
+    expect(await pending.findByRole('link', { name: 'Seminar' })).toHaveAttribute('href', '/review?assessmentId=ta');
+    const management = within(main.getByRole('region', { name: '最近管理的活动' }));
+    expect(management.getByRole('link', { name: 'Seminar' })).toHaveAttribute('href', '/authoring/assessments/ta');
+    expect(pending.getAllByRole('link')).toHaveLength(1);
+    expect(pending.getByText('2 份待评阅')).toBeVisible();
+    expect(main.getByRole('link', { name: '管理测评' })).toHaveAttribute('href', '/authoring/assessments');
     expect(main.getByRole('link', { name: '全局评阅' })).toHaveAttribute('href', '/review');
     const alerts = within(main.getByRole('region', { name: '当前告警' }));
     expect(await alerts.findByRole('alert')).toBeVisible();

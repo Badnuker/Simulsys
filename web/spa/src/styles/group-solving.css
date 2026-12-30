@@ -37,6 +37,24 @@
 .group-question-body .md-prose { font-size: 16px; }
 .objective-options { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .objective-options .md-prose { font-size: 15px; }
+.boolean-meta, .boolean-options { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.boolean-meta { font-size: 12px; color: var(--text-muted); margin-bottom: 8px; }
+.boolean-answered { color: var(--answer-blue); }
+.boolean-options label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 36px;
+  min-width: 104px;
+  padding: 4px 12px;
+  border-radius: var(--radius-sm);
+  font-weight: 500;
+}
+.boolean-options label:has(:enabled) { cursor: pointer; }
+.boolean-options label:has(:enabled):not(:has(:checked)):hover { background: var(--surface-hover); }
+.boolean-options label:has(:checked) { background: var(--answer-bg); color: var(--answer-blue); }
+.boolean-options input { accent-color: var(--answer-blue); width: 16px; height: 16px; }
+.boolean-options label:has(:focus-visible) { outline: 2px solid var(--answer-blue); }
 @container (min-width: 920px) {
   .group-paper .objective-options:not(:has(pre, table, img, .katex-display)) {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -75,7 +93,6 @@
 .mixed .group-index-item { display: grid; grid-template-columns: 24px 1fr; align-items: baseline; text-align: left; padding: 9px; gap: 4px; }
 .group-index-title { overflow-wrap: anywhere; }
 .group-index-meta { grid-column: 2; display: flex; gap: 5px; align-items: center; font-weight: 400; font-size: 12px; overflow-wrap: anywhere; }
-.group-index-item[data-state='completed'] { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-border); }
 .group-index-item[data-state='partial'] { background: var(--purple-bg); color: var(--purple); border-color: var(--purple-border); }
 .group-index-item[data-state='failed'] { background: var(--err-bg); color: var(--err); border-color: var(--err-border); }
 .group-index-item[data-flagged='true']::after {
@@ -85,7 +102,7 @@
 .group-legend { font-size: 12px; color: var(--text-muted); gap: 6px 12px; }
 .group-legend span { display: flex; align-items: center; gap: 5px; }
 .group-legend span::before { content: ''; width: 8px; height: 8px; background: var(--border-strong); border-radius: 2px; }
-.group-legend [data-state='completed']::before { background: var(--accent); }
+.group-legend [data-state='completed']::before { background: var(--answer-blue); }
 .group-legend [data-state='partial']::before { background: var(--purple); }
 .group-legend [data-state='failed']::before { background: var(--err); }
 .group-legend [data-flagged]::before { background: var(--warn); }

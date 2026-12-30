@@ -41,6 +41,7 @@ export interface CodingWorkbenchMetaProps {
   onTitleChange: (next: string) => void;
   onSlugChange: (next: string) => void;
   onVisibilityChange: (next: 'public' | 'private') => void;
+  onPropertiesDirtyChange?: (dirty: boolean) => void;
 }
 
 export interface CodingWorkbenchStatementProps {
@@ -222,14 +223,7 @@ export function CodingProblemWorkbench({
           )}
         </div>
 
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: '1fr auto',
-            gap: '10px',
-            alignItems: 'end',
-          }}
-        >
+        <div className="problem-title-row">
           <label>
             <div style={{ fontSize: '12px', fontWeight: 600, marginBottom: '4px', color: 'var(--text-muted)' }}>
               {t('authoring.fieldTitle')}
@@ -243,6 +237,7 @@ export function CodingProblemWorkbench({
             />
           </label>
           <ProblemProperties slug={meta.slug} visibility={meta.visibility}
+            onDirtyChange={meta.onPropertiesDirtyChange}
             onSlugChange={meta.onSlugChange} onVisibilityChange={meta.onVisibilityChange}>
             {() => <div>{t('authoring.fieldPlugin')} <span className="badge mono">{meta.pluginKey}</span></div>}
           </ProblemProperties>

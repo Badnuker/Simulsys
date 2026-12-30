@@ -1,14 +1,13 @@
 import { useMemo, useRef, useState } from 'react';
-import { assessmentsApi } from '../api/assessments';
-import { ApiError } from '../api/client';
 import { ReviewGuidance, ReviewScoreFields, ReviewScoreSummary } from '../components/widgets/ReviewScoreFields';
+import { useReviewSubmission } from '../components/widgets/useReviewSubmission';
 import { useLocale } from '../contexts/LocaleContext';
 import type { EvaluationView, ManualGrading, MemberEvaluationView, ReviewRecord, SubmissionView } from '../types/api';
 import { formatNormalizedScore } from '../utils/format';
 import { reviewScore, type ReviewScoreDraft } from '../utils/reviewValidation';
 import { useReviewDraft } from './useReviewDraft';
 import { ConfirmDialog, useUnsavedChanges } from '../components/ui/Dialog';
-import { PersistentError, Toast } from '../components/ui/Feedback';
+import { Toast } from '../components/ui/Feedback';
 
 interface Props {
   reviewer: string;
@@ -29,12 +28,11 @@ interface Props {
 export function ReviewForm({ reviewer, submission, evaluation, member, grading, history, points,
   allowWaive, submitting, setSubmitting, saved, reload, onRevoked }: Props) {
   const { t } = useLocale();
-  const [error, setError] = useState<string>();
   const pane = useRef<HTMLElement>(null);
   const run = member?.evaluation_id ?? evaluation.id;
   const target = member ?? evaluation;
   const self = reviewer === submission.user_id;
-  const [confirm, setConfirm] = useState<'clear' | 'discard' | 'submit' | 'advance'>();
+  const [confirm, setConfirm] = useState<'clear' | 'discard'>();
   const [savedDraft, setSavedDraft] = useState(0);
   const { draft, update, discard, conflict, setConflict, restored, unavailable, unsaved, save } = useReviewDraft({
     reviewer, submission: submission.id, member: member?.member_id, evaluation: run,
@@ -65,39 +63,16 @@ export function ReviewForm({ reviewer, submission, evaluation, member, grading, 
     update({ score: { total, items } });
   }
 
-  async function submit(advance: boolean, confirmed = false) {
-    if (disabled) return;
-    if (!result.payload) {
-      locate();
-      return;
-    }
-    if (!confirmed && (kind === 'score_override' || (allowWaive && waive))) {
-      setError(undefined);
-      setConfirm(advance ? 'advance' : 'submit');
-      return;
-    }
-    setSubmitting(true);
-    setError(undefined);
-    try {
-      await assessmentsApi.createReview(run, {
-        member_id: member?.member_id, expected_review_seq: draft.sequence, kind, ...result.payload,
-        comment, internal_note: internalNote, waive_late_penalty: allowWaive && waive,
-      });
-      discard();
-      saved(advance);
-    } catch (err) {
-      if (err instanceof ApiError && [403, 404].includes(err.status)) onRevoked();
-      else if (err instanceof ApiError && err.status === 409) {
-        setConfirm(undefined);
-        setConflict(true);
-      }
-      else setError(err instanceof Error ? err.message : t('common.unknownError'));
-    } finally { setSubmitting(false); }
-  }
+  const { submit, confirming, feedback } = useReviewSubmission({
+    submissionId: submission.id, evaluationId: run, member, grading, points, sequence: draft.sequence,
+    kind, result, comment, internalNote, waive: allowWaive && waive, disabled, busy: submitting, setBusy: setSubmitting,
+    onInvalid: locate, onRevoked, onConflict: () => setConflict(true),
+    onSaved: advance => { discard(); saved(advance); },
+  });
 
   return <section className="card subjective-pane" aria-label={t('review.formColTitle')} ref={pane}
     onKeyDown={event => {
-      if (confirm || event.defaultPrevented || !(event.ctrlKey || event.metaKey) || event.nativeEvent.isComposing) return;
+      if (confirm || confirming || event.defaultPrevented || !(event.ctrlKey || event.metaKey) || event.nativeEvent.isComposing) return;
       if (event.key.toLowerCase() === 's') {
         event.preventDefault();
         if (!event.repeat && !disabled && save()) setSavedDraft(n => n + 1);
@@ -108,16 +83,13 @@ export function ReviewForm({ reviewer, submission, evaluation, member, grading, 
       if (!event.repeat) void submit(false);
     }}>
     {savedDraft > 0 && <Toast key={savedDraft} message={t('review.localSaved')} />}
-    {confirm && <ConfirmDialog open busy={submitting} onClose={() => { setConfirm(undefined); setError(undefined); }}
-      title={t(confirm === 'clear' ? 'review.clear' : confirm === 'discard' ? 'review.discard' : kind === 'score_override' ? 'review.kindOverride' : 'review.submitReview')}
-      description={confirm === 'clear' ? t('review.clearRisk') : confirm === 'discard' ? t('review.discardRisk') :
-        t('review.submitRisk', { score: result.sum, total: result.maximum }) + (allowWaive && waive ? ' · ' + t('review.waiveLatePenaltyLabel') : '')}
-      confirmLabel={t(confirm === 'clear' ? 'review.clear' : confirm === 'discard' ? 'account.discard' : confirm === 'advance' ? 'review.continue' : 'review.submitReview')}
-      error={confirm === 'submit' || confirm === 'advance' ? error : undefined}
+    {confirm && <ConfirmDialog open busy={submitting} onClose={() => setConfirm(undefined)}
+      title={t(confirm === 'clear' ? 'review.clear' : 'review.discard')}
+      description={t(confirm === 'clear' ? 'review.clearRisk' : 'review.discardRisk')}
+      confirmLabel={t(confirm === 'clear' ? 'review.clear' : 'account.discard')}
       onConfirm={() => {
         if (confirm === 'clear') { fill('clear'); setConfirm(undefined); }
-        else if (confirm === 'discard') { discard(); reload(); }
-        else void submit(confirm === 'advance', true);
+        else { discard(); reload(); }
       }} />}
     <div className="card-head subjective-row">
       <strong>{t(kind === 'initial_review' ? 'review.kindInitial' : 'review.kindOverride')}</strong>
@@ -163,7 +135,7 @@ export function ReviewForm({ reviewer, submission, evaluation, member, grading, 
       </section>)}
     </div>
     <footer className="va-pane-foot">
-      {!confirm && <PersistentError message={error ?? null} />}
+      {!confirm && feedback}
       <div className="subjective-row" aria-live="polite">
         <ReviewScoreSummary result={result} grading={grading} points={points} disabled={disabled} locate={locate} />
       </div>

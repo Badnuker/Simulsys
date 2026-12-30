@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { homeApi, type PendingAssessment, type Feedback } from '../api/home';
 import { adminApi } from '../api/admin';
+import { activeAlerts } from '../utils/opsAlerts';
 import { ResourceRow } from '../components/common/ResourceRow';
 import { ClockIcon } from '../components/icons/Icons';
 import { PersistentError } from '../components/ui/Feedback';
@@ -114,38 +115,12 @@ function FeedbackRows({ feedback }: { feedback: Feedback[] }) {
   })}</tbody>;
 }
 
-function Teaching({ student }: { student: boolean }) {
-  const { t } = useLocale();
-  return <Section load={homeApi.teaching} title={t('staffHome.teaching')} error={t('staffHome.teachingError')}
-    empty={student ? undefined : t('staffHome.noTeaching')}>
-    {activities => <tbody>{activities.map(({ id, title, pending, manage }) => {
-      const management = '/authoring/assessments/' + id;
-      const review = '/review?assessmentId=' + id + (pending ? '' : '&filter=all');
-      const manageFirst = manage && !pending;
-      return <ResourceRow key={id}>
-        <td><Link data-row-link to={manageFirst ? management : review}>{title}</Link></td>
-        <td><span className={pending ? 'badge badge-accent' : 'badge'}>
-          {pending ? t('staffHome.pending', { count: pending }) : t('staffHome.caughtUp')}
-        </span></td>
-        <td>{manage && <Link className="btn btn-xs" to={manageFirst ? review : management}>
-          {t(manageFirst ? 'review.filterAll' : 'nav.items.authoringAssessments')}
-        </Link>}</td>
-      </ResourceRow>;
-    })}</tbody>}
-  </Section>;
+async function pendingReviews(signal: AbortSignal) {
+  return (await homeApi.teaching(signal)).filter(activity => activity.pending > 0);
 }
 
 async function currentAlerts(signal: AbortSignal) {
-  const { red_flags: flags, blob_gc, storage_free_percent } = await adminApi.getOpsStatus(signal);
-  return ([
-    { label: 'staffHome.unmatched', value: flags.unmatchable_work_units, to: '/admin/ops' },
-    { label: 'staffHome.disk', value: flags.disk_redline_nodes.length, to: '/admin/nodes' },
-    { label: 'staffHome.circuit', value: flags.open_circuit_plugins.length, to: '/admin/ops' },
-    { label: 'staffHome.sidecar', value: flags.sidecar_unhealthy_nodes.length, to: '/admin/nodes' },
-    { label: 'staffHome.offline', value: flags.offline_active_nodes.length, to: '/admin/nodes' },
-    { label: 'staffHome.gc', value: flags.blob_gc_failing && blob_gc.consecutive_failures, to: '/admin/ops' },
-    { label: 'staffHome.storage', value: flags.panel_storage_low_space && storage_free_percent.toFixed(1) + '%', to: '/admin/ops' },
-  ] as const).filter(alert => alert.value);
+  return activeAlerts(await adminApi.getOpsStatus(signal));
 }
 
 function Alerts() {
@@ -155,6 +130,17 @@ function Alerts() {
     {alerts => <tbody>{alerts.map(alert => <ResourceRow key={alert.label}>
       <td><Link data-row-link to={alert.to}>{t(alert.label)}</Link></td>
       <td><span className="badge badge-warn">{alert.value}</span></td>
+    </ResourceRow>)}</tbody>}
+  </Section>;
+}
+
+function Management({ student }: { student: boolean }) {
+  const { t, locale } = useLocale();
+  return <Section load={homeApi.management} title={t('staffHome.management')} error={t('staffHome.managementError')}
+    empty={student ? undefined : t('staffHome.noManagement')}>
+    {activities => <tbody>{activities.map(activity => <ResourceRow key={activity.id}>
+      <td><Link data-row-link to={'/authoring/assessments/' + activity.id}>{activity.title}</Link></td>
+      <td><time dateTime={activity.recent_at}>{formatDateTime(activity.recent_at, locale)}</time></td>
     </ResourceRow>)}</tbody>}
   </Section>;
 }
@@ -196,8 +182,15 @@ export function HomePage() {
     {student && <Section load={homeApi.assessments} title={t('home.pending')} error={t('home.taskError')} empty={t('home.noTasks')}>
       {(tasks, refresh) => <AssessmentRows tasks={tasks} refresh={refresh} />}
     </Section>}
-    <Teaching student={student} />
+    <Section load={pendingReviews} title={t('staffHome.reviews')} error={t('staffHome.reviewError')}
+      empty={student ? undefined : t('staffHome.noReviews')}>
+      {activities => <tbody>{activities.map(({ id, title, pending }) => <ResourceRow key={id}>
+        <td><Link data-row-link to={'/review?assessmentId=' + id}>{title}</Link></td>
+        <td><span className="badge badge-accent">{t('staffHome.pending', { count: pending })}</span></td>
+      </ResourceRow>)}</tbody>}
+    </Section>
     {user.global_role === 'admin' && <Alerts />}
+    <Management student={student} />
     <Maintenance student={student} />
     <div className="home-recent">
       <Section load={homeApi.feedback} title={t('home.feedback')} error={t('home.feedbackError')} empty={t('home.noFeedback')}

@@ -69,7 +69,7 @@ describe('Auth flows (Login & Controlled Self-Registration)', () => {
       if (url === '/api/v1/home/assessments') return jsonRes({ assessments: [] });
       if (url === '/api/v1/assessments/collaboration') return jsonRes({ manage: false, review: false });
       if (url === '/api/v1/home/practice' || url === '/api/v1/home/maintenance') return jsonRes({ problems: [] });
-      if (url === '/api/v1/home/teaching') return jsonRes({ assessments: [] });
+      if (url === '/api/v1/home/teaching' || url === '/api/v1/home/management') return jsonRes({ assessments: [] });
       if (url === '/api/v1/home/feedback') return jsonRes({ feedback: [] });
       if (url === '/api/v1/auth/register') {
         return jsonRes(
@@ -170,7 +170,7 @@ describe('Auth flows (Login & Controlled Self-Registration)', () => {
         });
       }
       if (url === '/api/v1/home/practice' || url === '/api/v1/home/maintenance') return jsonRes({ problems: [] });
-      if (url === '/api/v1/home/teaching') return jsonRes({ assessments: [] });
+      if (url === '/api/v1/home/teaching' || url === '/api/v1/home/management') return jsonRes({ assessments: [] });
       if (url === '/api/v1/home/feedback') return jsonRes({ feedback: [] });
       return jsonRes({}, 404);
     });
@@ -185,7 +185,7 @@ describe('Auth flows (Login & Controlled Self-Registration)', () => {
     await screen.findByRole('heading', { name: '工作台' });
     expect(screen.getByRole('link', { name: '管理题目' })).toHaveAttribute('href', '/authoring/problems');
     expect(screen.queryByRole('heading', { name: '待办测评' })).not.toBeInTheDocument();
-    expect(await screen.findByText('暂无协作活动')).toBeVisible();
+    expect(await screen.findByText('暂无待评阅的提交')).toBeVisible();
     expect(screen.getByRole('link', { name: '全局评阅' })).toHaveAttribute('href', '/review');
   });
 });

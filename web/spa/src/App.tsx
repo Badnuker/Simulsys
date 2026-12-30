@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { assessmentsApi, type AssessmentCollaboration } from './api/assessments';
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { AppShell } from './components/layout/AppShell';
+import { ACCOUNT_SECTIONS } from './components/layout/navigation';
 import { UnavailablePage } from './components/layout/UnavailablePage';
 import { LatencyRouteObserver } from './components/layout/LatencyRouteObserver';
 import { UnsavedChangesProvider } from './components/ui/Dialog';
@@ -142,14 +143,9 @@ export function AppRoutes() {
         }
       />
 
-      <Route
-        path="/profile"
-        element={
-          <RequireAuth>
-            <ProfilePage />
-          </RequireAuth>
-        }
-      />
+      {ACCOUNT_SECTIONS.map(({ id, to }) => (
+        <Route key={id} path={to} element={<RequireAuth><ProfilePage section={id} /></RequireAuth>} />
+      ))}
       <Route
         path="/problems"
         element={

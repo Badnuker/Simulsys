@@ -43,7 +43,15 @@ test('an instructor can resume incomplete work, resolve publishing issues and fr
   await issues.getByRole('button', { name: /题目标题/ }).click();
   await expect(title).toBeFocused();
   await title.fill('Find both roots');
-  await page.getByText('题目属性', { exact: true }).click();
+  for (const [field, button] of [['题目标题', '恢复自动标题'], ['Title', 'Restore automatic title']]) {
+    const titleBox = (await page.getByRole('textbox', { name: field, exact: true }).boundingBox())!;
+    const restoreBox = (await page.getByRole('button', { name: button }).boundingBox())!;
+    expect(restoreBox.y).toBeCloseTo(titleBox.y, 0);
+    expect(restoreBox.height).toBeCloseTo(titleBox.height, 0);
+    await page.getByTestId('locale-toggle').click();
+  }
+  await page.getByRole('button', { name: '题目属性' }).click();
+  await expect(page.getByRole('form', { name: '题目属性' }).getByRole('button', { name: '应用' })).toBeInViewport();
   await page.getByRole('combobox', { name: '可见性' }).selectOption('public');
   await page.getByRole('button', { name: /^(应用|Apply)$/ }).click();
   await expect(issues).toContainText('自由练习未设置参考答案');

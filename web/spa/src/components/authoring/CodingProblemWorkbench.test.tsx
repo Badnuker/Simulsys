@@ -418,6 +418,31 @@ describe('CodingProblemWorkbench (LibreOJ Variant A)', () => {
     expect(onConfigSpy).toHaveBeenLastCalledWith(expect.objectContaining({ allowed_languages: ['cpp', 'c', 'python3', 'rust'] }));
   });
 
+  it('edits public sample pairs in place and restores them from Markdown without exposing judge data', () => {
+    const props = {
+      initialConfig: { cases: [{ id: '1', input: 'cases/1.in', output: 'cases/1.out' }] },
+      savedCaseData: { 'cases/1.in': { input: 'private input', output: 'private answer' } },
+    };
+    const { unmount } = render(<WorkbenchHarness {...props} />);
+    expect(screen.queryByRole('button', { name: /复制样例/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /添加样例/ }));
+    const input = '  2\n1 2\n```\n';
+    const output = '3\n  4  ';
+    fireEvent.change(screen.getByRole('textbox', { name: '样例输入 #1' }), { target: { value: input } });
+    fireEvent.change(screen.getByRole('textbox', { name: '样例输出 #1' }), { target: { value: output } });
+    expect(screen.getByRole('button', { name: '复制样例输出 #1' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: zhCN.authoring.coding.statementModeRaw }));
+    const saved = screen.getByRole<HTMLTextAreaElement>('textbox', { name: zhCN.authoring.fieldStatement }).value;
+    expect(saved).not.toMatch(/private input|private answer|cases\//);
+    unmount();
+    const { container } = render(<WorkbenchHarness {...props} initialStatement={saved} />);
+    expect(screen.getByRole('textbox', { name: '样例输入 #1' })).toHaveValue(input);
+    expect(screen.getByRole('textbox', { name: '样例输出 #1' })).toHaveValue(output);
+    expect(Array.from(container.querySelectorAll('.md-prose pre'), pre => pre.textContent)).toEqual([input, output]);
+    fireEvent.click(screen.getByRole('button', { name: '删除' }));
+    expect(screen.queryByRole('button', { name: /复制样例/ })).toBeNull();
+  });
+
   it('keeps an incrementally typed heading and whitespace in its field through Raw editing and reload', () => {
     const { unmount } = render(<WorkbenchHarness initialConfig={{}} />);
     const description = screen.getByLabelText(/题目描述/);

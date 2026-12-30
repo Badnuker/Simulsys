@@ -2,7 +2,7 @@ import { fireEvent, render, renderHook, screen, waitFor, within } from '@testing
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { authoringApi } from '../../api/authoring';
+import { authoringApi, type PromoteGroupMemberResponse } from '../../api/authoring';
 import { problemsApi } from '../../api/problems';
 import { LocaleProvider } from '../../contexts/LocaleContext';
 import { ThemeProvider } from '../../contexts/ThemeContext';
@@ -255,6 +255,45 @@ describe('ProblemGroupWorkbench & Library Integration', () => {
     }));
   });
 
+  it('returns to the opener on Escape and a remaining control after removing a member', async () => {
+    const user = userEvent.setup();
+    render(workbench([inline('one', choiceConfig), inline('two', choiceConfig)]));
+    const remove = screen.getByTestId('member-remove-0');
+    remove.focus();
+    await user.keyboard('{Enter}{Escape}');
+    await waitFor(() => expect(remove).toHaveFocus());
+    for (const target of [screen.getByTestId('member-points-input-1'), screen.getByTestId('open-library-picker-btn')]) {
+      screen.getByTestId('member-remove-0').focus();
+      await user.keyboard('{Enter}');
+      const confirm = within(screen.getByRole('alertdialog')).getByRole('button', { name: '移除' });
+      await user.tab();
+      expect(confirm).toHaveFocus();
+      await user.keyboard('{Enter}');
+      await waitFor(() => expect(target).toHaveFocus());
+    }
+    expect(screen.queryByTestId('group-member-list')).not.toBeInTheDocument();
+  });
+
+  it('protects pending group properties from trial and publish until applied with Enter', async () => {
+    const user = userEvent.setup();
+    render(workbench([inline('one', choiceConfig)]));
+    const properties = screen.getByRole('button', { name: '题目属性' });
+    await user.click(properties);
+    await user.keyboard('G1234');
+    expect(screen.getByTestId('group-try-open')).toBeDisabled();
+    expect(screen.getByTestId('group-publish-btn')).toBeDisabled();
+    await user.click(properties);
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '取消' }));
+    const code = screen.getByRole('textbox', { name: '短标识' });
+    expect(code).toHaveValue('G1234');
+    await user.click(code);
+    await user.keyboard('{Enter}');
+    expect(properties).toHaveFocus();
+    expect(screen.getByTestId('group-try-open')).toBeEnabled();
+    await user.click(screen.getByTestId('group-save-btn'));
+    expect(authoringApi.updateDraft).toHaveBeenCalledWith('group-1', expect.objectContaining({ slug: 'G1234' }));
+  });
+
   it('picks published atomic problems (auto-filtering other groups), supports reorder, batch scoring, save, and publish', async () => {
     const user = userEvent.setup();
     const onReload = vi.fn().mockResolvedValue(undefined);
@@ -271,7 +310,6 @@ describe('ProblemGroupWorkbench & Library Integration', () => {
       </LocaleProvider>,
     );
 
-    // Open library picker drawer
     await user.click(screen.getByRole('button', { name: '题目属性' }));
     await user.type(screen.getByRole('textbox', { name: '短标识' }), 'G2381');
     await user.selectOptions(screen.getByRole('combobox', { name: '可见性' }), 'public');
@@ -999,6 +1037,72 @@ describe('ProblemGroupWorkbench & Library Integration', () => {
       );
       expect(onReload).toHaveBeenCalled();
     });
+  });
+
+  it('locks the batch and group through library promotion and the reload after a partial failure', async () => {
+    const user = userEvent.setup();
+    const promotion = deferred<PromoteGroupMemberResponse>();
+    const refresh = deferred<void>();
+    const onReload = vi.fn(() => refresh.promise);
+    const detail = { ...MOCK_GROUP_DETAIL, group_members: [inline('one', choiceConfig)] };
+    vi.mocked(authoringApi.createInlineGroupMembers).mockResolvedValueOnce({
+      problem: { ...detail, draft_version: 2 }, created_member_ids: ['a', 'b', 'c'],
+    });
+    vi.mocked(authoringApi.promoteGroupMember)
+      .mockResolvedValueOnce({ problem: { ...detail, draft_version: 3 }, promoted_problem: { ...detail, id: 'source-a' } })
+      .mockReturnValueOnce(promotion.promise);
+    render(<LocaleProvider><MemoryRouter>
+      <ProblemGroupWorkbench detail={detail} plugins={MOCK_PLUGINS} onReload={onReload} />
+    </MemoryRouter></LocaleProvider>);
+    await user.click(screen.getByTestId('toggle-shared-material-btn'));
+    const opener = screen.getByTestId('open-batch-import-btn');
+    await user.click(opener);
+    await user.click(screen.getByTestId('batch-import-fill-sample'));
+    await user.click(screen.getByTestId('batch-import-mode-bank'));
+    await user.click(screen.getByTestId('batch-import-confirm-btn'));
+    await waitFor(() => expect(authoringApi.promoteGroupMember).toHaveBeenLastCalledWith('group-1', 'b',
+      expect.objectContaining({ expected_draft_version: 3 })));
+    const locked = async () => {
+      await user.keyboard('{Escape}{Control>}s{/Control}');
+      expect(screen.getByRole('dialog')).toHaveAttribute('aria-busy', 'true');
+      expect(screen.getByTestId('batch-import-textarea')).toBeDisabled();
+      for (const id of ['group-title-input', 'group-shared-material-input', 'member-points-input-0']) {
+        expect(screen.getByTestId(id).closest('[inert]')).not.toBeNull();
+      }
+      expect(authoringApi.updateDraft).not.toHaveBeenCalled();
+    };
+    await locked();
+    promotion.reject(new Error('promotion offline'));
+    await waitFor(() => expect(onReload).toHaveBeenCalledTimes(1));
+    await locked();
+    refresh.resolve();
+    expect(await screen.findByRole('alert')).toHaveTextContent('promotion offline');
+    expect(authoringApi.promoteGroupMember).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(opener).toHaveFocus());
+    await user.type(screen.getByTestId('group-title-input'), ' edited');
+    expect(screen.getByTestId('group-title-input')).toHaveValue('Midterm Composite Set edited');
+  });
+
+  it('keeps the group edits and pasted batch when the prerequisite member save fails', async () => {
+    const user = userEvent.setup();
+    vi.mocked(authoringApi.replaceGroupMembers).mockRejectedValueOnce(new Error('offline'));
+    render(workbench([inline('one', choiceConfig)]));
+    await user.type(screen.getByTestId('group-title-input'), ' edited');
+    await user.click(screen.getByTestId('open-batch-import-btn'));
+    await user.click(screen.getByTestId('batch-import-fill-sample'));
+    await user.click(screen.getByTestId('batch-import-mode-bank'));
+    await user.click(screen.getByTestId('batch-import-confirm-btn'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('offline');
+    expect(screen.getByTestId('batch-import-textarea')).toBeEnabled();
+    expect(screen.getByTestId('batch-import-mode-bank')).toBeChecked();
+    expect(screen.getByTestId('batch-import-confirm-btn')).toBeEnabled();
+    expect(authoringApi.createInlineGroupMembers).not.toHaveBeenCalled();
+    await user.keyboard('{Escape}');
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '放弃修改' }));
+    expect(screen.getByTestId('group-title-input')).toHaveValue('Midterm Composite Set edited');
+    const leave = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(leave);
+    expect(leave.defaultPrevented).toBe(true);
   });
 
   it('supports simulating item and option shuffling in the right-hand preview panel while pinning shared material and keeping true_false fixed', async () => {

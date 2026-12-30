@@ -134,6 +134,11 @@ export const assessmentsApi = {
       { invite_code: inviteCode },
     ),
 
+  progress: (assessmentId: string, signal: AbortSignal) =>
+    apiClient.get<{ attempt_id: string; answered: Record<string, number> }>(
+      `/api/v1/assessments/${encodeURIComponent(assessmentId)}/progress`, { signal },
+    ),
+
   startAttempt: (assessmentId: string) =>
     apiClient.post<{ attempt: AssessmentAttempt }>(
       `/api/v1/assessments/${encodeURIComponent(assessmentId)}/attempts`,

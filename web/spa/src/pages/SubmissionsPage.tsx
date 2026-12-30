@@ -77,6 +77,7 @@ export function SubmissionsPage() {
     }
     try {
       const res = await submissionsApi.list({
+        view: 'mine',
         problem_id: problemId || undefined,
         status: status || undefined,
         verdict: verdict || undefined,
@@ -198,7 +199,7 @@ export function SubmissionsPage() {
                     return (
                       <ResourceRow key={sub.id}>
                         <td className="mono" title={sub.id}>
-                          <Link to={reportUrl(sub)} data-row-link aria-label={t('submissions.viewReport')}>
+                          <Link to={reportUrl(sub)} data-row-link aria-label={`${t('submissions.viewReport')} · ${shortId(sub.id)}`}>
                             {shortId(sub.id)}
                           </Link>
                         </td>

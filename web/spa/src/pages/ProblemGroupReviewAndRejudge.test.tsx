@@ -7,6 +7,7 @@ import { ProblemGroupGradeReport } from '../components/widgets/ProblemGroupGrade
 import { GradeReportWidget } from '../components/widgets/GradeReportWidget';
 import { LocaleProvider } from '../contexts/LocaleContext';
 import type { EvaluationView, MemberEvaluationView, User } from '../types/api';
+import { ReviewForm } from './ReviewForm';
 import { ReviewWorkbenchPage } from './ReviewWorkbenchPage';
 
 vi.mock('../contexts/AuthContext', () => ({
@@ -220,7 +221,7 @@ describe('Problem Group Review Workbench & Per-Member Report Actions', () => {
             m_obj: { selected_option_id: 'opt_a' },
             m_sa: { text: 'My detailed essay proof.' },
           },
-          attachments: [],
+          attachments: [{ member_id: 'm_sa', reference_id: 'fig', name: 'diagram.pdf', sha256: 'abc', size_bytes: 100 }],
         },
         is_late: false,
         late_penalty_ratio: 0,
@@ -241,7 +242,7 @@ describe('Problem Group Review Workbench & Per-Member Report Actions', () => {
         problem_id: 'prob-group',
         revision_no: 1,
         title: 'Mixed Exam Group',
-        statement_md: 'Shared instructions',
+        statement_md: '# Mixed Exam Group\n\nShared instructions',
         problem_kind: 'group',
         plugin_id: '',
         plugin_version: '',
@@ -257,6 +258,7 @@ describe('Problem Group Review Workbench & Per-Member Report Actions', () => {
             statement_md: 'Pick A',
             plugin_id: 'builtin.objective',
             plugin_version: '1.0.0',
+            public_problem_config: { kind: 'single_choice', options: [{ option_id: 'opt_a', content_md: 'First choice' }] },
           },
           {
             member_id: 'm_sa',
@@ -270,7 +272,7 @@ describe('Problem Group Review Workbench & Per-Member Report Actions', () => {
             plugin_id: 'builtin.subjective',
             plugin_version: '1.0.0',
             problem_config: {
-              answer_mode: 'online',
+              answer_mode: 'mixed',
               manual_grading: {
                 mode: 'analytic', reference_answer_md: 'Key derivation steps',
                 rubric: [
@@ -307,8 +309,25 @@ describe('Problem Group Review Workbench & Per-Member Report Actions', () => {
       expect(screen.getByTestId('review-group-member-tabs')).toBeTruthy();
       expect(screen.getByTestId('review-target-member-banner').textContent).toContain('m_sa');
     });
-    expect(screen.getByText('My detailed essay proof.')).toBeTruthy();
-    expect(screen.getByText('Key derivation steps')).toBeTruthy();
+    const answer = within(screen.getByRole('region', { name: 'Student answer' }));
+    expect(answer.getByText('My detailed essay proof.')).toBeVisible();
+    expect(answer.getByRole('link', { name: 'diagram.pdf' })).toBeVisible();
+    expect(screen.getByText('Key derivation steps')).toBeVisible();
+    expect(answer.queryByText('Explain clearly')).not.toBeInTheDocument();
+    fireEvent.click(answer.getByText('Question and requirements'));
+    expect(await answer.findByText('Explain clearly')).toBeVisible();
+    expect(answer.getByText('Shared instructions')).toBeVisible();
+    expect(answer.getByText('Mixed Exam Group')).toBeVisible();
+    fireEvent.click(answer.getByTestId('review-member-tab-m_obj'));
+    expect(await answer.findByText('First choice')).toBeVisible();
+    expect(answer.queryByText('diagram.pdf')).not.toBeInTheDocument();
+    expect(answer.queryByText('My detailed essay proof.')).not.toBeInTheDocument();
+    expect(answer.queryByText('Pick A')).not.toBeInTheDocument();
+    fireEvent.click(answer.getByText('Automated evaluation'));
+    expect(await answer.findByText('All correct')).toBeVisible();
+    fireEvent.click(answer.getByTestId('review-member-tab-m_sa'));
+    expect(await answer.findByText('My detailed essay proof.')).toBeVisible();
+    expect(answer.queryByText('All correct')).not.toBeInTheDocument();
 
     // Enter Rubric scores 3/4 + 4/6 = 7/10 = 0.7
     fireEvent.change(screen.getByRole('spinbutton', { name: /Clarity/ }), { target: { value: '3' } });
@@ -332,6 +351,76 @@ describe('Problem Group Review Workbench & Per-Member Report Actions', () => {
         waive_late_penalty: false,
       });
     });
+  });
+
+  it('identifies the submission, member and both score scales before a group override', () => {
+    const member: MemberEvaluationView = { ...MEMBER_EVALS[1], status: 'Completed', effective_normalized_score: 0.9 };
+    renderWithAuth(<ReviewForm reviewer="grader" submission={{
+      id: 'sub-group-1', user_id: 'student', problem_id: 'pg', problem_revision_id: 'rg',
+      is_late: false, late_penalty_ratio: 0, rejudge_in_progress: false, effective_status: 'Completed',
+      has_review_record: true, late_waived: false, created_at: GROUP_EVAL.created_at,
+    }} evaluation={GROUP_EVAL} member={member} grading={member.manual_grading} points={member.points}
+      history={[]} allowWaive={false} submitting={false} setSubmitting={vi.fn()} saved={vi.fn()} reload={vi.fn()} onRevoked={vi.fn()} />);
+
+    const score = screen.getByRole('spinbutton');
+    fireEvent.change(score, { target: { value: '7' } });
+    fireEvent.click(screen.getByTestId('submit-review-btn'));
+    const dialog = screen.getByRole('alertdialog', { name: 'Score Override' });
+    expect(dialog).toHaveTextContent('sub-group-1');
+    expect(dialog).toHaveTextContent('Essay Part');
+    expect(dialog).toHaveTextContent('m_sa');
+    expect(dialog).toHaveTextContent(/Internal score.*7 \/ 10/);
+    expect(dialog).toHaveTextContent(/Scaled score \(before penalties\).*42 \/ 60/);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(score).toHaveValue(7);
+    expect(assessmentsApi.createReview).not.toHaveBeenCalled();
+  });
+
+  it('confirms an active report override with both score scales and preserves edits on cancellation or failed save', async () => {
+    const member: MemberEvaluationView = { ...MEMBER_EVALS[1], status: 'Completed', effective_normalized_score: 0.9, next_review_seq: 1 };
+    const refresh = vi.fn();
+    vi.mocked(assessmentsApi.createReview).mockRejectedValueOnce(new Error('Review failed'));
+    renderWithAuth(<GradeReportWidget evaluation={{ ...GROUP_EVAL, status: 'Completed', member_evaluations: [member] }}
+      slotMode="review" canReviewMembers onRefresh={refresh} />);
+    fireEvent.click(screen.getByTestId('review-member-btn-m_sa'));
+    const score = screen.getByRole('spinbutton');
+    fireEvent.change(score, { target: { value: '7' } });
+    fireEvent.click(screen.getByTestId('member-review-submit-btn'));
+    const dialog = screen.getByRole('alertdialog', { name: 'Score Override' });
+    expect(dialog).toHaveTextContent('sub-group-1');
+    expect(dialog).toHaveTextContent('Essay Part');
+    expect(dialog).toHaveTextContent('m_sa');
+    expect(dialog).toHaveTextContent(/Internal score.*7 \/ 10/);
+    expect(dialog).toHaveTextContent(/Scaled score \(before penalties\).*42 \/ 60/);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(score).toHaveValue(7);
+    expect(assessmentsApi.createReview).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('member-review-submit-btn'));
+    const confirmation = within(screen.getByRole('alertdialog'));
+    fireEvent.click(confirmation.getByRole('button', { name: 'Submit Review Record' }));
+    expect(await confirmation.findByText('Review failed')).toBeVisible();
+    expect(assessmentsApi.createReview).toHaveBeenCalledWith('ev-m-sa', expect.objectContaining({
+      member_id: 'm_sa', expected_review_seq: 1, kind: 'score_override', normalized_score: 0.7,
+    }));
+    expect(refresh).not.toHaveBeenCalled();
+    fireEvent.click(confirmation.getByRole('button', { name: 'Cancel' }));
+    expect(score).toHaveValue(7);
+  });
+
+  it('guards an unfinished report review on cancel, Escape and page unload, including comments without marks', () => {
+    renderWithAuth(<GradeReportWidget evaluation={GROUP_EVAL} slotMode="review" canReviewMembers />);
+    fireEvent.click(screen.getByTestId('review-member-btn-m_sa'));
+    const note = screen.getByRole('textbox', { name: /Internal Note/ });
+    fireEvent.change(note, { target: { value: 'check the proof' } });
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Cancel' }));
+    expect(note).toHaveValue('check the proof');
+    fireEvent.keyDown(document, { key: 'Escape' });
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Discard changes' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(true);
+    expect(assessmentsApi.createReview).not.toHaveBeenCalled();
   });
 
   it('shows historical group results without offering writes to the active evaluation', () => {
@@ -407,6 +496,8 @@ describe('Problem Group Review Workbench & Per-Member Report Actions', () => {
     fireEvent.click(screen.getByTestId('review-member-btn-m_sa'));
     expect(screen.getByTestId('member-manual-review-modal')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /No explanation/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Cancel' }));
     expect(screen.getByRole('spinbutton', { name: /Clarity/ })).toHaveValue(0);
     fireEvent.click(screen.getByRole('button', { name: /Some ambiguity/ }));
     expect(screen.getByRole('spinbutton', { name: /Clarity/ })).toHaveValue(2.5);

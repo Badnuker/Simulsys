@@ -83,12 +83,15 @@ function GroupEditor({
   const [materialExpanded, setMaterialExpanded] = useState(Boolean(detail.statement_md));
   const [members, setMembers] = useState<EditableMember[]>([]);
   const [dirty, setDirty] = useState(false);
+  const [propertiesDirty, setPropertiesDirty] = useState(false);
   const savedVersion = useRef(detail.draft_version ?? 1);
 
   const [saving, setSaving] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [discardMember, setDiscardMember] = useState<{ member: EditableMember; remove: boolean }>();
+  const discardFocus = useRef<HTMLElement>(null);
+  const pickerTrigger = useRef<HTMLButtonElement>(null);
   const [locate, setLocate] = useState<{ id: string; issue?: SubjectiveIssue }>();
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -126,6 +129,7 @@ function GroupEditor({
   const inlineSaveBlocked = saving || publishing || inlineCreatingPlugin !== null || promotingMemberId !== null ||
     syncingTarget !== null || batchImporting;
   const saveBusy = inlineSaveBlocked || savingMembers.size > 0;
+  const saveBlocked = saveBusy || propertiesDirty;
   const [mode, setMode] = useState<PreviewMode>('edit');
   const [trial, setTrial] = useState<TrySession>(() => ({ responses: new Map(), trials: new Map(), flagged: [] }));
   const editingScroll = useRef<number | null>(null);
@@ -306,7 +310,7 @@ function GroupEditor({
   }
 
   useUnsavedChanges(dirty || inlineDrafts.size > 0 || saveBusy, undefined, saveBusy);
-  useDraftShortcut(editing && !saveBusy && !confirming && !pickerOpen && !quickCreateOpen && !batchImportOpen, saveGroup);
+  useDraftShortcut(editing && !saveBlocked && !confirming && !pickerOpen && !quickCreateOpen && !batchImportOpen, saveGroup);
 
   function formatPluginLabel(pluginId: string): string {
     const qType = getQuestionTypeFromPluginId(pluginId);
@@ -437,9 +441,9 @@ function GroupEditor({
       });
       const finalVersion = memRes.problem.draft_version ?? draftVersion + 1;
       savedVersion.current = finalVersion;
+      await onReload();
       setDirty(false);
       setNotice(t('problemGroup.membersSaved'));
-      await onReload();
       return finalVersion;
     } catch (err) {
       setError(draftError(err));
@@ -620,6 +624,7 @@ function GroupEditor({
     setBatchImporting(true);
     setError(null);
     setNotice(null);
+    let committed = false;
     try {
       let draftVersion = await ensureGroupSavedDraftVersion();
       if (draftVersion === null) return;
@@ -634,9 +639,8 @@ function GroupEditor({
           points: item.points,
         })),
       });
+      committed = true;
       draftVersion = created.problem.draft_version ?? draftVersion + 1;
-
-      setBatchImportOpen(false);
       try {
         if (mode === 'bank') {
           for (const memberId of created.created_member_ids) {
@@ -652,15 +656,17 @@ function GroupEditor({
         setError(t('problemGroup.promotionFailed') + ' ' + draftError(err));
         return;
       }
+      await onReload();
       setNotice(
         t('problemGroup.batchImportedNotice', {
           count: String(created.created_member_ids.length),
         }),
       );
-      await onReload();
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('common.unknownError'));
+      setError(draftError(err));
     } finally {
+      // Keep uncommitted input for retry, but never offer to create committed members twice.
+      if (committed) setBatchImportOpen(false);
       setBatchImporting(false);
     }
   }
@@ -691,15 +697,21 @@ function GroupEditor({
       {discardMember && <ConfirmDialog open title={discardMember.member.source_title || t('authoring.subjective.untitled')}
         description={t(discardMember.remove ? 'problemGroup.removeRisk' : 'account.discardTitle')}
         confirmLabel={t(discardMember.remove ? 'problemGroup.removeMember' : 'account.discard')}
-        onClose={() => setDiscardMember(undefined)} onConfirm={() => {
-          if (discardMember.remove) removeMember(members.indexOf(discardMember.member));
+        returnFocus={discardFocus} onClose={() => { discardFocus.current = null; setDiscardMember(undefined); }}
+        onConfirm={() => {
+          const index = members.indexOf(discardMember.member);
+          const target = discardMember.remove ? members[index + 1] ?? members[index - 1] : discardMember.member;
+          discardFocus.current = target
+            ? document.getElementById(`group-member-${target.localKey}`)?.querySelector('input') ?? null
+            : pickerTrigger.current;
+          if (discardMember.remove) removeMember(index);
           else clearInlineDraft(discardMember.member.localKey);
           setDiscardMember(undefined);
         }} />}
       {confirming && <GroupPublishDialog members={members} visibility={visibility} issues={issues}
         platform={platform} preview={preview} busy={publishing} onCancel={() => setConfirming(false)}
         onLocate={locateMember} onPublish={() => void handlePublish()} />}
-      <div inert={confirming || saving} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+      <div inert={confirming || inlineSaveBlocked} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
       {/* Zone 1: Top Summary & Action Header Bar */}
       <header
         className="card card-pad"
@@ -731,9 +743,9 @@ function GroupEditor({
             <span className="badge badge-accent" data-testid="group-header-total-points">
               {t('problemGroup.totalPointsLabel', { points: String(totalPoints) })}
             </span>
-            {(dirty || inlineDrafts.size > 0) && (
-              <span style={{ fontSize: '12px', color: 'var(--warn, #d97706)' }}>
-                {t('problemGroup.unsavedHint')}
+            {(propertiesDirty || dirty || inlineDrafts.size > 0) && (
+              <span role="status" style={{ fontSize: '12px', color: 'var(--warn)' }}>
+                {t(propertiesDirty ? 'authoring.propertiesPending' : 'problemGroup.unsavedHint')}
               </span>
             )}
           </div>
@@ -744,7 +756,7 @@ function GroupEditor({
               type="button"
               className="btn btn-sm"
               data-testid="group-try-open"
-              disabled={!members.length || saving || publishing}
+              disabled={!members.length || saving || publishing || propertiesDirty}
               onClick={() => openTrial()}
             >
               {t('groupTry.open')}
@@ -752,7 +764,7 @@ function GroupEditor({
             <button
               type="button"
               className="btn btn-sm"
-              disabled={saveBusy}
+              disabled={saveBlocked}
               onClick={() => void saveGroup()}
               title="Ctrl / ⌘ + S" aria-keyshortcuts="Control+S Meta+S"
               data-testid="group-save-btn"
@@ -762,7 +774,7 @@ function GroupEditor({
             <button
               type="button"
               className="btn btn-primary btn-sm"
-              disabled={saveBusy}
+              disabled={saveBlocked}
               onClick={reviewPublish}
               data-testid="group-publish-btn"
             >
@@ -773,11 +785,11 @@ function GroupEditor({
         </div>
         {history?.drawer}
 
-        <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', alignItems: 'center' }}>
+        <div className="problem-title-row">
           <input
             type="text"
             className="input"
-            style={{ flex: '1 1 280px', fontSize: '16px', fontWeight: 600 }}
+            style={{ fontWeight: 600 }}
             value={title}
             onChange={(e) => {
               setTitle(e.target.value);
@@ -786,7 +798,7 @@ function GroupEditor({
             data-testid="group-title-input"
             aria-label={t('problemGroup.groupTitle')}
           />
-          <ProblemProperties slug={slug} visibility={visibility}
+          <ProblemProperties slug={slug} visibility={visibility} onDirtyChange={setPropertiesDirty}
             onSlugChange={next => { if (slug !== next) { setSlug(next); setDirty(true); } }}
             onVisibilityChange={next => { if (visibility !== next) { setVisibility(next); setDirty(true); } }} />
         </div>
@@ -813,7 +825,7 @@ function GroupEditor({
           <button
             type="button"
             className="btn btn-primary btn-xs"
-            disabled={syncingTarget !== null || saveBusy}
+            disabled={syncingTarget !== null || saveBlocked}
             onClick={() => void handleSyncMembers()}
             data-testid="group-sync-all-btn"
           >
@@ -880,6 +892,7 @@ function GroupEditor({
                 <button
                   type="button"
                   className="btn btn-primary btn-sm"
+                  ref={pickerTrigger}
                   onClick={() => void openPicker()}
                   data-testid="open-library-picker-btn"
                 >
@@ -890,7 +903,7 @@ function GroupEditor({
                     key={`${pl.plugin_id}@${pl.version}`}
                     type="button"
                     className="btn btn-sm"
-                    disabled={inlineCreatingPlugin !== null || saveBusy}
+                    disabled={inlineCreatingPlugin !== null || saveBlocked}
                     onClick={() => void handleCreateInlineMember(pl)}
                     data-testid={`create-inline-btn-${pl.plugin_id}`}
                   >
@@ -901,7 +914,7 @@ function GroupEditor({
                   <button
                     type="button"
                     className="btn btn-sm"
-                    disabled={saveBusy}
+                    disabled={saveBlocked}
                     onClick={() => { setError(null); setBatchImportOpen(true); }}
                     data-testid="open-batch-import-btn"
                   >
@@ -911,7 +924,7 @@ function GroupEditor({
                 {!resourceOnly && <button
                   type="button"
                   className="btn btn-sm"
-                  disabled={saveBusy}
+                  disabled={saveBlocked}
                   onClick={() => { setError(null); setQuickCreateOpen(true); }}
                   data-testid="open-quick-create-attach-btn"
                 >
@@ -1109,7 +1122,7 @@ function GroupEditor({
                         data-testid={`member-points-input-${idx}`}
                         aria-label={t('problemGroup.pointsLabel')}
                       />
-                      <button type="button" className="btn btn-xs" disabled={saving || publishing}
+                      <button type="button" className="btn btn-xs" disabled={saving || publishing || propertiesDirty}
                         onClick={() => openTrial(m.localKey)}>{t('groupTry.tryMember')}</button>
                       {m.source_visibility_scope === 'group_private' ? (
                         <>
@@ -1129,7 +1142,7 @@ function GroupEditor({
                           {!resourceOnly && <button
                             type="button"
                             className="btn btn-xs"
-                            disabled={promotingMemberId !== null || saveBusy}
+                            disabled={promotingMemberId !== null || saveBlocked}
                             onClick={() => void handlePromoteMember(m)}
                             data-testid={`member-promote-${idx}`}
                           >
@@ -1160,7 +1173,7 @@ function GroupEditor({
                             <button
                               type="button"
                               className="btn btn-primary btn-xs"
-                              disabled={syncingTarget !== null || saveBusy}
+                              disabled={syncingTarget !== null || saveBlocked}
                               onClick={() => void handleSyncMembers([m.member_id])}
                               data-testid={`member-sync-btn-${idx}`}
                             >

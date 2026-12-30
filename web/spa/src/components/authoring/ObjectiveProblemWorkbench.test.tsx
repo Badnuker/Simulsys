@@ -292,8 +292,8 @@ describe('ObjectiveProblemWorkbench', () => {
     expect(changes).toHaveLength(0);
     expect(screen.getByTestId('objective-blank-config-prompt')).toBeInTheDocument();
 
-    // Open secondary metadata & debug JSON drawer
     fireEvent.click(screen.getByRole('button', { name: '题目属性' }));
+    expect(screen.getByRole('form', { name: '题目属性' })).toContainElement(screen.getByTestId('objective-debug-json'));
     expect(screen.getByTestId('objective-debug-json')).toHaveTextContent('{}');
   });
 });

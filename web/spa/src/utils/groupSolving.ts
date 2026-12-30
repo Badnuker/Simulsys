@@ -61,7 +61,7 @@ export function buildInitialMemberAnswer(
 }
 
 export function memberAnswerProgress(
-  member: GroupRevisionMemberPublicView,
+  member: Pick<GroupRevisionMemberPublicView, 'plugin_id' | 'public_problem_config'>,
   answer: Record<string, unknown> | undefined,
   descriptor: PluginUIDescriptor | null | undefined,
   hasFiles = false,

@@ -475,6 +475,8 @@ function ObjectiveSingleItemCard({
     ? value.selected_option_ids.map(String)
     : [];
   const boolVal = typeof value.boolean_answer === 'boolean' ? value.boolean_answer : null;
+  const compact = config.kind === 'true_false';
+  const framed = !embedded && !compact;
   const blankAnswers =
     value.blank_answers && typeof value.blank_answers === 'object' && !Array.isArray(value.blank_answers)
       ? (value.blank_answers as Record<string, string>)
@@ -483,15 +485,15 @@ function ObjectiveSingleItemCard({
   return (
     <div
       data-testid="widget-objective-item"
-      className={embedded ? undefined : 'card'}
-      style={embedded ? undefined : {
-        borderColor: firstError ? 'var(--err-border)' : isAnswered ? 'var(--ok-border)' : 'var(--border)',
+      className={framed ? 'card' : undefined}
+      style={!framed ? undefined : {
+        borderColor: firstError ? 'var(--err-border)' : isAnswered ? 'var(--accent-border)' : 'var(--border)',
       }}
     >
       {progress && (
-        <div className="card-head" style={{ padding: '10px 14px', flexWrap: 'wrap' }}>
+        <div className={compact ? 'boolean-meta' : 'card-head'} style={compact ? undefined : { padding: '10px 14px', flexWrap: 'wrap' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-            <span className="badge badge-accent">{kindLabel}</span>
+            <span className={compact ? undefined : 'badge badge-accent'}>{kindLabel}</span>
             {typeof config.points === 'number' && (
               <span className="badge mono">
                 {config.points} {t('problems.pointsUnit')}
@@ -500,7 +502,7 @@ function ObjectiveSingleItemCard({
             {partialModeHint && <span className="badge">{partialModeHint}</span>}
           </div>
           <span
-            className={`badge ${isAnswered ? 'badge-ok' : progress.answered > 0 ? 'badge-warn' : ''}`}
+            className={compact ? (isAnswered ? 'boolean-answered' : 'sr-only') : `badge ${isAnswered ? 'badge-answered' : progress.answered > 0 ? 'badge-warn' : ''}`}
             data-testid="objective-answer-progress"
             role="status"
           >
@@ -513,7 +515,7 @@ function ObjectiveSingleItemCard({
         </div>
       )}
 
-      <div className={embedded ? undefined : 'card-pad'} style={embedded ? undefined : { padding: '14px 16px' }}>
+      <div className={framed ? 'card-pad' : undefined} style={framed ? { padding: '14px 16px' } : undefined}>
         {embedded && partialModeHint && (
           <span className="badge" style={{ marginBottom: '8px' }}>{partialModeHint}</span>
         )}
@@ -568,7 +570,7 @@ function ObjectiveSingleItemCard({
         )}
 
         {config.kind === 'true_false' && (
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '10px' }}>
+          <div className="boolean-options">
             {[
               { val: true, label: t('widgets.trueOption'), testId: 'objective-tf-true' },
               { val: false, label: t('widgets.falseOption'), testId: 'objective-tf-false' },
@@ -578,18 +580,6 @@ function ObjectiveSingleItemCard({
                 <label
                   key={String(choice.val)}
                   data-testid={choice.testId}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: '8px',
-                    padding: '12px 14px',
-                    borderRadius: 'var(--radius-sm)',
-                    border: checked ? '1px solid var(--accent)' : '1px solid var(--border)',
-                    background: checked ? 'var(--accent-soft)' : 'var(--surface-subtle)',
-                    fontWeight: 600,
-                    cursor: readOnly ? 'default' : 'pointer',
-                  }}
                 >
                   <input
                     type="radio"

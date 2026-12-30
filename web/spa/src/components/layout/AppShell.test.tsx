@@ -8,6 +8,7 @@ import { LocaleProvider } from '../../contexts/LocaleContext';
 import { ThemeProvider } from '../../contexts/ThemeContext';
 import type { GlobalRole } from '../../types/api';
 import { AppShell } from './AppShell';
+import { ResourceCrumb } from './ResourceCrumb';
 
 function mockMeFetch(role: GlobalRole) {
   return vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
@@ -42,14 +43,15 @@ function mockMeFetch(role: GlobalRole) {
   });
 }
 
-function renderShell(role: GlobalRole, review = false) {
+function renderShell(role: GlobalRole, review = false, path = '/', resource?: string) {
   const fetchSpy = mockMeFetch(role);
   render(
-    <MemoryRouter initialEntries={['/profile']}>
+    <MemoryRouter initialEntries={[path]}>
       <ThemeProvider>
         <LocaleProvider>
           <AuthProvider>
             <AppShell collaboration={{ manage: false, review }}>
+              {resource && <ResourceCrumb label={resource} />}
               <div>workspace-content</div>
             </AppShell>
           </AuthProvider>
@@ -76,22 +78,41 @@ describe('AppShell (Variant A role-adaptive sidebar & topbar utilities)', () => 
     expect(within(sidebar).queryByRole('link', { name: '个人中心' })).not.toBeInTheDocument();
   });
 
-  it('opens account actions by keyboard in both sidebar modes and returns focus on Escape', async () => {
+  it('shows just the dashboard at home and lets a reader follow the trail back from a collection', async () => {
+    const user = userEvent.setup();
+    renderShell('student');
+    const trail = await screen.findByRole('navigation', { name: '面包屑' });
+    expect(trail).toHaveTextContent(/^工作台$/);
+    expect(within(trail).queryByRole('link')).toBeNull();
+    await user.click(screen.getByRole('link', { name: '题库' }));
+    expect(trail).toHaveTextContent(/^工作台题库$/);
+    await user.click(within(trail).getByRole('link', { name: '工作台' }));
+    expect(trail).toHaveTextContent(/^工作台$/);
+  });
+
+  it.each(['student', 'instructor'] as const)('links only accessible parents of a shared problem for a %s', async role => {
+    renderShell(role, false, '/authoring/problems/shared', 'G2000');
+    const trail = within(await screen.findByRole('navigation', { name: '面包屑' }));
+    expect(trail.getByRole('link', { name: '工作台' })).toHaveAttribute('href', '/');
+    expect(trail.getByText('G2000')).toHaveAttribute('aria-current', 'page');
+    const parent = trail.queryByRole('link', { name: '题目编排' });
+    if (role === 'student') expect(parent).toBeNull();
+    else expect(parent).toHaveAttribute('href', '/authoring/problems');
+  });
+
+  it('opens account actions by keyboard and returns focus on Escape', async () => {
     const user = userEvent.setup();
     renderShell('student');
     const avatar = await screen.findByRole('button', { name: /账号菜单/ });
-    for (const mode of ['展开侧边栏', '收起侧边栏']) {
-      avatar.focus();
-      await user.keyboard('{Enter}');
-      const menu = await screen.findByRole('menu');
-      expect(within(menu).getByText('考生')).toBeVisible();
-      expect(within(menu).getByRole('menuitem', { name: '个人资料' })).toHaveFocus();
-      await user.keyboard('{ArrowDown}');
-      expect(within(menu).getByRole('menuitem', { name: '账号安全' })).toHaveFocus();
-      await user.keyboard('{Escape}');
-      await waitFor(() => expect(avatar).toHaveFocus());
-      await user.click(screen.getByRole('button', { name: mode }));
-    }
+    avatar.focus();
+    await user.keyboard('{Enter}');
+    const menu = await screen.findByRole('menu');
+    expect(within(menu).getByText('考生')).toBeVisible();
+    expect(within(menu).getByRole('menuitem', { name: '个人资料' })).toHaveFocus();
+    await user.keyboard('{ArrowDown}');
+    expect(within(menu).getByRole('menuitem', { name: '账号安全' })).toHaveFocus();
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(avatar).toHaveFocus());
   });
 
   it('shows Learning & Authoring nav groups (but not Operations) for instructor role', async () => {
