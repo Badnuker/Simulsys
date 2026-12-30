@@ -102,6 +102,7 @@ stateDiagram-v2
 ├── cmd/
 │   ├── simulsys-panel/            # Panel 控制面入口与 CLI 子命令
 │   ├── simulsys-node/             # Judge Node 执行面入口
+│   ├── simulsys-deploy/           # 部署包的配置与证书管理命令
 │   └── simulsys-plugin-oi-coding/ # 外置编程/交互题插件二进制入口（plugin.oi_coding）
 ├── proto/simulsys/v1/             # 冻结的 v1 Protobuf 契约（NodeControl / ProblemPlugin / HostService）
 ├── gen/                           # 由 buf generate 生成的 Go Protobuf/gRPC 桩代码
@@ -126,6 +127,7 @@ stateDiagram-v2
 │   └── caddy/                     # 可选 --profile tls 自动 HTTPS 反代配置
 ├── docker-compose.yml             # 单机一键四服务编排（postgres + panel + judge-node + go-judge + 可选 caddy）
 ├── internal/
+│   ├── deploy/                    # 部署身份、初始凭据和节点接入配置
 │   ├── panel/
 │   │   ├── app/                   # Panel 组装、生命周期与端到端集成测试（含真实 go-judge E2E）
 │   │   ├── auth/                  # 会话、PAT、密码哈希与审计服务
