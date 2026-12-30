@@ -1,0 +1,17 @@
+name: Container distribution candidate
+
+on:
+  push:
+    branches: [integration/container-distribution]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  rehearse:
+    uses: ./.github/workflows/candidate.yml
+    with:
+      version: v0.1.0-alpha.2
+      commit: ${{ github.sha }}
+      arm64: true
