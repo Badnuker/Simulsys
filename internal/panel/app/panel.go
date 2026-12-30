@@ -448,11 +448,9 @@ func (p *Panel) Start(ctx context.Context) error {
 	p.userAdminSvc = auth.NewUserAdminService(pool, p.sessionCache, p.auditSvc, p.patSvc, p.clk)
 	p.pluginSvc = service.NewPluginService(pool, p.auditSvc, p.clk)
 	p.pluginSvc.SetBlobService(p.blobSvc)
-	if p.cfg.BootstrapPluginsDir != "" {
-		if err := p.pluginSvc.BootstrapFromDir(ctx, p.cfg.BootstrapPluginsDir); err != nil {
-			cleanupOnError()
-			return fmt.Errorf("bootstrap plugins failed: %w", err)
-		}
+	if err := p.pluginSvc.BootstrapFromDirs(ctx, p.cfg.BundledPluginsDir, p.cfg.BootstrapPluginsDir); err != nil {
+		cleanupOnError()
+		return fmt.Errorf("bootstrap plugins failed: %w", err)
 	}
 	p.problemSvc = service.NewProblemService(pool, p.pluginSvc, p.blobSvc, p.nodeControl, p.auditSvc, p.clk)
 	p.assessmentSvc = service.NewAssessmentService(pool, p.problemSvc, p.auditSvc, p.clk)

@@ -341,11 +341,12 @@ func (n *JudgeNode) Start(ctx context.Context) error {
 		return fmt.Errorf("start host sandbox broker: %w", err)
 	}
 
-	if n.cfg.PluginsDir != "" {
+	if n.cfg.BundledPluginsDir != "" || n.cfg.PluginsDir != "" {
 		if err := n.pluginReg.StartExternalPlugins(ctx, pluginhost.ExternalStartConfig{
-			PluginsDir:      n.cfg.PluginsDir,
-			WorkDir:         n.cfg.WorkDir,
-			HostServiceAddr: n.hostBroker.Addr(),
+			BundledPluginsDir: n.cfg.BundledPluginsDir,
+			PluginsDir:        n.cfg.PluginsDir,
+			WorkDir:           n.cfg.WorkDir,
+			HostServiceAddr:   n.hostBroker.Addr(),
 		}); err != nil {
 			_ = n.pluginReg.Shutdown(context.Background())
 			_ = n.hostBroker.Close()

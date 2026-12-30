@@ -44,6 +44,7 @@ type NodeConfig struct {
 	DataDir                     string
 	BlobsDir                    string
 	StagingDir                  string
+	BundledPluginsDir           string
 	PluginsDir                  string
 	GoJudgeAddr                 string
 	HostServiceAddr             string
@@ -110,6 +111,7 @@ func LoadNodeConfigFromEnv() NodeConfig {
 	if v := strings.TrimSpace(os.Getenv("SIMULSYS_NODE_STAGING_DIR")); v != "" {
 		cfg.StagingDir = v
 	}
+	cfg.BundledPluginsDir = strings.TrimSpace(os.Getenv("SIMULSYS_BUNDLED_PLUGINS_DIR"))
 	if v := strings.TrimSpace(os.Getenv("SIMULSYS_PLUGINS_DIR")); v != "" {
 		cfg.PluginsDir = v
 	}

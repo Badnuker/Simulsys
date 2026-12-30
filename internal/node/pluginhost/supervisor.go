@@ -105,6 +105,7 @@ func processExitCode(err error) (int, bool) {
 
 // ExternalStartConfig configures discovery and supervision of out-of-process Problem Plugins.
 type ExternalStartConfig struct {
+	BundledPluginsDir   string
 	PluginsDir          string
 	WorkDir             string
 	HostServiceAddr     string
@@ -155,17 +156,42 @@ type ExternalSupervisor struct {
 	backoff     time.Duration
 }
 
-// StartExternalPlugins discovers enabled Plugin Packages in cfg.PluginsDir, starts a resident
-// ExternalSupervisor per selected (plugin_id, major) package, and registers verified plugins.
-// Packages that fail GetManifest() verification are terminated and quarantined without blocking valid packages.
+// StartExternalPlugins starts enabled image packages first. Never fall back to
+// a volume executor if a bundled package is missing, invalid or fails its handshake.
 func (r *Registry) StartExternalPlugins(ctx context.Context, cfg ExternalStartConfig) error {
 	r.mu.RLock()
 	selectors := append([]string(nil), r.enabledSelectors...)
 	logger := r.logger
+	var reserved map[majorKey]bool
+	if cfg.BundledPluginsDir != "" {
+		reserved = make(map[majorKey]bool, len(r.entries))
+		for _, e := range r.entries {
+			if !e.isExternal && e.hasSemVer {
+				reserved[majorKey{e.plugin.PluginID(), e.semVer.Major}] = true
+			}
+		}
+	}
 	r.mu.RUnlock()
 
-	if strings.TrimSpace(cfg.PluginsDir) == "" {
-		return nil
+	if cfg.BundledPluginsDir != "" {
+		bundled, err := DiscoverPackages(cfg.BundledPluginsDir, selectors)
+		if err != nil {
+			return err
+		}
+		if len(bundled.Rejected) != 0 {
+			rej := bundled.Rejected[0]
+			return fmt.Errorf("invalid bundled plugin %s: %s", rej.Dir, rej.Reason)
+		}
+		if !bundled.available {
+			return fmt.Errorf("no bundled plugin packages found in %q; check the image and volume mounts", cfg.BundledPluginsDir)
+		}
+		for _, pkg := range bundled.Selected {
+			reserved[majorKey{pkg.Manifest.PluginID, pkg.SemVer.Major}] = true
+			if _, err := r.StartSupervisedPackage(ctx, pkg, cfg); err != nil {
+				return fmt.Errorf("start bundled plugin %s@%s: %w", pkg.Manifest.PluginID, pkg.Manifest.Version, err)
+			}
+			logger.Info("started bundled plugin", "plugin_id", pkg.Manifest.PluginID, "version", pkg.Manifest.Version)
+		}
 	}
 	disc, err := DiscoverPackages(cfg.PluginsDir, selectors)
 	if err != nil {
@@ -176,6 +202,10 @@ func (r *Registry) StartExternalPlugins(ctx context.Context, cfg ExternalStartCo
 	}
 
 	for _, pkg := range disc.Selected {
+		if reserved[majorKey{pkg.Manifest.PluginID, pkg.SemVer.Major}] {
+			logger.Warn("ignoring user package for a bundled plugin major; use a different major or plugin ID", "plugin_id", pkg.Manifest.PluginID, "version", pkg.Manifest.Version)
+			continue
+		}
 		// Each failed startup is logged independently; keep advertising healthy plugins.
 		_, _ = r.StartSupervisedPackage(ctx, pkg, cfg)
 	}

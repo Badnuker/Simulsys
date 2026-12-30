@@ -122,7 +122,8 @@ Simulsys 尚未发行，只支持可重建的开发和测试数据。面板、`m
 | `--control-tls-key` | `SIMULSYS_CONTROL_TLS_KEY_FILE` | — | 控制面 TLS 服务端私钥 PEM 路径 |
 | `--control-tls-client-ca` | `SIMULSYS_CONTROL_TLS_CLIENT_CA_FILE` | — | 可选 mTLS 客户端 CA PEM 路径 |
 | `--bootstrap-enrollment-token` | `SIMULSYS_BOOTSTRAP_ENROLLMENT_TOKEN` | — | 首启一次性节点引导令牌（须以 `sim_enroll_` 开头） |
-| `--bootstrap-plugins-dir` | `SIMULSYS_BOOTSTRAP_PLUGINS_DIR` | — | 首启幂等插件引导目录：配置后在获取单活锁并完成迁移后自动注册内置 `builtin.objective`、`builtin.subjective`，并扫描 `<plugin_id>/<version>/{manifest.json, web/}` 导入未注册插件及静态资产（硬性忽略 `runtime.json`） |
+| — | `SIMULSYS_BUNDLED_PLUGINS_DIR` | 仅镜像：`/opt/simulsys/bundled-plugins` | 随附插件目录，勿覆盖或挂载卷。面板先导入随附清单与 `web/`，重启时核对已登记的同版内容。冲突时恢复匹配的发行版本和快照，或为变更后的插件发布新版本，不要改写已登记内容。 |
+| `--bootstrap-plugins-dir` | `SIMULSYS_BOOTSTRAP_PLUGINS_DIR` | Compose：`/opt/simulsys/plugins` | 用户插件目录，按 `<plugin_id>/<version>/{manifest.json, web/}` 导入未注册的插件，忽略 `runtime.json`。配置任一插件目录即注册内置 `builtin.objective` 和 `builtin.subjective`。 |
 | — | `SIMULSYS_BOOTSTRAP_ADMIN_USERNAME` / `SIMULSYS_BOOTSTRAP_ADMIN_EMAIL` / `SIMULSYS_BOOTSTRAP_ADMIN_DISPLAY_NAME` / `SIMULSYS_BOOTSTRAP_ADMIN_PASSWORD` | — | 首启自动创建管理员（同时设置用户名与密码时生效） |
 | — | `PUBLIC_BASE_URL` | — | 对外访问基址（优先用于 `/plugin-assets/` 沙箱 HTML 入口 CSP 的版本前缀 Origin 构造；未设置时经 `TRUSTED_PROXIES` 校验后的请求推导） |
 | — | `INTERNAL_DATA_BASE_URL` | — | 可选的节点内部数据面基址（例如 Docker Compose 中设为 `http://panel:2077`），配置后优先下发给测评节点以避免 Hairpin NAT；未设置时由 `--http-addr` 自动推导 |
@@ -143,14 +144,15 @@ Simulsys 尚未发行，只支持可重建的开发和测试数据。面板、`m
 | `--ops-addr` | `SIMULSYS_NODE_OPS_ADDR` | `127.0.0.1:2080` | 节点本机运维探针监听地址 |
 | `--work-dir` | `SIMULSYS_NODE_WORK_DIR` | `./node-work` | 节点本地工作目录 |
 | `--data-dir` | `SIMULSYS_NODE_DATA_DIR` | — | 可选只读数据集目录（同机部署指向面板 `storage/datasets`） |
-| `--plugins-dir` | `SIMULSYS_PLUGINS_DIR` | — | 可选外部 Plugin Package 根目录（节点启动时从中发现并监督外部插件进程） |
+| — | `SIMULSYS_BUNDLED_PLUGINS_DIR` | 仅镜像：`/opt/simulsys/bundled-plugins` | 测评节点直接从镜像启动已启用的随附执行器，不从面板复制文件，不依赖共享插件卷。 |
+| `--plugins-dir` | `SIMULSYS_PLUGINS_DIR` | Compose：`/opt/simulsys/plugins` | 用户插件目录。面板和节点保留旧卷中的文件；与随附插件标识及主版本相同的包不能覆盖镜像内容。自有插件请使用独立标识或不同主版本。 |
 | — | `SIMULSYS_NODE_BLOBS_DIR` | — | 可选只读 Blob 目录（同机部署指向面板 `storage/blobs`）：存在对应摘要的 Blob 时节点直接本地读取，免去 HTTP 下载；同时纳入 `/readyz` 目录可访问性校验（仅环境变量，无命令行参数） |
 | `--staging-dir` | `SIMULSYS_NODE_STAGING_DIR` | — | 可选暂存目录（当前内置节点用于 `/readyz` 目录可访问性校验；面板同时提供 `/data/v1/nodes/{node_id}/staging/commit` 原子提交接口） |
 | `--node-name` | `SIMULSYS_NODE_NAME` | 本机主机名 | 节点显示名称 |
 | `--enrollment-token` | `SIMULSYS_ENROLLMENT_TOKEN` | — | 首次注册用一次性引导令牌 |
 | `--credential-file` | `SIMULSYS_NODE_CREDENTIAL_FILE` | `<work-dir>/node_credential.json` | 持久化节点凭证文件路径 |
 | — | `SIMULSYS_NODE_ID` / `SIMULSYS_NODE_CREDENTIAL` | — | 可选：直接通过环境变量注入既有节点身份与凭证 |
-| `--enabled-plugins` | `SIMULSYS_ENABLED_PLUGINS` | — | 显式启用的内置插件列表，逗号分隔（如 `builtin.objective,builtin.subjective`） |
+| `--enabled-plugins` | `SIMULSYS_ENABLED_PLUGINS` | — | 显式启用的插件列表，逗号分隔（如 `builtin.objective,builtin.subjective,plugin.oi_coding`）。使用自有插件时追加其标识。 |
 | `--capabilities` | `SIMULSYS_NODE_CAPABILITIES` | — | 节点声明的额外能力标签（逗号分隔）；与自动探测到的 `lang:*` 及插件能力合并，不会被探测结果覆盖或移除 |
 | — | `SIMULSYS_GO_JUDGE_ADDR` | — | Tier 1 `criyle/go-judge` 边车 gRPC 地址（如 `127.0.0.1:5051`）；设置后节点启用 `RunProcess`/`RunProcessGroup` 沙箱执行、周期探活并上报 `sandbox:precision_sandbox`（仅环境变量） |
 | — | `SIMULSYS_HOST_SERVICE_ADDR` | Linux：`<work-dir>/host.sock`（UDS）；Windows：`127.0.0.1:0` | 节点本机 HostService（插件调用沙箱的 gRPC 入口）监听地址，支持 `unix:///path` 或 `tcp://host:port`（仅环境变量） |

@@ -116,6 +116,47 @@ func (b *syncBuffer) String() string {
 	return b.buf.String()
 }
 
+func TestSupervisor_BundledPluginsMissingDoesNotFallBackToVolume(t *testing.T) {
+	user := t.TempDir()
+	installTestPluginPackage(t, user, "ext.image", "1.0.0", "single_shot", nil, 10000)
+	reg := pluginhost.NewRegistry([]string{"ext.image"})
+	defer reg.Shutdown(context.Background())
+	err := reg.StartExternalPlugins(t.Context(), pluginhost.ExternalStartConfig{
+		BundledPluginsDir: t.TempDir(),
+		PluginsDir:        user,
+		WorkDir:           t.TempDir(),
+	})
+	if err == nil || !strings.Contains(err.Error(), "bundled") || len(reg.EnabledPluginInfos()) != 0 {
+		t.Fatalf("expected a missing bundle error and no volume executor; err=%v, plugins=%v", err, reg.EnabledPluginInfos())
+	}
+}
+
+func TestSupervisor_BundledPluginsTakePrecedenceWithoutReplacingUserPackages(t *testing.T) {
+	bundled, user := t.TempDir(), t.TempDir()
+	installTestPluginPackage(t, bundled, "ext.image", "1.0.0", "single_shot", nil, 10000)
+	stale := installTestPluginPackage(t, user, "ext.image", "1.0.0", "single_shot", []string{"--tamper-version=9.9.9"}, 10000)
+	installTestPluginPackage(t, user, "ext.image", "1.1.0", "single_shot", nil, 10000)
+	installTestPluginPackage(t, user, "ext.custom", "1.2.0", "single_shot", nil, 10000)
+
+	reg := pluginhost.NewRegistry([]string{"ext.image", "ext.custom"})
+	defer reg.Shutdown(context.Background())
+	if err := reg.StartExternalPlugins(t.Context(), pluginhost.ExternalStartConfig{
+		BundledPluginsDir: bundled,
+		PluginsDir:        user,
+		WorkDir:           t.TempDir(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	infos := reg.EnabledPluginInfos()
+	if len(infos) != 2 || infos[0].GetPluginId() != "ext.custom" || infos[0].GetVersion() != "1.2.0" ||
+		infos[1].GetPluginId() != "ext.image" || infos[1].GetVersion() != "1.0.0" {
+		t.Fatalf("expected image executor and independent user plugin, got %v", infos)
+	}
+	if rt, err := os.ReadFile(filepath.Join(stale, "runtime.json")); err != nil || !bytes.Contains(rt, []byte("--tamper-version=9.9.9")) {
+		t.Fatalf("old package was modified: %q, %v", rt, err)
+	}
+}
+
 func TestSupervisor_Handshake_TamperRejection_CrashBackoff_CircuitBreaker_Logs_AndZeroOrphans(t *testing.T) {
 	clk := clock.NewFake(time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
 	t.Setenv("TEST_ALLOWLISTED_VAR", "allowed-value-ok")

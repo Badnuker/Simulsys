@@ -60,12 +60,13 @@ RUN apk add --no-cache ca-certificates tzdata \
         /var/lib/simulsys/storage/datasets \
         /var/lib/simulsys/storage/staging \
         /var/lib/simulsys/storage/tmp \
-        /opt/simulsys/plugins/plugin.oi_coding/1.0.0 \
-    && chown -R 10001:10001 /var/lib/simulsys /opt/simulsys
+        /opt/simulsys/plugins \
+    && chown -R 10001:10001 /var/lib/simulsys /opt/simulsys/plugins
 
 COPY --from=go-builder --chown=10001:10001 /out/simulsys-panel /usr/local/bin/simulsys-panel
-COPY --chown=10001:10001 plugins/oi_coding/manifest.json /opt/simulsys/plugins/plugin.oi_coding/1.0.0/manifest.json
-COPY --from=web-builder --chown=10001:10001 /src/plugins/oi_coding/web /opt/simulsys/plugins/plugin.oi_coding/1.0.0/web
+ENV SIMULSYS_BUNDLED_PLUGINS_DIR=/opt/simulsys/bundled-plugins
+COPY plugins/oi_coding/manifest.json ${SIMULSYS_BUNDLED_PLUGINS_DIR}/plugin.oi_coding/1.0.0/manifest.json
+COPY --from=web-builder /src/plugins/oi_coding/web ${SIMULSYS_BUNDLED_PLUGINS_DIR}/plugin.oi_coding/1.0.0/web
 
 USER 10001:10001
 WORKDIR /var/lib/simulsys

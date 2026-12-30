@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -660,19 +662,66 @@ func selectUIDescriptor(reqVer semver.Version, candidates []store.Plugin) (Plugi
 	}, nil
 }
 
-// BootstrapFromDir idempotently registers built-in declarative manifests (builtin.objective, builtin.subjective)
-// and scans dir/<plugin_id>/<version>/{manifest.json, web/} to import any unregistered Plugin Packages and static assets.
-// The Panel never executes plugin code: runtime.json and non-web/ files are hard-ignored.
-// Already-registered (plugin_id, version) pairs are silently skipped with zero errors.
-func (s *PluginService) BootstrapFromDir(ctx context.Context, dir string) error {
-	dir = strings.TrimSpace(dir)
-	if dir == "" {
+// Both UI resolution and executor selection prefer the highest matching minor
+// version. A stale volume must not outrank the image in either case.
+type pluginMajor struct {
+	id    string
+	major int
+}
+
+// BootstrapFromDirs imports bundled packages before user packages so that an
+// old volume cannot supply a bundled manifest or web assets on first startup.
+func (s *PluginService) BootstrapFromDirs(ctx context.Context, bundledDir, userDir string) error {
+	bundledDir, userDir = strings.TrimSpace(bundledDir), strings.TrimSpace(userDir)
+	if bundledDir == "" && userDir == "" {
 		return nil
 	}
 	if s.blobSvc == nil {
 		return errors.New("blob service is not configured for plugin bootstrap")
 	}
+	bundled := bundledDir != ""
+	var reserved map[pluginMajor]bool
+	if bundled {
+		reserved = make(map[pluginMajor]bool)
+		if err := s.bootstrapDir(ctx, bundledDir, true, reserved); err != nil {
+			return err
+		}
+		if len(reserved) == 0 {
+			return fmt.Errorf("no bundled plugin packages found in %q; check the image and volume mounts", bundledDir)
+		}
+	} else if err := s.bootstrapDir(ctx, userDir, false, nil); err != nil {
+		return err
+	}
+	for _, rawManifest := range builtinmanifests.All() {
+		if bundled {
+			manifest, ver, err := ParseAndValidateManifest(rawManifest)
+			if err != nil {
+				return fmt.Errorf("validate builtin manifest: %w", err)
+			}
+			reserved[pluginMajor{manifest.PluginID, ver.Major}] = true
+			assets, err := s.registeredBundle(ctx, manifest)
+			if err != nil {
+				return err
+			}
+			if len(assets) > 0 {
+				return bundledConflict(manifest, "unexpected web assets")
+			}
+			if assets != nil {
+				continue
+			}
+		}
+		pkg := extractedPackage{rawManifest: rawManifest}
+		if _, err := s.commitExtractedPackage(ctx, nil, pkg, true, "bootstrap", "", !bundled); err != nil {
+			return fmt.Errorf("bootstrap builtin: %w", err)
+		}
+	}
+	if bundled && userDir != "" {
+		return s.bootstrapDir(ctx, userDir, false, reserved)
+	}
+	return nil
+}
 
+func (s *PluginService) bootstrapDir(ctx context.Context, dir string, bundled bool, reserved map[pluginMajor]bool) error {
 	fi, err := os.Stat(dir)
 	if err != nil {
 		return fmt.Errorf("stat bootstrap plugins dir %q: %w", dir, err)
@@ -681,7 +730,7 @@ func (s *PluginService) BootstrapFromDir(ctx context.Context, dir string) error 
 		return fmt.Errorf("bootstrap plugins path %q is not a directory", dir)
 	}
 
-	// 1. Scan <dir>/<plugin_id>/<version>/{manifest.json, web/}.
+	// Only import <dir>/<plugin_id>/<version>/{manifest.json, web/}.
 	pluginEntries, err := os.ReadDir(dir)
 	if err != nil {
 		return fmt.Errorf("read bootstrap plugins dir %q: %w", dir, err)
@@ -713,37 +762,35 @@ func (s *PluginService) BootstrapFromDir(ctx context.Context, dir string) error 
 				continue
 			}
 			version := ve.Name()
-			if err := s.bootstrapOnePackageDir(ctx, pluginID, version, filepath.Join(pluginDir, version)); err != nil {
+			if reserved != nil {
+				ver, err := semver.Parse(version)
+				if err != nil {
+					return fmt.Errorf("bootstrap %s@%s: %w", pluginID, version, err)
+				}
+				key := pluginMajor{pluginID, ver.Major}
+				if bundled {
+					reserved[key] = true
+				} else if reserved[key] {
+					continue
+				}
+			}
+			if err := s.bootstrapOnePackageDir(ctx, pluginID, version, filepath.Join(pluginDir, version), bundled); err != nil {
 				return err
 			}
 		}
 	}
 
-	// 2. Idempotently register built-in declarative manifests (builtin.objective, builtin.subjective).
-	for _, rawManifest := range builtinmanifests.All() {
-		manifest, ver, err := ParseAndValidateManifest(rawManifest)
-		if err != nil {
-			return fmt.Errorf("validate builtin manifest: %w", err)
-		}
-		if _, err := s.plugins.GetByIDVersion(ctx, manifest.PluginID, ver.String()); err == nil {
-			continue
-		} else if !errors.Is(err, store.ErrNotFound) {
-			return err
-		}
-		pkg := extractedPackage{rawManifest: rawManifest}
-		if _, err := s.commitExtractedPackage(ctx, nil, pkg, true, "bootstrap", "", true); err != nil {
-			return fmt.Errorf("bootstrap builtin %s@%s: %w", manifest.PluginID, ver.String(), err)
-		}
-	}
 	return nil
 }
 
-func (s *PluginService) bootstrapOnePackageDir(ctx context.Context, dirPluginID, dirVersion, pkgDir string) error {
-	// Fast-path idempotency: skip already-registered versions cleanly.
-	if _, err := s.plugins.GetByIDVersion(ctx, dirPluginID, dirVersion); err == nil {
-		return nil
-	} else if !errors.Is(err, store.ErrNotFound) {
-		return err
+func (s *PluginService) bootstrapOnePackageDir(ctx context.Context, dirPluginID, dirVersion, pkgDir string, bundled bool) error {
+	if !bundled {
+		// Keep user packages import-once.
+		if _, err := s.plugins.GetByIDVersion(ctx, dirPluginID, dirVersion); err == nil {
+			return nil
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
 	}
 
 	manifestPath := filepath.Join(pkgDir, "manifest.json")
@@ -772,6 +819,13 @@ func (s *PluginService) bootstrapOnePackageDir(ctx context.Context, dirPluginID,
 		return fmt.Errorf("%w: bootstrap directory %s/%s does not match manifest %s@%s", ErrInvalidInput, dirPluginID, dirVersion, manifest.PluginID, ver.String())
 	}
 
+	var registered map[string]store.PluginAsset
+	if bundled {
+		registered, err = s.registeredBundle(ctx, manifest)
+		if err != nil {
+			return err
+		}
+	}
 	pkg := extractedPackage{rawManifest: rawManifest}
 	defer pkg.cleanup()
 
@@ -828,6 +882,24 @@ func (s *PluginService) bootstrapOnePackageDir(ctx context.Context, dirPluginID,
 				return openErr
 			}
 			contentType := DetectAssetContentType(cleanAssetRel)
+			if registered != nil {
+				defer af.Close()
+				asset, ok := registered[cleanAssetRel]
+				if !ok || asset.SizeBytes != info.Size() || asset.ContentType != contentType || !matchesAsset(af, asset) {
+					return bundledConflict(manifest, "different web asset: "+cleanAssetRel)
+				}
+				blob, _, _, err := s.blobSvc.OpenBlob(ctx, asset.BlobSHA256)
+				if err != nil {
+					return fmt.Errorf("read registered asset %s@%s/%s: %w", dirPluginID, dirVersion, cleanAssetRel, err)
+				}
+				defer blob.Close()
+				if !matchesAsset(blob, asset) {
+					return bundledConflict(manifest, "corrupt stored web asset: "+cleanAssetRel)
+				}
+				totalBytes += asset.SizeBytes
+				delete(registered, cleanAssetRel)
+				return nil
+			}
 			temp, stageErr := s.stageBoundedAsset(ctx, af, remaining, contentType)
 			_ = af.Close()
 			if stageErr != nil {
@@ -849,8 +921,52 @@ func (s *PluginService) bootstrapOnePackageDir(ctx context.Context, dirPluginID,
 		return statErr
 	}
 
-	_, err = s.commitExtractedPackage(ctx, nil, pkg, true, "bootstrap", "", true)
+	if registered != nil {
+		if len(registered) != 0 {
+			return bundledConflict(manifest, "missing web assets")
+		}
+		return nil
+	}
+	_, err = s.commitExtractedPackage(ctx, nil, pkg, true, "bootstrap", "", !bundled)
 	return err
+}
+
+func bundledConflict(manifest PluginManifest, reason string) error {
+	return fmt.Errorf("%w: bundled plugin %s@%s differs from registration (%s); restore the matching release and snapshot or publish changed content under a new plugin version", ErrConflict, manifest.PluginID, manifest.Version, reason)
+}
+
+// registeredBundle returns nil only for a new identity. An empty non-nil map
+// represents an existing immutable package without web assets.
+func (s *PluginService) registeredBundle(ctx context.Context, manifest PluginManifest) (map[string]store.PluginAsset, error) {
+	canonical, err := json.Marshal(manifest)
+	if err != nil {
+		return nil, err
+	}
+	matches, err := s.plugins.MatchesManifest(ctx, manifest.PluginID, manifest.Version, canonical)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !matches {
+		return nil, bundledConflict(manifest, "different manifest")
+	}
+	assets, err := s.pluginAssets.ListByPlugin(ctx, manifest.PluginID, manifest.Version)
+	if err != nil {
+		return nil, err
+	}
+	byPath := make(map[string]store.PluginAsset, len(assets))
+	for _, asset := range assets {
+		byPath[asset.AssetPath] = asset
+	}
+	return byPath, nil
+}
+
+func matchesAsset(r io.Reader, asset store.PluginAsset) bool {
+	h := sha256.New()
+	n, err := io.Copy(h, io.LimitReader(r, asset.SizeBytes+1))
+	return err == nil && n == asset.SizeBytes && hex.EncodeToString(h.Sum(nil)) == asset.BlobSHA256
 }
 
 // GetPluginAsset returns the stored plugin asset metadata and parsed manifest for (plugin_id, version, asset_path).

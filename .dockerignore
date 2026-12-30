@@ -17,7 +17,6 @@
 !plugins/oi_coding/runtime.json
 !plugins/oi_coding/testlib.h
 !sdk/go/**/*.go
-!docker/judge-node/docker-entrypoint.sh
 **/*_test.go
 
 !package.json

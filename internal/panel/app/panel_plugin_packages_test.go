@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -811,6 +812,113 @@ func TestPanel_RetiredBuiltinCannotAuthorProblems(t *testing.T) {
 	responseJSON(t, admin.DoJSON(t, http.MethodPost, "/api/v1/problems", map[string]any{
 		"title": "Essay", "plugin_id": retired, "plugin_version": "1.0.0",
 	}), http.StatusBadRequest, nil)
+}
+
+func writePluginWithAsset(t *testing.T, root, id, version, asset string) string {
+	t.Helper()
+	dir := filepath.Join(root, id, version)
+	if err := os.MkdirAll(filepath.Join(dir, "web"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	manifest := demoPackageManifestJSON(t, id, version, map[string]any{
+		"report_viewer": map[string]any{"entry": "index.html", "mode": "augment"},
+	})
+	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), manifest, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "web", "index.html"), []byte(asset), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestPanel_BundledPluginsServeImageAndUserAssetsIndependently(t *testing.T) {
+	bundled, user := t.TempDir(), t.TempDir()
+	writePluginWithAsset(t, bundled, "plugin.image", "1.0.0", "image")
+	old := writePluginWithAsset(t, user, "plugin.image", "1.0.0", "stale")
+	writePluginWithAsset(t, user, "plugin.image", "1.1.0", "stale higher minor")
+	writePluginWithAsset(t, user, "plugin.custom", "1.0.0", "custom")
+	h := testkit.NewPanelHarness(t, testkit.WithConfigMutator(func(cfg *config.PanelConfig) {
+		cfg.BundledPluginsDir = bundled
+		cfg.BootstrapPluginsDir = user
+	}))
+	admin := h.Login(t, h.AdminUsername, h.AdminPassword)
+	var desc struct {
+		ResolvedVersion string `json:"resolved_version"`
+	}
+	responseJSON(t, admin.DoJSON(t, http.MethodGet, "/api/v1/plugins/plugin.image/ui-descriptor?version=1.0.0", nil), http.StatusOK, &desc)
+	if desc.ResolvedVersion != "1.0.0" {
+		t.Fatalf("old volume shadowed bundled UI: resolved %s", desc.ResolvedVersion)
+	}
+	for id, want := range map[string]string{"plugin.image": "image", "plugin.custom": "custom"} {
+		r := h.RawRequest(t, http.MethodGet, "/plugin-assets/"+id+"/1.0.0/index.html", nil, nil, nil)
+		body, err := io.ReadAll(r.Body)
+		r.Body.Close()
+		if err != nil || r.StatusCode != http.StatusOK || string(body) != want {
+			t.Fatalf("%s: status=%d body=%q, want %q: %v", id, r.StatusCode, body, want, err)
+		}
+	}
+	if b, err := os.ReadFile(filepath.Join(old, "web", "index.html")); err != nil || string(b) != "stale" {
+		t.Fatalf("old package was modified: %q, %v", b, err)
+	}
+}
+
+func TestPanel_BundledPluginsRejectChangedRegistrationWithoutOverwriting(t *testing.T) {
+	root := t.TempDir()
+	dir := writePluginWithAsset(t, root, "plugin.image", "1.0.0", "first")
+	h := testkit.NewPanelHarness(t, testkit.WithConfigMutator(func(cfg *config.PanelConfig) {
+		cfg.BundledPluginsDir = root
+	}))
+	h.RestartPanel(t)
+	if err := h.Panel.Shutdown(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	h.Panel = nil
+
+	manifest := filepath.Join(dir, "manifest.json")
+	original, err := os.ReadFile(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, file string
+		content    []byte
+	}{
+		{"manifest", manifest, bytes.Replace(original, []byte("Demo Package"), []byte("Edited Package"), 1)},
+		{"asset contents", filepath.Join(dir, "web", "index.html"), []byte("other")},
+		{"new asset", filepath.Join(dir, "web", "extra.js"), []byte("'extra'")},
+		{"removed asset", filepath.Join(dir, "web", "index.html"), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.content == nil {
+				if err := os.Remove(tc.file); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.WriteFile(tc.file, tc.content, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := os.Remove(tc.file); err != nil && !errors.Is(err, os.ErrNotExist) {
+					t.Fatal(err)
+				}
+				writePluginWithAsset(t, root, "plugin.image", "1.0.0", "first")
+			})
+			p, err := h.StartSecondPanel()
+			if err == nil {
+				_ = p.Shutdown(t.Context())
+				t.Fatal("accepted different content under an already registered bundled plugin version")
+			}
+			if !strings.Contains(err.Error(), "plugin.image@1.0.0") || !strings.Contains(err.Error(), "new plugin version") {
+				t.Fatalf("missing actionable version conflict: %v", err)
+			}
+		})
+	}
+	h.RestartPanel(t)
+	r := h.RawRequest(t, http.MethodGet, "/plugin-assets/plugin.image/1.0.0/index.html", nil, nil, nil)
+	defer r.Body.Close()
+	if b, err := io.ReadAll(r.Body); err != nil || string(b) != "first" {
+		t.Fatalf("failed startup changed the registered asset: %q, %v", b, err)
+	}
 }
 
 func TestPanel_BootstrapPluginsDir_IdempotentBuiltinsAndAssets(t *testing.T) {

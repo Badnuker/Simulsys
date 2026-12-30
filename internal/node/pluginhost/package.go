@@ -95,8 +95,14 @@ type PackageRejection struct {
 // DiscoveryResult holds packages selected for activation (highest matching minor.patch per (plugin_id, major))
 // along with any rejected malformed packages.
 type DiscoveryResult struct {
-	Selected []PluginPackage
-	Rejected []PackageRejection
+	Selected  []PluginPackage
+	Rejected  []PackageRejection
+	available bool // Includes valid packages disabled by the operator.
+}
+
+type majorKey struct {
+	pluginID string
+	major    int
 }
 
 // DiscoverPackages scans <pluginsDir>/<plugin_id>/<version>/{manifest.json,runtime.json},
@@ -135,10 +141,7 @@ func DiscoverPackages(pluginsDir string, enabledSelectors []string) (DiscoveryRe
 		return DiscoveryResult{}, fmt.Errorf("read plugins_dir %q: %w", absRoot, err)
 	}
 
-	type majorKey struct {
-		pluginID string
-		major    int
-	}
+	var available bool
 	bestByMajor := make(map[majorKey]PluginPackage)
 	var rejected []PackageRejection
 
@@ -166,6 +169,7 @@ func DiscoverPackages(pluginsDir string, enabledSelectors []string) (DiscoveryRe
 				continue
 			}
 
+			available = true
 			// Explicit enablement gate: packages not matched by EnabledPlugins are NEVER activated.
 			if !matchesAnySelector(cleanedSelectors, pkg.Manifest.PluginID, pkg.Manifest.Version) {
 				continue
@@ -193,8 +197,9 @@ func DiscoverPackages(pluginsDir string, enabledSelectors []string) (DiscoveryRe
 	})
 
 	return DiscoveryResult{
-		Selected: selected,
-		Rejected: rejected,
+		Selected:  selected,
+		Rejected:  rejected,
+		available: available,
 	}, nil
 }
 

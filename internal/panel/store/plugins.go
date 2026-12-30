@@ -59,6 +59,17 @@ func (s *PluginStore) GetByIDVersion(ctx context.Context, pluginID, version stri
 	return scanPlugin(s.pool.QueryRow(ctx, `SELECT `+pluginCols+` FROM plugins WHERE plugin_id = $1 AND version = $2`, pluginID, version))
 }
 
+// MatchesManifest compares JSONB values, ignoring object key order and formatting
+// without rounding numeric constraints through a floating-point representation.
+func (s *PluginStore) MatchesManifest(ctx context.Context, pluginID, version string, manifest []byte) (bool, error) {
+	var matches bool
+	err := s.pool.QueryRow(ctx, `SELECT manifest_json = $3::jsonb FROM plugins WHERE plugin_id = $1 AND version = $2`, pluginID, version, manifest).Scan(&matches)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, ErrNotFound
+	}
+	return matches, err
+}
+
 func (s *PluginStore) GetByIDVersionTx(ctx context.Context, tx pgx.Tx, pluginID, version string) (Plugin, error) {
 	return scanPlugin(tx.QueryRow(ctx, `SELECT `+pluginCols+` FROM plugins WHERE plugin_id = $1 AND version = $2`, pluginID, version))
 }
