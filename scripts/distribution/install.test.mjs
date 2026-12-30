@@ -16,10 +16,24 @@ if (process.platform === 'win32') {
 }
 const staging = mkdtempSync(join(tmpdir(), 'stage installers '));
 let engineArch;
-before(() => {
+const occupied = createServer();
+after(() => occupied.close());
+before(async () => {
   execFileSync(process.execPath, [join(import.meta.dirname, 'compose.mjs'), staging]);
   const arch = execFileSync('docker', ['info', '--format', '{{.Architecture}}'], { encoding: 'utf8' }).trim();
   engineArch = ['aarch64', 'arm64'].includes(arch) ? 'arm64' : 'amd64';
+  // A developer may already have the default Compose stack running. Allocate
+  // distinct ports together, keeping just the deliberate collision open.
+  occupied.listen(0, '127.0.0.1');
+  await once(occupied, 'listening');
+  const ports = ['SIMULSYS_HTTP_PORT', 'SIMULSYS_PANEL_OPS_PORT', 'SIMULSYS_NODE_OPS_PORT'];
+  const listeners = ports.map(() => createServer().listen(0, '127.0.0.1'));
+  try {
+    await Promise.all(listeners.map(server => once(server, 'listening')));
+    ports.forEach((key, i) => { cleanEnv[key] = String(listeners[i].address().port); });
+  } finally {
+    for (const server of listeners) server.close();
+  }
 });
 after(() => rmSync(staging, { recursive: true }));
 
@@ -91,19 +105,17 @@ for (const host of hosts) {
   test(`${host[0]}: fail before preparing images for a port conflict or missing Node profile`, (t) => {
     const { root, reject } = bundle(t, host);
     offline(root);
-    reject(/port.*2079/i, [], { SIMULSYS_HTTP_PORT: '2079' });
+    const port = cleanEnv.SIMULSYS_PANEL_OPS_PORT;
+    reject(new RegExp(`port.*${port}`, 'i'), [], { SIMULSYS_HTTP_PORT: port });
     reject(/trusted.*--profile/i, ['--role', 'node', '--token-stdin']);
     reject(/--bind/, ['--role', 'panel']);
     assert.equal(existsSync(join(root, 'config')), false);
   });
 
   if (host[0] !== 'sh' || process.platform === 'linux') {
-    test(`${host[0]}: detect an occupied Web port before writing a new deployment`, async (t) => {
-      const server = createServer().listen(0, '127.0.0.1');
-      t.after(() => server.close());
-      await once(server, 'listening');
+    test(`${host[0]}: detect an occupied Web port before writing a new deployment`, (t) => {
       const { root, reject } = bundle(t, host);
-      const port = String(server.address().port);
+      const port = String(occupied.address().port);
       offline(root);
       reject(new RegExp(`port ${port} .*use`, 'i'), [], { SIMULSYS_HTTP_PORT: port });
       assert.equal(existsSync(join(root, 'config')), false);
