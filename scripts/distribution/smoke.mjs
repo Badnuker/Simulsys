@@ -1,0 +1,205 @@
+import { execFileSync, spawnSync } from 'node:child_process';
+import { randomBytes, randomInt } from 'node:crypto';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { machine, tmpdir } from 'node:os';
+import { join, relative, resolve, sep, isAbsolute } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { parseArgs } from 'node:util';
+import { extractBundle } from './bundle.mjs';
+
+export function smokeOptions(args = process.argv.slice(2)) {
+  const { values, positionals: [zip, platform, ...extra] } = parseArgs({ args, allowPositionals: true, options: {
+    candidate: { type: 'boolean' }, isolated: { type: 'boolean' }, inspect: { type: 'boolean' },
+  } });
+  if (!zip || !['linux/amd64', 'linux/arm64'].includes(platform) || extra.length ||
+      (values.inspect && (!values.candidate || values.isolated))) {
+    throw new Error('Expected ZIP linux/ARCH [--candidate [--inspect]] [--isolated]');
+  }
+  return { zip, platform, ...values };
+}
+
+// Never print stderr, argv or inspect output. They may contain bootstrap material.
+export function command(cwd, env, exe, args, input) {
+  const result = spawnSync(exe, args, { cwd, env, input, encoding: 'utf8', timeout: 900_000, maxBuffer: 16 << 20 });
+  if (result.status !== 0) throw new Error(`${exe} failed (${result.error?.code ?? result.signal ?? `exit ${result.status}`})`);
+  return result.stdout.trim();
+}
+
+export async function freePorts(count) {
+  const servers = [];
+  try {
+    while (servers.length < count) {
+      const server = createServer();
+      await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
+      servers.push(server);
+    }
+    return servers.map(server => server.address().port);
+  } finally {
+    for (const server of servers) server.close();
+  }
+}
+
+function checkHost({ root, env, platform, images, offline }, candidate) {
+  const [arch, hardware] = platform === 'linux/arm64' ? ['arm64', 'aarch64'] : ['x64', 'x86_64'];
+  if (process.platform !== 'linux' || process.arch !== arch || machine() !== hardware ||
+      (env.RUNNER_ARCH && env.RUNNER_ARCH.toLowerCase() !== arch)) {
+    throw new Error(`Expected native ${platform}; use --candidate --inspect for ZIP inspection only`);
+  }
+  env.DOCKER_HOST = 'unix:///var/run/docker.sock';
+  const docker = (...args) => command(root, env, 'docker', args);
+  const info = docker('info', '--format', '{{.OSType}}/{{.Architecture}} {{.CgroupVersion}} {{.MemoryLimit}}');
+  if (![`${platform} 2 true`, `linux/${hardware} 2 true`].includes(info)) {
+    throw new Error(`Expected native ${platform} Docker with cgroup v2 and memory limits`);
+  }
+  const entries = docker('image', 'ls', '-a', '--no-trunc', '--digests', '--format',
+    '{{.Repository}}:{{.Tag}} {{.ID}} {{.Digest}}').split('\n').map(line => line.split(' '));
+  for (const [name, image] of Object.entries(images)) {
+    const ids = new Set([image.id, image.digest, image.index]);
+    for (const [tag, id, digest] of entries) {
+      if (!candidate && (ids.has(id) || ids.has(digest))) throw new Error(`Clean Docker host required: ${name} already cached`);
+      if (offline && tag.replace(/^docker.io\//, '') === image.ref && !ids.has(id)) {
+        throw new Error(`Refusing to replace an existing ${name} offline image`);
+      }
+    }
+  }
+}
+
+// A unique inet table covers IPv4 and IPv6, including daemon pulls (OUTPUT)
+// and container traffic (FORWARD). Never flush, rewrite or restore caller rules.
+async function quarantine(context, run) {
+  const { env, root } = context;
+  if (process.platform !== 'linux' || env.GITHUB_ACTIONS !== 'true' || env.RUNNER_ENVIRONMENT !== 'github-hosted') {
+    throw new Error('--isolated requires a disposable GitHub-hosted Linux runner');
+  }
+  const name = `simulsys_${randomBytes(10).toString('hex')}`;
+  const nft = rules => command(root, env, 'sudo', ['-n', 'nft', '-f', '-'], rules);
+  nft(`create table inet ${name}\n` + ['output', 'forward'].map(hook =>
+    `add chain inet ${name} ${hook} { type filter hook ${hook} priority -5; policy drop; }\n` +
+    `add rule inet ${name} ${hook} oifname { "lo", "docker0" } accept\n` +
+    `add rule inet ${name} ${hook} oifname "br-*" accept\n` +
+    `add rule inet ${name} ${hook} reject\n`).join(''));
+  const restore = () => nft(`delete table inet ${name}\n`);
+  process.once('exit', restore);
+  try {
+    return await run(context);
+  } finally {
+    process.off('exit', restore);
+    restore();
+  }
+}
+
+export async function withBundle(zip, { platform, candidate, isolated, inspect }, run) {
+  const scratch = realpathSync(tmpdir());
+  const fromRepo = relative(realpathSync(resolve(import.meta.dirname, '../..')), scratch);
+  if (!isAbsolute(fromRepo) && fromRepo !== '..' && !fromRepo.startsWith(`..${sep}`)) {
+    throw new Error('Set TMPDIR outside the project before running ZIP smoke tests');
+  }
+  const work = mkdtempSync(join(scratch, 'simulsys-smoke-'));
+  try {
+    const root = join(work, 'deploy');
+    const bundle = extractBundle(zip, platform, root);
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+      !/^(?:SIMULSYS_|COMPOSE_|DOCKER_|POSTGRES_|INTERNAL_DATA_BASE_URL|PUBLIC_BASE_URL|TRUSTED_PROXIES)/i.test(key)));
+    env.DOCKER_CONFIG = join(work, 'docker');
+    mkdirSync(env.DOCKER_CONFIG);
+    // A nonempty auth map suppresses Docker CLI's automatic default credential helper discovery.
+    writeFileSync(join(env.DOCKER_CONFIG, 'config.json'), JSON.stringify({ auths: { 'unused.invalid': {} } }));
+    const context = { ...bundle, env, root, platform };
+    if (inspect) return await run(context);
+    if (isolated && !bundle.offline) throw new Error('--isolated is only for offline ZIPs');
+    if (!candidate && bundle.offline && !isolated) throw new Error('Formal offline smoke requires explicit --isolated');
+    checkHost(context, candidate);
+    return await (isolated ? quarantine(context, run) : run(context));
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}
+
+// Use only the installed Panel's public HTTP surface. Never pass credentials to
+// curl, persist a cookie jar, or put a response body in a failure message.
+export async function login(baseURL, password) {
+  const headers = {};
+  async function request(path, body) {
+    const tar = Buffer.isBuffer(body);
+    const options = body === undefined ? { headers } : {
+      method: 'POST', body: tar ? body : JSON.stringify(body),
+      headers: { ...headers, 'Content-Type': tar ? 'application/x-tar' : 'application/json' },
+    };
+    const result = await fetch(baseURL + path, { ...options, redirect: 'error', signal: AbortSignal.timeout(30_000) });
+    if (!result.ok) throw new Error(`${options.method ?? 'GET'} ${path.split('?')[0]}: HTTP ${result.status}`);
+    return result;
+  }
+  const response = await request('/api/v1/auth/login', { username: 'admin', password });
+  const cookies = response.headers.getSetCookie().map(cookie => cookie.split(';')[0]);
+  const { csrf_token } = await response.json();
+  headers.Cookie = cookies.join('; ');
+  headers['X-CSRF-Token'] = cookies.find(cookie => cookie.startsWith('simulsys_csrf='))?.split('=')[1] || csrf_token;
+  if (!headers.Cookie || !headers['X-CSRF-Token']) throw new Error('Missing Panel session or CSRF token');
+  const api = async (path, body) => {
+    const result = await request('/api/v1' + path, body);
+    if (result.status !== 204) return result.json();
+  };
+  api.download = async path => Buffer.from(await (await request(path)).arrayBuffer());
+  return api;
+}
+
+function dataset() {
+  const dir = mkdtempSync(join(tmpdir(), 'simulsys-dataset-'));
+  try {
+    // Different data for each problem ensures another node cannot pass on an old cache hit.
+    const value = randomInt(1, 1_000_000_000);
+    const files = {
+      'dataset.json': JSON.stringify({ subtasks: [{ id: 'st1', label: 'Basic', points: 100, count: 2, fail_fast: true, visibility: 'public' }] }),
+      'cases/1.in': `${value} 20\n`, 'cases/1.out': `${value + 20}\n`, 'cases/2.in': '-7 15\n', 'cases/2.out': '8\n',
+    };
+    mkdirSync(join(dir, 'cases'));
+    for (const [name, data] of Object.entries(files)) writeFileSync(join(dir, name), data);
+    return execFileSync('tar', ['--format=ustar', '-cf', '-', ...Object.keys(files)], { cwd: dir });
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+}
+
+const solutions = {
+  c: '#include <stdio.h>\nint main(void){long long a,b;if(scanf("%lld%lld",&a,&b)!=2)return 1;printf("%lld\\n",a+b);return 0;}\n',
+  cpp: '#include <iostream>\nint main(){long long a,b;std::cin>>a>>b;std::cout<<a+b<<"\\n";}\n',
+  python3: 'a, b = map(int, input().split())\nprint(a + b)\n',
+};
+
+export async function createCodingProblem(api) {
+  const { problem } = await api('/problems', {
+    title: 'Deployment A+B', statement_md: 'Read two integers and output their sum.', visibility: 'public',
+    plugin_id: 'plugin.oi_coding', plugin_version: '1.0.0', draft_config: {
+      judge_mode: 'standard', allowed_languages: Object.keys(solutions), time_limit_ms: 1000,
+      memory_limit_mb: 64, output_limit_kb: 64, io_mode: 'stdio', batch_size: 2, checker: { kind: 'token_ignore_ws' },
+      subtasks: [{ id: 'st1', label: 'Basic', points: 100, scoring_mode: 'min', fail_fast: true,
+        cases: ['1', '2'].map(id => ({ id, input: `cases/${id}.in`, output: `cases/${id}.out`, visibility: 'public' })),
+      }],
+    },
+  });
+  const path = `/problems/${problem.id}`;
+  const { problem: draft } = await api(path);
+  await api(`${path}/dataset?expected_draft_version=${draft.draft_version}`, dataset());
+  await api(`${path}/publish`, {});
+  return problem.id;
+}
+
+export async function submitCoding(api, id, language = 'cpp') {
+  const { evaluation } = await api(`/problems/${id}/submissions`, { answer_payload: {
+    schema_version: 'v1', content: { language, source_code: solutions[language] }, attachments: [],
+  } });
+  return evaluation.id;
+}
+
+export async function accepted(api, id) {
+  const until = Date.now() + 90_000;
+  while (Date.now() < until) {
+    const detail = await api(`/evaluations/${id}`);
+    const { status, verdict } = detail.evaluation;
+    if (status === 'Completed' && verdict === 'Accepted') return detail;
+    if (['Completed', 'Failed', 'Canceled'].includes(status)) throw new Error(`Evaluation ${id}: ${status}/${verdict}`);
+    await delay(1000);
+  }
+  throw new Error(`Evaluation ${id} did not finish`);
+}

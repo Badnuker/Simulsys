@@ -1,5 +1,6 @@
 """Build-side streaming archive I/O for bundle.mjs (Python standard library)."""
 
+from contextlib import nullcontext
 import hashlib
 import json
 from pathlib import Path
@@ -190,7 +191,7 @@ def create(request):
         (temp / 'SHA256SUMS').replace(out / 'SHA256SUMS')
 
 
-def verify_zip(path, plan, release):
+def verify_zip(path, plan, release, out=None):
     with zipfile.ZipFile(path) as archive:
         images = {f'images/{row[1]}.tar': row for row in plan['rows']} if 'target' in plan else {}
         required = REQUIRED | {'release.json', 'images.txt'} | images.keys()
@@ -199,13 +200,23 @@ def verify_zip(path, plan, release):
             raise ValueError(f'{path.name}: unexpected, duplicate or missing bundle entries')
         if archive.read('release.json') != release:
             raise ValueError(f'{path.name}: release.json mismatch')
+        if out:
+            out.mkdir()
+            if images:
+                (out / 'images').mkdir()
         for name, row in images.items():
-            with archive.open(name) as source:
-                scan_image(source, row)
+            with archive.open(name) as source, ((out / name).open('xb') if out else nullcontext()) as target:
+                scan_image(source, row, target)
         if archive.read('images.txt') != inventory(plan):
             raise ValueError(f'{path.name}: inventory mismatch')
         files = {name: archive.read(name) for name in names & (REQUIRED | OPTIONAL)}
-        return compose(files, plan, render=False)
+        normalized = compose(files, plan, render=False)
+        if out:
+            for name, data in {**files, 'release.json': release, 'images.txt': inventory(plan)}.items():
+                target = out / name
+                target.parent.mkdir(exist_ok=True)
+                target.write_bytes(data)
+        return normalized
 
 
 def verify(request):
@@ -238,7 +249,15 @@ def verify(request):
 if __name__ == '__main__':
     try:
         request = json.load(sys.stdin.buffer)
-        if request['command'] == 'prepare':
+        if request['command'] == 'metadata':
+            path = Path(request['zip'])
+            check_size(path)
+            with zipfile.ZipFile(path) as archive:
+                print(json.dumps({'release': archive.read('release.json').decode(),
+                                  'offline': any(n.startswith('images/') for n in archive.namelist())}))
+        elif request['command'] == 'extract':
+            verify_zip(Path(request['zip']), request['bundle'], request['release'].encode(), Path(request['out']))
+        elif request['command'] == 'prepare':
             prepare(request['bundle'])
         elif request['command'] == 'create':
             create(request)

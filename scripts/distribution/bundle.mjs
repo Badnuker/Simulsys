@@ -5,8 +5,8 @@ import { imagesFor, validateManifest } from './manifest.mjs';
 
 function archive(request) {
   const python = process.platform === 'win32' ? 'python' : 'python3';
-  execFileSync(python, ['-I', join(import.meta.dirname, 'bundle_archive.py')], {
-    input: JSON.stringify(request), stdio: ['pipe', 'inherit', 'inherit'],
+  return execFileSync(python, ['-I', join(import.meta.dirname, 'bundle_archive.py')], {
+    input: JSON.stringify(request), encoding: 'utf8', stdio: ['pipe', 'pipe', 'inherit'],
   });
 }
 
@@ -27,6 +27,20 @@ function plan(manifest, target, imagesDir) {
   const name = target ? `simulsys-offline-${manifest.version}-${target.replace('/', '-')}.zip`
     : `simulsys-deploy-${manifest.version}.zip`;
   return { name, rows, roles, target, imagesDir };
+}
+
+// Single-asset smoke runs may have neither sibling ZIPs nor a registry connection.
+// Use the same inventory and archive checks as full release verification.
+export function extractBundle(zip, platform, out) {
+  const { release, offline } = JSON.parse(archive({ command: 'metadata', zip }));
+  const manifest = validateManifest(JSON.parse(release));
+  const images = imagesFor(manifest, platform, 'standalone', true);
+  for (const [service, image] of Object.entries(images)) {
+    image.index = manifest.images[service].indexDigest;
+    image.ref = offline ? image.alias : image.online;
+  }
+  archive({ command: 'extract', zip, release, out, bundle: plan(manifest, offline ? platform : undefined) });
+  return { manifest, offline, images };
 }
 
 function docker(...args) {
