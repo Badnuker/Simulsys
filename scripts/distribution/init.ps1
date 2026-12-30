@@ -220,6 +220,8 @@ if (!$id) {
     if (Test-Path -LiteralPath $started) {
         Assert-NotLink $started
         if ([IO.File]::ReadAllText($started).TrimEnd("`n") -cne $id) { Stop-Install 'Deployment identity conflict; restore the matching snapshot.' }
+    }
+    if ($volumes -or (Test-Path -LiteralPath $started)) {
         $required = @('simulsys_plugins')
         if ($Role -ne 'panel') { $required += 'simulsys_node_work' }
         if ($Role -ne 'node') { $required += 'simulsys_pgdata','simulsys_storage' }
@@ -341,9 +343,14 @@ try {
         if ($refs.Values -cnotcontains $ref) { Stop-Install 'Compose image conflict; extract a matching bundle.' }
     }
     if ($ConfigOnly -or $Action -in 'check','export') { return }
+    # Persist the volume reservation before a service can write data.
+    if (!(Test-Path -LiteralPath $started)) {
+        docker @compose create --no-build --pull never
+        if ($LASTEXITCODE) { Stop-Install 'Cannot create deployment; check Compose settings and keep existing volumes.' }
+        [IO.File]::WriteAllText($started, "$id`n", $OutputEncoding)
+    }
     docker @compose up --detach --no-build --pull never --wait --wait-timeout 180
     if ($LASTEXITCODE) { Stop-Install 'Services not ready. Check port/subnet conflicts, sandbox cgroup permissions and Panel connectivity. For an expired Enrollment Token, issue a new one and rerun with --action token. Keep volumes and configuration.' }
-    [IO.File]::WriteAllText($started, "$id`n", $OutputEncoding)
     Write-Host "Deployment $id is ready."
 } finally {
     Remove-Item Env:SIMULSYS_CONFIG_DIR

@@ -46,7 +46,7 @@ sh init.sh
 
 - 要自行指定密码，仅**第一次**加 `--ask-password` / `-AskPassword`，隐藏输入 8–1024 字节 UTF-8，不含控制字符、单引号或反斜杠。自动化可用 `--password-stdin` / `-PasswordStdin` 或 `--token-stdin` / `-TokenStdin`，从受保护的标准输入重定向一行 UTF-8；不要把秘密放进参数、命令历史、日志或环境覆盖。
 - `--config-only` / `-ConfigOnly` 仍准备镜像、生成并检查配置，不启动服务。复核后去掉此选项和首次秘密输入选项重跑。`--action check` / `-Action check` 检查已有配置和镜像，不做在线就绪检查。检查和导出均不启动服务。
-- 默认为 `config/`；`.simulsys-id` 将默认路径绑定到部署。`deployment.id` 与 `deployment.env` 内的项目名标识卷，`deployment.started` 标记已启动。换解压目录或显式配置路径时，每次传 `--config-dir /srv/simulsys/site-a` / `-ConfigDir 'D:\Simulsys\site-a'` 指向**原目录**。同一引擎另建部署要显式选择独立空目录、端口和网段。每次启动保持原角色、配置目录、网络覆盖和 Web TLS 选择，不重复输入首次凭据。
+- 默认为 `config/`；`.simulsys-id` 将默认路径绑定到部署。`deployment.id` 与 `deployment.env` 内的项目名标识卷，`deployment.started` 在首次创建卷后、服务启动前写入，不表示已经就绪。若中断后只剩部分卷，先恢复匹配的整套快照，不要删除标记或补建空卷。换解压目录或显式配置路径时，每次传 `--config-dir /srv/simulsys/site-a` / `-ConfigDir 'D:\Simulsys\site-a'` 指向**原目录**。同一引擎另建部署要显式选择独立空目录、端口和网段。每次启动保持原角色、配置目录、网络覆盖和 Web TLS 选择，不重复输入首次凭据。
 - 限配置目录仅运行账号可访问，保护 Windows ACL、Linux 目录权限、备份副本和 Docker 管理权限。不要编辑生成文件、复制他人的配置、创建 `.env`，也不要把 `deployment.env` 当 shell 脚本执行。检查进程环境，移除旧的 `COMPOSE_*`、`POSTGRES_*` 和冲突的 `SIMULSYS_*` 等变量。不要公开 `docker inspect` 全文、完整 `compose config` 或未经脱敏的日志。
 
 ## 开放 Web 与调整网络

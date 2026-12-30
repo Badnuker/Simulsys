@@ -214,6 +214,8 @@ else
     started=$config/deployment.started
     if [ -e "$started" ]; then
         [ ! -L "$started" ] && [ "$(cat "$started")" = "$id" ] || die 'Deployment identity conflict; restore the matching snapshot.'
+    fi
+    if [ -e "$started" ] || [ -n "$volumes" ]; then
         for volume in $required; do
             printf '%s\n' "$volumes" | grep -Fxq "${id}_$volume" || die "Restore the missing volume ${id}_$volume from the matching snapshot."
         done
@@ -337,7 +339,12 @@ for ref in $images; do
     printf '%s\n' "$inventory" | awk -v arch="$platform" -v ref="$ref" '$1==arch && $3==ref {ok=1} END {exit !ok}' || die 'Compose image conflict; extract a matching bundle.'
 done
 if [ "$config_only" = yes ] || [ "$action" = check ] || [ "$action" = export ]; then exit 0; fi
+# Reserve the full volume set before a service can write data. A failed create
+# with no volumes remains retryable; partial sets are rejected above.
+if [ ! -e "$config/deployment.started" ]; then
+    docker "$@" create --no-build --pull never || die 'Cannot create deployment; check Compose settings and keep existing volumes.'
+    printf '%s\n' "$id" > "$config/deployment.started"
+fi
 docker "$@" up --detach --no-build --pull never --wait --wait-timeout 180 ||
     die 'Services not ready. Check port/subnet conflicts, sandbox cgroup permissions and Panel connectivity. For an expired Enrollment Token, issue a new one and rerun with --action token. Keep volumes and configuration.'
-printf '%s\n' "$id" > "$config/deployment.started"
 printf 'Deployment %s is ready.\n' "$id"

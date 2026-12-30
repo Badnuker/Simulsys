@@ -131,6 +131,23 @@ for (const host of hosts) {
     assert.equal(existsSync(join(root, 'config')), false);
   });
 
+  test(`${host[0]}: a partial first start cannot recreate missing data volumes before readiness`, (t) => {
+    const { root, reject } = bundle(t, host);
+    offline(root, engineArch);
+    const dir = join(root, 'config');
+    mkdirSync(dir);
+    const id = `simulsys-${randomBytes(12).toString('hex')}`;
+    const volume = `${id}_simulsys_pgdata`;
+    execFileSync('docker', ['volume', 'create', '--label', `com.docker.compose.project=${id}`,
+      '--label', 'com.docker.compose.volume=simulsys_pgdata', volume]);
+    t.after(() => execFileSync('docker', ['volume', 'rm', volume]));
+    writeFileSync(join(dir, 'deployment.id'), `${id}\n`);
+    const settings = `COMPOSE_PROJECT_NAME=${id}\nSIMULSYS_ROLE=standalone\nSIMULSYS_VERSION=v0.1.0-alpha.2\n`;
+    writeFileSync(join(dir, 'deployment.env'), settings);
+    reject(/restore.*volume/i, ['--config-dir', 'config']);
+    assert.equal(readFileSync(join(dir, 'deployment.env'), 'utf8'), settings);
+  });
+
   test(`${host[0]}: previously started projects cannot recreate a missing credential volume`, (t) => {
     const { root, reject } = bundle(t, host);
     offline(root, engineArch);
