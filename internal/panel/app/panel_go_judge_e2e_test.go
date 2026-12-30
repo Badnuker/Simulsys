@@ -385,15 +385,11 @@ int main() {
 			wantSignal:  11,
 		},
 		{
-			name: "cpp_RuntimeError_DivByZero",
+			// Integer division by zero need not trap on ARM64. Test signal reporting directly.
+			name: "cpp_RuntimeError_SIGFPE",
 			lang: "cpp",
-			code: `#include <cstdio>
-int main() {
-    volatile int a = 100;
-    volatile int b = 0;
-    std::printf("%d\n", a / b);
-    return 0;
-}
+			code: `#include <csignal>
+int main() { return std::raise(SIGFPE); }
 `,
 			wantVerdict: gradereport.VerdictRuntimeError,
 			wantScore:   0.0,

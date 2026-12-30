@@ -1,6 +1,6 @@
 # Multi-stage non-root production image for simulsys-panel
 # Stage 1: Build offline SPA (embedded into Go binary) and plugin.oi_coding web assets
-FROM node:22-alpine AS web-builder
+FROM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS web-builder
 
 WORKDIR /src
 RUN corepack enable && corepack prepare pnpm@12.14.0 --activate
@@ -11,7 +11,10 @@ COPY web/spa/package.json web/spa/
 COPY web/plugin-slots/oi-coding-report-viewer/package.json web/plugin-slots/oi-coding-report-viewer/
 COPY web/plugin-slots/reference-all-slots/package.json web/plugin-slots/reference-all-slots/
 
-RUN pnpm install --frozen-lockfile \
+ARG TARGETARCH
+ENV PNPM_HOME=/pnpm
+RUN --mount=type=cache,id=simulsys-pnpm-${TARGETARCH},target=/pnpm/store \
+    pnpm install --frozen-lockfile \
     --filter @simulsys/spa... \
     --filter @simulsys/slot-oi-coding-report-viewer...
 
@@ -25,7 +28,7 @@ RUN pnpm --filter @simulsys/plugin-bridge-sdk build \
     && pnpm --filter @simulsys/slot-oi-coding-report-viewer build
 
 # Stage 2: Build static simulsys-panel binary with embedded SPA
-FROM golang:1.27-alpine AS go-builder
+FROM golang:1.27-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS go-builder
 
 WORKDIR /src
 COPY go.mod go.sum ./
@@ -42,10 +45,12 @@ COPY sdk/go ./sdk/go
 COPY plugins ./plugins
 COPY --from=web-builder /src/internal/panel/webui/dist ./internal/panel/webui/dist
 
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/simulsys-panel ./cmd/simulsys-panel
+ARG TARGETARCH
+RUN --mount=type=cache,id=simulsys-go-${TARGETARCH},target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/simulsys-panel ./cmd/simulsys-panel
 
 # Stage 3: Minimal non-root runtime image
-FROM alpine:3.21
+FROM alpine:3.21@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
 
 RUN apk add --no-cache ca-certificates tzdata \
     && addgroup -g 10001 -S simulsys \
