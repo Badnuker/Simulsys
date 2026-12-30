@@ -59,6 +59,12 @@ const failureSignals = [
   [/no such process|process already finished/i, 'process unavailable'],
   [/\/proc\//i, 'procfs'],
   [/\/run\//i, 'runtime directory'],
+  [/runc-process/i, 'exec spec'],
+  [/\/run\/containerd\//i, 'containerd state'],
+  [/\/run\/docker\//i, 'Docker state'],
+  [/\/run\/user\//i, 'login session'],
+  [/\/run\/systemd\//i, 'systemd state'],
+  [/\/run\/lock\//i, 'lock directory'],
   [/\/bin\/sh/i, 'shell path'],
   [/chdir|current working directory/i, 'working directory'],
   [/resolv\.conf/i, 'resolver file'],
@@ -156,9 +162,8 @@ function checkHost({ root, env, platform, images, offline }, candidate) {
   }
 }
 
-// Keep the daemon and runtime on the runner's native PID/proc view. The
-// containers themselves still get private PID namespaces. Network, /run,
-// Docker socket and storage are isolated from the runner before startup.
+// Re-exec the CLI with its own loopback-only network, PID tree, /run and Docker
+// daemon. This also contains platform.mjs, which uses /var/run/docker.sock.
 function quarantine(zip) {
   const env = process.env;
   if (!bundleMetadata(zip).offline) throw new Error('--isolated is only for offline ZIPs');
@@ -172,7 +177,7 @@ function quarantine(zip) {
   }
   const pass = ['HOME', 'PATH', 'USER', 'LANG', 'CI', 'GITHUB_ACTIONS', 'RUNNER_ENVIRONMENT', 'RUNNER_ARCH',
     'PLAYWRIGHT_BROWSERS_PATH', 'GOROOT', 'GOPATH', 'GOMODCACHE', 'GOCACHE'];
-  const child = spawnSync('sudo', ['-n', 'unshare', '--net', '--mount', '--fork', '--kill-child',
+  const child = spawnSync('sudo', ['-n', 'unshare', '--net', '--mount', '--pid', '--fork', '--kill-child', '--mount-proc',
     'sh', join(import.meta.dirname, 'isolated-engine.sh'), ...pass.filter(k => env[k]).map(k => `${k}=${env[k]}`),
     'GOPROXY=off', process.execPath, ...process.argv.slice(1)], { stdio: 'inherit' });
   if (child.status !== 0) throw new Error('Offline smoke failed in the disposable Docker namespace');
