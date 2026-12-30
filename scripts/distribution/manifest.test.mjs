@@ -115,6 +115,7 @@ test('show resolves only the requested role from a complete release, without a r
     alias: `simulsys-offline/judge-node:${version}-amd64`,
   });
   const panel = JSON.parse(show('linux/arm64', 'panel', '--caddy').stdout);
+  assert.deepEqual(JSON.parse(show('linux/arm64', 'panel').stdout), panel);
   assert.deepEqual(Object.keys(panel).sort(), ['caddy', 'panel', 'postgres']);
   assert.equal(panel.postgres.online, input.images.postgres.ref);
   assert.deepEqual(Object.keys(JSON.parse(show('linux/arm64', 'standalone').stdout)).sort(),

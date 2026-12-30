@@ -106,16 +106,23 @@ export function validateManifest(manifest) {
   return manifest;
 }
 
+export const roles = {
+  standalone: { panel: true, judge: true, remote: false },
+  panel: { panel: true, judge: false, remote: true },
+  node: { panel: false, judge: true, remote: true },
+};
+
 export function imagesFor(manifest, platform, role, caddy = false) {
   const { platforms, images } = validateManifest(manifest);
   check(platforms.includes(platform), `Unsupported release platform: ${platform}`);
-  check(['standalone', 'panel', 'node'].includes(role), `Unknown deployment role: ${role}`);
-  check(typeof caddy === 'boolean' && !(role === 'node' && caddy), 'Caddy requires a Panel');
+  check(Object.hasOwn(roles, role), `Unknown deployment role: ${role}`);
+  const { panel, judge, remote } = roles[role];
+  check(typeof caddy === 'boolean' && (panel || !caddy), 'Caddy requires a Panel');
   const result = {};
   const selected = [];
-  if (role !== 'node') selected.push('panel', 'postgres');
-  if (role !== 'panel') selected.push('judge-node', 'go-judge');
-  if (caddy) selected.push('caddy');
+  if (panel) selected.push('panel', 'postgres');
+  if (judge) selected.push('judge-node', 'go-judge');
+  if (panel && (remote || caddy)) selected.push('caddy');
   for (const service of selected) {
     const image = images[service];
     const online = `${image.repository}:${image.tag}@${image.indexDigest}`;

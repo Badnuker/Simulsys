@@ -2,6 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { roles } from './manifest.mjs';
 
 const [stage, ...extra] = process.argv.slice(2);
 if (!stage || extra.length) throw new Error('usage: node compose.mjs stageDir');
@@ -105,10 +106,10 @@ function trustPanel(node) {
 }
 
 function generate(role, dir, expanded = false) {
-  const remote = expanded || role !== 'standalone';
+  const { panel, judge, remote } = roles[role];
   const services = {};
-  if (role !== 'node') Object.assign(services, panelServices(role, remote));
-  if (role !== 'panel') Object.assign(services, judgeServices(role, remote));
+  if (panel) Object.assign(services, panelServices(role, expanded || remote));
+  if (judge) Object.assign(services, judgeServices(role, expanded || remote));
   const volumes = {};
   for (const service of Object.values(services)) {
     for (const mount of service.volumes ?? []) {
@@ -129,7 +130,7 @@ copyFileSync(join(import.meta.dirname, 'init.ps1'), join(stage, 'init.ps1'));
 // The stage must also be runnable before packaging on a CRLF checkout.
 writeFileSync(join(stage, 'init.sh'), readFileSync(join(import.meta.dirname, 'init.sh'), 'utf8').replaceAll('\r\n', '\n'));
 
-for (const role of ['standalone', 'panel', 'node']) {
+for (const role of Object.keys(roles)) {
   const dir = join(stage, role);
   mkdirSync(dir, { recursive: true });
   generate(role, dir);
