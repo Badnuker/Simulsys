@@ -16,11 +16,13 @@ export function requireSandboxVerdicts(passed) {
 }
 
 export function smokeOptions(args = process.argv.slice(2)) {
-  const { values, positionals: [zip, platform, ...extra] } = parseArgs({ args, allowPositionals: true, options: {
-    candidate: { type: 'boolean' }, isolated: { type: 'boolean' }, inspect: { type: 'boolean' },
-  } });
+  const { values, positionals: [zip, platform, ...extra] } = parseArgs({
+    args, allowPositionals: true, options: {
+      candidate: { type: 'boolean' }, isolated: { type: 'boolean' }, inspect: { type: 'boolean' },
+    }
+  });
   if (!zip || !['linux/amd64', 'linux/arm64'].includes(platform) || extra.length ||
-      (values.inspect && (!values.candidate || values.isolated))) {
+    (values.inspect && (!values.candidate || values.isolated))) {
     throw new Error('Expected ZIP linux/ARCH [--candidate [--inspect]] [--isolated]');
   }
   return { zip, platform, ...values };
@@ -50,7 +52,7 @@ export async function freePorts(count) {
 function checkHost({ root, env, platform, images, offline }, candidate) {
   const [arch, hardware] = platform === 'linux/arm64' ? ['arm64', 'aarch64'] : ['x64', 'x86_64'];
   if (process.platform !== 'linux' || process.arch !== arch || machine() !== hardware ||
-      (env.RUNNER_ARCH && env.RUNNER_ARCH.toLowerCase() !== arch)) {
+    (env.RUNNER_ARCH && env.RUNNER_ARCH.toLowerCase() !== arch)) {
     throw new Error(`Expected native ${platform}; use --candidate --inspect for ZIP inspection only`);
   }
   env.DOCKER_HOST = 'unix:///var/run/docker.sock';
@@ -122,6 +124,12 @@ export async function withBundle(zip, { platform, candidate, isolated, inspect }
   }
 }
 
+// These probes synchronously recreate containers between requests. Do not
+// carry an idle socket from the previous container into its replacement.
+export function probe(url, options = {}) {
+  return fetch(url, { ...options, headers: { ...options.headers, Connection: 'close' } });
+}
+
 // Use only the installed Panel's public HTTP surface. Never pass credentials to
 // curl, persist a cookie jar, or put a response body in a failure message.
 export async function login(baseURL, password) {
@@ -132,7 +140,7 @@ export async function login(baseURL, password) {
       method: 'POST', body: tar ? body : JSON.stringify(body),
       headers: { ...headers, 'Content-Type': tar ? 'application/x-tar' : 'application/json' },
     };
-    const result = await fetch(baseURL + path, { ...options, redirect: 'error', signal: AbortSignal.timeout(30_000) });
+    const result = await probe(baseURL + path, { ...options, redirect: 'error', signal: AbortSignal.timeout(30_000) });
     if (!result.ok) throw new Error(`${options.method ?? 'GET'} ${path.split('?')[0]}: HTTP ${result.status}`);
     return result;
   }
@@ -179,7 +187,8 @@ export async function createCodingProblem(api) {
     plugin_id: 'plugin.oi_coding', plugin_version: '1.0.0', draft_config: {
       judge_mode: 'standard', allowed_languages: Object.keys(solutions), time_limit_ms: 1000,
       memory_limit_mb: 64, output_limit_kb: 64, io_mode: 'stdio', batch_size: 2, checker: { kind: 'token_ignore_ws' },
-      subtasks: [{ id: 'st1', label: 'Basic', points: 100, scoring_mode: 'min', fail_fast: true,
+      subtasks: [{
+        id: 'st1', label: 'Basic', points: 100, scoring_mode: 'min', fail_fast: true,
         cases: ['1', '2'].map(id => ({ id, input: `cases/${id}.in`, output: `cases/${id}.out`, visibility: 'public' })),
       }],
     },
@@ -192,9 +201,11 @@ export async function createCodingProblem(api) {
 }
 
 export async function submitCoding(api, id, language = 'cpp') {
-  const { evaluation } = await api(`/problems/${id}/submissions`, { answer_payload: {
-    schema_version: 'v1', content: { language, source_code: solutions[language] }, attachments: [],
-  } });
+  const { evaluation } = await api(`/problems/${id}/submissions`, {
+    answer_payload: {
+      schema_version: 'v1', content: { language, source_code: solutions[language] }, attachments: [],
+    }
+  });
   return evaluation.id;
 }
 

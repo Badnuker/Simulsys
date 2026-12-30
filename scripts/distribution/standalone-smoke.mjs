@@ -5,7 +5,7 @@ import { readFileSync, renameSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { accepted, command, createCodingProblem, freePorts, login, smokeOptions, submitCoding, withBundle } from './smoke.mjs';
+import { accepted, command, createCodingProblem, freePorts, login, probe, smokeOptions, submitCoding, withBundle } from './smoke.mjs';
 
 const ports = { panel: [2077, 2079], 'judge-node': [2080], postgres: [], 'go-judge': [] };
 const services = Object.keys(ports);
@@ -47,7 +47,7 @@ function inspectPackage({ root, env, images, offline }) {
     const remote = file !== 'standalone/compose.yaml';
     const expected = file.startsWith('node/') ? ['judge-node', 'go-judge'] :
       file.startsWith('panel/') ? ['panel', 'postgres', 'caddy', 'caddy-web'] :
-      [...services, 'caddy-web', ...remote ? ['caddy'] : []];
+        [...services, 'caddy-web', ...remote ? ['caddy'] : []];
     check(Object.keys(model.services).length === expected.length, `${file}: unexpected services`);
     for (const name of expected) {
       const service = model.services[name];
@@ -83,7 +83,7 @@ function inspectPackage({ root, env, images, offline }) {
       const published = service.ports ?? [];
       check(published.map(p => p.target).sort((a, b) => a - b).join() === targets.join() &&
         published.every(p => p.host_ip === ([2078, 2081].includes(p.target) ? settings.SIMULSYS_REMOTE_BIND : '127.0.0.1')),
-      `${label}: unexpected published ports`);
+        `${label}: unexpected published ports`);
     }
   }
 }
@@ -92,7 +92,7 @@ const url = port => `http://127.0.0.1:${port}`;
 
 async function health(port) {
   for (const path of ['healthz', 'readyz', 'metrics']) {
-    const response = await fetch(`${url(port)}/${path}`, { redirect: 'error', signal: AbortSignal.timeout(5000) });
+    const response = await probe(`${url(port)}/${path}`, { redirect: 'error', signal: AbortSignal.timeout(5000) });
     check(response.status === 200, `${path} on ${port}: HTTP ${response.status}`);
     const body = await response.text();
     if (path === 'metrics') {
@@ -111,7 +111,7 @@ async function localNode(api) {
     const { nodes } = await api('/admin/nodes');
     const node = nodes?.[0];
     if (node?.online && node.status === 'active' && node.plugins?.some(p => p.plugin_id === 'plugin.oi_coding') &&
-        ['sandbox:precision_sandbox', 'lang:c', 'lang:cpp', 'lang:python3'].every(c => node.capabilities?.includes(c))) {
+      ['sandbox:precision_sandbox', 'lang:c', 'lang:cpp', 'lang:python3'].every(c => node.capabilities?.includes(c))) {
       check(nodes.length === 1 && node.id, 'Expected one persistent local Judge Node');
       return node.id;
     }
@@ -128,8 +128,12 @@ async function objective(api, baseURL) {
   await api(`/problems/${problem.id}/publish`, {});
   const username = 'learner_' + randomBytes(6).toString('hex');
   const password = randomBytes(24).toString('base64url');
-  await api('/admin/users/import', { users: [{ username, password, email: `${username}@simulsys.local`,
-    display_name: username, global_role: 'student' }] });
+  await api('/admin/users/import', {
+    users: [{
+      username, password, email: `${username}@simulsys.local`,
+      display_name: username, global_role: 'student'
+    }]
+  });
 
   const require = createRequire(new URL('../../web/e2e/package.json', import.meta.url));
   const { chromium, expect } = require('@playwright/test');

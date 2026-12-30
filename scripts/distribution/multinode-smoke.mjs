@@ -5,7 +5,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from
 import { get } from 'node:https';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { accepted, command, createCodingProblem, freePorts, login, smokeOptions, submitCoding, withBundle } from './smoke.mjs';
+import { accepted, command, createCodingProblem, freePorts, login, probe, smokeOptions, submitCoding, withBundle } from './smoke.mjs';
 
 // The Panel reports the same route for HEAD, PUT and GET. A cache probe is
 // not an upload; a counter from another submission is not evidence either.
@@ -40,8 +40,10 @@ export function verifyRemoteExecution(node, timeline, before, after) {
   assert.ok(current.uploads > previous.uploads, 'missing remote artifact upload');
   assert.ok(current.downloads > previous.downloads, 'missing remote artifact download');
   assert.ok(current.datasets > previous.datasets, 'missing remote dataset download');
-  return { node, artifactUploads: current.uploads - previous.uploads, artifactDownloads: current.downloads - previous.downloads,
-    datasetDownloads: current.datasets - previous.datasets };
+  return {
+    node, artifactUploads: current.uploads - previous.uploads, artifactDownloads: current.downloads - previous.downloads,
+    datasetDownloads: current.datasets - previous.datasets
+  };
 }
 
 // Sharing within a deployment (e.g. the Standalone storage volume) is fine.
@@ -164,7 +166,7 @@ async function roster(api, online, offline = []) {
 }
 
 async function metrics(port) {
-  const response = await fetch(`http://127.0.0.1:${port}/metrics`, { signal: AbortSignal.timeout(5000) });
+  const response = await probe(`http://127.0.0.1:${port}/metrics`, { signal: AbortSignal.timeout(5000) });
   assert.equal(response.status, 200, 'Panel metrics unavailable');
   return response.text();
 }
@@ -305,8 +307,10 @@ async function smoke(bundle) {
     .find(entry => entry.Gateway?.includes('.'));
   try {
     const bind = address(gateway).Gateway;
-    const ports = { web, ops, left, right, control, data, bind, baseURL: `http://127.0.0.1:${web}`,
-      remote: ['--bind', bind, '--control-port', String(control), '--data-port', String(data)] };
+    const ports = {
+      web, ops, left, right, control, data, bind, baseURL: `http://127.0.0.1:${web}`,
+      remote: ['--bind', bind, '--control-port', String(control), '--data-port', String(data)]
+    };
     const previous = await separate(bundle, ports, address);
     await expand(bundle, ports, previous.profile, previous.subnet);
   } finally {
