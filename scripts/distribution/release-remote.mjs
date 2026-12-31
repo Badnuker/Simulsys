@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { openAsBlob, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -21,8 +22,10 @@ async function registry(repository, { env, fetch }) {
   async function request(method, path, body, headers) {
     const url = new URL(path, base);
     if (url.origin !== 'https://ghcr.io') throw new Error('Unexpected upload location');
-    const response = await fetch(url, { method, redirect: 'error', body,
-      headers: { Authorization: `Bearer ${token}`, Accept: `${indexType}, ${manifestType}`, ...headers } });
+    const response = await fetch(url, {
+      method, redirect: 'error', body,
+      headers: { Authorization: `Bearer ${token}`, Accept: `${indexType}, ${manifestType}`, ...headers }
+    });
     if (method === 'HEAD' && response.status === 404) return null;
     if (!response.ok) throw new Error(`GHCR ${method} ${repo}: HTTP ${response.status}`);
     return response;
@@ -38,44 +41,25 @@ async function registry(repository, { env, fetch }) {
     const response = await request('PUT', `manifests/${ref}`, bytes, { 'Content-Type': type, ...condition });
     if (response.headers.get('docker-content-digest') !== sha256(bytes)) throw new Error(`GHCR changed ${ref}`);
   }
-  async function upload(item, path) {
-    if (await request('HEAD', `blobs/${item.digest}`)) return;
-    const start = await request('POST', 'blobs/uploads/', Buffer.alloc(0));
-    const location = start.headers.get('location');
-    if (!location) throw new Error('Missing blob upload location');
-    const url = new URL(location, base);
-    url.searchParams.set('digest', item.digest);
-    const blob = await openAsBlob(path);
-    if (blob.size !== item.size) throw new Error('Blob size mismatch');
-    const response = await request('PUT', url, blob, { 'Content-Type': 'application/octet-stream' });
-    if (response.headers.get('docker-content-digest') !== item.digest) throw new Error('Uploaded blob digest mismatch');
-  }
-  return { head, request, put, upload };
+  return { head, request, put };
 }
 
 // No discovery or temporary tag: write exactly the tested child and index bytes.
 export async function pushIndex(layout, image, transport = live) {
-  const { head, put, upload } = await registry(image.repository, transport);
-  const index = readFileSync(join(layout, 'index.json'));
-  if (sha256(index) !== image.indexDigest) throw new Error('OCI index digest mismatch');
+  const { head } = await registry(image.repository, transport);
   for (const tag of [image.tag, `sha-${transport.env.GITHUB_SHA}`]) {
     const current = await head(tag);
     if (current && current !== image.indexDigest) throw new Error(`Conflicting image tag: ${image.repository}:${tag}`);
   }
-  if (await head(image.indexDigest) === image.indexDigest) return;
-  function path(id) {
-    if (!/^sha256:[0-9a-f]{64}$/.test(id)) throw new Error('Invalid digest');
-    return join(layout, 'blobs', 'sha256', id.slice(7));
-  }
-  for (const { digest } of Object.values(image.platforms)) {
-    if (await head(digest) === digest) continue;
-    const child = readFileSync(path(digest));
-    if (sha256(child) !== digest) throw new Error('OCI manifest digest mismatch');
-    const { config, layers } = JSON.parse(child);
-    for (const item of [config, ...layers]) await upload(item, path(item.digest));
-    await put(digest, child, manifestType);
-  }
-  await put(image.indexDigest, index, indexType);
+  const id = image.indexDigest;
+  if (!/^sha256:[a-f0-9]{64}$/.test(id)) throw new Error('Invalid index digest');
+  if (await head(id) === id) return;
+  const index = readFileSync(join(layout, 'blobs', 'sha256', id.slice(7)));
+  if (sha256(index) !== id) throw new Error('OCI index digest mismatch');
+  // A destination without a tag copies the entire graph without moving any
+  // public reference. ORAS verifies blob digests while streaming the layout.
+  execFileSync('oras', ['cp', '--from-oci-layout', `${layout}@${id}`, image.repository], { stdio: 'inherit' });
+  if (await head(id) !== id) throw new Error(`Registry did not retain ${image.repository}@${id}`);
 }
 
 async function tagImage({ repository, tag, digest, from = null }, transport) {
@@ -101,10 +85,12 @@ export async function applyPromotion(plan, directory, transport = live) {
   async function api(method, path, data, headers) {
     const upload = data instanceof Blob;
     const url = `https://${upload ? 'uploads' : 'api'}.github.com/repos/${env.GITHUB_REPOSITORY}/${path}`;
-    const response = await fetch(url, { method, redirect: 'error', headers: {
-      Authorization: `Bearer ${env.GH_TOKEN}`, Accept: 'application/vnd.github+json',
-      'Content-Type': upload ? 'application/octet-stream' : 'application/json', ...headers,
-    }, body: upload ? data : JSON.stringify(data) });
+    const response = await fetch(url, {
+      method, redirect: 'error', headers: {
+        Authorization: `Bearer ${env.GH_TOKEN}`, Accept: 'application/vnd.github+json',
+        'Content-Type': upload ? 'application/octet-stream' : 'application/json', ...headers,
+      }, body: upload ? data : JSON.stringify(data)
+    });
     if (!response.ok) throw new Error(`GitHub ${method} ${path}: HTTP ${response.status}`);
     return response;
   }
@@ -112,8 +98,10 @@ export async function applyPromotion(plan, directory, transport = live) {
   const flags = { prerelease: true, make_latest: 'false' };
   switch (action) {
     case 'create-draft':
-      return api('POST', 'releases', { ...flags, draft: true, tag_name: version, name: version, target_commitish: commit,
-        body: `Self-hosted Alpha preview. [Installation and verification](https://github.com/${env.GITHUB_REPOSITORY}/blob/${commit}/docs/distribution.md) · [Source and licenses](https://github.com/${env.GITHUB_REPOSITORY}/blob/${commit}/THIRD-PARTY-NOTICES.md)\n\n${plan.marker}` });
+      return api('POST', 'releases', {
+        ...flags, draft: true, tag_name: version, name: version, target_commitish: commit,
+        body: `Self-hosted Alpha preview. [Installation and verification](https://github.com/${env.GITHUB_REPOSITORY}/blob/${commit}/docs/distribution.md) · [Source and licenses](https://github.com/${env.GITHUB_REPOSITORY}/blob/${commit}/THIRD-PARTY-NOTICES.md)\n\n${plan.marker}`
+      });
     case 'create-tag':
       return api('POST', 'git/refs', { ref: `refs/tags/${version}`, sha: commit });
     case 'tag-images':
@@ -126,7 +114,7 @@ export async function applyPromotion(plan, directory, transport = live) {
       const response = await api('GET', path);
       const current = await response.json();
       if (draft.draft !== true || current.id !== id || current.name !== name || current.size !== 0 ||
-          current.state !== 'starter' || current.digest !== null) throw new Error('Upload starter changed');
+        current.state !== 'starter' || current.digest !== null) throw new Error('Upload starter changed');
       return api('DELETE', path, undefined, { 'If-Match': response.headers.get('etag') ?? '*' });
     }
     case 'upload-assets': {

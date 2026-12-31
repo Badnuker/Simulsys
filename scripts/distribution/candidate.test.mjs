@@ -38,9 +38,15 @@ function fixture(t) {
     const manifests = targets.map(i => {
       const platform = { os: 'linux', architecture: arches[i] };
       const layer = blob('layer.v1.tar', Buffer.alloc(10240));
-      const config = blob('config.v1+json', { ...platform, rootfs: { type: 'layers', diff_ids: [layer.digest] },
-        config: { Labels: { 'org.opencontainers.image.title': service,
-          'org.opencontainers.image.revision': commit, 'org.opencontainers.image.version': version } } });
+      const config = blob('config.v1+json', {
+        ...platform, rootfs: { type: 'layers', diff_ids: [layer.digest] },
+        config: {
+          Labels: {
+            'org.opencontainers.image.title': service,
+            'org.opencontainers.image.revision': commit, 'org.opencontainers.image.version': version
+          }
+        }
+      });
       const child = blob('manifest.v1+json', { schemaVersion: 2, config, layers: [layer] });
       reports[i].images[service] = { digest: child.digest, id: config.digest, configDigest: config.digest };
       return { ...child, platform, annotations: { 'org.opencontainers.image.ref.name': 'localhost/temporary' } };
@@ -65,7 +71,7 @@ function fixture(t) {
   }
   save(join(tools, 'upstream.json'), upstream);
   const run = (...args) => spawnSync(process.execPath, [join(tools, 'candidate.mjs'), version, commit, out,
-    ...native, '--upstream', mirror, ...args], { encoding: 'utf8' });
+  ...native, '--upstream', mirror, ...args], { encoding: 'utf8' });
   return { root, out, native, reports, run };
 }
 
@@ -106,9 +112,11 @@ test('candidate ZIPs and sorted OCI indexes preserve native identities, not temp
   assert.deepEqual(evidence.pending.native, manifest.platforms);
   assert.deepEqual(evidence.pending.runtime, manifest.platforms);
   assert.ok(evidence.pending.attachments.includes('attachments.sigstore.json'));
-  for (const [name, source] of Object.entries({ 'README.md': 'docs/distribution.md', LICENSE: 'LICENSE',
+  for (const [name, source] of Object.entries({
+    'README.md': 'docs/distribution.md', LICENSE: 'LICENSE',
     'THIRD-PARTY-NOTICES.md': 'THIRD-PARTY-NOTICES.md', 'init.sh': 'scripts/distribution/init.sh',
-    'init.ps1': 'scripts/distribution/init.ps1' })) {
+    'init.ps1': 'scripts/distribution/init.ps1'
+  })) {
     assert.equal(fs.readFileSync(join(root, 'deploy', name), 'utf8'), fs.readFileSync(source, 'utf8').replaceAll('\r\n', '\n'));
   }
   for (const report of reports) {
@@ -124,7 +132,11 @@ test('candidate ZIPs and sorted OCI indexes preserve native identities, not temp
       assert.ok(evidence.pending.attachments.includes(`${subject}.provenance.sigstore.json`));
       assert.ok(evidence.pending.attachments.includes(`${subject}.sbom.sigstore.json`));
       assert.ok(evidence.pending.attachments.includes(`${service}-index.provenance.sigstore.json`));
-      const bytes = fs.readFileSync(join(out, 'oci', service, 'index.json'));
+      const layout = join(out, 'oci', service);
+      const [index] = json(join(layout, 'index.json')).manifests;
+      assert.equal(index.digest, image.index);
+      const bytes = fs.readFileSync(join(layout, 'blobs', 'sha256', index.digest.slice(7)));
+      assert.equal(index.size, bytes.length);
       assert.equal(hash(bytes), image.index);
       assert.deepEqual(JSON.parse(bytes).manifests.map(m => m.digest), reports.toReversed().map(r => r.images[service].digest));
       assert.ok(!bytes.includes('localhost/temporary'));

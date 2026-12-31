@@ -35,7 +35,7 @@ function aggregate(out, service, sources, version) {
     const { digest, size, mediaType, platform } = child;
     const qualified = report.images[service];
     if (index.manifests.length !== 1 || digest !== qualified.digest || mediaType !== 'application/vnd.oci.image.manifest.v1+json' ||
-        `${platform.os}/${platform.architecture}` !== report.platform) throw new Error(`Wrong qualified child: ${service}`);
+      `${platform.os}/${platform.architecture}` !== report.platform) throw new Error(`Wrong qualified child: ${service}`);
     const manifest = json(blob(source, digest));
     if (manifest.config.digest !== qualified.configDigest || ![digest, qualified.configDigest].includes(qualified.id)) {
       throw new Error(`Wrong qualified config: ${service}`);
@@ -46,9 +46,14 @@ function aggregate(out, service, sources, version) {
     }
     return { mediaType, digest, size, platform: { os: platform.os, architecture: platform.architecture } };
   });
-  const bytes = JSON.stringify({ schemaVersion: 2, mediaType: 'application/vnd.oci.image.index.v1+json', manifests });
-  writeFileSync(join(layout, 'index.json'), bytes);
-  return { layout, ref: `ghcr.io/badnuker/simulsys/${service}:${version}@${digest(bytes)}` };
+  // An OCI layout's index.json is its catalogue. Store the multi-platform
+  // image index as a separate addressable object, like its child manifests.
+  const mediaType = 'application/vnd.oci.image.index.v1+json';
+  const bytes = Buffer.from(JSON.stringify({ schemaVersion: 2, mediaType, manifests }));
+  const id = digest(bytes);
+  writeFileSync(blob(layout, id), bytes);
+  save(join(layout, 'index.json'), { schemaVersion: 2, manifests: [{ mediaType, digest: id, size: bytes.length }] });
+  return { layout, ref: `ghcr.io/badnuker/simulsys/${service}:${version}@${id}` };
 }
 
 // Fetch only the pinned index and selected children, never resolve the upstream tag.
@@ -57,9 +62,11 @@ async function mirror(layout, service, ref, platforms) {
   const auth = await fetch(`https://auth.docker.io/token?service=registry.docker.io&scope=repository:${repo}:pull`);
   if (!auth.ok) throw new Error(`Anonymous Docker Hub token: HTTP ${auth.status}`);
   const { token } = await auth.json();
-  const headers = { Authorization: `Bearer ${token}`, Accept: ['application/vnd.oci.image.index.v1+json',
-    'application/vnd.oci.image.manifest.v1+json', 'application/vnd.docker.distribution.manifest.list.v2+json',
-    'application/vnd.docker.distribution.manifest.v2+json', 'application/octet-stream'].join(', ') };
+  const headers = {
+    Authorization: `Bearer ${token}`, Accept: ['application/vnd.oci.image.index.v1+json',
+      'application/vnd.oci.image.manifest.v1+json', 'application/vnd.docker.distribution.manifest.list.v2+json',
+      'application/vnd.docker.distribution.manifest.v2+json', 'application/octet-stream'].join(', ')
+  };
   async function get(type, id, target = blob(layout, id)) {
     if (existsSync(target)) return;
     const response = await fetch(`https://registry-1.docker.io/v2/${repo}/${type}/${id}`, { headers });
@@ -89,7 +96,7 @@ async function assemble() {
     .sort((a, b) => a.report.platform.localeCompare(b.report.platform));
   const platforms = sources.map(({ report }) => report.platform);
   if (!['linux/amd64', 'linux/amd64,linux/arm64'].includes(platforms.join(',')) ||
-      sources.some(({ report }) => report.version !== version || report.revision !== commit)) {
+    sources.some(({ report }) => report.version !== version || report.revision !== commit)) {
     throw new Error('Require matching native qualifications for linux/amd64 and optionally linux/arm64');
   }
   if (runtime !== undefined && (!platforms.includes(runtime) || !upstream)) {
