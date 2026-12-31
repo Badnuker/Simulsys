@@ -106,11 +106,18 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
+      # Pattern downloads flatten a single match. Keep the same layout for both matrices.
       - uses: actions/download-artifact@v7
         timeout-minutes: 5
         with:
-          pattern: native-*
-          path: ${{ runner.temp }}/inputs
+          name: native-amd64
+          path: ${{ runner.temp }}/inputs/native-amd64
+      - uses: actions/download-artifact@v7
+        if: inputs.arm64
+        timeout-minutes: 5
+        with:
+          name: native-arm64
+          path: ${{ runner.temp }}/inputs/native-arm64
       - name: Assemble the release from immutable exports
         env:
           ARM64: ${{ inputs.arm64 }}
