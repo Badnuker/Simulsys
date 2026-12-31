@@ -1,0 +1,41 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { diagnosticScope } from '../check-diagnostic-scope.mjs';
+
+test('lightweight diagnostics reject main, delivery branches, dirty trees and a reverted workflow change', t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'diagnostic-scope-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.name', 'Scope test');
+  git('config', 'user.email', 'scope@example.invalid');
+  const record = (path, value, ...parents) => {
+    const blob = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd, input: value, encoding: 'utf8' }).trim();
+    git('update-index', '--add', '--cacheinfo', `100644,${blob},${path}`);
+    const sha = git('commit-tree', git('write-tree'), ...parents.flatMap(p => ['-p', p]), '-m', 'scope fixture');
+    git('update-ref', 'HEAD', sha);
+    git('checkout-index', '--force', '--', path);
+    return sha;
+  };
+  const base = record('initial', 'main');
+  assert.throws(() => diagnosticScope(cwd, base), /diagnostics\//);
+  git('switch', '-q', '-c', 'integration/demo');
+  assert.throws(() => diagnosticScope(cwd, base), /diagnostics\//);
+  git('switch', '-q', '-c', 'diagnostics/demo');
+  assert.throws(() => diagnosticScope(cwd, base), /empty/i);
+  const first = record('scripts/distribution/smoke.mjs', 'export const diagnostic = true;', base);
+  const tip = record('scripts/distribution/multinode-smoke.mjs', 'export const diagnostics = 2;', first);
+  assert.deepEqual(diagnosticScope(cwd, base), { branch: 'diagnostics/demo', base, tip });
+  writeFileSync(join(cwd, 'initial'), 'stale');
+  assert.throws(() => diagnosticScope(cwd, base), /clean/i);
+  writeFileSync(join(cwd, 'initial'), 'main');
+  record('initial', 'not a diagnostic change', tip);
+  const reverted = record('initial', 'main', 'HEAD');
+  assert.throws(() => diagnosticScope(cwd, base), /outside diagnostic scope: initial/);
+  record('initial', 'merge', reverted, first);
+  assert.throws(() => diagnosticScope(cwd, base), /linear/);
+});
