@@ -198,9 +198,9 @@ jobs:
       - name: Test plugin web bundle drift check
         run: pnpm run test:slots
 
-      - name: Check latency diagnostics and test log summaries
+      - name: Check delivery controls, workflow monitoring and diagnostics
         run: |
-          node --test scripts/tests/summarize-test-logs.test.mjs scripts/tests/watch-ci.test.mjs
+          pnpm run test:delivery
           pwsh -NoProfile -File scripts/diagnose-latency.test.ps1
 
       - name: Verify staged checks in disposable repositories

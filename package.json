@@ -13,6 +13,7 @@
     "test:distribution:docker": "node scripts/check-distribution.mjs docker",
     "test:distribution:contracts": "node scripts/distribution/contracts.mjs",
     "test:distribution:recovery": "node scripts/check-distribution.mjs recovery",
+    "test:delivery": "node --test scripts/tests/check-diagnostic-scope.test.mjs scripts/tests/distribution-diagnostics.test.mjs scripts/tests/delivery.test.mjs scripts/tests/release.test.mjs scripts/tests/watch-ci.test.mjs scripts/tests/summarize-test-logs.test.mjs",
     "lint:unused": "node scripts/check-unused-web-files.mjs",
     "typecheck:web": "pnpm -r typecheck",
     "test:web": "pnpm -r test",

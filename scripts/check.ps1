@@ -263,6 +263,10 @@ try {
         pnpm run test:distribution
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+        Write-Host "==> pnpm run test:delivery"
+        pnpm run test:delivery
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
         Write-Host "==> pnpm run lint:unused"
         pnpm run lint:unused
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -115,6 +115,20 @@ pnpm test:distribution:recovery
 
 演练不拉取镜像。它在随机项目和独立卷上运行包内命令，经管理接口排空，验证停机备份、目标非空拒绝、恢复后登录、节点身份重连、文件保留和不匹配基线拒绝。仅清理本次创建的临时项目。使用开发镜像的恢复演练不替代正式包验收。
 
+### 只读专项诊断
+
+[Distribution diagnostics](.github/workflows/distribution-diagnostics.yml) 进入默认分支后，可在 `main`、`integration/**` 或 `diagnostics/<slug>` 上手动选择一项验证。它没有发行写权限，不是候选或发布成功的证据。`pnpm test:delivery` 在本地和 CI 检查交付、发行、诊断与监控逻辑，不向 GitHub 推送。
+
+- `registry-contract`（仅 AMD64）、`attestation-contract`、`offline-engine`、`installer` 分别检查临时注册表、实际公开的签名、断网引擎执行能力、安装入口。这四项不需要提供附件。
+- `standalone` 和 `multinode` 复用指定运行的 `unsigned` 附件。填入成功组装该包的运行编号、原始完整提交号、版本及架构。允许其后续安装失败；拒绝过期、散列不符、来源不符或非诊断代码发生变化的附件。诊断旧包不能证明新构建能通过发行验收。
+
+```powershell
+gh workflow run distribution-diagnostics.yml --ref main -f mode=offline-engine
+gh workflow run distribution-diagnostics.yml --ref diagnostics/probe -f mode=multinode -f arch=amd64 -f source_run_id=$runId -f source_commit=$sha -f version=$version
+```
+
+只修改探针时可从最新 `origin/main` 创建 `diagnostics/<slug>`，运行 `node scripts/check-diagnostic-scope.mjs` 检查工作区、远端基准和每个提交，再运行 `pnpm test:distribution`、相关专项测试和 `pnpm check:workflows`。只有这些检查通过且获得推送授权时，才可以只推送输出的同一 SHA 到该诊断分支。此例外不包括工作流、产品、配置或发布逻辑改动，不适用于候选分支或主干。要交付改动，仍需走完整候选流程。
+
 ### 维护者发行条件
 
 - 合入或主干检查成功不等于授权发行。先做无写权限演练。获得明确授权后才可在 `main` 手动指定 `vX.Y.Z-alpha.N` 与预期完整 40 位 SHA，核对同一提交的候选 `CI`、`Main` 和当前主干尖端。打标签前再次核对；同一提交不复用版本号，已发布内容不覆盖。
@@ -122,6 +136,30 @@ pnpm test:distribution:recovery
 - 在目标架构空缓存环境，从解压目录验证匿名在线安装、断网离线安装、真实登录与报告、客观题、C/C++/Python、边车内存限制与取消清理、重启持久化、多节点数据与产物传输、扩容、错误证书和重复令牌拒绝。跳过不是通过；隔离网络不等于物理跨机实测。任一入选架构失败即停止。
 - 构建、授权写入和证明分离。首发由管理员逐包确认公开权限，匿名按摘要复验。核对精确 Git 标签、三组件同版本标签及 `sha-完整提交号`、每架构 SPDX、镜像来源与 SBOM 证明、附件来源证明和散列。草稿齐备才公开预发布，最后按语义版本单调推进 `alpha`，不用 `latest`。镜像仓库与 Release 之间没有原子切换。
 - 中断后用原始提交、清单、附件和摘要恢复，先重新检查主干、标签、草稿和公开状态。`node scripts/distribution/promotion.mjs VERSION COMMIT [DIRECTORY]` 是经授权的手动工作流内的只读决策检查，不是本地发布命令。仅继续缺失的同内容步骤；摘要冲突、权限或证明缺失时停止，修复公开内容另发新版本。
+
+### 发行命令
+
+使用 PowerShell 7.3+、Node.js 24 和已登录的 `gh`。在干净的主干同一提交上操作。`status` 查看远端，`preflight` 只读检查主干和版本占用。参数中的架构必须为 `amd64` 或单个字符串 `amd64,arm64`。
+
+```powershell
+$version = 'v0.1.0-alpha.3'  # 示例，替换为本次批准的版本
+$sha = git rev-parse HEAD
+if ($LASTEXITCODE -ne 0) { throw '无法确定提交' }
+$target = @('-Version', $version, '-Commit', $sha, '-Platforms', 'amd64,arm64')
+pwsh -File scripts/release.ps1 preflight @target
+```
+
+以下命令按需**单独**执行，前一条成功不代表授权下一条：
+
+| 操作 | 命令 |
+| --- | --- |
+| 手动触发只读演练 | `pwsh -File scripts/release.ps1 rehearse @target` |
+| 同版本、提交和架构演练成功后，明确授权发布 | `pwsh -File scripts/release.ps1 publish @target` |
+| 查询原运行，尤其是请求中断后 | `pwsh -File scripts/release.ps1 status @target` |
+| 仅重跑原发行失败任务，不重新发布 | `pwsh -File scripts/release.ps1 resume @target -RunId $failedRun` |
+| 只读复核公开版本、证明、匿名镜像及附件摘要 | `pwsh -File scripts/release.ps1 verify @target` |
+
+触发记录在 Git 公共目录 `simulsys/release.json`，不作为授权凭据。请求结果不明时先查远端，不重复触发。无法从运行名称证明输入的旧运行不可用于自动恢复。发行草稿自动生成中文说明，保留清单标记。`verify` 比对签名、上传摘要和校验和；实际下载 ZIP 后仍应核验本地文件。
 
 ## 修改协议
 
@@ -135,22 +173,14 @@ pnpm test:distribution:recovery
 
 主干验证通过后，`Main` 自动删除本次核验选中的远端候选分支。若主干或候选分支已移动或不存在，则跳过清理；删除时若候选分支又有新提交，Git 会拒绝删除。其他候选分支和本地分支不受影响。
 
-登录 GitHub CLI 后，在 PowerShell 7.3+ 中用 [watch-ci.ps1](scripts/watch-ci.ps1) 跟踪一次推送。脚本需要 Node.js 汇总失败日志。每次推送前重新记录起点；即使候选和主干 SHA 相同，也要分别验证两个分支。
+推荐使用 [delivery.ps1](scripts/delivery.ps1)。在干净的 `integration/**` 工作树中用 PowerShell 7.3+ 执行 `pwsh -File scripts/delivery.ps1 status`，查看本地分支、提交和最后一次回执。确认要交付的 `$branch` 和完整 `$sha` 后分两次授权：
 
-```powershell
-$ErrorActionPreference = 'Stop'
-$branch = git branch --show-current
-if ($LASTEXITCODE -ne 0 -or $branch -cnotmatch '^(main|integration/.+)$') { throw '请选择候选分支或主干' }
-$sha = git rev-parse --verify 'HEAD^{commit}'
-if ($LASTEXITCODE -ne 0 -or $sha -cnotmatch '^[a-f0-9]{40}$') { throw '无法确定提交' }
-$since = [DateTimeOffset]::UtcNow.ToString('o')
-git push origin "${sha}:refs/heads/$branch"
-if ($LASTEXITCODE -ne 0) { throw '推送失败' }
-pwsh -NoProfile -File scripts/watch-ci.ps1 -Commit $sha -Branch $branch -Since $since
-if ($LASTEXITCODE -ne 0) { throw 'CI 未通过，停止发布' }
-```
+1. `pwsh -File scripts/delivery.ps1 candidate -Branch $branch -Commit $sha`：完整门禁、只推候选、等待全部工作流成功。
+2. `pwsh -File scripts/delivery.ps1 merge -Branch $branch -Commit $sha`：保留当前候选检出，确保没有工作树检出 `main`；重跑交付门禁并复核远端基准和候选，然后快进并推送 `main`，等待主干核验。不会自动发行。
 
-脚本等待工作流登记，要求候选分支有本次 `CI` 推送运行，主干有本次 `Main` 推送运行，且所有匹配工作流均成功。分支移动、取消、超时或查询不完整都不能作为通过依据。
+中断后保留 Git 公共目录下的 `simulsys/delivery.json`，在原工作树重复对应命令。回执只记录提交、推送窗口与运行定位信息，不替代远端复核。分支移动、取消、超时或查询不完整都不能作为通过依据。
+
+单独查看推送用 `pwsh -File scripts/watch-ci.ps1 -Commit $sha -Branch $branch -Since $beforePush -Progress`，其中 `$beforePush` 是推送前记录的 UTC 时间。已有运行编号则用 `pwsh -File scripts/watch-ci.ps1 -RunId $runId -Progress -Json`。按编号追踪不能代替整次推送验证。`-Json` 逐行输出事件；`-StallSeconds` 默认 300，超时提示和同组步骤时长只用于排错。
 
 修改监控脚本或测试场景时，钩子会运行 `node --test scripts/tests/watch-ci.test.mjs`。这组测试不需要推送分支或使用真实 GitHub 凭证。
 
