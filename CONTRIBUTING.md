@@ -77,10 +77,11 @@ pnpm --filter @simulsys/e2e test:e2e
 
 ### 本地候选演练
 
-在仓库根目录用 Node.js 24、Git 和锁定版本的 pnpm 运行以下两组常规 CI 检查。用例跳过、标记待办或缺少测试均不能作为通过依据。
+在仓库根目录用 Node.js 24、Git 和锁定版本的 pnpm 运行以下常规 CI 检查。用例跳过、标记待办或缺少测试均不能作为通过依据。
 
 - `pnpm test:distribution`：发行清单、版本、晋级、部署隔离和原生平台检查。不需要 Docker、网络或凭证。`check.ps1` 在运行 Web 检查时也会执行。提交发行脚本、工作流、容器配置或发行清单输入时，钩子用暂存的脚本执行同一组测试；发行清单中的源码摘要按被检查的提交核对。
 - `pnpm test:distribution:docker`：另需可用的本地 Linux 容器引擎、Docker Compose v2、Buildx、Python 3.10+、POSIX sh 和 PowerShell 7，Windows 还需 Windows PowerShell 5.1。使用独立测试镜像、临时卷和本机回环端口，检查实际镜像导入、安装脚本和角色配置。用微型 OCI 导出和独立的上游缓存走实际组装命令，解压在线及两个架构的离线 ZIP，检查文档、许可、入口和镜像。它不能证明镜像可运行或 ARM64 受支持。
+- `pnpm test:distribution:contracts`：独立的只读 CI 任务。需要 Docker、Python 3、ORAS 1.5.0、已认证的 GitHub CLI（只需读取公开内容），以及访问镜像仓库、GitHub 和 Sigstore 的网络。只向本机临时注册表传输 OCI 内容，验证已发布的证明，不推送远端镜像、不签名、不发布。
 
 实际演练使用同一提交的原生导出。仅在一次性原生 Linux 构建机上运行第一条 `node` 命令，需要 cgroup v2、Docker Buildx、Go 和匿名读取固定上游镜像的网络条件。组装机需要 PowerShell 7（`pwsh`）解析包内脚本；Windows 还检查 Windows PowerShell 5.1。已有导出时直接复用，不重新构建。以下路径均为绝对路径，输出目录必须尚不存在。
 

@@ -10,6 +10,7 @@
     "test:slots": "node --test scripts/check-slot-drift.test.mjs",
     "test:distribution": "node scripts/check-distribution.mjs pure",
     "test:distribution:docker": "node scripts/check-distribution.mjs docker",
+    "test:distribution:contracts": "node scripts/distribution/contracts.mjs",
     "test:distribution:recovery": "node scripts/check-distribution.mjs recovery",
     "lint:unused": "node scripts/check-unused-web-files.mjs",
     "typecheck:web": "pnpm -r typecheck",

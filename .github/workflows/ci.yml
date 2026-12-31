@@ -269,21 +269,48 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v5
+      - &distribution-checkout
+        uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v6
+      - &distribution-node
+        uses: actions/setup-node@v6
         with:
           node-version: '24'
           package-manager-cache: false
       - uses: pnpm/action-setup@v5
-      - uses: actions/setup-python@v6
+      - &distribution-python
+        uses: actions/setup-python@v6
         with:
           python-version: '3.12'
       - name: Test real image loading, registry inspection, installers and candidate ZIPs
         env:
           PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN: 'false'
         run: pnpm run test:distribution:docker
+
+  distribution-contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - *distribution-checkout
+      - *distribution-node
+      - uses: pnpm/action-setup@v5
+      - *distribution-python
+      - uses: oras-project/setup-oras@7aaaa39a92a58d993bf61fb110ec1fe52ce4b965 # v2
+        timeout-minutes: 5
+        with:
+          url: https://github.com/oras-project/oras/releases/download/v1.5.0/oras_1.5.0_linux_amd64.tar.gz
+          checksum: a3f9600ede822fa0eacc1160cb27243c1253f62cf2ddada7bebe203c551e6bb6
+      - name: Check local OCI transfer and published attestations without publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN: 'false'
+        run: |
+          gh --version
+          docker version
+          pnpm run test:distribution:contracts
 
   compose-smoke:
     runs-on: ubuntu-latest
