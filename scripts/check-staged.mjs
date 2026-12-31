@@ -132,6 +132,7 @@ let fullWeb = false;
 let python = false;
 let distribution = false;
 let workflows = false;
+let watcher = false;
 for (let i = 0; i < changes.length - 1; i += 2) {
   const status = changes[i];
   const file = changes[i + 1];
@@ -154,6 +155,7 @@ for (let i = 0; i < changes.length - 1; i += 2) {
   if (/^(sdk\/python|plugins\/python_reference|testdata\/sdk_conformance)\//.test(file)) python = true;
   distribution ||= distributionInputs.has(file) || distributionDirectories.some(prefix => file.startsWith(prefix));
   workflows ||= /^(\.github\/(workflows|actions)\/|scripts\/(tests\/)?check-workflows(\.test)?\.mjs$)/.test(file);
+  watcher ||= /^scripts\/(watch-ci(-core)?\.ps1|tests\/watch-ci(-scenario\.ps1|\.test\.mjs)|summarize-test-logs\.mjs)$/.test(file);
 
   if (file.startsWith('testdata/subjective/')) {
     packages.add('spa');
@@ -174,6 +176,7 @@ else if (directories.size) run('go', ['vet', ...vetTargets(directories)]);
 run('go', ['test', '-count=1', './internal/archguard']);
 run('buf', ['lint'], { optional: true });
 if (workflows) pnpm('run check:workflows');
+if (watcher) run(process.execPath, ['--test', 'scripts/tests/watch-ci.test.mjs']);
 if (distribution) checkDistribution();
 if (python) checkPython();
 if (fullWeb || packages.size) checkWeb(packages, fullWeb);
