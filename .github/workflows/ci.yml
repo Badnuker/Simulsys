@@ -6,9 +6,13 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 35
     services:
       postgres:
         image: postgres:16-alpine
@@ -154,6 +158,7 @@ jobs:
 
   web-unit:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
         with:
@@ -173,6 +178,13 @@ jobs:
 
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Check Actions syntax, timeouts and release permissions
+        run: pnpm run check:workflows
 
       - name: Test distribution logic and manifest validation without Docker
         run: pnpm run test:distribution
@@ -204,6 +216,7 @@ jobs:
 
   web-e2e:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     container:
       # Match @playwright/test in pnpm-lock.yaml so the bundled browser revision is used.
       image: mcr.microsoft.com/playwright:v1.65.2-noble

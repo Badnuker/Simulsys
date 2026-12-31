@@ -10,6 +10,7 @@ permissions:
 jobs:
   verify-candidate:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       candidate: ${{ steps.verify.outputs.candidate }}
     steps:
@@ -40,6 +41,7 @@ jobs:
   cleanup-candidate:
     needs: verify-candidate
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: write
     steps:

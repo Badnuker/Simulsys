@@ -7,6 +7,7 @@
     "build:web": "pnpm -r build",
     "build:slots": "pnpm --filter \"./web/plugin-slots/*\" build",
     "check:slots": "node scripts/check-slot-drift.mjs",
+    "check:workflows": "node --test scripts/tests/check-workflows.test.mjs && node scripts/check-workflows.mjs",
     "test:slots": "node --test scripts/check-slot-drift.test.mjs",
     "test:distribution": "node scripts/check-distribution.mjs pure",
     "test:distribution:docker": "node scripts/check-distribution.mjs docker",
@@ -16,5 +17,8 @@
     "typecheck:web": "pnpm -r typecheck",
     "test:web": "pnpm -r test",
     "test:e2e": "pnpm --filter @simulsys/e2e test:e2e"
+  },
+  "devDependencies": {
+    "yaml": "2.9.1"
   }
 }

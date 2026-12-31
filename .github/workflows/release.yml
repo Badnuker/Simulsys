@@ -30,6 +30,8 @@ env:
 
 jobs:
   authorize:
+    if: &trusted github.event_name == 'workflow_dispatch' && github.repository == 'Badnuker/Simulsys' && github.ref == 'refs/heads/main' && github.sha == inputs.commit
+    timeout-minutes: 10
     permissions:
       actions: read
       contents: read
@@ -63,7 +65,8 @@ jobs:
 
   push:
     needs: candidate
-    if: &trusted github.event_name == 'workflow_dispatch' && github.repository == 'Badnuker/Simulsys' && github.ref == 'refs/heads/main' && github.sha == inputs.commit
+    if: *trusted
+    timeout-minutes: 30
     environment: container-release
     permissions:
       actions: read
@@ -82,14 +85,17 @@ jobs:
           package-manager-cache: false
       - &unsigned
         uses: actions/download-artifact@v7
+        timeout-minutes: 5
         with:
           name: unsigned
           path: assets
       - uses: actions/download-artifact@v7
+        timeout-minutes: 5
         with:
           name: candidate-oci
           path: oci
       - uses: oras-project/setup-oras@7aaaa39a92a58d993bf61fb110ec1fe52ce4b965 # v2
+        timeout-minutes: 5
         with:
           url: https://github.com/oras-project/oras/releases/download/v1.5.0/oras_1.5.0_linux_amd64.tar.gz
           checksum: a3f9600ede822fa0eacc1160cb27243c1253f62cf2ddada7bebe203c551e6bb6
@@ -110,6 +116,7 @@ jobs:
 
   anonymous:
     needs: push
+    timeout-minutes: 15
     permissions:
       contents: read
     runs-on: ubuntu-24.04
@@ -141,6 +148,7 @@ jobs:
 
   attest-images:
     needs: [anonymous, online]
+    timeout-minutes: 15
     if: *trusted
     environment: container-release
     permissions: &signing
@@ -153,6 +161,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v7
+        timeout-minutes: 5
         if: matrix.sbom != ''
         with:
           name: sboms
@@ -191,6 +200,7 @@ jobs:
 
   sign-assets:
     needs: attest-images
+    timeout-minutes: 30
     if: *trusted
     environment: container-release
     permissions: *signing
@@ -200,10 +210,12 @@ jobs:
       - *node
       - *unsigned
       - uses: actions/download-artifact@v7
+        timeout-minutes: 5
         with:
           name: sboms
           path: assets
       - uses: actions/download-artifact@v7
+        timeout-minutes: 5
         with:
           pattern: proof-*
           merge-multiple: true
@@ -229,6 +241,7 @@ jobs:
 
   promote:
     needs: sign-assets
+    timeout-minutes: 45
     if: *trusted
     environment: container-release
     permissions:
@@ -241,6 +254,7 @@ jobs:
       - *checkout
       - *node
       - uses: actions/download-artifact@v7
+        timeout-minutes: 5
         with:
           name: sealed
           path: assets

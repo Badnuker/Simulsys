@@ -95,15 +95,18 @@ const sharedWebInputs = new Set([
 ]);
 const webConfig = /^(package\.json|tsconfig.*\.json|.+\.config\..+|build\.mjs|\.npmrc)$/;
 
+// Windows pnpm.cmd needs a shell. Only fixed commands and selectors enter it, never Git paths.
+// Don't let automatic dependency installation rewrite a partially staged lockfile.
+function pnpm(command) {
+  const env = { ...process.env, PNPM_CONFIG_FROZEN_LOCKFILE: 'true', PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN: 'false' };
+  run(`pnpm ${command}`, [], { shell: true, env });
+}
+
 function checkWeb(packages, full) {
   if (!existsSync('node_modules')) {
     console.warn('[pre-commit] No web dependencies; run pnpm install --frozen-lockfile.');
     return;
   }
-  // Windows pnpm.cmd needs a shell. Only fixed selectors above enter the command, never Git paths.
-  // Don't let automatic dependency installation rewrite a partially staged lockfile.
-  const env = { ...process.env, PNPM_CONFIG_FROZEN_LOCKFILE: 'true', PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN: 'false' };
-  const pnpm = command => run(`pnpm ${command}`, [], { shell: true, env });
   const sdk = packages.has('plugin-bridge-sdk');
   if (full || sdk || packages.has('spa')) pnpm('run lint:unused');
   const needsBridge = packages.size > 1 || !packages.has('e2e');
@@ -128,6 +131,7 @@ let fullVet = false;
 let fullWeb = false;
 let python = false;
 let distribution = false;
+let workflows = false;
 for (let i = 0; i < changes.length - 1; i += 2) {
   const status = changes[i];
   const file = changes[i + 1];
@@ -149,6 +153,7 @@ for (let i = 0; i < changes.length - 1; i += 2) {
   if (/^go\.(mod|sum|work|work\.sum)$|^vendor\/|\.(sql|c|h|s|syso)$/i.test(file)) fullVet = true;
   if (/^(sdk\/python|plugins\/python_reference|testdata\/sdk_conformance)\//.test(file)) python = true;
   distribution ||= distributionInputs.has(file) || distributionDirectories.some(prefix => file.startsWith(prefix));
+  workflows ||= /^(\.github\/(workflows|actions)\/|scripts\/(tests\/)?check-workflows(\.test)?\.mjs$)/.test(file);
 
   if (file.startsWith('testdata/subjective/')) {
     packages.add('spa');
@@ -168,6 +173,7 @@ if (fullVet) run('go', ['vet', './...']);
 else if (directories.size) run('go', ['vet', ...vetTargets(directories)]);
 run('go', ['test', '-count=1', './internal/archguard']);
 run('buf', ['lint'], { optional: true });
+if (workflows) pnpm('run check:workflows');
 if (distribution) checkDistribution();
 if (python) checkPython();
 if (fullWeb || packages.size) checkWeb(packages, fullWeb);

@@ -54,6 +54,8 @@ pnpm --filter @simulsys/e2e test:e2e
 
 - **主观题跨角色验收**：构建前端并启动测试数据库后，执行 `pnpm --filter @simulsys/e2e exec playwright test acceptance-matrix.spec.ts -g "lab report:"`。该场景使用独立教师、考生和测评评阅人账号，覆盖[实验报告示例](docs/user-guide.md#示例同一份实验报告用于练习和测评)中的试做、测评、自由练习及归档回看。只检查页面可见内容不足以验证权限；用 `go test -v -count=1 ./internal/panel/app -run '^(TestProblemImages|TestSelfCheck_|TestSubjectiveRubric_|TestSubjectiveReview_)'` 核对公开接口的响应、图片权限和评分记录，确认数据库用例实际运行。专项检查不替代完整交付门禁。
 
+修改 GitHub Actions 时先运行 `pnpm check:workflows`。需要已安装的工作区依赖和 Go，首次使用 `go run` 需要联网获取固定版本的 actionlint。钩子按路径触发；常规 CI 和 `check.ps1` 的 Web 检查也会运行。执行任务限时 1–90 分钟，下载 Artifact 的步骤另限 1–5 分钟；复用工作流在被调用的任务上设限。演练只读，正式发行只允许受信任仓库的 `main` 手动指定同一提交，写入任务还必须使用 `container-release` 环境。
+
 在支持 cgroup v2 的 Linux 环境中，用 `bash scripts/compose-smoke.sh` 验证 Compose 部署与真实沙箱评测。脚本需要 Docker Compose v2、curl 和 jq。完整环境见 [CI 配置](.github/workflows/ci.yml)。
 
 ### PowerShell

@@ -106,6 +106,7 @@ jobs:
           node-version: '24'
           package-manager-cache: false
       - uses: actions/download-artifact@v7
+        timeout-minutes: 5
         with:
           pattern: native-*
           path: ${{ runner.temp }}/inputs
