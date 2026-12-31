@@ -27,7 +27,8 @@ Windows 用 `Get-FileHash -Algorithm SHA256 -Path $zip,release.json`。逐个比
 
 ```sh
 gh attestation verify "$image" --repo Badnuker/Simulsys --source-digest "$SHA"
-gh attestation verify "$image" --repo Badnuker/Simulsys --source-digest "$SHA" --predicate-type https://spdx.dev/Document
+# 根据对应附件的 spdxVersion 选择版本，以下示例为 SPDX-2.3。
+gh attestation verify "$image" --repo Badnuker/Simulsys --source-digest "$SHA" --predicate-type https://spdx.dev/Document/v2.3
 ```
 
 ## 单机启动

@@ -29,21 +29,24 @@ function subjects(manifest) {
 function trusted() {
   const env = process.env;
   if (env.GITHUB_REPOSITORY?.toLowerCase() !== 'badnuker/simulsys' || env.GITHUB_EVENT_NAME !== 'workflow_dispatch' ||
-      env.GITHUB_REF !== 'refs/heads/main' || env.GITHUB_SHA !== commit ||
-      env.GITHUB_WORKFLOW_REF !== `${env.GITHUB_REPOSITORY}/.github/workflows/release.yml@refs/heads/main`) {
+    env.GITHUB_REF !== 'refs/heads/main' || env.GITHUB_SHA !== commit ||
+    env.GITHUB_WORKFLOW_REF !== `${env.GITHUB_REPOSITORY}/.github/workflows/release.yml@refs/heads/main`) {
     throw new Error('Require manual release on upstream main');
   }
 }
 
 function verifyProof(subject, bundle, sbom) {
-  const type = sbom ? 'https://spdx.dev/Document' : 'https://slsa.dev/provenance/v1';
+  // attest-sbom signs a versioned SPDX predicate. Derive the expected type
+  // from the validated release attachment, not the statement under test.
+  const expected = sbom ? json(file(sbom)) : null;
+  const type = expected ? `https://spdx.dev/Document/v${expected.spdxVersion.slice('SPDX-'.length)}` : 'https://slsa.dev/provenance/v1';
   const repo = process.env.GITHUB_REPOSITORY;
   const result = execFileSync('gh', ['attestation', 'verify', subject, '--repo', repo, '--bundle', file(bundle),
     '--source-digest', commit, '--source-ref', 'refs/heads/main', '--deny-self-hosted-runners',
     '--signer-workflow', `${repo}/.github/workflows/release.yml`, '--predicate-type', type, '--format', 'json'],
-  { maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'inherit'] });
+    { maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'inherit'] });
   const verified = JSON.parse(result);
-  if (verified.length !== 1 || (sbom && !isDeepStrictEqual(verified[0].verificationResult.statement.predicate, json(file(sbom))))) {
+  if (verified.length !== 1 || (expected && !isDeepStrictEqual(verified[0].verificationResult.statement.predicate, expected))) {
     throw new Error(`Proof does not match ${subject}`);
   }
 }
@@ -68,7 +71,7 @@ export function checkSBOM(dir, sbom) {
   if (statSync(path).size >= 2 ** 31) throw new Error(`Invalid attachment size: ${sbom}`);
   const doc = json(path);
   if (!/^SPDX-2\.[23]$/.test(doc.spdxVersion) || doc.SPDXID !== 'SPDXRef-DOCUMENT' ||
-      !Array.isArray(doc.packages) || doc.packages.length < 2) throw new Error(`Invalid SPDX inventory: ${sbom}`);
+    !Array.isArray(doc.packages) || doc.packages.length < 2) throw new Error(`Invalid SPDX inventory: ${sbom}`);
 }
 
 async function seal(manifest, verifyOnly) {
@@ -102,7 +105,7 @@ async function seal(manifest, verifyOnly) {
 async function run() {
   const manifest = validateManifest(json(file('release.json')));
   if (manifest.version !== version || manifest.commit !== commit || extra.length ||
-      manifest.platforms.map(p => p.slice(6)).join(',') !== architectures) throw new Error('Wrong candidate selection');
+    manifest.platforms.map(p => p.slice(6)).join(',') !== architectures) throw new Error('Wrong candidate selection');
   if (command === 'subjects') return console.log(JSON.stringify({ include: subjects(manifest) }));
   if (command === 'seal') return seal(manifest, false);
   trusted();
@@ -125,7 +128,7 @@ async function run() {
   if (command !== 'promote') throw new Error('Unknown release action');
   await seal(manifest, true);
   const seen = new Set();
-  for (;;) {
+  for (; ;) {
     const plan = await decidePromotion({ version, commit, directory: assets });
     console.log(JSON.stringify(plan));
     if (plan.action === 'complete') return;
