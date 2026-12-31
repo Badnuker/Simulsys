@@ -466,26 +466,34 @@ function parsePlaywright(lines) {
   return { format: 'playwright', totals: hasTotals ? totals : null, failures };
 }
 
+// A long stream of runner output may mention "failed" many times before the
+// actual process error or health probe. Keep the specific cause first.
+const CAUSE_RE = /\b(?:ETIMEDOUT|ECONNREFUSED|ENOSPC|EACCES|unhealthy|(?:probe|exec)\s*[:=]\s*-?\d+)\b|##\[error\]/i;
+const ERROR_RE = /(?:^|\b)(?:error|failed|failure|ERR_|ELIFECYCLE|Cannot find|not found|Exception|panic:|fatal:)/i;
+
 function extractDiagnostics(lines, max = 6) {
-  const priority = [];
+  const causes = new Set();
+  const priority = new Set();
   const fallback = [];
   for (const line of lines) {
     const text = line.trim();
     if (!text) continue;
-    if (/(?:^|\b)(?:error|failed|failure|ERR_|ELIFECYCLE|Cannot find|not found|Exception|panic:|fatal:)/i.test(text) &&
-      !/^\s*[✓×]\s/.test(text) && !/^\s*\d+\s+(?:passed|failed|skipped)\b/.test(text)) {
-      priority.push(text);
-    } else if (!/^={3,}|^-{3,}|^\s*$/.test(text)) {
+    if (CAUSE_RE.test(text)) {
+      causes.add(text);
+      if (causes.size === max) break;
+    } else if (ERROR_RE.test(text) && !/^[✓×]\s/.test(text) && !/^\d+\s+(?:passed|failed|skipped)\b/.test(text)) {
+      if (priority.size < max) priority.add(text);
+    } else if (!causes.size && !priority.size && !/^={3,}|^-{3,}/.test(text)) {
+      if (fallback.length === max) fallback.shift();
       fallback.push(text);
     }
   }
-  const chosen = priority.length > 0 ? priority : fallback.slice(-max);
-  const unique = [];
+  const chosen = causes.size || priority.size ? priority : fallback;
   for (const line of chosen) {
-    if (!unique.includes(line)) unique.push(line);
-    if (unique.length >= max) break;
+    if (causes.size >= max) break;
+    causes.add(line);
   }
-  return unique;
+  return [...causes];
 }
 
 export function parseTestLog(text, requestedFormat = 'auto') {
@@ -580,6 +588,7 @@ export function summarizeLog(text, options = {}) {
     exitCode = null,
     maxFailures = 10,
     maxBytes = 12000,
+    allowLogTail = true,
   } = options;
   const byteBudget = Math.max(256, Number(maxBytes) || 12000);
   const maxFailureCount = Math.max(1, Number(maxFailures) || 10);
@@ -614,6 +623,9 @@ export function summarizeLog(text, options = {}) {
   }
 
   if (parsed.failures.length > 0) {
+    for (const diagnostic of parsed.diagnostics) {
+      if (CAUSE_RE.test(diagnostic)) lines.push(`Cause: ${diagnostic}`);
+    }
     lines.push(`Failures: ${parsed.failures.length}`);
     const shown = parsed.failures.slice(0, maxFailureCount);
     shown.forEach((failure, index) => {
@@ -625,9 +637,10 @@ export function summarizeLog(text, options = {}) {
       lines.push(`  ... ${parsed.failures.length - shown.length} more failure(s) omitted`);
     }
   } else if (result === 'failed') {
-    if (parsed.diagnostics.length > 0) {
+    const diagnostics = allowLogTail ? parsed.diagnostics : parsed.diagnostics.filter(line => CAUSE_RE.test(line) || ERROR_RE.test(line));
+    if (diagnostics.length > 0) {
       lines.push('Diagnostics:');
-      for (const diagnostic of parsed.diagnostics.slice(0, 5)) lines.push(`  ${diagnostic}`);
+      for (const diagnostic of diagnostics.slice(0, 5)) lines.push(`  ${diagnostic}`);
     }
   }
 

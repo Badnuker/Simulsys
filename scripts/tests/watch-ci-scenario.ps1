@@ -9,6 +9,8 @@ $delays = [Collections.Generic.List[long]]::new()
 $pollTimes = [Collections.Generic.List[long]]::new()
 $limits = [Collections.Generic.List[long]]::new()
 $messages = [Collections.Generic.List[string]]::new()
+$logRequests = [Collections.Generic.List[string]]::new()
+$repo = 'repos/Badnuker/Simulsys'
 
 # Only a requested delay or a stalled request advances virtual time. An extra
 # poll is an error, not an invitation to repeat the last response forever.
@@ -20,13 +22,21 @@ $delay = {
 $request = {
     param($Arguments, $Limit)
     $endpoint = $Arguments[0]
-    if ($endpoint -eq "repos/{owner}/{repo}/git/ref/heads/$($options.Branch)") {
+    if (!$options.RunId -and $endpoint -eq "$repo/git/ref/heads/$($options.Branch)") {
         return @{ ExitCode = 0; StdOut = $scenario.ref }
     }
-    if ($endpoint -like '*/jobs') {
-        return @{ ExitCode = 0; StdOut = '[{"total_count":0,"jobs":[]}]' }
+    if ($endpoint -match "^$repo/actions/runs/(\d+)/attempts/(\d+)/jobs$") {
+        $key = "$($pollTimes.Count)/$($Matches[1])/$($Matches[2])"
+        $body = $scenario.jobs[$key] ?? '[{"total_count":0,"jobs":[]}]'
+        return @{ ExitCode = 0; StdOut = $body }
     }
-    if ($endpoint -ne 'repos/{owner}/{repo}/actions/runs' -or $pollTimes.Count -ge $scenario.polls.Count) {
+    if ($endpoint -match "^$repo/actions/jobs/(\d+)/logs$") {
+        $logRequests.Add("$($pollTimes.Count)/$($Matches[1])")
+        return @{ ExitCode = 0; StdOut = $scenario.logs[$Matches[1]] }
+    }
+    $expected = "$repo/actions/runs"
+    if ($options.RunId) { $expected += "/$($options.RunId)" }
+    if ($endpoint -ne $expected -or $pollTimes.Count -ge $scenario.polls.Count) {
         throw "Unexpected request: $endpoint"
     }
     $response = $scenario.polls[$pollTimes.Count]
@@ -47,5 +57,5 @@ try {
     $messages.Add($_.Exception.Message)
     $code = 1
 }
-@{ code = $code; output = $messages -join "`n"; delays = $delays; pollTimes = $pollTimes; limits = $limits } |
+@{ code = $code; output = $messages -join "`n"; delays = $delays; pollTimes = $pollTimes; limits = $limits; logRequests = $logRequests } |
     ConvertTo-Json -Compress

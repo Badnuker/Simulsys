@@ -164,6 +164,22 @@ test('generic build failure shows bounded diagnostics', () => {
   assert.match(summary, /Cannot find module/);
 });
 
+test('keeps the process error ahead of many incidental test failures under a tight budget', () => {
+  const log = [
+    ...Array.from({ length: 30 }, (_, i) => `--- FAIL: TestNoise${i} (0.01s)`),
+    'Error: spawnSync pwsh ETIMEDOUT token=privateToken',
+  ].join('\n');
+  const summary = summarizeLog(log, { maxBytes: 300, exitCode: 1 });
+  assert.match(summary, /spawnSync pwsh ETIMEDOUT token=\[REDACTED\]/);
+  assert.doesNotMatch(summary, /privateToken/);
+});
+
+test('a remote failure without diagnostics need not print arbitrary log lines', () => {
+  const summary = summarizeLog('ordinary output\npossibly sensitive tail', { exitCode: 1, allowLogTail: false });
+  assert.match(summary, /Result: FAILED/);
+  assert.doesNotMatch(summary, /ordinary output|sensitive tail/);
+});
+
 test('redacts credentials, tokens and cookies from rendered output', () => {
   const log = [
     'Error: request failed',
