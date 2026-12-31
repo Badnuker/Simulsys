@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { validateManifest, verifyManifest } from './manifest.mjs';
 import { decidePromotion } from './promotion.mjs';
-import { applyPromotion, pushIndex } from './release-remote.mjs';
+import { applyPromotion, pushIndex, withRegistryLogin } from './release-remote.mjs';
 
 const built = ['panel', 'judge-node', 'go-judge'];
 const [command, assets, version, commit, architectures, ...extra] = process.argv.slice(2);
@@ -35,13 +35,12 @@ function trusted() {
   }
 }
 
-function verifyProof(subject, bundle, sbom) {
+export function verifyProof({ subject, name, sbom }, { directory, commit, repo }) {
   // attest-sbom signs a versioned SPDX predicate. Derive the expected type
   // from the validated release attachment, not the statement under test.
-  const expected = sbom ? json(file(sbom)) : null;
+  const expected = sbom ? json(join(directory, sbom)) : null;
   const type = expected ? `https://spdx.dev/Document/v${expected.spdxVersion.slice('SPDX-'.length)}` : 'https://slsa.dev/provenance/v1';
-  const repo = process.env.GITHUB_REPOSITORY;
-  const result = execFileSync('gh', ['attestation', 'verify', subject, '--repo', repo, '--bundle', file(bundle),
+  const result = execFileSync('gh', ['attestation', 'verify', subject, '--repo', repo, '--bundle', join(directory, name),
     '--source-digest', commit, '--source-ref', 'refs/heads/main', '--deny-self-hosted-runners',
     '--signer-workflow', `${repo}/.github/workflows/release.yml`, '--predicate-type', type, '--format', 'json'],
     { maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'inherit'] });
@@ -77,7 +76,8 @@ export function checkSBOM(dir, sbom) {
 async function seal(manifest, verifyOnly) {
   const { online, offline, sboms, proofs, proof } = inventory(manifest);
   for (const sbom of sboms) checkSBOM(assets, sbom);
-  for (const item of proofs) verifyProof(item.subject, item.name, item.sbom);
+  const source = { directory: assets, commit, repo: process.env.GITHUB_REPOSITORY };
+  for (const item of proofs) verifyProof(item, source);
   const extras = [...sboms, ...proofs.map(item => item.name)];
   const attachments = ['release.json', online, ...Object.values(offline), ...extras];
   const allowed = [...attachments, 'SHA256SUMS'];
@@ -98,7 +98,7 @@ async function seal(manifest, verifyOnly) {
   if (!isDeepStrictEqual(covered.sort(), attachments.sort())) throw new Error('Incomplete attachment checksums');
   execFileSync(process.execPath, [join(import.meta.dirname, 'bundle.mjs'), 'verify', file('release.json'), assets], { stdio: 'inherit' });
   if (verifyOnly) {
-    for (const name of [...attachments, 'SHA256SUMS']) verifyProof(file(name), proof);
+    for (const name of [...attachments, 'SHA256SUMS']) verifyProof({ subject: file(name), name: proof }, source);
   }
 }
 
@@ -119,11 +119,12 @@ async function run() {
   verifyManifest(manifest, { version, commit, platforms: manifest.platforms, images });
   if (command === 'anonymous') return;
   if (command === 'push') {
-    for (const name of built) {
-      await decidePromotion({ version, commit });
-      await pushIndex(layout(name), manifest.images[name]);
-    }
-    return;
+    return withRegistryLogin('https://ghcr.io', process.env, async env => {
+      for (const name of built) {
+        await decidePromotion({ version, commit });
+        await pushIndex(layout(name), manifest.images[name], { env, fetch });
+      }
+    });
   }
   if (command !== 'promote') throw new Error('Unknown release action');
   await seal(manifest, true);

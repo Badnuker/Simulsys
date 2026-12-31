@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { openAsBlob, readFileSync } from 'node:fs';
+import { mkdtempSync, openAsBlob, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 const indexType = 'application/vnd.oci.image.index.v1+json';
@@ -8,10 +8,21 @@ const manifestType = 'application/vnd.oci.image.manifest.v1+json';
 const sha256 = bytes => `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
 const live = { env: process.env, fetch: globalThis.fetch };
 
-async function registry(repository, { env, fetch }) {
-  if (!/^ghcr\.io\/badnuker\/simulsys\/(panel|judge-node|go-judge)$/.test(repository)) throw new Error('Wrong GHCR repository');
-  const repo = repository.slice('ghcr.io/'.length);
-  const base = `https://ghcr.io/v2/${repo}/`;
+// ORAS may leave lock files beside config.json. Own the entire directory and
+// never change the caller's Docker configuration, even if login or copy fails.
+export async function withRegistryLogin(origin, env, run) {
+  const directory = mkdtempSync(join(env.RUNNER_TEMP, 'ghcr-publish.'));
+  const scoped = { ...env, DOCKER_CONFIG: directory };
+  try {
+    execFileSync('oras', ['login', origin, '--username', env.GITHUB_ACTOR, '--password-stdin',
+      '--registry-config', join(directory, 'config.json')], { env: scoped, input: env.GH_TOKEN, stdio: ['pipe', 'inherit', 'inherit'] });
+    return await run(scoped);
+  } finally {
+    rmSync(directory, { recursive: true });
+  }
+}
+
+async function ghcr(repo, env, fetch) {
   const basic = Buffer.from(`${env.GITHUB_ACTOR}:${env.GH_TOKEN}`).toString('base64');
   const auth = await fetch(`https://ghcr.io/token?service=ghcr.io&scope=repository:${repo}:pull,push`, {
     headers: { Authorization: `Basic ${basic}` }, redirect: 'error',
@@ -19,12 +30,20 @@ async function registry(repository, { env, fetch }) {
   if (!auth.ok) throw new Error(`GHCR authentication: HTTP ${auth.status}`);
   const { token } = await auth.json();
   if (!token) throw new Error('Missing GHCR token');
+  return { origin: 'https://ghcr.io', headers: { Authorization: `Bearer ${token}` } };
+}
+
+async function registry(repository, { env, fetch, connect = ghcr }) {
+  if (!/^ghcr\.io\/badnuker\/simulsys\/(panel|judge-node|go-judge)$/.test(repository)) throw new Error('Wrong GHCR repository');
+  const repo = repository.slice('ghcr.io/'.length);
+  const { origin, headers: auth } = await connect(repo, env, fetch);
+  const base = new URL(`/v2/${repo}/`, origin);
   async function request(method, path, body, headers) {
     const url = new URL(path, base);
-    if (url.origin !== 'https://ghcr.io') throw new Error('Unexpected upload location');
+    if (url.origin !== origin) throw new Error('Unexpected upload location');
     const response = await fetch(url, {
       method, redirect: 'error', body,
-      headers: { Authorization: `Bearer ${token}`, Accept: `${indexType}, ${manifestType}`, ...headers }
+      headers: { ...auth, Accept: `${indexType}, ${manifestType}`, ...headers }
     });
     if (method === 'HEAD' && response.status === 404) return null;
     if (!response.ok) throw new Error(`GHCR ${method} ${repo}: HTTP ${response.status}`);
@@ -41,12 +60,16 @@ async function registry(repository, { env, fetch }) {
     const response = await request('PUT', `manifests/${ref}`, bytes, { 'Content-Type': type, ...condition });
     if (response.headers.get('docker-content-digest') !== sha256(bytes)) throw new Error(`GHCR changed ${ref}`);
   }
-  return { head, request, put };
+  function copy(source) {
+    const flags = base.protocol === 'http:' ? ['--to-plain-http'] : [];
+    execFileSync('oras', ['cp', '--from-oci-layout', ...flags, source, `${base.host}/${repo}`], { env, stdio: 'inherit' });
+  }
+  return { head, request, put, copy };
 }
 
 // No discovery or temporary tag: write exactly the tested child and index bytes.
 export async function pushIndex(layout, image, transport = live) {
-  const { head } = await registry(image.repository, transport);
+  const { head, copy } = await registry(image.repository, transport);
   for (const tag of [image.tag, `sha-${transport.env.GITHUB_SHA}`]) {
     const current = await head(tag);
     if (current && current !== image.indexDigest) throw new Error(`Conflicting image tag: ${image.repository}:${tag}`);
@@ -58,7 +81,7 @@ export async function pushIndex(layout, image, transport = live) {
   if (sha256(index) !== id) throw new Error('OCI index digest mismatch');
   // A destination without a tag copies the entire graph without moving any
   // public reference. ORAS verifies blob digests while streaming the layout.
-  execFileSync('oras', ['cp', '--from-oci-layout', `${layout}@${id}`, image.repository], { stdio: 'inherit' });
+  copy(`${layout}@${id}`);
   if (await head(id) !== id) throw new Error(`Registry did not retain ${image.repository}@${id}`);
 }
 
