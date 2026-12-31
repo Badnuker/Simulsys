@@ -38,7 +38,7 @@ function github(env, fetch) {
     if (field && total !== items.length) throw new Error(`Incomplete GitHub listing: ${path}`);
     return items;
   }
-  return { id, get, list };
+  return { id, get: async path => (await get(path)).json(), list };
 }
 
 async function requireSuccess(api, workflow, commit) {
@@ -56,7 +56,7 @@ async function requireSuccess(api, workflow, commit) {
   }
 }
 
-async function reservations(api, version, commit) {
+export async function reservations(api, version, commit) {
   const [tags, releases] = await Promise.all([api.list('tags'), api.list('releases')]);
   const commits = new Map();
   const byVersion = new Map();
@@ -81,7 +81,7 @@ async function reservations(api, version, commit) {
     if (typeof release.draft !== 'boolean' || !Number.isSafeInteger(release.id)) throw new Error('Invalid Release listing');
     byVersion.set(name, release);
   }
-  return { tagged: commits.has(version), release: byVersion.get(version), byVersion };
+  return { tagged: commits.has(version), release: byVersion.get(version), byVersion, commits };
 }
 
 // The caller supplies only final, verified attachments. Pin the entire inventory
@@ -114,8 +114,12 @@ async function inventory(directory, version, commit) {
   for (const name of required) {
     if (!sums.has(name)) throw new Error(`Missing asset or checksum: ${name}`);
   }
+  return { assets, manifest, marker: inventoryMarker(assets) };
+}
+
+export function inventoryMarker(assets) {
   const digest = createHash('sha256').update(JSON.stringify([...assets].sort())).digest('hex');
-  return { assets, manifest, marker: `<!-- simulsys-inventory:sha256:${digest} -->` };
+  return `<!-- simulsys-inventory:sha256:${digest} -->`;
 }
 
 const sha256 = /^sha256:[a-f0-9]{64}$/;
@@ -123,7 +127,7 @@ const indexType = 'application/vnd.oci.image.index.v1+json';
 
 // Never send the workflow token to the registry. Prove anonymous access by
 // digest first: a private or missing repository must not look like a free tag.
-async function imageState(fetch, manifest, service) {
+export async function imageState(fetch, manifest, service) {
   const path = `badnuker/simulsys/${service}`;
   const repository = `ghcr.io/${path}`;
   const image = manifest.images?.[service];
@@ -136,11 +140,24 @@ async function imageState(fetch, manifest, service) {
   if (!response.ok) throw new Error(`Anonymous pull denied for ${repository}: HTTP ${response.status}`);
   const { token } = await response.json();
   if (!token) throw new Error(`Missing anonymous pull token for ${repository}`);
-  async function lookup(ref) {
-    const head = await fetch(`https://ghcr.io/v2/${path}/manifests/${ref}`, {
-      method: 'HEAD', headers: { Authorization: `Bearer ${token}`, Accept: indexType },
+  function request(method, ref, type) {
+    return fetch(`https://ghcr.io/v2/${path}/manifests/${ref}`, {
+      method, headers: { Authorization: `Bearer ${token}`, Accept: type },
       redirect: 'error', signal: AbortSignal.timeout(30000),
     });
+  }
+  async function read(ref, type = indexType) {
+    if (!sha256.test(ref)) throw new Error('Require an immutable OCI digest');
+    const response = await request('GET', ref, type);
+    if (!response.ok || response.headers.get('Content-Type')?.split(';')[0] !== type) {
+      throw new Error(`Cannot read ${repository}@${ref}: HTTP ${response.status}`);
+    }
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (`sha256:${createHash('sha256').update(bytes).digest('hex')}` !== ref) throw new Error(`OCI digest mismatch: ${repository}`);
+    return bytes;
+  }
+  async function lookup(ref) {
+    const head = await request('HEAD', ref, indexType);
     if (head.status === 404) return null;
     const digest = head.headers.get('Docker-Content-Digest');
     if (!head.ok || !sha256.test(digest) || head.headers.get('Content-Type')?.split(';')[0] !== indexType) {
@@ -156,10 +173,10 @@ async function imageState(fetch, manifest, service) {
     if (!current) missing.push({ repository, tag, digest });
     else if (current !== digest) throw new Error(`Conflicting image tag: ${repository}:${tag}`);
   }
-  return { repository, digest, missing, lookup };
+  return { repository, digest, missing, lookup, read };
 }
 
-function publishedVersions(state) {
+export function publishedVersions(state) {
   const versions = [];
   for (const [name, release] of state.byVersion) {
     if (!release.draft) versions.push(name);
@@ -209,7 +226,7 @@ async function nextAction(api, state, candidate, fetch) {
   const { release, tagged } = state;
   const { marker, assets, manifest } = candidate;
   const images = await Promise.all(['panel', 'judge-node', 'go-judge'].map(name => imageState(fetch, manifest, name)));
-  if (!release) return { action: 'create-draft', marker };
+  if (!release) return { action: 'create-draft', marker, platforms: manifest.platforms };
   if (release.prerelease !== true || !release.body?.includes(marker) || release.body.split('<!-- simulsys-inventory:').length !== 2) {
     throw new Error('Conflicting prerelease or inventory; restore the original verified attachments');
   }
@@ -240,24 +257,38 @@ async function nextAction(api, state, candidate, fetch) {
   return alphaPlan(api, state, manifest, images);
 }
 
-export async function decidePromotion({ version, commit, directory }, { env = process.env, fetch = globalThis.fetch } = {}) {
+export async function requireMain(api, commit) {
+  const main = await api.get('git/ref/heads/main');
+  if (main.ref !== 'refs/heads/main' || main.object?.type !== 'commit' || main.object.sha !== commit) {
+    throw new Error('Remote main tip changed');
+  }
+}
+
+export function checkSelection(version, commit) {
   if (!parseAlphaVersion(version)) throw new Error('Invalid Alpha version');
   if (typeof commit !== 'string' || !fullCommit.test(commit)) throw new Error('Require full lowercase commit SHA');
+}
+
+// The local CLI shares the read-only gates, never the workflow's authority.
+export async function releaseEligibility(api, { version, commit }) {
+  checkSelection(version, commit);
+  await Promise.all(['ci', 'main'].map(workflow => requireSuccess(api, workflow, commit)));
+  return reservations(api, version, commit);
+}
+
+export async function decidePromotion({ version, commit, directory }, { env = process.env, fetch = globalThis.fetch } = {}) {
+  checkSelection(version, commit);
   if (env.GITHUB_EVENT_NAME !== 'workflow_dispatch' || env.GITHUB_REF !== 'refs/heads/main' || env.GITHUB_SHA !== commit) {
     throw new Error('Require manual dispatch on main for the requested commit');
   }
   const api = github(env, fetch);
+  const state = await releaseEligibility(api, { version, commit });
   const candidate = directory === undefined ? null : await inventory(directory, version, commit);
-  await Promise.all(['ci', 'main'].map(workflow => requireSuccess(api, workflow, commit)));
-  const state = await reservations(api, version, commit);
   const plan = candidate ? await nextAction(api, state, candidate, fetch) : { action: 'preflight' };
   // Only the original promotion with a matching tag and pinned Release inventory
   // can resume after main advances. Never relax the preflight or push gates.
   if (!candidate || !state.tagged || !state.release) {
-    const main = await (await api.get('git/ref/heads/main')).json();
-    if (main.ref !== 'refs/heads/main' || main.object?.type !== 'commit' || main.object.sha !== commit) {
-      throw new Error('Remote main tip changed');
-    }
+    await requireMain(api, commit);
   }
   return { ...plan, version, commit, tagged: state.tagged, releaseId: state.release?.id ?? null };
 }

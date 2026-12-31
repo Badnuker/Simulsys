@@ -100,6 +100,32 @@ async function tagImage({ repository, tag, digest, from = null }, transport) {
   if (await head(tag) !== digest) throw new Error(`Tag write conflict: ${tag}`);
 }
 
+function releaseNotes(repo, { version, commit, platforms, marker }) {
+  const base = `https://github.com/${repo}`;
+  const docs = `${base}/blob/${commit}`;
+  const asset = name => `[${name}](${base}/releases/download/${version}/${name})`;
+  const offline = platforms.map(p => `- ${p} 完整离线包：${asset(`simulsys-offline-${version}-${p.replace('/', '-')}.zip`)}`);
+  return {
+    name: `Simulsys ${version} — 自托管预览版（${platforms.join('、')}）`,
+    body: `**Alpha 仅供试用，不建议用于正式考试。** 不保证跨版本数据库兼容。已有数据请先[停机备份](${docs}/docs/distribution.md#停机与恢复)，不要直接更换镜像标签。
+
+### 选择部署包
+
+- 在线包（${platforms.join('、')}，需访问 GHCR 和 Docker Hub）：${asset(`simulsys-deploy-${version}.zip`)}
+${offline.join('\n')}
+
+### 首次单机部署
+
+1. 准备 Docker 26+ 和 Compose 2.35+，使用 Linux 容器。测评节点需要私有 cgroup v2 和内存限制。
+2. 下载同版 ${asset('release.json')} 和 ${asset('SHA256SUMS')}，按[部署指南](${docs}/docs/distribution.md)核验来源与校验和，再将部署包解压至新目录。
+3. Linux 执行 \`sh init.sh\`，Windows PowerShell 执行 \`.\\init.ps1\`。就绪后打开 http://127.0.0.1:2077，用 \`admin\` 登录。初始密码见本机 \`config/deployment.env\`，请及时改密，勿分享配置。
+
+[使用指南](${docs}/docs/user-guide.md) · [第三方许可与源码](${docs}/THIRD-PARTY-NOTICES.md)
+
+${marker}`,
+  };
+}
+
 // Perform one bounded mutation. The caller must re-resolve the complete remote
 // state before another write, including after an interrupted upload or tag copy.
 export async function applyPromotion(plan, directory, transport = live) {
@@ -122,8 +148,8 @@ export async function applyPromotion(plan, directory, transport = live) {
   switch (action) {
     case 'create-draft':
       return api('POST', 'releases', {
-        ...flags, draft: true, tag_name: version, name: version, target_commitish: commit,
-        body: `Self-hosted Alpha preview. [Installation and verification](https://github.com/${env.GITHUB_REPOSITORY}/blob/${commit}/docs/distribution.md) · [Source and licenses](https://github.com/${env.GITHUB_REPOSITORY}/blob/${commit}/THIRD-PARTY-NOTICES.md)\n\n${plan.marker}`
+        ...flags, draft: true, tag_name: version, target_commitish: commit,
+        ...releaseNotes(env.GITHUB_REPOSITORY, plan),
       });
     case 'create-tag':
       return api('POST', 'git/refs', { ref: `refs/tags/${version}`, sha: commit });

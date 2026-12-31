@@ -43,11 +43,12 @@ export function verifyProof({ subject, name, sbom }, { directory, commit, repo }
   const result = execFileSync('gh', ['attestation', 'verify', subject, '--repo', repo, '--bundle', join(directory, name),
     '--source-digest', commit, '--source-ref', 'refs/heads/main', '--deny-self-hosted-runners',
     '--signer-workflow', `${repo}/.github/workflows/release.yml`, '--predicate-type', type, '--format', 'json'],
-    { maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'inherit'] });
+    { timeout: 120000, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
   const verified = JSON.parse(result);
   if (verified.length !== 1 || (expected && !isDeepStrictEqual(verified[0].verificationResult.statement.predicate, expected))) {
     throw new Error(`Proof does not match ${subject}`);
   }
+  return verified[0].verificationResult.statement;
 }
 
 export function inventory(manifest) {
