@@ -1,0 +1,113 @@
+name: Distribution diagnostics
+run-name: Diagnostic only (not promotion evidence) · ${{ inputs.mode }} · ${{ inputs.arch }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Run one diagnostic, never a promotion gate
+        required: true
+        type: choice
+        options:
+          - registry-contract
+          - attestation-contract
+          - offline-engine
+          - installer
+          - standalone
+          - multinode
+      arch:
+        description: Native Linux architecture (registry-contract requires amd64)
+        type: choice
+        default: amd64
+        options: [amd64, arm64]
+      source_run_id:
+        description: Standalone/multinode only — exact upstream candidate or release run ID
+        type: string
+      source_commit:
+        description: Standalone/multinode only — source run's full lowercase commit SHA
+        type: string
+      version:
+        description: Standalone/multinode only — exact vX.Y.Z-alpha.N in that run's unsigned artifact
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  diagnose:
+    runs-on: ${{ inputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 45
+    env:
+      MODE: ${{ inputs.mode }}
+      ARCH: ${{ inputs.arch }}
+      SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+      SOURCE_COMMIT: ${{ inputs.source_commit }}
+      VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Require explicit read-only diagnostic selection
+        run: node scripts/distribution/diagnostics.mjs plan
+      - uses: oras-project/setup-oras@7aaaa39a92a58d993bf61fb110ec1fe52ce4b965 # v2
+        if: inputs.mode == 'registry-contract'
+        timeout-minutes: 5
+        with:
+          url: https://github.com/oras-project/oras/releases/download/v1.5.0/oras_1.5.0_linux_amd64.tar.gz
+          checksum: a3f9600ede822fa0eacc1160cb27243c1253f62cf2ddada7bebe203c551e6bb6
+      - name: Transfer to a disposable loopback registry only
+        if: inputs.mode == 'registry-contract'
+        timeout-minutes: 10
+        run: node scripts/distribution/diagnostics.mjs contract
+      - name: Verify the existing signed public SPDX sample
+        if: inputs.mode == 'attestation-contract'
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/distribution/diagnostics.mjs contract
+      - name: Probe private Docker health and exec without external networking
+        if: inputs.mode == 'offline-engine'
+        timeout-minutes: 5
+        run: |
+          ref=$(node -p "require('./scripts/distribution/upstream.json').caddy")
+          docker pull --platform "linux/$ARCH" "$ref"
+          docker tag "$ref" simulsys-diagnostics:offline
+          docker save --platform "linux/$ARCH" -o "$RUNNER_TEMP/probe.tar" simulsys-diagnostics:offline
+          node scripts/distribution/diagnostics-engine.mjs "$RUNNER_TEMP/probe.tar"
+      - name: Exercise both installer and configuration entry points
+        if: inputs.mode == 'installer'
+        timeout-minutes: 10
+        run: node --test scripts/distribution/install.test.mjs
+      - name: Pin the original run and verify the unsigned artifact digest
+        if: inputs.mode == 'standalone' || inputs.mode == 'multinode'
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/distribution/diagnostics.mjs download
+      - name: Verify manifest, checksums and archive contents without credentials
+        if: inputs.mode == 'standalone' || inputs.mode == 'multinode'
+        timeout-minutes: 5
+        run: node scripts/distribution/diagnostics.mjs verify
+      - uses: actions/setup-go@v6
+        if: inputs.mode == 'standalone'
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: pnpm/action-setup@v5
+        if: inputs.mode == 'standalone'
+      - name: Prepare standalone browser and sandbox probes before isolation
+        if: inputs.mode == 'standalone'
+        run: |
+          go mod download
+          pnpm install --frozen-lockfile
+          pnpm --filter @simulsys/e2e exec playwright install --with-deps chromium
+      - name: Run only the selected offline path (not release evidence)
+        if: inputs.mode == 'standalone' || inputs.mode == 'multinode'
+        run: |
+          node "scripts/distribution/$MODE-smoke.mjs" "$RUNNER_TEMP/assets/simulsys-offline-$VERSION-linux-$ARCH.zip" \
+            "linux/$ARCH" --isolated --candidate

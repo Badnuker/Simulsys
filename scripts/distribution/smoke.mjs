@@ -164,9 +164,8 @@ function checkHost({ root, env, platform, images, offline }, candidate) {
 
 // Re-exec the CLI with its own loopback-only network, PID tree, /run and Docker
 // daemon. This also contains platform.mjs, which uses /var/run/docker.sock.
-function quarantine(zip) {
+export function isolateEngine() {
   const env = process.env;
-  if (!bundleMetadata(zip).offline) throw new Error('--isolated is only for offline ZIPs');
   if (process.platform !== 'linux' || env.GITHUB_ACTIONS !== 'true' || env.RUNNER_ENVIRONMENT !== 'github-hosted') {
     throw new Error('--isolated requires a disposable GitHub-hosted Linux runner');
   }
@@ -185,7 +184,10 @@ function quarantine(zip) {
 }
 
 export async function withBundle(zip, { platform, candidate, isolated, inspect }, run) {
-  if (isolated) quarantine(zip);
+  if (isolated) {
+    if (!bundleMetadata(zip).offline) throw new Error('--isolated is only for offline ZIPs');
+    isolateEngine();
+  }
   const scratch = realpathSync(tmpdir());
   const fromRepo = relative(realpathSync(resolve(import.meta.dirname, '../..')), scratch);
   if (!isAbsolute(fromRepo) && fromRepo !== '..' && !fromRepo.startsWith(`..${sep}`)) {
