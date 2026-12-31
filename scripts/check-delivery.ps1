@@ -108,8 +108,9 @@ Set-Location -LiteralPath $RepoRoot
 New-Item -ItemType Directory -Path $LogDir -Force | Out-Null
 $buildLog = Join-Path $LogDir "pnpm-build.log"
 $checkLog = Join-Path $LogDir "check.log"
+$dockerLog = Join-Path $LogDir "distribution-docker.log"
 $e2eLog = Join-Path $LogDir "e2e.log"
-foreach ($oldLog in @($buildLog, $checkLog, $e2eLog)) {
+foreach ($oldLog in @($buildLog, $checkLog, $dockerLog, $e2eLog)) {
     if (Test-Path -LiteralPath $oldLog) {
         Remove-Item -LiteralPath $oldLog -Force -ErrorAction SilentlyContinue
     }
@@ -128,6 +129,10 @@ Invoke-DeliveryStep -Name "pnpm -r build" -LogPath $buildLog -Command {
 
 Invoke-DeliveryStep -Name "scripts/check.ps1 (full)" -LogPath $checkLog -Command {
     & $pwshPath @checkArguments
+}
+
+Invoke-DeliveryStep -Name "pnpm run test:distribution:docker" -LogPath $dockerLog -Command {
+    & pnpm run test:distribution:docker
 }
 
 Invoke-DeliveryStep -Name "pnpm --filter @simulsys/e2e test:e2e" -LogPath $e2eLog -Command {

@@ -255,6 +255,10 @@ try {
     $pnpmCmd = Get-Command pnpm -ErrorAction SilentlyContinue
     $hasWebDeps = Test-Path (Join-Path $RepoRoot "node_modules")
     if ($pnpmCmd -and $hasWebDeps) {
+        Write-Host "==> pnpm run test:distribution"
+        pnpm run test:distribution
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
         Write-Host "==> pnpm run lint:unused"
         pnpm run lint:unused
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

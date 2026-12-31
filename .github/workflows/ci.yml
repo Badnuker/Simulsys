@@ -174,6 +174,9 @@ jobs:
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Test distribution logic and manifest validation without Docker
+        run: pnpm run test:distribution
+
       - name: Build workspace packages and embedded SPA
         run: pnpm -r build
 
@@ -259,6 +262,28 @@ jobs:
             playwright-report/
             test-results/
           retention-days: 7
+
+  distribution-docker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: pnpm/action-setup@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Test real image loading, registry inspection, installers and candidate ZIPs
+        env:
+          PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN: 'false'
+        run: pnpm run test:distribution:docker
 
   compose-smoke:
     runs-on: ubuntu-latest

@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Installed verbatim as pre-commit. Git starts the hook in the committing worktree.
 import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 function run(command, args, { capture = false, input, optional = false, ...options } = {}) {
@@ -62,6 +63,25 @@ function checkPython() {
   console.warn('[pre-commit] No Python SDK virtualenv; skipping pytest.');
 }
 
+const distributionInputs = new Set([
+  'package.json', 'scripts/check-distribution.mjs', 'docker-compose.yml', 'docs/distribution.md',
+  'plugins/oi_coding/manifest.json', 'LICENSE', 'THIRD-PARTY-NOTICES.md',
+]);
+const distributionDirectories = [
+  'scripts/distribution/', '.github/workflows/', 'docker/', 'internal/panel/migrations/', 'internal/shared/builtinmanifests/',
+];
+
+function checkDistribution() {
+  // Test staged scripts, including their relative imports, even for partial commits.
+  // Keep cwd in the repository so the manifest can still inspect Git objects by SHA.
+  const snapshot = mkdtempSync(path.join(tmpdir(), 'simulsys-staged-'));
+  process.on('exit', () => rmSync(snapshot, { recursive: true, force: true }));
+  const runner = 'scripts/check-distribution.mjs';
+  const input = git('ls-files', '-z', '--', runner, 'scripts/distribution');
+  run('git', ['checkout-index', '--stdin', '-z', `--prefix=${snapshot.replaceAll('\\', '/')}/`], { input });
+  run(process.execPath, [path.join(snapshot, runner), 'pure']);
+}
+
 const workspaces = [
   ['web/spa/', 'spa'],
   ['web/e2e/', 'e2e'],
@@ -107,6 +127,7 @@ const packages = new Set();
 let fullVet = false;
 let fullWeb = false;
 let python = false;
+let distribution = false;
 for (let i = 0; i < changes.length - 1; i += 2) {
   const status = changes[i];
   const file = changes[i + 1];
@@ -127,6 +148,7 @@ for (let i = 0; i < changes.length - 1; i += 2) {
   if (/^(proto\/|gen\/|buf\.)|\.proto$/.test(file)) fullVet = python = true;
   if (/^go\.(mod|sum|work|work\.sum)$|^vendor\/|\.(sql|c|h|s|syso)$/i.test(file)) fullVet = true;
   if (/^(sdk\/python|plugins\/python_reference|testdata\/sdk_conformance)\//.test(file)) python = true;
+  distribution ||= distributionInputs.has(file) || distributionDirectories.some(prefix => file.startsWith(prefix));
 
   if (file.startsWith('testdata/subjective/')) {
     packages.add('spa');
@@ -146,5 +168,6 @@ if (fullVet) run('go', ['vet', './...']);
 else if (directories.size) run('go', ['vet', ...vetTargets(directories)]);
 run('go', ['test', '-count=1', './internal/archguard']);
 run('buf', ['lint'], { optional: true });
+if (distribution) checkDistribution();
 if (python) checkPython();
 if (fullWeb || packages.size) checkWeb(packages, fullWeb);

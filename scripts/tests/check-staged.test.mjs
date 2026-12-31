@@ -7,6 +7,8 @@ import test from 'node:test';
 
 // Never inherit the caller's index or global hooks path in the disposable repository.
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
+// The hook launches its own Node test runner, not a nested suite in this worker.
+delete env.NODE_TEST_CONTEXT;
 env.GIT_CONFIG_GLOBAL = '/dev/null';
 env.GIT_CONFIG_NOSYSTEM = '1';
 env.PYTHONDONTWRITEBYTECODE = '1';
@@ -95,6 +97,21 @@ test('docs still enforce architecture rules without vetting unrelated packages',
   check(root);
   write(root, 'forbidden', '');
   check(root, /architecture violation/);
+});
+
+test('a staged skip cannot be hidden by a passing unstaged distribution test', t => {
+  const root = repo(t);
+  for (const name of ['scripts/check-distribution.mjs', 'scripts/distribution', 'internal/shared/builtinmanifests',
+    'internal/panel/migrations', 'docker/go-judge/Dockerfile', 'plugins/oi_coding/manifest.json']) {
+    fs.cpSync(new URL(`../../${name}`, import.meta.url), path.join(root, name), { recursive: true });
+  }
+  install(root);
+  const file = 'scripts/distribution/platform.test.mjs';
+  const original = fs.readFileSync(path.join(root, file), 'utf8');
+  write(root, file, original + "\ntest.skip('missing native evidence');\n");
+  git(root, 'add', file);
+  write(root, file, original);
+  check(root, /Incomplete distribution checks: .*platform\.test\.mjs/);
 });
 
 test('workspace selectors include SDK consumers; lockfile changes restore the full test gate', t => {

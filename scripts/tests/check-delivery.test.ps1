@@ -145,6 +145,7 @@ exit 0
 @echo off
 >>"%SIMULSYS_WRAPPER_TRACE%" echo pnpm %*
 if /i "%SIMULSYS_TEST_FAIL_STEP%"=="build" if "%1"=="-r" goto failbuild
+if /i "%SIMULSYS_TEST_FAIL_STEP%"=="docker" if "%2"=="test:distribution:docker" exit /b 14
 if /i "%SIMULSYS_TEST_FAIL_STEP%"=="e2e" if "%3"=="test:e2e" goto faile2e
 echo fake pnpm success
 exit /b 0
@@ -190,10 +191,11 @@ exit /b 13
     # 6. Sequential success with -GoParallelism forwarded to check.ps1.
     $result = Invoke-WrapperCase -Arguments @("-GoParallelism", "2") -ExpectedExit 0 -Label "wrapper success"
     Assert-Equal $result.Code 0 "delivery wrapper exits 0 on success"
-    Assert-Equal $result.Trace.Count 3 "delivery wrapper runs build, check and e2e"
+    Assert-Equal $result.Trace.Count 4 "delivery wrapper runs build, check, Docker tests and e2e"
     Assert-Equal $result.Trace[0] "pnpm -r build" "wrapper build command"
     Assert-Equal $result.Trace[1] "check -GoParallelism 2" "wrapper forwards -GoParallelism to check.ps1"
-    Assert-Equal $result.Trace[2] "pnpm --filter @simulsys/e2e test:e2e" "wrapper e2e command"
+    Assert-Equal $result.Trace[2] "pnpm run test:distribution:docker" "wrapper distribution command"
+    Assert-Equal $result.Trace[3] "pnpm --filter @simulsys/e2e test:e2e" "wrapper e2e command"
     Assert-True ($result.Output -match "Result: PASSED") "wrapper displays compact passing summary"
     Assert-True (Test-Path -LiteralPath (Join-Path $logDir "pnpm-build.log")) "build log stored under ignored dist path"
     Assert-True (Test-Path -LiteralPath (Join-Path $logDir "check.log")) "check log stored under ignored dist path"
@@ -221,10 +223,14 @@ exit /b 13
     $storedCheckLog = Get-Content -LiteralPath (Join-Path $logDir "check.log") -Raw
     Assert-True ($storedCheckLog -notmatch "checkSecret") "stored check log is sanitized"
 
+    $result = Invoke-WrapperCase -Arguments @() -FailStep "docker" -ExpectedExit 14 -Label "wrapper Docker fail"
+    Assert-Equal $result.Code 14 "wrapper propagates distribution test exit code"
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $logDir "e2e.log"))) "Docker failure prevents e2e"
+
     # 10. E2E failure fails with original exit code and redacts output.
     $result = Invoke-WrapperCase -Arguments @() -FailStep "e2e" -ExpectedExit 13 -Label "wrapper e2e fail"
     Assert-Equal $result.Code 13 "wrapper propagates e2e exit code"
-    Assert-Equal $result.Trace.Count 3 "e2e failure occurs after build and check"
+    Assert-Equal $result.Trace.Count 4 "e2e failure occurs after build, check and Docker tests"
     Assert-True ($result.Output -notmatch "e2eSecret") "wrapper summary does not leak e2e secret"
     Assert-True ($result.Output -match "FAILED: pnpm --filter @simulsys/e2e test:e2e \(exit code 13\)") "wrapper reports failed step"
 

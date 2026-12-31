@@ -67,7 +67,7 @@ pnpm --filter @simulsys/e2e test:e2e
 
 `check.ps1` 默认和 `-Short` 模式会在依赖就绪时运行 Python 与 Web 检查；加 `-StrictPython -StrictWeb` 可要求依赖齐备。加 `-GoParallelism 2` 限制 Go 包并行度，不改变测试超时。
 
-完整交付使用 `pwsh -File scripts/check-delivery.ps1 -GoParallelism 2`，依次构建前端、运行完整 `check.ps1`、运行全套 Playwright。任一步失败即停止。脱敏后的日志位于 `dist/check-delivery/`，可用 `node scripts/summarize-test-logs.mjs dist/check-delivery/check.log` 单独提取失败信息。Compose 冒烟另行运行。
+完整交付使用 `pwsh -File scripts/check-delivery.ps1 -GoParallelism 2`，依次构建前端、运行完整 `check.ps1`、运行[发行 Docker 测试](#本地候选演练)和全套 Playwright。任一步失败即停止。脱敏后的日志位于 `dist/check-delivery/`，可用 `node scripts/summarize-test-logs.mjs dist/check-delivery/check.log` 单独提取失败信息。Compose 冒烟和冷恢复演练另行运行。
 
 交付脚本和 CI 的 Playwright 允许一次诊断性重试，但首次失败、重试通过的用例仍会阻止交付。可从 `test-results/` 查看失败截图和 trace；修复后用 `pnpm --filter @simulsys/e2e exec playwright test <用例文件> --retries=0` 验证。日常本地运行默认不重试。
 
@@ -77,13 +77,10 @@ pnpm --filter @simulsys/e2e test:e2e
 
 ### 本地候选演练
 
-在仓库根目录使用 Node.js 24、Git、Python 3.10+、POSIX sh 和 Docker Compose CLI。快速检查不需要运行中的 Docker 引擎、网络或仓库凭证：
+在仓库根目录用 Node.js 24、Git 和锁定版本的 pnpm 运行以下两组常规 CI 检查。用例跳过、标记待办或缺少测试均不能作为通过依据。
 
-```sh
-node --test scripts/distribution/candidate.test.mjs scripts/distribution/release.test.mjs
-```
-
-它用微型 OCI 导出和独立的上游缓存走实际组装命令，解压在线及两个架构的离线 ZIP，检查文档、许可、入口、镜像和各角色的 Compose 配置。它不能证明镜像可运行或 ARM64 受支持。
+- `pnpm test:distribution`：发行清单、版本、晋级、部署隔离和原生平台检查。不需要 Docker、网络或凭证。`check.ps1` 在运行 Web 检查时也会执行。提交发行脚本、工作流、容器配置或发行清单输入时，钩子用暂存的脚本执行同一组测试；发行清单中的源码摘要按被检查的提交核对。
+- `pnpm test:distribution:docker`：另需可用的本地 Linux 容器引擎、Docker Compose v2、Buildx、Python 3.10+、POSIX sh 和 PowerShell 7，Windows 还需 Windows PowerShell 5.1。使用独立测试镜像、临时卷和本机回环端口，检查实际镜像导入、安装脚本和角色配置。用微型 OCI 导出和独立的上游缓存走实际组装命令，解压在线及两个架构的离线 ZIP，检查文档、许可、入口和镜像。它不能证明镜像可运行或 ARM64 受支持。
 
 实际演练使用同一提交的原生导出。仅在一次性原生 Linux 构建机上运行第一条 `node` 命令，需要 cgroup v2、Docker Buildx、Go 和匿名读取固定上游镜像的网络条件。组装机需要 PowerShell 7（`pwsh`）解析包内脚本；Windows 还检查 Windows PowerShell 5.1。已有导出时直接复用，不重新构建。以下路径均为绝对路径，输出目录必须尚不存在。
 
@@ -104,10 +101,13 @@ node scripts/distribution/candidate.mjs "$VERSION" "$SHA" /work/candidate \
 
 ### 本地恢复演练
 
-要求本地 Linux 容器引擎、POSIX sh、tar、sha256sum、Go、Node.js 和已缓存的依赖。在隔离的开发引擎中先用 `docker compose -p simulsys build panel judge-node go-judge` 准备本地开发镜像，并准备 `postgres:16-alpine`。不要在承载用户实例的引擎上构建或演练。
+手动运行 [Distribution recovery](.github/workflows/distribution-recovery.yml)，或在一次性 Linux 环境中执行以下命令。要求当前默认 Docker 上下文连接本地 Linux 容器引擎，具备 Compose v2、POSIX sh、tar、sha256sum、Go、Node.js 24 和 pnpm。前三步联网准备依赖和本地开发镜像。不要在承载用户实例的引擎上构建或演练。
 
 ```sh
-node --test scripts/distribution/recovery.mjs
+go mod download
+docker pull postgres:16-alpine
+docker compose -p simulsys build panel judge-node go-judge
+pnpm test:distribution:recovery
 ```
 
 演练不拉取镜像。它在随机项目和独立卷上运行包内命令，经管理接口排空，验证停机备份、目标非空拒绝、恢复后登录、节点身份重连、文件保留和不匹配基线拒绝。仅清理本次创建的临时项目。使用开发镜像的恢复演练不替代正式包验收。
@@ -155,7 +155,7 @@ if ($LASTEXITCODE -ne 0) { throw 'CI 未通过，停止发布' }
 
 新提交采用 [Conventional Commits](https://www.conventionalcommits.org/zh-hans/v1.0.0/)，本项目要求写明作用域。使用 `type(scope): English description`，例如 `fix(panel): preserve answers when history arrives late`。作用域为小写字母、数字和连字符，描述以英文字母开头，使用英文祈使句。正文前空一行。破坏性变更在冒号前加 `!`，或在页脚用 `BREAKING CHANGE:` 说明。
 
-钩子更新后重新运行 `pwsh -File scripts/install-hooks.ps1`。`pre-commit` 按暂存路径选择检查，重命名计入新旧路径。Go 格式检查读取暂存内容，其余检查读取工作树。每次保留架构检查和可用的 Buf lint；按需检查 Go 包及调用方、Web 工作区及其依赖和使用方、Python SDK。无法可靠缩小范围时回退到对应技术栈的完整检查，锁文件和共享配置变更触发完整 Web 检查。提交钩子不替代相关业务测试及完整交付门禁。
+钩子更新后重新运行 `pwsh -File scripts/install-hooks.ps1`。`pre-commit` 按暂存路径选择检查，重命名计入新旧路径。Go 格式检查和发行脚本测试读取暂存内容，其余检查读取工作树。每次保留架构检查和可用的 Buf lint；按需检查 Go 包及调用方、Web 工作区及其依赖和使用方、Python SDK。无法可靠缩小范围时回退到对应技术栈的完整检查，锁文件和共享配置变更触发完整 Web 检查。提交钩子不替代相关业务测试及完整交付门禁。
 
 - 新功能用 `feat`，缺陷用 `fix`，性能优化用 `perf`。其他类型：`refactor`、`test`、`build`、`ci`、`docs`、`style`、`chore`、`revert`、`license`。
 - 安装钩子后，`commit-msg` 用 Node.js 检查格式；如已有不同的同名钩子，安装会停止。CI 对 `f5b7eae` 之后的非合并提交执行同一检查。标题能否准确描述差异、是否应拆分，由审查者判断。

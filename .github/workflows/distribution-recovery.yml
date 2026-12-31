@@ -1,0 +1,33 @@
+name: Distribution recovery
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  recover:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: pnpm/action-setup@v5
+      - name: Prepare cold recovery inputs on this disposable runner
+        run: |
+          go mod download
+          docker pull postgres:16-alpine
+          docker compose -p simulsys build panel judge-node go-judge
+      - name: Exercise the packaged backup and restore commands without pulling
+        env:
+          PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN: 'false'
+        run: pnpm run test:distribution:recovery

@@ -1,78 +1,9 @@
 import assert from 'node:assert/strict';
-import { execFile, execFileSync, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import { createServer } from 'node:http';
-import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { promisify } from 'node:util';
-
-const version = 'v0.1.0-alpha.2';
-const commit = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
-const services = ['panel', 'judge-node', 'go-judge', 'postgres', 'caddy'];
-const platforms = ['linux/amd64', 'linux/arm64'];
-const oci = 'application/vnd.oci.image.';
-
-function sha256(bytes) {
-  return createHash('sha256').update(bytes).digest('hex');
-}
-
-function cli(...args) {
-  return spawnSync(process.execPath, [path.join(import.meta.dirname, 'manifest.mjs'), ...args], {
-    encoding: 'utf8',
-  });
-}
-
-function write(file, value) {
-  fs.writeFileSync(file, JSON.stringify(value));
-  return file;
-}
-
-function fixture(t, mutate = () => {}) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'simulsys-manifest-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const images = {};
-  const expected = {};
-  for (const service of services) {
-    const layout = path.join(root, service);
-    const blobs = path.join(layout, 'blobs', 'sha256');
-    fs.mkdirSync(blobs, { recursive: true });
-    write(path.join(layout, 'oci-layout'), { imageLayoutVersion: '1.0.0' });
-    function blob(mediaType, value) {
-      mutate(service, mediaType, value);
-      const bytes = Buffer.from(JSON.stringify(value));
-      const hash = sha256(bytes);
-      fs.writeFileSync(path.join(blobs, hash), bytes);
-      return { mediaType, size: bytes.length, digest: `sha256:${hash}` };
-    }
-    expected[service] = {};
-    const manifests = platforms.map((platform) => {
-      const [os, architecture] = platform.split('/');
-      const config = blob(`${oci}config.v1+json`, {
-        os, architecture, rootfs: { type: 'layers', diff_ids: [] },
-        config: { Labels: {
-          'org.opencontainers.image.title': service,
-          'org.opencontainers.image.version': version,
-          'org.opencontainers.image.revision': commit,
-        } },
-      });
-      const mediaType = `${oci}manifest.v1+json`;
-      const child = blob(mediaType, { schemaVersion: 2, mediaType, config, layers: [] });
-      expected[service][platform] = { digest: child.digest, id: config.digest };
-      return { ...child, platform: { os, architecture } };
-    });
-    const mediaType = `${oci}index.v1+json`;
-    const index = blob(mediaType, { schemaVersion: 2, mediaType, manifests });
-    write(path.join(layout, 'index.json'), { schemaVersion: 2, manifests: [index] });
-    const upstream = { postgres: 'docker.io/library/postgres:16-alpine', caddy: 'docker.io/library/caddy:2-alpine' };
-    const tag = upstream[service] ?? `localhost:5000/staging/${service}:${version}`;
-    images[service] = { ref: `${tag}@${index.digest}`, layout };
-  }
-  const input = { version, commit, platforms, images };
-  const inputs = write(path.join(root, 'inputs.json'), input);
-  return { root, input, inputs, expected };
-}
+import { cli, commit, fixture, oci, sha256, version, write } from './manifest-fixture.mjs';
 
 test('release.json binds inspected indexes, platform manifests and config IDs to committed sources', (t) => {
   const { inputs, input, expected } = fixture(t);
@@ -81,20 +12,22 @@ test('release.json binds inspected indexes, platform manifests and config IDs to
   const release = JSON.parse(result.stdout);
   assert.equal(release.version, version);
   assert.equal(release.commit, commit);
-  assert.deepEqual(release.platforms, platforms);
+  assert.deepEqual(release.platforms, ['linux/amd64', 'linux/arm64']);
   assert.equal(release.images.panel.repository, 'ghcr.io/badnuker/simulsys/panel');
   assert.equal(release.images.postgres.repository, 'docker.io/library/postgres');
   assert.equal(release.images.caddy.tag, '2-alpine');
-  for (const service of services) {
+  for (const service of Object.keys(expected)) {
     assert.equal(release.images[service].indexDigest, input.images[service].ref.split('@')[1]);
     assert.deepEqual(release.images[service].platforms['linux/arm64'], {
       ...expected[service]['linux/arm64'], alias: `simulsys-offline/${service}:${version}-arm64`,
     });
   }
   assert.match(release.sidecarSource, /criyle\/go-judge:v\d/);
-  const baseline = fs.readFileSync('internal/panel/migrations/0001_baseline.sql', 'utf8');
+  // The release describes the inspected revision, even during a partial commit.
+  const source = file => execFileSync('git', ['show', `${commit}:${file}`], { encoding: 'utf8' });
+  const baseline = source('internal/panel/migrations/0001_baseline.sql');
   assert.equal(release.baseline.sha256, sha256(baseline.replaceAll('\r\n', '\n')));
-  const plugin = JSON.parse(fs.readFileSync('plugins/oi_coding/manifest.json'));
+  const plugin = JSON.parse(source('plugins/oi_coding/manifest.json'));
   assert.equal(release.plugins[plugin.plugin_id].version, plugin.version);
   assert.ok(release.plugins['builtin.objective'].version);
   assert.ok(release.plugins['builtin.subjective'].version);
@@ -179,36 +112,6 @@ test('create rejects drift in the layout, descriptors, architecture, labels and 
   const upstream = fixture(t);
   upstream.input.images.postgres.ref = postgres.ref.replace('docker.io/library', 'localhost/other');
   reject(write(upstream.inputs, upstream.input), /postgres.*repository/);
-});
-
-test('a registry digest produces the same release as its unpublished OCI layout', async (t) => {
-  const { input, inputs } = fixture(t, (service, type, index) => {
-    if (type === `${oci}index.v1+json` && ['panel', 'judge-node', 'go-judge'].includes(service)) {
-      index.manifests.pop();
-    }
-  });
-  input.platforms = ['linux/amd64'];
-  const { layout, ref } = input.images.panel;
-  const published = JSON.parse(cli('create', write(inputs, input)).stdout);
-  // Serve the same content-addressed documents through the read-only Distribution endpoints.
-  const server = createServer((request, response) => {
-    if (request.url === '/v2/') return response.end('{}');
-    const match = request.url.match(/^\/v2\/staging\/panel\/(manifests|blobs)\/sha256:([a-f0-9]{64})$/);
-    if (!match) return response.writeHead(404).end();
-    const bytes = fs.readFileSync(path.join(layout, 'blobs', 'sha256', match[2]));
-    response.writeHead(200, {
-      'Content-Type': JSON.parse(bytes).mediaType ?? 'application/octet-stream',
-      'Content-Length': bytes.length,
-      'Docker-Content-Digest': `sha256:${match[2]}`,
-    });
-    response.end(bytes);
-  });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  t.after(() => server.close());
-  input.images.panel = ref.replace('localhost:5000', `127.0.0.1:${server.address().port}`);
-  const { stdout } = await promisify(execFile)(process.execPath,
-    [path.join(import.meta.dirname, 'manifest.mjs'), 'create', write(inputs, input)], { timeout: 10000 });
-  assert.deepEqual(JSON.parse(stdout), published);
 });
 
 test('verify reinspects direct OCI indexes and reports content drift even for well-formed digests', (t) => {
