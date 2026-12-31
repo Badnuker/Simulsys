@@ -106,9 +106,11 @@ jobs:
           with \`gh run rerun $GITHUB_RUN_ID --failed\` within 14 days, on the unchanged tip.
           Do not re-dispatch, replace assets or change a tag manually.
           EOF
-          export DOCKER_CONFIG="$RUNNER_TEMP/ghcr-publish"
-          mkdir -m 700 "$DOCKER_CONFIG"
-          trap 'rm -f "$DOCKER_CONFIG/config.json"; rmdir "$DOCKER_CONFIG"' EXIT
+          # ORAS may also create lock files next to config.json. Own the entire
+          # temporary directory and remove it before the privileged step exits.
+          DOCKER_CONFIG=$(mktemp -d "$RUNNER_TEMP/ghcr-publish.XXXXXXXX")
+          export DOCKER_CONFIG
+          trap 'rm -rf -- "${DOCKER_CONFIG:?}"' EXIT
           printf '%s' "$GH_TOKEN" | oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           node scripts/distribution/release.mjs push assets "$VERSION" "$COMMIT" "$ARCHES"
 
